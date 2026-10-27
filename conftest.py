@@ -9,7 +9,8 @@ imports winrt while pytest collects, before tests/rune_solver, so without this e
 With System32's copy (the installed VC++ redistributable, the one torch loads on its own) in first, winrt and torch
 share it. pytest loads this file before collecting (the root is pytest.ini's folder, so it is the default
 --confcutdir). It costs about 1 ms and does nothing off Windows or without that file. tests/test_dll_order.py checks
-it. Why it is the one conftest: tests/CLAUDE.md.
+it, and that a missing SystemRoot variable falls back to C:/Windows instead of raising KeyError (which would abort the
+session before any test ran). Why it is the one conftest: tests/CLAUDE.md.
 
 2. Point YOLO_CONFIG_DIR at a temp folder, removed when the run ends. ultralytics reads it once, at its first import, and
 otherwise writes settings.json and a font cache into the user profile (%APPDATA%/Ultralytics); the detector tests load
@@ -25,7 +26,7 @@ import tempfile
 if sys.platform == "win32":
     import ctypes
 
-    _SYSTEM_MSVCP = os.path.join(os.environ["SystemRoot"], "System32", "msvcp140.dll")
+    _SYSTEM_MSVCP = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "msvcp140.dll")
     if os.path.isfile(_SYSTEM_MSVCP):
         ctypes.WinDLL(_SYSTEM_MSVCP)
 
