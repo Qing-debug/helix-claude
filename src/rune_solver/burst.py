@@ -127,7 +127,11 @@ class ArrowSeries:
 
 
 def _inside_on_axis(box_low: float, box_high: float, region_low: int, region_high: int) -> bool:
-    """A box overlaps the region on one axis; a zero-size box (a point) counts when it lies in [low, high)."""
+    """A box overlaps the region on one axis; a zero-size box (a point) counts when it lies in [low, high).
+
+    An inverted box (high < low) is never inside; YOLO boxes are not inverted, so it is a caller bug."""
+    if box_high < box_low:
+        return False
     if box_high > box_low:
         return box_low < region_high and box_high > region_low
     return region_low <= box_low < region_high

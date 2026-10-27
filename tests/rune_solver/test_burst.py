@@ -249,3 +249,11 @@ def test_14_odd_region_origin_crops_the_same_pixels_as_the_full_frame():
     series = result.unwrap()
     assert series.padded is False
     assert all(np.array_equal(crop, full[7:23, 8:24]) for crop in series.crops)
+
+
+def test_15_an_inverted_box_is_a_failure():
+    frames = [(np.zeros((50, 50, 3), np.uint8), 1)]
+    for box in [(30.0, 10.0, 20.0, 20.0), (10.0, 30.0, 20.0, 20.0)]:  # x2 < x1, then y2 < y1
+        result = crop_arrow_series(frames, (0, 0, 50, 50), 0, box)
+        assert not is_successful(result)
+        assert "outside" in result.failure()
