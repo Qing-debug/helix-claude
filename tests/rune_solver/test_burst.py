@@ -141,9 +141,9 @@ def test_8_load_burst_frames_names_order_spacing_dedupe_and_failures(tmp_path):
     first_of_run = [k for k in range(count) if k == 0 or labels[k] != labels[k - 1]]
     assert stamps == [k * 1_000_000_000 // count for k in first_of_run]
 
-    assert not is_successful(load_burst_frames(tmp_path / "missing"))
-    missing = load_burst_frames(tmp_path / "missing")
-    assert "missing" in missing.failure()
+    missing = load_burst_frames(tmp_path / "no_such_burst")
+    assert not is_successful(missing)
+    assert "no_such_burst" in missing.failure()
     empty = tmp_path / "empty"
     empty.mkdir()
     assert not is_successful(load_burst_frames(empty))
@@ -153,6 +153,16 @@ def test_8_load_burst_frames_names_order_spacing_dedupe_and_failures(tmp_path):
     failed = load_burst_frames(bad)
     assert not is_successful(failed)
     assert "0000.png" in failed.failure()
+
+    stamped = tmp_path / "stamped"  # a saved_frames folder (C17): its stamps live in stamps.csv, so the loader refuses it
+    stamped.mkdir()
+    for k in range(3):
+        _write_png(stamped / f"{k:05d}.png", np.full((4, 4, 3), k, dtype=np.uint8))
+    (stamped / "stamps.csv").write_text("index,t_ns\n0,10\n1,20\n2,30\n", encoding="utf-8")
+    refused = load_burst_frames(stamped)
+    assert not is_successful(refused)
+    assert "stamps.csv" in refused.failure() and str(stamped) in refused.failure()
+    assert "saved_frames.load_frames" in refused.failure()
 
 
 def test_8b_series_for_gives_one_series_per_index_in_index_order():

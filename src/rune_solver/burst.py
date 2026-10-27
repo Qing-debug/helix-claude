@@ -9,11 +9,11 @@ Coordinates: a burst's frames are the region's crops (what `burst_frame(region)`
 full-frame pixel `(region_x1, region_y1)`. The staged HX burst is region-sized too: its PNGs are 395 x 80 px
 (checked read-only 2026-10-27 on `debugging_scripts/burst_frames/2026-08-23_19-44-41-893/0000.png` and `0081.png`).
 
-`load_burst_frames` reads a staged burst folder. The HX folder holds 82 files named `0000.png` ... `0081.png`, with no
-timestamp in the names (checked read-only 2026-10-27), so the unstamped branch applies: frame k of N gets stamp
-`k * 1e9 // N` ns (the burst's 1.0 s split into N equal steps; HX's 1 s burst kept 82 grabs, 62 distinct, N1C66:35-38),
-then `dedupe_adjacent` drops the repeats. The names-carry-stamps branch the plan mentions is not built: no producer
-writes stamps into names (C17's saved-frames layout keeps them in `stamps.csv`, `saved_frames.py`, not built yet).
+`load_burst_frames` reads only the staged HX layout. That folder holds 82 files named `0000.png` ... `0081.png`, with no
+timestamp in the names (checked read-only 2026-10-27), so frame k of N gets stamp `k * 1e9 // N` ns (the burst's 1.0 s
+split into N equal steps; HX's 1 s burst kept 82 grabs, 62 distinct, N1C66:35-38), then `dedupe_adjacent` drops the
+repeats. A folder holding `stamps.csv` is a `saved_frames` folder (C17, which keeps real stamps there): the loader
+refuses it with a `Failure` that points at `saved_frames.load_frames`, rather than make up stamps (C8-D1).
 """
 
 import math
@@ -95,6 +95,9 @@ def load_burst_frames(burst_dir: Path) -> Result[tuple[tuple[np.ndarray, int], .
     """A staged burst folder as `(frame, t_ns)` pairs, in file-name order, adjacent repeats dropped (see the docstring)."""
     if not burst_dir.is_dir():
         return Failure(f"burst folder not found: {burst_dir}")
+    if (burst_dir / "stamps.csv").exists():
+        return Failure(f"{burst_dir} holds stamps.csv: it is a saved_frames folder (C17); "
+                       "read it with saved_frames.load_frames")
     paths = sorted(burst_dir.glob("*.png"), key=lambda p: p.name)
     if not paths:
         return Failure(f"no PNG frames in {burst_dir}")
