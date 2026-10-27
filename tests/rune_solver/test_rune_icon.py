@@ -10,6 +10,7 @@ geometry, `draft` on a set that needs two sheets, the command line's refusals, a
 """
 
 import csv
+import io
 import json
 import subprocess
 import sys
@@ -492,6 +493,15 @@ def test_8_the_whole_chain_on_full_frames_sheets_then_cut_then_draft(tmp_path, c
     labels = json.loads((set_dir / "labels_draft.json").read_text(encoding="utf-8"))
     expected = {f"{i:05d}": [rune[0] + CENTRE[0], rune[1] + CENTRE[1]] if rune else "absent" for i, (_, _, rune) in enumerate(spec)}
     assert labels == expected
+
+
+def test_main_reconfigures_a_text_stdout_and_leaves_other_streams_alone(monkeypatch):
+    monkeypatch.setattr(rune_icon, "run", lambda argv: 0)
+    text = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    monkeypatch.setattr(sys, "stdout", text)
+    monkeypatch.setattr(sys, "stderr", io.StringIO())            # a StringIO has no reconfigure: skipped, no error
+    assert rune_icon.main() == 0
+    assert text.errors == "backslashreplace"
 
 
 @pytest.mark.slow

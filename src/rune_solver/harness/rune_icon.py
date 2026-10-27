@@ -611,7 +611,7 @@ def run(argv: Sequence[str], repo_root: Path | None = None) -> int:
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):  # a map folder in another script must not turn a message into a traceback
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):  # a swapped-in stream (pytest, a pipe wrapper) may lack reconfigure
             stream.reconfigure(errors="backslashreplace")
     return run(sys.argv[1:])
 
