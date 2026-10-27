@@ -92,7 +92,7 @@ def arrow_detector() -> ArrowDetector:
 
 @pytest.mark.slow
 def test_1_both_detectors_load_from_the_repo_weights(panel_detector, arrow_detector):
-    assert WEIGHTS_A.is_file() and WEIGHTS_B.is_file()
+    assert (REPO / WEIGHTS_A).is_file() and (REPO / WEIGHTS_B).is_file()
     assert isinstance(panel_detector, PanelDetector)
     assert isinstance(arrow_detector, ArrowDetector)
 
@@ -103,6 +103,28 @@ def test_1_a_missing_weights_path_is_a_failure_naming_the_path(tmp_path):
         result = loader(missing)
         assert not is_successful(result)
         assert str(missing) in result.failure()
+
+
+def test_1_c_the_default_weights_are_repo_relative_paths():
+    # Plan R4 (spec text): relative to the repo root, not absolute and not tied to where this checkout lives.
+    assert WEIGHTS_A == Path("assets/models/stage_a_panel.pt")
+    assert WEIGHTS_B == Path("assets/models/stage_b_arrows.pt")
+
+
+def test_1_d_a_relative_weights_path_is_resolved_from_the_repo_root_not_the_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    relative = Path("assets") / "models" / "no_such_model.pt"
+    for loader in (PanelDetector.load, ArrowDetector.load):
+        result = loader(relative)
+        assert not is_successful(result)
+        assert str(REPO / relative) in result.failure()
+
+
+@pytest.mark.slow
+def test_1_e_the_default_load_works_from_any_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert is_successful(PanelDetector.load())
+    assert is_successful(ArrowDetector.load())
 
 
 @pytest.mark.slow

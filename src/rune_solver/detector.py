@@ -9,7 +9,7 @@ a detector built with `PanelDetector(model)` / `ArrowDetector(model)` works with
 Ported from Helix (HX) `src/rune_solver/pipeline.py`: `StageA`/`StageB` (:147-181) and `Pipeline.execute` (:45-67). Kept:
 the best Stage A box, the crop, Stage B, the sort by x1 and an explicit `torchvision.ops.nms` after `predict`. Changed:
 `conf=CONF` goes to `predict` and NMS runs at `NMS_IOU` (the spec values, not HX's 0.25); no `print`, debug overlay,
-sleep or burst; the weights are the tracked ones in `assets/models`.
+sleep or burst; the weights are the tracked ones in `assets/models`, named by repo-relative `WEIGHTS_A` / `WEIGHTS_B`.
 """
 
 from collections.abc import Sequence
@@ -26,9 +26,9 @@ from src.rune_solver.arrows import PANEL_ARROWS, Arrow, ArrowBox, PanelRead, ord
 
 CONF = 0.25  # specC:L42
 NMS_IOU = 0.5  # specC:L42; yolo26 is NMS-free, so torchvision.ops.nms is applied after predict
-_MODELS = Path(__file__).resolve().parents[2] / "assets" / "models"  # src/rune_solver/detector.py -> repo root
-WEIGHTS_A = _MODELS / "stage_a_panel.pt"
-WEIGHTS_B = _MODELS / "stage_b_arrows.pt"
+_REPO_ROOT = Path(__file__).resolve().parents[2]  # src/rune_solver/detector.py -> repo root
+WEIGHTS_A = Path("assets/models/stage_a_panel.pt")  # repo-relative (plan R4); `_load` resolves it from the package's
+WEIGHTS_B = Path("assets/models/stage_b_arrows.pt")  # location, so `load()` works from any working directory
 _DEVICE = "cpu"  # fixed, like HX: a different device= on a later call makes ultralytics rebuild the model
 _ARROW_IDS = frozenset(int(a) for a in Arrow)
 
@@ -58,14 +58,16 @@ _Detection = tuple[tuple[float, float, float, float], float, float]
 
 
 def _load(weights: Path) -> Result[_Model, str]:
-    if not weights.is_file():
-        return Failure(f"weights not found: {weights}")
+    """Load the model at `weights`; a relative path is relative to the repo root, whatever the working directory."""
+    path = _REPO_ROOT / weights  # an absolute `weights` wins over the root
+    if not path.is_file():
+        return Failure(f"weights not found: {path}")
     try:
         from ultralytics import YOLO
 
-        return Success(YOLO(str(weights)))
+        return Success(YOLO(str(path)))
     except Exception as exc:  # a corrupt file or a missing library: whatever ultralytics raises, it is a Failure
-        return Failure(f"cannot load {weights}: {type(exc).__name__}: {exc}")
+        return Failure(f"cannot load {path}: {type(exc).__name__}: {exc}")
 
 
 def _detect(model: _Model, image_bgr: np.ndarray) -> Result[list[_Detection], str]:
