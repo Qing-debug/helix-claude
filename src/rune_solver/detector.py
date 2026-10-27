@@ -18,6 +18,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+import cv2
 import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -62,12 +63,19 @@ def _load(weights: Path) -> Result[_Model, str]:
     path = _REPO_ROOT / weights  # an absolute `weights` wins over the root
     if not path.is_file():
         return Failure(f"weights not found: {path}")
+    # On Windows the first `import ultralytics` replaces cv2.imread process-wide (ultralytics 8.4.90
+    # utils/__init__.py:1506) with a version that gives a grayscale read a third axis (utils/patches.py:50), which breaks
+    # every later 2-D read in the process. OpenCV's own is put back. The detectors pass arrays to `predict`, and
+    # ultralytics' own file loaders import its `imread` by name (data/loaders.py:23), so neither uses cv2.imread.
+    imread = cv2.imread
     try:
         from ultralytics import YOLO
 
         return Success(YOLO(str(path)))
     except Exception as exc:  # a corrupt file or a missing library: whatever ultralytics raises, it is a Failure
         return Failure(f"cannot load {path}: {type(exc).__name__}: {exc}")
+    finally:
+        cv2.imread = imread
 
 
 def _detect(model: _Model, image_bgr: np.ndarray) -> Result[list[_Detection], str]:

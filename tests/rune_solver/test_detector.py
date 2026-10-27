@@ -5,7 +5,8 @@ Tests 1-4 load the real models (`slow`) and read the five panel crops in `tests/
 weights: `load` is the only place ultralytics is touched. Test 6 checks the old HX stubs are gone.
 
 `cv2.imread` takes `str(path)` here: `import ultralytics` replaces it on Windows with a version that calls
-`.endswith` on its argument (ultralytics/utils/patches.py), which a `Path` does not have.
+`.endswith` on its argument (ultralytics/utils/patches.py), which a `Path` does not have. `load` puts OpenCV's back
+(test 1_f), but the `str` keeps these reads safe whatever imported ultralytics first.
 """
 
 import ast
@@ -135,6 +136,16 @@ def test_1_b_a_file_that_is_not_a_model_is_a_failure_not_an_exception(tmp_path):
         result = loader(bad)
         assert not is_successful(result)
         assert str(bad) in result.failure()
+
+
+@pytest.mark.slow
+def test_1_f_loading_a_detector_leaves_cv2_imread_as_opencv_has_it(panel_detector, arrow_detector):
+    # `import ultralytics` swaps cv2.imread for its own on Windows (ultralytics/utils/__init__.py:1506), which gives a
+    # grayscale read a third axis (utils/patches.py:50). `load` puts OpenCV's back, so a later 2-D read stays 2-D.
+    gray = REPO / "assets" / "brds" / "left_bot_grayscale.png"
+    image = cv2.imread(str(gray), cv2.IMREAD_GRAYSCALE)
+    assert image is not None
+    assert image.shape == (15, 15)
 
 
 # ---------------------------------------------------------------- 2. static panels
