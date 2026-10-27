@@ -13,14 +13,14 @@ or a mean absolute difference of at most 2 after resizing both to 320x180). The 
 {0.25, 0.5} x NMS IoU {0.25, 0.5}. The tool reads only the --data folder and writes only the new --out folder
 (default `<data>/eval_static/<UTC stamp>`, which must not exist yet): `report.json` and `summary.txt`.
 
-How the real detectors are plugged in. The tool never imports the detector at import time. `run` looks the module
-`src.rune_solver.detector` up at run time (`importlib.import_module`, so a test can put a stand-in under that name in
-`sys.modules`) and uses exactly contract R4's names: `PanelDetector.load()`, `ArrowDetector.load()`,
+How the detectors are plugged in. The tool never imports the detector at import time. `run` looks the module
+`src.rune_solver.detector` up at run time (`importlib.import_module`; a missing module is a clean exit 2) and uses
+exactly contract R4's names, as merged in C5: `PanelDetector.load()`, `ArrowDetector.load()`,
 `read_panel(frame_bgr, t_ns, a, b)`, `read_crop(crop_bgr, b)` (both return a `Result`; the failure value needs only
 `.error` and `.detail`) and the module attributes `CONF` and `NMS_IOU`. The four conf/NMS combinations are run by
-setting those two module attributes for the duration of each run and restoring them afterwards, so the detector
-must read them at call time and not bind them as default arguments. Once C5 lands nothing here changes. A missing
-detector module is a clean exit 2.
+setting those two module attributes for the duration of each run and restoring them afterwards; the detector reads
+them from its module globals at call time (`detector._detect`), not as default arguments. `SHIPPED` is this tool's copy
+of R4's (CONF, NMS_IOU) for marking the shipped row; `tests/rune_solver/test_eval_static.py` fails if the two differ.
 """
 
 import argparse
