@@ -67,7 +67,10 @@ def _load(weights: Path) -> Result[_Model, str]:
     # utils/__init__.py:1506) with a version that gives a grayscale read a third axis (utils/patches.py:50), which breaks
     # every later 2-D read in the process. OpenCV's own is put back. The detectors pass arrays to `predict`, and
     # ultralytics' own file loaders import its `imread` by name (data/loaders.py:23), so neither uses cv2.imread.
+    # The same import runs cv2.setNumThreads(0) (utils/__init__.py:144), which would leave OpenCV on one thread for the
+    # whole process, so the thread count is put back too.
     imread = cv2.imread
+    threads = cv2.getNumThreads()
     try:
         from ultralytics import YOLO
 
@@ -76,6 +79,7 @@ def _load(weights: Path) -> Result[_Model, str]:
         return Failure(f"cannot load {path}: {type(exc).__name__}: {exc}")
     finally:
         cv2.imread = imread
+        cv2.setNumThreads(threads)
 
 
 def _detect(model: _Model, image_bgr: np.ndarray) -> Result[list[_Detection], str]:

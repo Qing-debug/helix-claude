@@ -13,9 +13,11 @@ import ast
 import json
 import subprocess
 import sys
+import types
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import cv2
 import numpy as np
@@ -146,6 +148,37 @@ def test_1_f_loading_a_detector_leaves_cv2_imread_as_opencv_has_it(panel_detecto
     image = cv2.imread(str(gray), cv2.IMREAD_GRAYSCALE)
     assert image is not None
     assert image.shape == (15, 15)
+
+
+def test_1_g_loading_a_detector_leaves_the_opencv_thread_count_as_it_was(tmp_path):
+    # `import ultralytics` runs cv2.setNumThreads(0) (utils/__init__.py:144), which drops OpenCV to one thread for the
+    # whole process. A stand-in module does that when `YOLO` is fetched, so the check needs no weights and holds
+    # whether or not ultralytics was imported earlier in the run.
+    class _FakeUltralytics(types.ModuleType):
+        def __getattr__(self, name: str) -> Any:
+            if name != "YOLO":
+                raise AttributeError(name)
+            cv2.setNumThreads(0)
+            return lambda path: SimpleNamespace(predict=lambda source, **kwargs: [])
+
+    weights = tmp_path / "model.pt"
+    weights.write_bytes(b"")
+    before = cv2.getNumThreads()
+    cv2.setNumThreads(2)
+    expected = cv2.getNumThreads()
+    saved = sys.modules.get("ultralytics")
+    sys.modules["ultralytics"] = _FakeUltralytics("ultralytics")
+    try:
+        result = PanelDetector.load(weights)
+        after = cv2.getNumThreads()
+    finally:
+        if saved is None:
+            del sys.modules["ultralytics"]
+        else:
+            sys.modules["ultralytics"] = saved
+        cv2.setNumThreads(before)
+    assert is_successful(result), result
+    assert after == expected
 
 
 # ---------------------------------------------------------------- 2. static panels
