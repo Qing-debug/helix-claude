@@ -90,6 +90,51 @@ def test_6_order_left_to_right_sorts_by_x1_then_x2_then_cls_without_mutating():
     assert order_left_to_right([]) == ()
 
 
+def test_6_order_x1_outranks_x2():
+    # x1 order and x2 order disagree: only the x1-first key puts `wide_left` before `narrow_right`.
+    wide_left = _box(Arrow.UP, x1=10.0, x2=50.0)
+    narrow_right = _box(Arrow.DOWN, x1=20.0, x2=30.0)
+
+    assert order_left_to_right([narrow_right, wide_left]) == (wide_left, narrow_right)
+
+
+def test_6_order_x2_outranks_cls_when_x1_ties():
+    # Same x1; the narrower box has the higher cls, so only x2-before-cls puts it first.
+    narrow_high_cls = _box(Arrow.RIGHT, x1=10.0, x2=15.0)
+    wide_low_cls = _box(Arrow.UP, x1=10.0, x2=20.0)
+
+    assert order_left_to_right([wide_low_cls, narrow_high_cls]) == (narrow_high_cls, wide_low_cls)
+
+
+def test_6_order_cls_breaks_a_tie_on_x1_and_x2():
+    high = _box(Arrow.RIGHT, x1=10.0, x2=20.0)
+    low = _box(Arrow.UP, x1=10.0, x2=20.0)
+
+    assert order_left_to_right([high, low]) == (low, high)
+
+
+@pytest.mark.parametrize("raw", [0, 1, 2, 3, 4, 7])
+def test_5_to_key_rejects_a_raw_int_class_id(raw):
+    # Callers pass Arrow(i); a bare int, even a valid class id, is a Failure and never a key.
+    result = to_key(raw)  # type: ignore[arg-type]
+    assert not is_successful(result)
+    assert "not an Arrow" in result.failure()
+
+
+def test_5_keys_for_rejects_raw_int_class_ids():
+    result = keys_for([0, 1, 2, 3])  # type: ignore[list-item]
+    assert not is_successful(result)
+    assert "arrow 0" in result.failure()
+    assert "not an Arrow" in result.failure()
+
+
+@pytest.mark.parametrize("not_a_sequence", [None, 5])
+def test_5_keys_for_never_raises_on_a_non_iterable(not_a_sequence):
+    result = keys_for(not_a_sequence)  # type: ignore[arg-type]
+    assert not is_successful(result)
+    assert "sequence" in result.failure()
+
+
 def test_7_arrow_box_and_panel_read_are_frozen():
     box = _box(Arrow.UP, x1=0.0, x2=5.0)
     with pytest.raises(dataclasses.FrozenInstanceError):

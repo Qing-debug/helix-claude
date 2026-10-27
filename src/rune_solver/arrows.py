@@ -52,6 +52,7 @@ def order_left_to_right(boxes: Iterable[ArrowBox]) -> tuple[ArrowBox, ...]:
 
 
 def to_key(a: Arrow) -> Result[Key, str]:
+    """Callers pass `Arrow(i)`, not a bare int: a raw int, even a valid class id, is a Failure."""
     if not isinstance(a, Arrow):
         return Failure(f"not an Arrow: {a!r}")
     if a is Arrow.SPINNING:
@@ -60,6 +61,7 @@ def to_key(a: Arrow) -> Result[Key, str]:
 
 
 def keys_for(directions: Sequence[Arrow]) -> Result[tuple[Key, ...], str]:
+    """Callers pass `Arrow(i)` items, not bare ints: a raw int, even a valid class id, is a Failure."""
     try:
         items = tuple(directions)
     except TypeError:
