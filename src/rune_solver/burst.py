@@ -158,10 +158,14 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
             and _inside_on_axis(box_y1, box_y2, region_y1, region_y2)):
         return Failure(f"arrow box {box_frame_xyxy} lies outside the burst region {region_xyxy}")
 
-    # the square contains its box and the box overlaps the region, so the square always overlaps the frame
+    # the square contains its box and the box overlaps the region, so the square overlaps the frame, except for a
+    # zero-size box: its 1 x 1 square is round()ed to the pixel left of / above an odd-integer edge (round half to even)
     left, top, right, bottom = arrow_square(box_frame_xyxy)
     left, top, right, bottom = left - region_x1, top - region_y1, right - region_x1, bottom - region_y1
     frame_h, frame_w = shape[0], shape[1]
+    if right <= 0 or bottom <= 0 or left >= frame_w or top >= frame_h:
+        return Failure(f"the square {(left + region_x1, top + region_y1, right + region_x1, bottom + region_y1)} of "
+                       f"arrow box {box_frame_xyxy} lies outside the frame (burst region {region_xyxy})")
     pad_left, pad_top = max(0, -left), max(0, -top)
     pad_right, pad_bottom = max(0, right - frame_w), max(0, bottom - frame_h)
     padded = pad_left + pad_top + pad_right + pad_bottom > 0

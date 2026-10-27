@@ -257,3 +257,14 @@ def test_15_an_inverted_box_is_a_failure():
         result = crop_arrow_series(frames, (0, 0, 50, 50), 0, box)
         assert not is_successful(result)
         assert "outside" in result.failure()
+
+
+def test_16_a_zero_size_box_whose_square_misses_the_frame_is_a_failure():
+    # Region origin (51, 41) is odd: round(50.5) = 50 puts the 1 x 1 square one pixel left of / above the frame.
+    region = (51, 41, 131, 101)
+    frames = [(np.full((60, 80, 3), 7, np.uint8), 1)]
+    for box in [(51.0, 66.0, 51.0, 66.0), (80.0, 41.0, 80.0, 41.0)]:
+        result = crop_arrow_series(frames, region, 0, box)
+        assert not is_successful(result)
+        assert "frame" in result.failure()
+    assert is_successful(crop_arrow_series(frames, region, 0, (52.0, 66.0, 52.0, 66.0)))
