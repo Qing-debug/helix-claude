@@ -3,7 +3,7 @@
 ## Layout
 
 - Mirrors `src/`: `tests/controller`, `tests/input`, `tests/route`, plus `tests/test_smoke.py`; shared data in `tests/fixtures/` (`fossil_foundry_2.csv`, `ff2_terrain.json`).
-- No `__init__.py` and no `conftest.py` anywhere under `tests/`. pytest puts each test file's directory on `sys.path`, so basenames must be unique across `tests/` (plan hard rule 8) and helpers are imported flat (`from input_fakes import ...`; the fakes are described in `src/input/CLAUDE.md`).
+- No `__init__.py` and no `conftest.py` anywhere under `tests/`; the one conftest is the repo-root `conftest.py` (see Traps), which holds no fixtures. pytest puts each test file's directory on `sys.path`, so basenames must be unique across `tests/` (plan hard rule 8) and helpers are imported flat (`from input_fakes import ...`; the fakes are described in `src/input/CLAUDE.md`).
 
 ## Speed
 
@@ -15,6 +15,7 @@
 - Patch the module where the code under test looks the name up. `_clock` and `_sleep` are separate globals in several modules, so the probe tests patch each one: the `clock` fixture (test_probe.py:221-228) sets them on `soak`, `input_layer` and `probe`, and patches `soak._process_names`. A move that leaves a re-export behind makes such a patch miss without any error; `tests/input/test_guard_targets.py` pins the harness names that are patched and the module each must be defined in.
 - The 10 skips are the wire-only rejects in `tests/input/test_protocol.py` (marked at :71, reason at :45): the PC never builds such a frame. They do run, in `firmware/test/test_protocol.cpp`, which `tests/input/test_firmware_host.py` builds and runs with g++ (slow; skipped if g++ is not on PATH).
 - `tests/input/test_guard_targets.py` is skipped off Windows; `tests/route/test_import_rules.py` reads the `src/route` sources as text (AST) and imports no `src` module.
+- winrt and torch in one process: winrt-runtime ships an old `msvcp140.dll` (14.29), and whichever copy loads first serves the whole process, so `import torch` after any winrt import (tests/input/test_faults.py:11, faults.py:44) fails with WinError 1114 on `c10.dll`. The repo-root `conftest.py` loads System32's copy before collection; `tests/test_dll_order.py` fails if winrt's copy gets in first. Torch tests import torch in-process; don't add a child process or a torch-importing conftest for this. `pytest --noconftest` brings the failure back.
 
 ## basedpyright baseline
 
