@@ -376,6 +376,17 @@ def test_5_j_the_best_stage_a_box_wins():
     assert is_successful(found) and found.unwrap() == (600, 300, 900, 400)
 
 
+def test_5_j_a_the_best_stage_a_box_is_picked_by_confidence_not_by_class_id_or_position():
+    # NMS hands the boxes back strongest first, and the shipped Stage A has one class, so a pick keyed on anything else
+    # (class id, x1) or taking the last box would still look right if the ids and positions agreed with the scores.
+    # Here the strongest box has the lowest class id and the smallest x1, and it is neither first nor last in the input.
+    best = (100.0, 100.0, 300.0, 200.0, 0.9, 0.0)
+    middle = (600.0, 300.0, 900.0, 400.0, 0.5, 1.0)
+    weakest = (950.0, 500.0, 1100.0, 600.0, 0.3, 2.0)
+    found = PanelDetector(FakeModel([middle, best, weakest])).find(_frame())
+    assert is_successful(found) and found.unwrap() == (100, 100, 300, 200)
+
+
 def test_5_k_a_stage_a_box_is_clamped_to_the_frame():
     result = read_panel(_frame(), 0, PanelDetector(FakeModel([_panel_row(-20.0, -5.0, 1400.0, 800.0)])),
                         ArrowDetector(FakeModel(_four_rows())))
