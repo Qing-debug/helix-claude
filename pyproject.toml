@@ -3,7 +3,7 @@
 
 [tool.ruff]
 target-version = "py314"
-extend-exclude = ["src/rune_solver"]   # replaced by the Feature C port
+extend-exclude = ["src/rune_solver/pipeline.py", "src/rune_solver/models.py"]   # C5 removes these two entries
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]   # explicit: ruff 0.17's default set is much wider (185 findings here)
@@ -16,7 +16,7 @@ ignore = ["E741"]                  # ambiguous name `l`: style only
 [tool.basedpyright]
 typeCheckingMode = "standard"
 include = ["src", "tests/input/input_fakes.py"]
-exclude = ["src/rune_solver"]
+exclude = ["src/rune_solver/pipeline.py", "src/rune_solver/models.py"]  # C5 removes these two entries
 pythonVersion = "3.14"
 venvPath = "."
 venv = ".venv"
@@ -73,3 +73,15 @@ layers = [
     "src.route.terrain",
     "src.route.params | src.route.leg_log | src.route.character",
 ]
+
+[[tool.importlinter.contracts]]
+name = "g route not rune_solver"
+type = "forbidden"
+source_modules = ["src.route"]
+forbidden_modules = ["src.rune_solver"]
+
+[[tool.importlinter.contracts]]
+name = "h rune_solver not gui/main"
+type = "forbidden"
+source_modules = ["src.rune_solver"]
+forbidden_modules = ["src.gui", "src.main"]
