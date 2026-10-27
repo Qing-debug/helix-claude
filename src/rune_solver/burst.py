@@ -71,7 +71,7 @@ def dedupe_adjacent(frames: Sequence[tuple[np.ndarray, int]]) -> tuple[tuple[np.
     """Keep a frame unless it equals the last kept one (HX's dedupe, `src/main.py` :42-47). Kept frames are copies."""
     kept: list[tuple[np.ndarray, int]] = []
     for frame, t_ns in frames:
-        if frame is None:  # pyright: ignore[reportUnnecessaryComparison]  # C7's keep rule: a frame is kept when not None
+        if frame is None:  # C7's keep rule: a frame is kept when not None
             continue
         if kept and np.array_equal(kept[-1][0], frame):
             continue
@@ -143,7 +143,7 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
     if not frames:
         return Failure("no frames to crop")
     for i, (frame, _) in enumerate(frames):
-        if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3):
             return Failure(f"burst frame {i} is not an image")
     shape = frames[0][0].shape
     if any(frame.shape != shape for frame, _ in frames):
