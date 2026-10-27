@@ -268,3 +268,15 @@ def test_16_a_zero_size_box_whose_square_misses_the_frame_is_a_failure():
         assert not is_successful(result)
         assert "frame" in result.failure()
     assert is_successful(crop_arrow_series(frames, region, 0, (52.0, 66.0, 52.0, 66.0)))
+
+
+@pytest.mark.parametrize("box", [
+    (10.0, 10.0, math.inf, 20.0),
+    (-math.inf, 10.0, 20.0, 20.0),
+    (10.0, 10.0, 20.0, math.inf),
+    (math.nan, 10.0, 20.0, 20.0),
+])
+def test_17_a_non_finite_box_coordinate_is_a_failure_not_a_raise(box):
+    result = crop_arrow_series([(np.zeros((50, 50, 3), np.uint8), 1)], (0, 0, 50, 50), 0, box)
+    assert not is_successful(result)
+    assert "finite" in result.failure()

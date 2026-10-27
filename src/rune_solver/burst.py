@@ -154,6 +154,8 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
     if shape[1] != region_x2 - region_x1 or shape[0] != region_y2 - region_y1:
         return Failure(f"frames are {shape[1]} x {shape[0]} px, not the region {region_xyxy}")
     box_x1, box_y1, box_x2, box_y2 = box_frame_xyxy
+    if not all(math.isfinite(value) for value in box_frame_xyxy):
+        return Failure(f"arrow box {box_frame_xyxy} has a coordinate that is not finite")
     if not (_inside_on_axis(box_x1, box_x2, region_x1, region_x2)
             and _inside_on_axis(box_y1, box_y2, region_y1, region_y2)):
         return Failure(f"arrow box {box_frame_xyxy} lies outside the burst region {region_xyxy}")
