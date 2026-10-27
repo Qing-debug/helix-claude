@@ -71,7 +71,7 @@ def dedupe_adjacent(frames: Sequence[tuple[np.ndarray, int]]) -> tuple[tuple[np.
     """Keep a frame unless it equals the last kept one (HX's dedupe, `src/main.py` :42-47). Kept frames are copies."""
     kept: list[tuple[np.ndarray, int]] = []
     for frame, t_ns in frames:
-        if frame is None:  # pyright: ignore[reportUnnecessaryComparison]  # C7's keep rule: a frame is kept when not None
+        if frame is None:  # C7's keep rule: a frame is kept when not None
             continue
         if kept and np.array_equal(kept[-1][0], frame):
             continue
@@ -127,7 +127,11 @@ class ArrowSeries:
 
 
 def _inside_on_axis(box_low: float, box_high: float, region_low: int, region_high: int) -> bool:
-    """A box overlaps the region on one axis; a zero-size box (a point) counts when it lies in [low, high)."""
+    """A box overlaps the region on one axis; a zero-size box (a point) counts when it lies in [low, high).
+
+    An inverted box (high < low) is never inside; YOLO boxes are not inverted, so it is a caller bug."""
+    if box_high < box_low:
+        return False
     if box_high > box_low:
         return box_low < region_high and box_high > region_low
     return region_low <= box_low < region_high
@@ -139,7 +143,7 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
     if not frames:
         return Failure("no frames to crop")
     for i, (frame, _) in enumerate(frames):
-        if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3):
             return Failure(f"burst frame {i} is not an image")
     shape = frames[0][0].shape
     if any(frame.shape != shape for frame, _ in frames):
@@ -150,14 +154,20 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
     if shape[1] != region_x2 - region_x1 or shape[0] != region_y2 - region_y1:
         return Failure(f"frames are {shape[1]} x {shape[0]} px, not the region {region_xyxy}")
     box_x1, box_y1, box_x2, box_y2 = box_frame_xyxy
+    if not all(math.isfinite(value) for value in box_frame_xyxy):
+        return Failure(f"arrow box {box_frame_xyxy} has a coordinate that is not finite")
     if not (_inside_on_axis(box_x1, box_x2, region_x1, region_x2)
             and _inside_on_axis(box_y1, box_y2, region_y1, region_y2)):
         return Failure(f"arrow box {box_frame_xyxy} lies outside the burst region {region_xyxy}")
 
-    # the square contains its box and the box overlaps the region, so the square always overlaps the frame
+    # the square contains its box and the box overlaps the region, so the square overlaps the frame, except for a
+    # zero-size box: its 1 x 1 square is round()ed to the pixel left of / above an odd-integer edge (round half to even)
     left, top, right, bottom = arrow_square(box_frame_xyxy)
     left, top, right, bottom = left - region_x1, top - region_y1, right - region_x1, bottom - region_y1
     frame_h, frame_w = shape[0], shape[1]
+    if right <= 0 or bottom <= 0 or left >= frame_w or top >= frame_h:
+        return Failure(f"the square {(left + region_x1, top + region_y1, right + region_x1, bottom + region_y1)} of "
+                       f"arrow box {box_frame_xyxy} lies outside the frame (burst region {region_xyxy})")
     pad_left, pad_top = max(0, -left), max(0, -top)
     pad_right, pad_bottom = max(0, right - frame_w), max(0, bottom - frame_h)
     padded = pad_left + pad_top + pad_right + pad_bottom > 0
