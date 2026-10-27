@@ -16,7 +16,7 @@ from returns.result import Failure, Result, Success
 STAGE_B_CLASSES = 5  # up 0, down 1, left 2, right 3, spinning 4 (Stage B data.yaml)
 SPINNING_CLASS = 4
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
-PANEL_COLUMNS = ("panel_id", "image_path", "x1", "y1", "x2", "y2")
+PANEL_COLUMNS: tuple[str, ...] = ("panel_id", "image_path", "x1", "y1", "x2", "y2")
 
 
 @dataclass(frozen=True)

@@ -69,7 +69,7 @@ def test_4_keys_for_spinning_arrow_fails_naming_its_index():
 
 
 def test_5_keys_for_never_raises_on_a_non_arrow_value():
-    result = keys_for([Arrow.UP, Arrow.DOWN, Arrow.LEFT, 7])
+    result = keys_for([Arrow.UP, Arrow.DOWN, Arrow.LEFT, 7])  # pyright: ignore[reportArgumentType]
     assert not is_successful(result)
     assert "arrow 3" in result.failure()
 
