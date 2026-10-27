@@ -19,7 +19,7 @@ This repo is a Claude-only parallel of the main Helix repo. Remotes: `origin` = 
 
 ## Running
 
-`requirements.txt` pins the runtime dependencies. `requirements-dev.txt` is `-r requirements.txt` plus `pytest`, `scipy`, `winrt-Windows.Devices.Radios` and the check tools `ruff`, `basedpyright` and `import-linter`, which are configured in `pyproject.toml`. `pytest.ini` is still pytest's config (`testpaths = tests`, `pythonpath = .`, `--strict-markers`, the `slow` marker). There is no app build step. `requirements-rune.txt` adds `torch`, `torchvision` and `ultralytics` (CPU build), and `requirements-dev.txt` includes it.
+`requirements.txt` pins the runtime dependencies. `requirements-dev.txt` is `-r requirements-rune.txt` plus `pytest`, `scipy`, `winrt-Windows.Devices.Radios` and the check tools `ruff`, `basedpyright` and `import-linter`, which are configured in `pyproject.toml`. `pytest.ini` is still pytest's config (`testpaths = tests`, `pythonpath = .`, `--strict-markers`, the `slow` marker). There is no app build step. `requirements-rune.txt` adds `torch`, `torchvision` and `ultralytics` (CPU build), and `requirements-dev.txt` includes it.
 
 The working venv is Python 3.14.0 (`networkx==3.6.1` declares `!=3.14.1`). From the repo root:
 
