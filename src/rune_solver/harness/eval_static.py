@@ -75,6 +75,8 @@ def _repo_root() -> Path:
 
 
 def _decode(path: Path, raw: bytes) -> Result[np.ndarray, str]:
+    if not raw:  # cv2.imdecode raises (OpenCV 4.13.0) on empty bytes instead of returning None
+        return Failure(f"{path}: empty image file (0 bytes)")
     img = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return Failure(f"{path}: not a readable image")

@@ -298,6 +298,40 @@ def test_a_corrupt_frame_exits_2_naming_the_file(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(
+    ("kind", "relative"),
+    [
+        ("crop", Path("stage_b") / "images" / "test" / "stage_a_00005.png"),
+        ("frame", Path("frames") / "f5.png"),
+        ("train image", Path("stage_a") / "images" / "train" / "t1.png"),
+    ],
+)
+def test_a_zero_byte_image_exits_2_naming_the_file(tmp_path, monkeypatch, capsys, kind, relative):
+    # OpenCV 4.13.0 raises cv2.error on imdecode of empty bytes (it returns None for non-empty junk), so an empty file
+    # needs its own check, whichever of the three image kinds it is
+    data = tmp_path / "data" / "runes"
+    _build(data, _thirty())
+    (data / relative).write_bytes(b"")
+    _install(monkeypatch, lambda n: _ok_crop(), lambda n, c, i: _ok_frame())
+    assert run(["--data", "data/runes", "--out", "out"], repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert str(data / relative) in err and "empty" in err and "Traceback" not in err, kind
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_frame_path_that_cannot_be_read_exits_2_naming_the_file(tmp_path, monkeypatch, capsys):
+    # a folder where the frame file should be: read_bytes raises OSError (PermissionError on Windows)
+    data = tmp_path / "data" / "runes"
+    _build(data, _thirty())
+    (data / "frames" / "f5.png").unlink()
+    (data / "frames" / "f5.png").mkdir()
+    _install(monkeypatch, lambda n: _ok_crop(), lambda n, c, i: _ok_frame())
+    assert run(["--data", "data/runes", "--out", "out"], repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert str(data / "frames" / "f5.png") in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
+
+
 def test_missing_detector_module_exits_2_with_a_message(tmp_path, monkeypatch, capsys):
     _build(tmp_path / "data" / "runes", _thirty())
     monkeypatch.setitem(sys.modules, "src.rune_solver.detector", None)  # makes the import fail, merged or not
