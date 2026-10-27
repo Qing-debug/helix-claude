@@ -1943,3 +1943,69 @@ Cost if wrong: C10b is built later than it could have been, and it needs enough 
 Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:87`; question bank QB95; H40 parts 4 and 5.
+
+## H43 (2026-10-27): A pressed arrow disappears from the rune panel (QB97)
+
+Question: when Hong presses an arrow key on a rune panel, what does the panel show for that arrow? The plan's cut of his spinning-rune clips (C9) ends each clip at the first change the arrow detector sees, which only keeps his answer out of the clip if answering changes what the detector reads. The alternatives were that answering only recolours the arrow, or that a spinning arrow stops at its true direction and is still read as spinning; either would leak his answer into the clip.
+
+Ruling [Hong]: it disappears. His answer (AskUserQuestion): "Disappears".
+
+Reason: not given beyond the answer. A disappearing arrow lowers the box count at the first key, so the cut at the first change works as planned.
+
+Affects: plan C9 (unchanged in substance: the "unverified game fact (pending Hong)" mark becomes this recorded fact; the last-3-span-frames check stays as a check on real clips; test 8 gains a case where the box disappears) and the plan's R7 comments.
+
+Cost if wrong: the span and window could run into his typing and show the answer; C9's check on real clips (no answered arrow in the last 3 span frames) would show it.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:236`; question bank QB97; plan C9 and "Decided (2026-10-27, after the plan review)".
+
+## H44 (2026-10-27): A rune trip that cannot see the character keeps retrying; it ends only after the 60 s walk timeout with no move (QB98)
+
+Question: during a rune trip, when the character's position cannot be read for 2 s (Feature B's settle timeout), should the trip end and skip the rune (A), or keep retrying (B)? Spec C says only that a failed solve retries "until the rune is solved or gone" and is silent on a lost position.
+
+Ruling [Hong]: B, keep retrying. His answer (AskUserQuestion): "Keep retrying (Recommended)". In terms of the plan: no character position for 2 s on a rune trip means the trip waits 8 s (`retry_wait_s`) and tries again; the trip ends as a lost character only when a walk to the rune times out after 60 s (`leg_timeout_s`) with no move, the case Feature B's lost-character rule (B19-D1) already handles.
+
+Reason: not given beyond the answer.
+
+Affects: plan R9 (`ApproachResult.lost`), C15 step 3 and test 7, C18 step 3 and test 8, C23's trap text. The hold on C15 and C18 is lifted for this point; they stay held by H41 until the walk test.
+
+Cost if wrong: when the character really is lost, the run ends later (after the 60 s walk timeout and the retry waits) instead of at the first 2 s without a position.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:237`; question bank QB98; plan "Decided (2026-10-27, after the plan review)".
+
+## H45 (2026-10-27): How a rune is used and how a solve shows on screen (QB99, plan item H-1 c to e)
+
+Question: three game facts the plan had guessed: (c) how close the character must stand for `Space` to work; (d) whether `Space` is the interact key in his key config; (e) what the screen shows when a solve succeeds and when it fails.
+
+Answers [Hong], typos kept: (c) "The charactter's pixel has to overlap with tthe rune for Space to work"; (d) "Yes"; (e) "the runne disappears and text appears on the map tellinng ou what efffect the runne has. If it fails, the arrows go red for a bitt and thenn they disappearand the rune remainns on the map and minimap".
+
+Decision: (c) `Space` works only while the character's minimap pixel overlaps the rune's; (d) `Space` is the interact key; (e) on success the rune disappears from the map and the minimap and a text on the map names its effect; on failure the arrows go red briefly, then disappear, and the rune stays on the map and the minimap. So "rune still on the minimap after the panel closes" means the solve failed.
+
+Reason: his own knowledge of the game; nothing further was asked.
+
+Affects: plan DC2 and DC4, `RuneParams` comments (`reach_px`, `same_platform_px`, `rune_dy_px` stay guesses, now bounded by the overlap), H-1, H-5, C22 steps M and O, Not verified 5, 6, 14, 18, 19, 21 and the new 24. The bot's outcome check still reads the minimap only; the effect text and the red arrows are what Hong sees and labels.
+
+Cost if wrong: the interaction distance would be looser than the plan now assumes, or a failed solve would look different; C22's supervised sessions measure both.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:238`; question bank QB99.
+
+## H46 (2026-10-27): Runes spawn only while Hong is interacting with the game, so nothing can be captured with the game parked
+
+Ruling [Hong]: a game fact he gave unprompted (no question was asked, so there is no question-bank entry). His words, typos kept: "The runes only spawn if you'reinterracting with the game,that meanns you cant be parked and a runne spawns".
+
+Decision: the game cannot be left parked on a map until a rune spawns. Rune-present minimaps come from active play: Hong's own play recorded passively, or the bot's supervised sessions.
+
+Reason: his knowledge of the game.
+
+Affects: plan [Hong] item H-2 (the "parked" kind is dropped, two kinds remain), C21's real captures (run beside his play), hard rule 2 text, C7 and C21 T6 wording, DC1 and the C12 stop rule, the C13 sighting-floor wording, Not verified 9 and 23. Spec C line 35 ("while he is away") no longer fits and is not edited here. C13's PASS needs at least 20 sightings on at least 3 map keys, which now come only from his play.
+
+Cost if wrong: a parked capture would have worked after all; the plan's H-2 would then be unnecessarily demanding of his time.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:241`; plan "Decided (2026-10-27, after the plan review)" and "DEC76 changes".
