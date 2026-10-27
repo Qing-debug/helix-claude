@@ -93,7 +93,7 @@ def test_5_dedupe_keeps_adjacent_runs_first_stamps_and_copies_frames():
     a = np.full((2, 2, 3), 1, dtype=np.uint8)
     b = np.full((2, 2, 3), 2, dtype=np.uint8)
     c = np.full((2, 2, 3), 3, dtype=np.uint8)
-    out = dedupe_adjacent([(a, 1), (a, 2), (b, 3), (b, 4), (a, 5), (c, 6)])
+    out = dedupe_adjacent([(a, 1), (a.copy(), 2), (b, 3), (b.copy(), 4), (a.copy(), 5), (c, 6)])
     assert [t for _, t in out] == [1, 3, 5, 6]
     assert [int(f[0, 0, 0]) for f, _ in out] == [1, 2, 1, 3]
     a[:] = 99  # the kept frames must not change when the input buffer does
@@ -104,14 +104,14 @@ def test_5_dedupe_keeps_adjacent_runs_first_stamps_and_copies_frames():
 def test_6_failures_are_values_never_raises():
     region = (10, 20, 110, 120)
     box = (40.0, 50.0, 50.0, 60.0)
-    assert not is_successful(crop_arrow_series([], region, 0, box))
+    assert "no frames" in crop_arrow_series([], region, 0, box).failure()
     mixed = [(np.zeros((100, 100, 3), np.uint8), 1), (np.zeros((99, 100, 3), np.uint8), 2)]
-    assert not is_successful(crop_arrow_series(mixed, region, 0, box))
+    assert "different shapes" in crop_arrow_series(mixed, region, 0, box).failure()
     wrong_size = [(np.zeros((50, 50, 3), np.uint8), 1)]
-    assert not is_successful(crop_arrow_series(wrong_size, region, 0, box))
+    assert "not the region" in crop_arrow_series(wrong_size, region, 0, box).failure()
     frames = [(np.zeros((100, 100, 3), np.uint8), 1)]
-    assert not is_successful(crop_arrow_series(frames, region, 0, (200.0, 200.0, 210.0, 210.0)))
-    assert not is_successful(series_for(frames, region, [box], [1]))
+    assert "outside" in crop_arrow_series(frames, region, 0, (200.0, 200.0, 210.0, 210.0)).failure()
+    assert "index 1" in series_for(frames, region, [box], [1]).failure()
 
 
 def test_7_importing_burst_imports_no_ultralytics_torch_or_src_vision():
@@ -175,3 +175,77 @@ def test_8b_series_for_gives_one_series_per_index_in_index_order():
     assert [s.index for s in series] == [1, 3]
     assert all(len(s.crops) == 3 for s in series)
     assert not is_successful(series_for(frames, region, boxes, [4]))
+
+
+def test_9_a_none_frame_is_a_failure_not_a_raise():
+    f0 = np.zeros((10, 10, 3), np.uint8)
+    result = crop_arrow_series([(f0, 1), (None, 2), (f0, 3)], (0, 0, 10, 10), 0, (3.0, 3.0, 5.0, 5.0))  # pyright: ignore
+    assert not is_successful(result)
+    assert "frame 1" in result.failure()
+
+
+def test_10_a_str_path_loads_like_a_path(tmp_path):
+    burst = tmp_path / "burst"
+    burst.mkdir()
+    for k in range(3):
+        _write_png(burst / f"{k:04d}.png", np.full((4, 4, 3), k * 10, dtype=np.uint8))
+    from_path = load_burst_frames(burst)
+    from_str = load_burst_frames(str(burst))  # pyright: ignore[reportArgumentType]
+    assert is_successful(from_path) and is_successful(from_str)
+    assert [t for _, t in from_str.unwrap()] == [t for _, t in from_path.unwrap()]
+    assert all(np.array_equal(a, b) for (a, _), (b, _) in zip(from_str.unwrap(), from_path.unwrap()))
+
+
+def test_11_a_zero_size_box_inside_the_region_is_a_1x1_crop_and_outside_is_a_failure():
+    region = (50, 40, 130, 100)
+    frames = [(np.full((60, 80, 3), 7, np.uint8), 1), (np.full((60, 80, 3), 9, np.uint8), 2)]
+    inside = crop_arrow_series(frames, region, 0, (85.5, 65.5, 85.5, 65.5))
+    assert is_successful(inside)
+    series = inside.unwrap()
+    assert all(c.shape == (1, 1, 3) for c in series.crops) and series.padded is False
+    on_edge = crop_arrow_series(frames, region, 0, (130.0, 65.5, 130.0, 65.5))  # x == region_x2 is outside
+    assert not is_successful(on_edge)
+    assert "outside" in on_edge.failure()
+    on_edge_y = crop_arrow_series(frames, region, 0, (85.5, 100.0, 85.5, 100.0))
+    assert not is_successful(on_edge_y)
+    assert "outside" in on_edge_y.failure()
+    assert is_successful(crop_arrow_series(frames, region, 0, (50.0, 40.0, 50.0, 40.0)))  # region_x1 is inside
+
+
+def test_12_dedupe_skips_none_frames():
+    a = np.full((2, 2, 3), 1, dtype=np.uint8)
+    b = np.full((2, 2, 3), 2, dtype=np.uint8)
+    pairs = [(None, 1), (a, 2), (None, 3), (a.copy(), 4), (b, 5), (None, 6)]
+    out = dedupe_adjacent(pairs)  # pyright: ignore[reportArgumentType]
+    assert [t for _, t in out] == [2, 5]
+
+
+def test_13_a_cv2_error_while_decoding_is_a_failure_naming_the_file(tmp_path, monkeypatch):
+    burst = tmp_path / "burst"
+    burst.mkdir()
+    _write_png(burst / "0000.png", np.zeros((4, 4, 3), np.uint8))
+
+    def raising(*_args, **_kwargs):
+        raise cv2.error("decoder blew up")
+
+    monkeypatch.setattr(cv2, "imdecode", raising)
+    failed = load_burst_frames(burst)
+    assert not is_successful(failed)
+    assert "0000.png" in failed.failure() and "decoder blew up" in failed.failure()
+
+
+def test_14_odd_region_origin_crops_the_same_pixels_as_the_full_frame():
+    # Pins the bug class where an odd region origin shifts the rounding of the square (C10 builds on this geometry).
+    full = np.zeros((60, 100, 3), np.uint8)
+    full[:, :, 0] = np.arange(100, dtype=np.uint8)[None, :]  # channel 0 = column index
+    full[:, :, 1] = np.arange(60, dtype=np.uint8)[:, None]  # channel 1 = row index
+    box = (11.0, 10.0, 22.0, 20.0)
+    region = burst_region((1, 0, 20, 30), [box], (100, 60))
+    assert region == (1, 0, 24, 30)
+    assert arrow_square(box) == (8, 7, 24, 23)
+    frames = [(full[0:30, 1:24].copy(), 1), (full[0:30, 1:24].copy(), 2)]
+    result = crop_arrow_series(frames, region, 0, box)
+    assert is_successful(result)
+    series = result.unwrap()
+    assert series.padded is False
+    assert all(np.array_equal(crop, full[7:23, 8:24]) for crop in series.crops)

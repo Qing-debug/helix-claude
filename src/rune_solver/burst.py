@@ -71,6 +71,8 @@ def dedupe_adjacent(frames: Sequence[tuple[np.ndarray, int]]) -> tuple[tuple[np.
     """Keep a frame unless it equals the last kept one (HX's dedupe, `src/main.py` :42-47). Kept frames are copies."""
     kept: list[tuple[np.ndarray, int]] = []
     for frame, t_ns in frames:
+        if frame is None:  # pyright: ignore[reportUnnecessaryComparison]  # C7's keep rule: a frame is kept when not None
+            continue
         if kept and np.array_equal(kept[-1][0], frame):
             continue
         kept.append((frame.copy(), t_ns))
@@ -85,7 +87,10 @@ def _read_png(path: Path) -> Result[np.ndarray, str]:
         return Failure(f"cannot read {path}: {error}")
     if data.size == 0:
         return Failure(f"empty image file: {path}")
-    frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    try:
+        frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except cv2.error as error:
+        return Failure(f"unreadable image: {path}: {error}")
     if frame is None:
         return Failure(f"unreadable image: {path}")
     return Success(frame)
@@ -93,6 +98,7 @@ def _read_png(path: Path) -> Result[np.ndarray, str]:
 
 def load_burst_frames(burst_dir: Path) -> Result[tuple[tuple[np.ndarray, int], ...], str]:
     """A staged burst folder as `(frame, t_ns)` pairs, in file-name order, adjacent repeats dropped (see the docstring)."""
+    burst_dir = Path(burst_dir)  # a str is accepted too (the annotation stays Path, R6)
     if not burst_dir.is_dir():
         return Failure(f"burst folder not found: {burst_dir}")
     if (burst_dir / "stamps.csv").exists():
@@ -120,11 +126,21 @@ class ArrowSeries:
     padded: bool  # part of a square lay outside the frames (BORDER_REPLICATE)
 
 
+def _inside_on_axis(box_low: float, box_high: float, region_low: int, region_high: int) -> bool:
+    """A box overlaps the region on one axis; a zero-size box (a point) counts when it lies in [low, high)."""
+    if box_high > box_low:
+        return box_low < region_high and box_high > region_low
+    return region_low <= box_low < region_high
+
+
 def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tuple[int, int, int, int], index: int,
                       box_frame_xyxy: tuple[float, float, float, float]) -> Result[ArrowSeries, str]:
     """Cut one arrow's square out of every burst frame. Frames cover `region_xyxy`; the box is in full-frame pixels."""
     if not frames:
         return Failure("no frames to crop")
+    for i, (frame, _) in enumerate(frames):
+        if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3):  # pyright: ignore[reportUnnecessaryIsInstance]
+            return Failure(f"burst frame {i} is not an image")
     shape = frames[0][0].shape
     if any(frame.shape != shape for frame, _ in frames):
         return Failure("frames have different shapes")
@@ -134,7 +150,8 @@ def crop_arrow_series(frames: Sequence[tuple[np.ndarray, int]], region_xyxy: tup
     if shape[1] != region_x2 - region_x1 or shape[0] != region_y2 - region_y1:
         return Failure(f"frames are {shape[1]} x {shape[0]} px, not the region {region_xyxy}")
     box_x1, box_y1, box_x2, box_y2 = box_frame_xyxy
-    if min(box_x2, region_x2) <= max(box_x1, region_x1) or min(box_y2, region_y2) <= max(box_y1, region_y1):
+    if not (_inside_on_axis(box_x1, box_x2, region_x1, region_x2)
+            and _inside_on_axis(box_y1, box_y2, region_y1, region_y2)):
         return Failure(f"arrow box {box_frame_xyxy} lies outside the burst region {region_xyxy}")
 
     # the square contains its box and the box overlaps the region, so the square always overlaps the frame
