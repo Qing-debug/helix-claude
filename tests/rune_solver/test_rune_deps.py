@@ -33,9 +33,10 @@ def test_requirements_dev_includes_rune_file():
 @pytest.mark.slow
 @pytest.mark.skipif(sys.platform != "win32", reason="D1 pins PyPI's Windows CPU wheel; Linux PyPI torch is CUDA")
 def test_rune_stack_imports_on_cpu(tmp_path):
-    # A subprocess only to keep ultralytics' settings.json out of the user profile: it reads YOLO_CONFIG_DIR at import
-    # time, and an in-process import (earlier tests may already have imported it) could not be redirected to tmp_path.
-    # The winrt/torch DLL clash is not the reason: the root conftest.py solves it (tests/CLAUDE.md:18).
+    # A fresh process, so the first `import ultralytics` really happens: earlier tests may already have imported it in
+    # the pytest process, and then this import would check nothing. YOLO_CONFIG_DIR is set to tmp_path for the child
+    # only. The pytest process already has the variable set by the root conftest.py, so keeping settings.json out of the
+    # user profile is not the reason, and neither is the winrt/torch DLL clash (the conftest solves it, tests/CLAUDE.md:18).
     env = {**os.environ, "YOLO_CONFIG_DIR": str(tmp_path)}
     code = "import ultralytics, torch, torchvision; print('TORCH_CUDA', torch.version.cuda)"
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env, capture_output=True, text=True, timeout=300)
