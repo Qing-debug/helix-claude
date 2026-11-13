@@ -8,7 +8,7 @@ import networkx as nx
 import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
 import tkinter.ttk as ttk
-from src.gui.minimap_lost import clear_lost, read_minimap, show_lost
+from src.gui.minimap_lost import LOST_REFUSAL_TEXT, clear_lost, is_lost, read_minimap, show_lost
 from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
 from src.classes.classes import CharacterClass
@@ -305,11 +305,24 @@ class MapleGUI:
 
     def _minimapReady(self):
         """True once the minimap area exists. Before that, say so in the console and return False: the buttons that
-        draw on the minimap or read the character's position from it start with `if not self._minimapReady(): return`."""
+        draw on the minimap start with `if not self._minimapReady(): return` (the ones that read the character's position
+        use `_minimapLive()`, below)."""
         if self.minimap_canvas is not None:
             return True
         self._printToGUIConsole(MINIMAP_NOT_FOUND_MESSAGE)
         return False
+
+    def _minimapLive(self):
+        """`_minimapReady()` and not lost: the buttons that read the character's position from the minimap start with
+        `if not self._minimapLive(): return`. While the capture has lost the minimap (`minimap_lost.py`) the shared frame is
+        the last one before it, so they say so in the console and read nothing (LOST171, Hong's sweep165-1 = B). The
+        Route tab's Start does not go through this: it asks `_minimapReady()` and `_findCharacter()` itself."""
+        if not self._minimapReady():
+            return False
+        if is_lost(self.sharedInfo):
+            self._printToGUIConsole(LOST_REFUSAL_TEXT)
+            return False
+        return True
 
     def _findCharacter(self):
         """The character's centre on the minimap as (x, y), or None after saying in the console why not (the finder
@@ -335,7 +348,7 @@ class MapleGUI:
         return found.unwrap()
 
     def drawBlueNodeOnCharacter(self):
-        if not self._minimapReady():
+        if not self._minimapLive():
             return
         coords = self._findCharacter()
         if coords is None:
@@ -348,7 +361,7 @@ class MapleGUI:
         self._drawNodeCount(x, y, text= self.node_count)
 
     def drawOrangeNodeOnCharacter(self):
-        if not self._minimapReady():
+        if not self._minimapLive():
             return
         coords = self._findCharacter()
         if coords is None:
@@ -362,7 +375,7 @@ class MapleGUI:
 
     #delete once you don't need a direct way to test this. This should only exist inside the PathGraph class
     def showPathToGoalNode(self):
-        if not self._minimapReady():
+        if not self._minimapLive():
             return
         character_coords = self._findCharacter()
         if character_coords is None:

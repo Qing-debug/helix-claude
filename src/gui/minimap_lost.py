@@ -7,12 +7,18 @@ capture also writes into (`runtime.SharedFrame`, the recorder's, test fakes) hav
 
 LOST_TEXT = "Minimap lost: searching for it"
 LOST_TAG = "minimap_lost"
+LOST_REFUSAL_TEXT = f"{LOST_TEXT}. Try again when the minimap is back."  # what a button that reads the frame says (LOST171)
 
 
 def read_minimap(shared):
     """(frame, lost), read together under `minimap_frame_lock`: the reference only, no Tk call while the lock is held."""
     with shared.minimap_frame_lock:
         return shared.minimap_frame, bool(getattr(shared, "minimap_lost", False))
+
+
+def is_lost(shared):
+    """True while the capture has lost the minimap: the flag only, read under `minimap_frame_lock` as `read_minimap` does."""
+    return read_minimap(shared)[1]
 
 
 def show_lost(canvas, width, height):
