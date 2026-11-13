@@ -28,6 +28,7 @@ import test_gui_startup
 import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
+from src.gui.minimap_lost import LOST_TAG, LOST_TEXT
 from src.gui.route_tab import (NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
@@ -1458,7 +1459,8 @@ def _run_close_poll(rig):
 def _hosted_view(monkeypatch, tab, calls):
     """Fakes for the view RT-8b hosts (`tab.view`) and its LiveController (`tab.live`) that log their teardown."""
     monkeypatch.setattr(tab, "live", SimpleNamespace(stop=lambda: calls.append("live.stop")))
-    monkeypatch.setattr(tab, "view", SimpleNamespace(destroy=lambda: calls.append("view.destroy")))
+    monkeypatch.setattr(tab, "view", SimpleNamespace(destroy=lambda: calls.append("view.destroy"),
+                                                     canvas=tk.Canvas(tab.view_frame)))  # the drain marks it when lost
 
 
 def test_close_with_no_run_destroys_at_once(make_rig, capsys):
@@ -2082,6 +2084,64 @@ def test_live_view_reads_the_shared_frame(make_rig, tmp_path):
     rig.gui.sharedInfo = Holder()
     assert live_frame() is frame and seen == [True] and not Lock.held  # read under the lock, returned as is
     assert rig.live_kwargs[0]["current_git_head"] == rig.tab._head
+
+
+def _lost_texts(canvas):
+    return [canvas.itemcget(item, "text") for item in canvas.find_withtag(LOST_TAG) if canvas.type(item) == "text"]
+
+
+def test_run_view_shows_lost_over_its_picture_and_takes_it_off_with_the_next_frame(make_rig, tmp_path):
+    """LOST171 (Hong's sweep165-1 = B): while the capture has lost the minimap, the run's live view says so on its own
+    canvas, with the same text as the other windows (`minimap_lost.py`): drawn once, over what the view draws, no new
+    window; the view's own redraw deletes every item and the next drain puts it back; the next frame takes it off."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab, shared = rig.tab, rig.shared
+    made, _ = _start(rig)
+    _write_run(rig.outs[-1], G[:5])
+    _post(rig, made, _event("running", "Running."))
+    canvas = tab.view.canvas
+    assert not canvas.find_withtag(LOST_TAG)
+
+    shared.minimap_lost = True
+    tab.drainEvents()
+    tab.drainEvents()  # drawn once, not again every 100 ms
+    assert _lost_texts(canvas) == [LOST_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
+    assert canvas.find_all()[-2:] == canvas.find_withtag(LOST_TAG)  # over the picture, the route and the marks
+    assert int(canvas.cget("width")) > 40  # the view's own size, not its empty one: the first tick drew the picture
+
+    _append(rig.outs[-1], G[5:8])
+    tab.live.update()  # a tick that reads new steps redraws the canvas: delete("all") takes the message off for now
+    assert not canvas.find_withtag(LOST_TAG)
+    tab.drainEvents()
+    assert _lost_texts(canvas) == [LOST_TEXT] and canvas.find_all()[-2:] == canvas.find_withtag(LOST_TAG)
+
+    shared.minimap_lost = False
+    shared.minimap_frame = _frame(200)
+    tab.drainEvents()
+    assert not canvas.find_withtag(LOST_TAG)
+
+
+def test_a_view_that_is_not_the_live_one_shows_no_lost_text(make_rig, tmp_path):
+    """The kept view of a run that ended and a replay are records, not the live minimap: no message on them, and the one
+    the run's view carried comes off when the run ends (it would not come off by itself when the minimap came back)."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab, shared = rig.tab, rig.shared
+    made, thread = _start(rig)
+    _write_run(rig.outs[-1], G)
+    _post(rig, made, _event("running", "Running."))
+    shared.minimap_lost = True
+    tab.drainEvents()
+    canvas = tab.view.canvas
+    assert _lost_texts(canvas) == [LOST_TEXT]
+
+    _finish(rig, made, thread)  # the run ends while the minimap is still lost
+    assert tab.view is not None and tab.live is None and not canvas.find_withtag(LOST_TAG)
+    tab.drainEvents()
+    assert not canvas.find_withtag(LOST_TAG)  # and the kept view is not marked again
+
+    tab.backToLive()  # the idle minimap says it its own way (test_minimap_lost_gui.py)
+    tab.drainEvents()  # nothing to draw on, and no error
+    assert tab.view is None
 
 
 def test_live_view_built_at_running_not_at_the_countdown(make_rig, tmp_path):

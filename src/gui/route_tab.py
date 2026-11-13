@@ -34,6 +34,7 @@ from returns.pipeline import is_successful
 from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
+from src.gui.minimap_lost import clear_lost, read_minimap, show_lost
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
 from src.route.session import FrameHolder, RunEvent, RunSession, RunSettings
@@ -582,8 +583,27 @@ class RouteTab:
                 self._refreshReadiness()
             if self._minimapShown() and not self._gui.isSetupTabShown():
                 self.live_minimap.draw()
+            self._markRunViewLost()
         finally:
             self._gui.gui.after(POLL_MS, self.drainEvents)
+
+    def _markRunViewLost(self) -> None:
+        """While a run's live view is followed and the capture has lost the minimap, say so over the view's canvas, in
+        the words of the other windows (`minimap_lost.py`; LOST171, Hong's sweep165-1 = B): drawn once and raised over
+        what the view draws, so it is no new window and takes no focus (spec 5.12). The view's own redraw deletes every
+        item of its canvas, so the message goes off with it and the next drain puts it back; the first frame after the
+        flag drops takes it off. Only the live view carries it: the kept view of a run that ended and a replay are
+        records, and `_onEnded` takes the message off. On the Tk thread, from the drain; the flag and the frame are read
+        under the lock, the Tk calls come after."""
+        shared = self._gui.sharedInfo
+        if self.live is None or self.view is None or shared is None:
+            return
+        frame, lost = read_minimap(shared)
+        canvas = self.view.canvas
+        if frame is not None and lost:
+            show_lost(canvas, int(canvas.cget("width")), int(canvas.cget("height")))
+        else:
+            clear_lost(canvas)
 
     def _endWithoutEnded(self) -> None:
         """The run's end on the tab when no `ended` came (the watchdog, or a worker that could not start): Ended,
@@ -727,6 +747,7 @@ class RouteTab:
         live.update()
         live.stop()
         self.live = None
+        clear_lost(view.canvas)  # a record of the run, not the live minimap: a lost message would not come off by itself
         if not live.ended:
             view.set_mode("ended")
         self._showBack()
