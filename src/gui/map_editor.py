@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageTk
-from src.gui.minimap_lost import clear_lost, show_lost
+from src.gui.minimap_lost import LOST_REFUSAL_TEXT, LOST_TEXT, clear_lost, is_lost, show_lost
 from src.controller.map_csv import EditorNode, read_editor_nodes, write_editor_nodes
 from src.controller.map_format import ordered_local_ids
 from src.controller.node import Node
@@ -97,6 +97,9 @@ ROPE_SKIP_NO_SIZE_TEXT = ("No automatic find after this load: the map file does 
                           "minimap.")
 ROPE_SKIP_OTHER_SIZE_TEXT = ("No automatic find after this load: the map was made on a different minimap size than the live "
                              "one. Press Find ropes to look anyway.")
+# LOST171: the capture has lost the minimap, so its frame is the last one before it; the editor's own find waits (the button says
+# `LOST_REFUSAL_TEXT` in the status line).
+ROPE_SKIP_LOST_TEXT = f"{LOST_TEXT}, so no automatic find now. Press Find ropes when the minimap is back."
 ROPE_NOTICE_BG = '#fff2b3'     # pale yellow, so it reads as a notice and not as a second status line
 ROPE_NOTICE_FG = '#5c2a00'
 
@@ -914,11 +917,19 @@ class MapEditor:
         """The Find ropes button: collect ROPE_SCAN_FRAMES minimap frames, one every ROPE_SCAN_EVERY_MS through the
         window's `after`, then find the ropes in their per-pixel median (`_onRopeScanTick`). Pressed while collecting,
         it does nothing; before the minimap canvas exists it only says so. `auto` marks the editor's own find
-        (`_autoFindRopes`): it differs only at the end, in `_finishRopeScan`."""
+        (`_autoFindRopes`): it differs only at the end, in `_finishRopeScan`, and in where it says the minimap is lost: while
+        the capture has lost the minimap (`minimap_lost.py`) no collection starts, the button says so in the status line and
+        the editor's own find in the rope notice (LOST171, Hong's sweep165-1 = B)."""
         if self.minimap_canvas is None:
             self._setStatus(MINIMAP_NOT_FOUND_TEXT)
             return
         if self._rope_scan_frames is not None:
+            return
+        if is_lost(self.sharedInfo):  # the frame is the last one before the capture lost the minimap (LOST171)
+            if auto:
+                self._setRopeNotice(ROPE_SKIP_LOST_TEXT)
+            else:
+                self._setStatus(LOST_REFUSAL_TEXT)
             return
         self._rope_scan_generation += 1
         self._rope_scan_frames = []
