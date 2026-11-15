@@ -242,10 +242,20 @@ if Windows asks, or start it from an administrator terminal." It goes to the sta
 2. The map editor is closed ("Close the map editor before Start."). This also covers unsaved editor changes and the
    editor's loop that holds the minimap lock while it scales (`src/gui/map_editor.py:1069-1087` (tree), RVT92 2e).
 3. The minimap has been found (`MapleGUI._minimapReady`, `gui.py:232`).
-4. The character is found on the current frame (`MapleGUI._findCharacter`, `gui.py:240`).
-5. At least 2.5 GB free on the drive that holds `data/route` (`shutil.disk_usage`), because every run records about
+4. The minimap is not lost (LOST181, Hong's lost172-1 = B: "Start refuses while the minimap is lost, with its own
+   message"): `SharedInfo.minimap_lost` is down, read as the other lost refusals read it (`minimap_lost.is_lost`, under
+   `minimap_frame_lock`). While the capture has lost the minimap the shared frame is the last one before it, so check 5
+   would find the character on a picture that no longer comes and the walk would start on a stale frame. "The minimap
+   was lost when you pressed Start. Show the game with its minimap on the captured monitor (the second monitor), wait
+   until the app shows the minimap again, then press Start again." It is in the past tense because a refusal stays on
+   the status line after the minimap is back, until a field, the map, the class or the minimap area changes (as for
+   checks 5-7); it goes to the status line only, not to the console box. It is not part of the Not ready line (5.2):
+   the check is made only at the press, so no timer reads the flag while the tab is idle. Skipped, with check 3 and
+   check 5, by `frame_checks=False` (the simulator tool's tab).
+5. The character is found on the current frame (`MapleGUI._findCharacter`, `gui.py:240`).
+6. At least 2.5 GB free on the drive that holds `data/route` (`shutil.disk_usage`), because every run records about
    0.6 GB per hour (H62): "Less than 2.5 GB free on C:. Delete old runs in data/route, then press Start."
-6. A new run folder `data/route/<UTC stamp>` that does not exist yet (`runtime.check_out`, as `walk._check_out`). The
+7. A new run folder `data/route/<UTC stamp>` that does not exist yet (`runtime.check_out`, as `walk._check_out`). The
    stamp has 1 s resolution, so a second Start in the same second as a run that wrote its folder is refused: "A run
    folder for this second already exists. Press Start again."
 
@@ -409,7 +419,7 @@ icon still exits 5 before any capture thread starts, as `walk.py:343-363` today;
 leg log, which creates the run folder (2); `make_clock()` (where `walk.py:388` calls it today); build the walker;
 `StopControl.start(sigint)` (9); write the run files; countdown; `may_walk()` if one was given (section 9); recorder;
 timer; walk; cleanup. The first
-frame wait and the character check are inside `run()`, not in the tab or the CLI: the tab's own check 4 (5.4) only
+frame wait and the character check are inside `run()`, not in the tab or the CLI: the tab's own check 5 (5.4) only
 refuses Start early, and `run()` checks again on the frame it will start from.
 
 Class key: the tab holds a class instance (`controller.agent.characterClass`, `gui.py:349`); it looks up
@@ -555,7 +565,7 @@ today's elapsed form (`_stamp`'s fallback, `model.py:415-419`). No format change
   frames in `frames/` (`frame_%06d.png` plus `index.jsonl`, 10 per second). This keeps H57's kept principle: every run
   can be replayed later with the log of why the bot chose each move.
 - Size: about 0.6 GB per hour (measured in H-1's 10-minute recording: 0.56 GB per hour, 12.3). Start refuses with
-  less than 2.5 GB free (5.4 step 5); at that rate 2.5 GB lasts about 4 h, and laps and minutes may both be empty
+  less than 2.5 GB free (5.4 check 6); at that rate 2.5 GB lasts about 4 h, and laps and minutes may both be empty
   ("until stopped"), so during the run the recorder checks free space every 600 frames and stops recording below
   1.5 GB free, with a warning on the status line, while the walk goes on (5.6). A recorder error of any kind (e.g. a
   full disk) does the same. `data/route` is under the repo, on C:, so this guards the system drive. Both numbers
@@ -791,7 +801,7 @@ New:
   `--record` accepted.
 - `tests/route/test_walk_cli.py` (where `StopControl` is tested today): `start(sigint=False)` off the main thread succeeds
   and installs no handler.
-- `tests/controller/test_route_tab.py` (beside `test_gui_startup.py`, whose real withdrawn Tk root it reuses): Start's six refusals and their
+- `tests/controller/test_route_tab.py` (beside `test_gui_startup.py`, whose real withdrawn Tk root it reuses): Start's seven refusals (`test_seven_refusals`) and their
   texts; controls disabled during a run and back after; the countdown text; events drained into the status line;
   the saved-run list (a `tk.Listbox`; order; sizes filled in from the size thread through the queue, never summed on
   the Tk thread; disabled while live); the class key passed to the session is `"kanna"` for a `Kanna` instance, and a
