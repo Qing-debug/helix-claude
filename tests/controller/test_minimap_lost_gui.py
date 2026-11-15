@@ -10,6 +10,7 @@ import test_gui_startup
 import test_live_minimap
 from test_gui_character_buttons import _nothing_drawn, _path_window, _window, _with_icons
 from test_gui_startup import FRAME_H, FRAME_W, _console, _frame, _lock_is_free
+from test_map_editor_ropes import RecordingLock
 
 from src.gui.live_minimap import NOT_FOUND_TEXT
 from src.gui.map_editor import MapEditor
@@ -117,6 +118,9 @@ def test_is_lost_reads_the_flag_under_the_lock_and_defaults_to_not_lost():
     assert is_lost(shared) is False and _lock_is_free(shared)  # no flag on the holder: not lost
     shared.minimap_lost = True
     assert is_lost(shared) is True and _lock_is_free(shared)
+    # `_lock_is_free` only shows the lock is not left held; a recording lock shows it was taken, once, and let go (LOST181 m3)
+    shared.minimap_frame_lock = RecordingLock()
+    assert is_lost(shared) is True and shared.minimap_frame_lock.taken == 1 and not shared.minimap_frame_lock.held
 
 
 def test_the_refusal_says_the_minimap_is_lost_and_being_searched_for():

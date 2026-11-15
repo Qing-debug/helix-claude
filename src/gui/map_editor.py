@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageTk
-from src.gui.minimap_lost import LOST_REFUSAL_TEXT, LOST_TEXT, clear_lost, is_lost, show_lost
+from src.gui.minimap_lost import LOST_REFUSAL_TEXT, clear_lost, is_lost, show_lost
 from src.controller.map_csv import EditorNode, read_editor_nodes, write_editor_nodes
 from src.controller.map_format import ordered_local_ids
 from src.controller.node import Node
@@ -98,8 +98,12 @@ ROPE_SKIP_NO_SIZE_TEXT = ("No automatic find after this load: the map file does 
 ROPE_SKIP_OTHER_SIZE_TEXT = ("No automatic find after this load: the map was made on a different minimap size than the live "
                              "one. Press Find ropes to look anyway.")
 # LOST171: the capture has lost the minimap, so its frame is the last one before it; the editor's own find waits (the button says
-# `LOST_REFUSAL_TEXT` in the status line).
-ROPE_SKIP_LOST_TEXT = f"{LOST_TEXT}, so no automatic find now. Press Find ropes when the minimap is back."
+# `LOST_REFUSAL_TEXT` in the status line). Both notices are in the past tense and say what to press, because a notice stays
+# on screen after the minimap is back (LOST181 m1): nothing clears them but the next find or load.
+ROPE_SKIP_LOST_TEXT = ("No automatic find ran: the minimap was lost just before it would have started. Press Find ropes to look "
+                       "for ropes now.")
+ROPE_FIND_LOST_TEXT = ("The rope find stopped: the minimap was lost while it was collecting frames. Press Find ropes to look "
+                       "for ropes again.")  # LOST181 m2
 ROPE_NOTICE_BG = '#fff2b3'     # pale yellow, so it reads as a notice and not as a second status line
 ROPE_NOTICE_FG = '#5c2a00'
 
@@ -1001,13 +1005,23 @@ class MapEditor:
     def _onRopeScanTick(self, generation):
         """One step of the collection numbered `generation`. The frame is copied under `minimap_frame_lock` into a local
         and the lock is released before any Tk call (the vision thread writes it; nothing here may hold it across Tk or a
-        sleep). A tick of an older collection (one `_load` cancelled) does nothing and does not schedule another."""
+        sleep). A tick of an older collection (one `_load` cancelled) does nothing and does not schedule another. The
+        minimap-lost flag is read in the same lock take as the frame: a collection that finds it up is dropped, with no
+        ropes added and the frame not taken (the frames already collected are the last ones before the capture lost the
+        minimap, and the median of them with the ones after it could mix two minimaps; LOST181 m2). The status line says
+        `LOST_REFUSAL_TEXT` and the notice `ROPE_FIND_LOST_TEXT`."""
         frames = self._rope_scan_frames
         if generation != self._rope_scan_generation or frames is None or not self.window.winfo_exists():
             return
         with self.sharedInfo.minimap_frame_lock:
+            lost = bool(getattr(self.sharedInfo, "minimap_lost", False))
             frame = self.sharedInfo.minimap_frame
             copied = None if frame is None else frame.copy()
+        if lost:
+            self._rope_scan_frames = None
+            self._setStatus(LOST_REFUSAL_TEXT)
+            self._setRopeNotice(ROPE_FIND_LOST_TEXT)
+            return
         if copied is not None:
             frames.append(copied)
         self._rope_scan_ticks += 1
