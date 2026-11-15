@@ -2878,3 +2878,23 @@ In plain words: nothing more is built; the provisional choice is confirmed.
 Cost if wrong: the message may flash on each map change (an open review point, VIS162-FIX-review M1). Undo: Hong asks for option B.
 
 Pointer: question bank QB263; H97.
+
+## H107 (2026-11-15): The Route tab's Start refuses while the minimap is lost, with its own message (Hong's QB288, lost172-1 = B)
+
+Context: since H97 and H100 the capture shows "Minimap lost: searching for it" when the minimap is covered, moved or closed, and three places already refuse while it is lost (the Setup character buttons, the editor's Find ropes, and the run view's message). The Route tab's Start did not: it read the last frame, which is frozen, found the character in it and began a walk that then stalled until it gave up (open question LOST171-D1). Hong was asked on the Q&A page (set lost172, 2026-11-15). Options: A, leave Start as it is; B, Start refuses while the minimap is lost, with its own message (the recommendation). He chose B, verbatim: "Start refuses while the minimap is lost, with its own message".
+
+In plain words: Start has a new check, number 4 of the now seven, between the minimap-found check and the character check: while the capture has the minimap marked lost, Start writes `MINIMAP_LOST_TEXT` to the status line and starts nothing. The old checks 4 to 6 became 5 to 7 (spec 5.4). The text is in the past tense ("The minimap was lost when you pressed Start") because the status line keeps a refusal until a field, the map, the class or the minimap area changes, and the idle drain does not read the flag (no polling, no lock). The sim tool, which runs with `frame_checks=False`, skips the check.
+
+Cost if wrong: one extra refusal that can stop a Start when the minimap is only briefly lost; the user presses Start again. Undo: remove check 4 in `RouteTab.startRun` and renumber the spec's checks back (the new check can be called "3a" instead).
+
+Pointer: question bank QB288; H97; H100; `docs/superpowers/specs/2026-10-31-route-tab-design.md` 5.4; `src/gui/route_tab.py` (`MINIMAP_LOST_TEXT`, `startRun`); built in LOST181.
+
+## H108 (2026-11-15): Standing yes to merge an approved, fully tested fix into its own feature branch and push it (Hong's QB285, qbr171-1 = A)
+
+Context: six merges in two days (QB251, QB254, QB260, QB264, QB265, QB270) were each asked and each answered with the recommendation. Hong was asked on the Q&A page (set qbr171, 2026-11-15) whether agents may merge without asking each time. Options: A, a standing yes (the recommendation); B, keep asking at each merge. He chose A, verbatim: "Yes, standing yes: agents may merge an approved, fully tested fix into its own feature branch (p1b-route-walking, p1-route-tab) and push it, never before a walk of yours that is pending; merges into master are still asked".
+
+In plain words: an agent may merge a fix that has been reviewed and approved and passes the full check into the feature branch it belongs to (`p1b-route-walking` or `p1-route-tab`) and push that branch to `origin`, without asking. It never does so before a walk of Hong's that is pending, and every merge into master is still asked. This loosens the always-ask-before-a-merge rule for those two branches only.
+
+Cost if wrong: a merge lands on a feature branch before Hong has looked at it; it can be undone with a revert commit, since master is never touched. Undo: Hong says so.
+
+Pointer: question bank QB285; QB251, QB254, QB260, QB264, QB265, QB270; the orchestrator skill's "Always ask Hong" exception is written by a separate unit.
