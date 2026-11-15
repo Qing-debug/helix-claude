@@ -28,7 +28,7 @@ import test_gui_startup
 import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
-from src.gui.minimap_lost import LOST_TAG, LOST_TEXT
+from src.gui.minimap_lost import LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT
 from src.gui.route_tab import (NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
@@ -192,9 +192,11 @@ NO_KEY = "This character cannot walk a route yet."
 EDITOR_OPEN = "Close the map editor before Start."
 NO_MINIMAP = ("The minimap has not been found yet. Show the game with its minimap on the captured monitor "
               "(the second monitor, not the main display).")
+MINIMAP_LOST = ("The minimap was lost when you pressed Start. Show the game with its minimap on the captured monitor (the "
+                "second monitor), wait until the app shows the minimap again, then press Start again.")  # LOST181
 NO_CHARACTER = ("The character was not found on the minimap. Check that the character is on the minimap, then press "
                 "Start again.")
-RUN_FOLDER_EXISTS = "A run folder for this second already exists. Press Start again."
+RUN_FOLDER_EXISTS ="A run folder for this second already exists. Press Start again."
 DRIVE_TEXT = (f"Less than {START_FREE_BYTES / 2**30:g} GB free on {{drive}}. "
               "Delete old runs in data/route, then press Start.")
 HEAD = "0123abc"
@@ -345,6 +347,8 @@ def _break(rig, what):
         agent.characterClass = UnkeyedClass()
     elif what == "editor_open":
         gui.map_editor = SimpleNamespace(window=SimpleNamespace(winfo_exists=lambda: True))
+    elif what == "minimap_lost":
+        rig.shared.minimap_lost = True  # the capture lost the minimap; the frame in `shared` is the last one before it
     elif what == "no_character":
         gui._findCharacter = lambda: None
     elif what == "no_disk":
@@ -442,9 +446,10 @@ def test_an_invalid_field_turns_start_off_and_its_text_is_the_status_line(make_r
 
 @pytest.mark.parametrize("what, text", [
     ("no_map", NO_MAP), ("no_class", NO_CLASS), ("no_key", NO_KEY), ("editor_open", EDITOR_OPEN),
-    ("no_character", NO_CHARACTER), ("no_disk", "disk"), ("folder_exists", RUN_FOLDER_EXISTS),
+    ("minimap_lost", MINIMAP_LOST), ("no_character", NO_CHARACTER), ("no_disk", "disk"),
+    ("folder_exists", RUN_FOLDER_EXISTS),
 ])
-def test_six_refusals(make_rig, what, text):
+def test_seven_refusals(make_rig, what, text):
     rig = make_rig()
     _break(rig, what)
     rig.tab.startRun()
@@ -461,6 +466,69 @@ def test_refusal_for_no_minimap(make_rig):
     rig.tab.startRun()
     assert rig.tab.status_var.get() == NO_MINIMAP
     assert rig.sessions == [] and _toplevels(rig.gui) == []
+
+
+# ---- LOST181 (Hong's lost172-1 = B): Start refuses while the capture has lost the minimap ----------------------------------
+
+def test_start_is_refused_while_the_minimap_is_lost_and_goes_through_once_it_is_back(make_rig, monkeypatch):
+    rig = make_rig()
+    tab = rig.tab
+    searched = []
+    monkeypatch.setattr(rig.gui, "_findCharacter", lambda: searched.append(1) or (10, 10))
+    _break(rig, "minimap_lost")
+
+    tab.startRun()
+
+    assert tab.status_var.get() == MINIMAP_LOST
+    assert MINIMAP_LOST not in (NO_MINIMAP, NO_CHARACTER, NO_MAP, NO_CLASS, NO_KEY, EDITOR_OPEN, RUN_FOLDER_EXISTS,
+                                LOST_REFUSAL_TEXT, NOT_ELEVATED_START_TEXT)  # its own words, not another refusal's
+    assert rig.sessions == [] and rig.threads == [] and tab.worker is None and tab.session is None  # no key path built
+    assert searched == [] and not rig.out.exists()  # the frozen frame was not searched, no run folder was made
+    assert tab.state == "ready" and str(tab.start_button.cget("state")) == "normal"  # nothing locked
+    assert _toplevels(rig.gui) == []
+    assert MINIMAP_LOST not in _console(rig.gui)  # the status line only
+
+    rig.shared.minimap_lost = False  # the next frame
+    tab.startRun()
+
+    assert len(rig.sessions) == 1 and tab.worker is not None and tab.status_var.get() == route_tab_module.CONNECTING_TEXT
+    assert searched == [1]
+
+
+def test_the_lost_refusal_text_survives_the_drain_and_a_press_while_lost_is_refused_every_time(make_rig):
+    rig = make_rig()
+    tab = rig.tab
+    _break(rig, "minimap_lost")
+    tab.drainEvents()  # the minimap area still exists: lost is not a readiness problem, only Start asks
+    assert tab.status_var.get() == READY and str(tab.start_button.cget("state")) == "normal"
+
+    tab.startRun()
+    tab.drainEvents()
+    tab.drainEvents()
+    assert tab.status_var.get() == MINIMAP_LOST
+
+    tab.startRun()
+    assert tab.status_var.get() == MINIMAP_LOST and rig.sessions == []
+
+
+def test_the_lost_check_comes_after_checks_1_to_3_and_before_the_character_check(make_rig):
+    rig = make_rig()
+    _break(rig, "minimap_lost")
+    _break(rig, "no_character")
+    _break(rig, "no_disk")
+    _break(rig, "editor_open")
+    rig.tab.startRun()
+    assert rig.tab.status_var.get() == EDITOR_OPEN  # check 2 first
+    rig.gui.map_editor = None
+    rig.tab.startRun()
+    assert rig.tab.status_var.get() == MINIMAP_LOST  # then lost, before the character and disk checks
+
+
+def test_the_lost_check_is_skipped_with_the_frame_checks_off(make_rig):
+    rig = make_rig(frame=False, frame_checks=False)  # the sim tool's tab: its pumped frame is not a game frame
+    _break(rig, "minimap_lost")
+    rig.tab.startRun()
+    assert len(rig.sessions) == 1
 
 
 # ---- RT-FIX-1 (H82): a walk that sends keys is refused while Helix is not elevated ---------------------------------------
@@ -551,6 +619,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
     gui, agent, tab = rig.gui, rig.gui.controller.agent, rig.tab
     searched = []
     monkeypatch.setattr(gui, "_findCharacter", lambda: searched.append(1))  # None: the character is not found
+    _break(rig, "minimap_lost")  # up from the start: it shows only once checks 1-3 pass
     _break(rig, "folder_exists")
     _break(rig, "editor_open")
     _break(rig, "no_disk")
@@ -567,6 +636,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
         (NO_KEY, lambda: setattr(agent, "characterClass", Kanna())),
         (EDITOR_OPEN, lambda: setattr(gui, "map_editor", None)),
         (NO_MINIMAP, give_a_frame),
+        (MINIMAP_LOST, lambda: setattr(rig.shared, "minimap_lost", False)),
         (NO_CHARACTER, lambda: monkeypatch.setattr(gui, "_findCharacter", lambda: (1, 1))),
         (DRIVE_TEXT.format(drive=session.drive_name(rig.run_root)), lambda: setattr(rig, "free", START_FREE_BYTES)),
         (RUN_FOLDER_EXISTS, lambda: None),
@@ -576,7 +646,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
         assert tab.status_var.get() == text
         assert rig.sessions == []
         fix()
-    assert searched == [1]  # the character search ran once: check 4, only after checks 1-3 passed
+    assert searched == [1]  # the character search ran once: check 5, only after checks 1-4 passed
 
 
 def test_settings_reach_the_session(make_rig):
@@ -670,7 +740,7 @@ def test_frame_checks_off_skips_the_minimap_and_character_checks(make_rig, monke
     assert _console(rig.gui).strip() == ""  # `_minimapReady()` was not asked either
 
 
-@pytest.mark.parametrize("what", ["no_character", "no_disk", "folder_exists"])
+@pytest.mark.parametrize("what", ["minimap_lost", "no_character", "no_disk", "folder_exists"])
 def test_refusal_text_survives_the_next_drain(make_rig, what):
     rig = make_rig()
     tab = rig.tab
