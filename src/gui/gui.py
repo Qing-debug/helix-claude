@@ -316,7 +316,7 @@ class MapleGUI:
         """`_minimapReady()` and not lost: the buttons that read the character's position from the minimap start with
         `if not self._minimapLive(): return`. While the capture has lost the minimap (`minimap_lost.py`) the shared frame is
         the last one before it, so they say so in the console and read nothing (LOST171, Hong's sweep165-1 = B). The
-        Route tab's Start does not go through this: it asks `_minimapReady()` and `_findCharacter()` itself."""
+        Route tab's Start does not go through this: it asks `_minimapReady()`, `is_lost` and `_findCharacter()` itself."""
         if not self._minimapReady():
             return False
         if is_lost(self.sharedInfo):

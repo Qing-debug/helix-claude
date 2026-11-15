@@ -196,7 +196,7 @@ MINIMAP_LOST = ("The minimap was lost when you pressed Start. Show the game with
                 "second monitor), wait until the app shows the minimap again, then press Start again.")  # LOST181
 NO_CHARACTER = ("The character was not found on the minimap. Check that the character is on the minimap, then press "
                 "Start again.")
-RUN_FOLDER_EXISTS ="A run folder for this second already exists. Press Start again."
+RUN_FOLDER_EXISTS = "A run folder for this second already exists. Press Start again."
 DRIVE_TEXT = (f"Less than {START_FREE_BYTES / 2**30:g} GB free on {{drive}}. "
               "Delete old runs in data/route, then press Start.")
 HEAD = "0123abc"
