@@ -112,7 +112,12 @@ the party range: with the starting party range and one dot's bounds a party blob
 run `2026-11-12T152109Z` (and in 1 of the 65 of `2026-11-12T130308Z`), 4x8 at H 20-23, mean RGB (230, 172, 24), for
 example in `frame_000400.png`; both runs are on Fossil Foundry 2 with nobody else on the map, so every such blob is the
 own marker. The stranger range finds none in the 2,109 frames. The finder must drop it (plan Task 2, "Own marker";
-Task 3 scores the negatives for a dot of any class).
+Task 3 scores the negatives for a dot of any class). Only a blob of the own dot's size may do the dropping: a party dot's
+own shaded lower rim has pixels in the own yellow's H range (000312, the party dot at bbox (53,240): a 2x1 blob at H 24-25,
+touching the dot, while the own dot is 37 px away), and title text and map art give many 1-5 px blobs in that range, so an
+unbounded rule drops a real party dot (PD196-RR RR2-I1). With a size bound of 4 px on the short side and 12 px of area (the
+one-dot minimums) all 3 party dots of 000312 are kept and the 1,822 of the 2,109 negative frames that have a party blob
+have none left.
 
 ## Design
 
@@ -127,8 +132,10 @@ clipped lower dot may drop. This is PD195-PF-D1, decided B as Hong (orch 196, PD
 rule (a blob 13 to 26 px long counting as present) is dropped; if Helix's own frames (plan Task 1 Step 5) show one
 dot-coloured blob wider than 12 px made of two dots, that is raised and a rule is sized from that blob. The own dot is
 yellow, its own colour, and is never counted, and neither is its orange-shaded edge, which falls in the party range
-("The own dot's edge", above): the finder drops a party blob that touches or lies within 2 px of the own dot's yellow
-(starting rule; plan Task 2 "Own marker" and Task 3 Step 6 settle it on the frames). A table row is the only change
+("The own dot's edge", above): the finder drops a party blob that touches or lies within 2 px of a blob of the own dot's
+yellow that is the size of the own dot (at least 4 px on the short side and 12 px of area; a smaller yellow-range blob,
+such as a party dot's shaded rim, does not count) (starting rule; plan Task 2 "Own marker" and Task 3 Step 6 settle it on
+the frames). A table row is the only change
 needed to add a colour.
 
 **Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
