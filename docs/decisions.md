@@ -2009,3 +2009,67 @@ Cost if wrong: a parked capture would have worked after all; the plan's H-2 woul
 Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:241`; plan "Decided (2026-10-27, after the plan review)" and "DEC76 changes".
+
+## H125 (2026-11-17): The rune model files ship to other people, with anything that identifies Hong changed, and the rune detector still works (Hong's QB345, need199-4)
+
+Ruling [Hong]: his answer to Q&A question need199-4 ("Do the two rune model files ship, and with training details inside"), option Other, read as option C. His words, typos kept: "Other peole will need to be able to run the rune solver on their own but we should change anything that identifies me without casuing the runes detector code to stop working".
+
+Decision: the two rune model files (the Stage A and Stage B weights in `assets/models/`) ship with Helix when it is shared, so other people can run the rune solver themselves. Anything inside them that identifies Hong (for example a user-folder path in the training details saved inside the files) is changed or removed, and the rune detector must load them and read panels exactly as before.
+
+Reason: other people will run the rune solver on their own PCs; his privacy.
+
+Affects: a later unit (SHARE195-FW; low priority by his need199-1 answer, queued after Feature D and the walks) changes the files' saved details and proves the detector still works (Feature C's detector and static tests, C5 and C6). This entry records the decision only; nothing is built here.
+
+Cost if wrong: a shared copy could carry an identifying detail, or the edited files could stop loading; the later unit's tests guard the second.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/handoffs/orchestrator-200.md` (need199-4); `.superpowers/orchestrator/2026-10-21-phase1/notes/need199-qa-set.md`.
+
+## H126 (2026-11-17): The spinning-arrow reader is judged by solving a spinning rune within 4 tries, as fast as possible; the "accuracy unverified" label comes off only when Hong says so (Hong's QB335, rune194-1)
+
+Ruling [Hong]: his answer to Q&A question rune194-1 ("How should the spinning-arrow reader be judged on your five clips?"), option Other. His words, typos kept: "I want a reader that works eveentually, so even if it fails once or twice, as long as it gets it (the spinning arrows) within 4 tries, then im happy. Ideally it should succesfully finish as soon as possible, however you decide to achieve this is up to you. The label will come off once i try it out in game/with other examples of spinning runes and i say we can take it off".
+
+Decision: the bar for the spinning-arrow reader is that the bot solves a spinning rune within 4 tries, and as fast as possible. How to get there is Claude's choice. The "accuracy unverified" label stays on until Hong has tried the reader in game or on other spinning runes and says it can come off; no offline score clears it. This changes the meaning of spec C (Hong's own decision, recorded, not asked again): its "≥95% per arrow on ground-truth bursts" target (spec C line 61) is replaced by his bar, and the label (line 34) now ends on his word. The plan's three judging options (N3PC67-D7 part 2: answers sealed and scored once, leave one clip out, half and half) and their sealing and hold-out steps are dropped; this settles the judging rule H40 part 4 left open. Questions rune194-3 and rune194-4 became moot through this answer (Ruling [spec-text] PLAIN200-RUNE-D1/D2). Retries in game are now part of the design.
+
+Reason: his words: a reader that works eventually is what he wants; a fail or two is fine.
+
+Affects: plan Goal, DC7, new DC9 (retries: what a try is, what one costs, the unverified fresh-panel question, never pressing a failed answer again), R6, R7, C10b (folds by rune), C11 (leave-one-rune-out choice, ranking and a check against the bar before his session; the flag never set from a score), C16, C18, C22 steps P2 and S, [Hong] H-5 (h); spec C lines 34, 50, 61.
+
+Cost if wrong: a looser offline bar could let a weak reader reach his session; the 4-tries check before the session and his own call on the label are the guard.
+
+Undo: Hong says so.
+
+Pointer: Q&A answers file `inbox/20261117-191908-324508-answers-rune194.json` (set rune194); `.superpowers/orchestrator/2026-10-21-phase1/notes/plain200-rune.md`; plan "Decided (2026-11-17)" and "PC201 changes".
+
+## H127 (2026-11-17): All 14 spinning arrows of the five clips are test arrows, scored against Hong's reading by eye (Hong's QB336, rune194-2)
+
+Ruling [Hong]: his answer to Q&A question rune194-2 ("Which of the 14 spinning arrows count as test arrows, now that the clips are not your own play?"), option A. His words: "All 14 arrows count, scored against your reading by eye".
+
+Decision: every spinning arrow in the five clips counts, scored against the directions Hong reads by eye from the tells; results are labelled "against Hong's reading, not game-confirmed". The plan's rule that only runes his own answer solved count is dropped: a clip's `solved` column is information only, and a clip whose static letter differs from the detector's is flagged for him to recheck, not removed.
+
+Reason: the clips are other players' recordings, so no answer of his was ever accepted by the game; keeping all 14 keeps the hard spins in the test.
+
+Affects: plan R6b, C9, C11 step 2, [Hong] H-7.
+
+Cost if wrong: a misread tell skews the score either way; it decides no shipped value under H126.
+
+Undo: Hong says so.
+
+Pointer: Q&A answers file `inbox/20261117-191548-053308-answers-rune194.json` (set rune194).
+
+## H128 (2026-11-17): Feature C's in-game sign-off uses the plan's rules plus "a rune first seen near the end of a run is not counted" (Hong's QB339, rune194-5)
+
+Ruling [Hong]: his answer to Q&A question rune194-5 ("What counts as the runes feature passing its in-game sign-off?"), option A: "The plan's rules as written, plus: a rune that appears near the end of a run is not counted". His note, typos kept: "im fine with this, but realistically we will only be able to test it on static runnes as spinning runes spawn rarely so after we merge the rune detecting code, the sign off will only be for the static runes and not be reflect how well the runes detector does on spinning runes".
+
+Decision: the sign-off follows plan C22 step G as written: at least 10 timed runes (runes that appear while the bot is watching), every one solved within 2 minutes of spawning, retries included; a rune already on the map when a run starts must also be solved; the check that the bot reads a solve's result must pass; Hong may rule a rune out for a reason outside the bot (another player used it, a run he stopped for an outside reason), writing the reason each time; and the 2 minutes run from the bot's last look before it saw the rune. Added: a rune first seen less than 2 minutes before its run ends is not counted (not a pass, not a failure, not one of the 10), whether the bot solved it or not and however the run ends (timer, lap limit or F12), the strict form explained to him in `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261117-190857-4bcb.md`. This settles N4b-D1. Recorded with it: in practice the sign-off will cover static runes, since spinning runes spawn rarely, so it does not show how the bot does on spinning runes; that is his own call under H126.
+
+Reason: a run can end with a rune on the map through no fault of the bot; his rulings cover outside events.
+
+Affects: plan C20 (`stop.json` `run_end_ns`), C22 steps R2 and G and its summary, [Hong] H-5 (b, f, g), Goal, Coverage; spec C line 64 (stricter in the 10 timed runes, the runes present at start and the result check; looser in his rulings and the end-of-run rule).
+
+Cost if wrong: a late rune the bot did solve earns no credit, and a run ended carelessly loses its last 2 minutes; both cost only more session time.
+
+Undo: Hong says so, before the sign-off session.
+
+Pointer: Q&A answers file `inbox/20261117-191548-053308-answers-rune194.json` (set rune194); `.superpowers/orchestrator/2026-10-21-phase1/notes/N4b-orch-opus-xhigh.md` (N4b-D1).
