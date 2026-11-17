@@ -45,14 +45,16 @@ progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
 - pd192-5, merge rule (QB334): "Change your rule for Feature D only: build it off the route-walking branch, merge after
   review and your in-game sign-off" (option A). H4 is amended for D only (H110).
 
-## Open items
-
-- **Do party members count as "joined"? (PD194-D1, open: Hong has not answered.)** pd192-1 says how party dots look,
-  not whether they count. The detector supports any set of counted colours (the one constant `dots.COUNTED`). Built
-  provisionally on option A: only red (stranger) dots count; undo by adding "party" to that constant and re-running
-  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer. Under B the orange diamond icon
+- need199-2, which dots count (PD194-D1), 2026-11-17 (H124), Hong's page answer verbatim: "we should have this as an
+  option, the user can toggle wheether they wannt to hide from red dots or party members too but the default is to
+  avoid anyone". So strangers (red dots) always count, party members (orange dots) count too by default, and the
+  Route tab has a checkbox that turns party members off for a run ("What Hong sees"). The choice is not remembered
+  between app starts, like Laps, and the walk CLI has no flag: it always counts party members. The orange diamond icon
   beside the own dot (Colours measured, "The own dot and the orange diamond") matters on every solo walk: without
   the finder dropping it, "joined" would fire 2 s after every Start.
+
+## Open items
+
 - **The friend dot colour is unknown** (pd192-1). A check for Hong's hands: with his second account (or a friend) added
   as an in-game friend and not in his party, on his map, an agent captures the minimap (capture only, no key). Until
   then the colour table has no "friend" row; a friend whose dot is red counts as a stranger.
@@ -155,7 +157,11 @@ yellow-range blob, such as a party dot's shaded rim, does not count) (starting r
 Task 3 Step 6 settle it on the frames). A table row is the only change
 needed to add a colour.
 
-**Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
+**Counting.** A frame "has a player" when it has at least one dot of a counted class. Strangers always count; party
+members count unless the user turned them off (H124, PD194-D1): `dots.COUNTED` holds `stranger` and `party`, and
+`dots.counted_classes(count_party)` is `COUNTED`, or `COUNTED` without `party` when `count_party` is False; the
+`Watcher` takes `count_party` (default True). "Joined" fires once while anyone is present, so a stranger who arrives
+while a party member is already counted gives no second message.
 
 **The 2-second rule (pd192-2) and Start (pd192-3).** A presence tracker (`src/watch/presence.py`, pure, fake clock in
 tests) is fed every new frame. "Joined" fires once when frames have had a player for 2.0 s without a gap longer than
@@ -177,15 +183,19 @@ goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
 ## What Hong sees (PD194-D2, made provisionally)
 
 - On "joined": the Route tab's status line gets " Another player is on this map (since HH:MM:SS)." after its running
-  text ("Running. F12 or Stop ends the run. Clicking this app also stops it.", `route_tab.py:294`), and the console box
+  text ("Running. F12 or Stop ends the run. Clicking this app also stops it.", `route_tab.py:296`), and the console box
   gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class, a lower bound: a dot
-  drawn over another can hide it). HH:MM:SS is local time, as the Saved runs list shows it (`route_tab.py:202-203`),
+  drawn over another can hide it). HH:MM:SS is local time, as the Saved runs list shows it (`_localStart`, `route_tab.py:234-242`),
   of the moment "joined" fires, 2 s after the dot's first frame (the same time in both lines).
 - On "left": the players text leaves the status line and the console box gets "The other player has left the map
   (HH:MM:SS)."
 - The status line keeps the run's warnings (a recording stopped, the watcher not watching) after the players text, in
   the order they arrived: running text, then the players text, then the warnings. A players change never erases a
   warning, and a warning posted before the run's `running` event is kept.
+- The Route tab's settings (Laps, Minutes, Countdown) have a fourth, a checkbox "Also count party members as other
+  players" (H124), ticked by default, greyed out during a run like the others, copied into the run's `session.json`
+  as `count_party`. Unticked, only strangers count. It is not remembered when the app is closed. The console line
+  counts per class, so with party counted it can read "1 party, 1 stranger".
 - The walk CLI prints the same console lines. No window, sound, dialog or focus change (spec
   `2026-10-31-route-tab-design.md` 5.12). The walk's end texts and exit codes do not change: a detection does not end
   the run.
