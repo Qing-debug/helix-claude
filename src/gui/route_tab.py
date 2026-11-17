@@ -41,6 +41,7 @@ from src.route.step_log import STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import RunModel, load_folder
 from src.route_view.window import RouteViewWindow
+from src.watch.watcher import Watcher
 
 if TYPE_CHECKING:  # gui.py imports RouteTab, so a runtime import of MapleGUI here would be a cycle
     import numpy as np
@@ -321,9 +322,11 @@ SessionFactory = Callable[[RunSettings, FrameHolder, Callable[[RunEvent], None],
 
 def defaultSession(settings: RunSettings, shared: FrameHolder, on_event: Callable[[RunEvent], None],
                    may_walk: Callable[[], bool], log: RunLog) -> RunSession:
-    """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, and
-    its lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A)."""
-    return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log)
+    """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, its
+    lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A) and a `Watcher` that notices
+    another player on the map (Feature D: its `players` events reach the status line, `_runningLine`)."""
+    return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log,
+                      make_watcher=Watcher)
 
 
 def _free_space_text(run_root: Path) -> str:
@@ -393,6 +396,8 @@ class RouteTab:
         self._out: Path | None = None  # the run folder of the run in progress or last ended
         self._ended_seen = False  # this run's `ended` event has been drained (the watchdog's test)
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
+        self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
+        self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
         self._written: tuple | None = None  # (inputs, text) of the readiness line's last write (plan choice 8)
         self._closing: tuple[Callable[[], None], float] | None = None  # (destroy, clock at the press) while it waits
         self._asking = False  # the "Close anyway?" box is open: the close poll must not destroy the window under it
@@ -649,15 +654,28 @@ class RouteTab:
                 self._drainLines()
             self._showEvent(event)
 
+    def _runningLine(self) -> str:
+        """The status line while Running, built in one place so that no event wipes another's text: `RUNNING_TEXT`, then
+        the players text when someone is there, then each of the run's warnings, joined by single spaces."""
+        parts = [RUNNING_TEXT, *([self._players_text] if self._players_text else []), *self._warnings]
+        return " ".join(parts)
+
     def _showEvent(self, event: RunEvent) -> None:
-        """One event to spec 5.2's state and status line. A `warning` is appended after one space in any state
-        (choice 5). `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
+        """One event to spec 5.2's state and status line. A `warning` is kept for the run and, in any state, appended
+        after one space (choice 5); while Running the status line is rebuilt by `_runningLine` instead, so a warning
+        stays beside the players text. A `players` text is kept for the run and shown only while Running: after Stop or
+        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
         for a stop or a stop before the walk (`stopText`) the same words also go to the console box (QB186, H83).
         While Stopping its text stays until the end: an earlier `status` or `countdown` read late changes nothing,
         and a `running` still reaches `_onRunning` (the walk did start). While the window waits to close no event
         writes the status line (`_say`)."""
         if event.kind == "warning":
-            self._say(f"{self.status_var.get()} {event.text}")
+            self._warnings.append(event.text)
+            self._say(self._runningLine() if self.state == "running" else f"{self.status_var.get()} {event.text}")
+        elif event.kind == "players":
+            self._players_text = event.text
+            if self.state == "running":
+                self._say(self._runningLine())
         elif event.kind == "ended":
             self._ended_seen = True
             self.state = "ended"
@@ -680,7 +698,7 @@ class RouteTab:
             self._say(countdownText(first, left))
         elif event.kind == "running":
             self.state = "running"
-            self._say(RUNNING_TEXT)
+            self._say(self._runningLine())
             self._onRunning()
 
     def _onRunning(self) -> None:
@@ -899,6 +917,8 @@ class RouteTab:
         self._out = out
         self._ended_seen = False
         self._countdown_first = None
+        self._players_text = ""
+        self._warnings = []
         self._polls_alive = 0
         self.rereadFocus()  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
         self._lockControls(True)

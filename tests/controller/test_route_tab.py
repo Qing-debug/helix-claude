@@ -36,6 +36,7 @@ from src.route.step_log import SNAPSHOT, STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import load_folder
 from src.route_view.window import RouteViewWindow
+from src.watch.watcher import Watcher
 from test_gui_startup import _console, _frame, _open_window, _shared
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "route_view"))  # the route view's flat run-folder helpers
@@ -969,6 +970,113 @@ def test_events_queued_together_are_read_in_one_drain(make_rig):
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", "Ended: the time limit was reached.")
 
 
+# ---- Feature D Task 7: another player on the map (the running line is built by `_runningLine()`) -----------------------
+
+PLAYER = "Another player is on this map (since 12:34:56)."
+RECORD_WARNING = "Recording stopped: x. The walk goes on."
+WATCH_WARNING = "Not watching for other players: x. The walk goes on."
+
+
+def _running(rig):
+    """Start a run and drain its `running`: the tab is Running with the plain running text."""
+    made, thread = _start(rig)
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)
+    return made, thread
+
+
+def test_players_event_extends_the_running_text(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("players", PLAYER))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", f"{RUNNING} {PLAYER}")
+
+
+def test_empty_players_event_restores_the_running_text(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("players", PLAYER), _event("players", ""))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)
+
+
+@pytest.mark.parametrize("how", ["stopping", "ended"])
+def test_players_event_after_stop_changes_nothing(make_rig, how):
+    rig = make_rig()
+    made, thread = _running(rig)
+    if how == "stopping":
+        rig.tab.stopRun()
+    else:
+        _finish(rig, made, thread)
+    assert rig.tab.state == how
+    before = rig.tab.status_var.get()
+    _post(rig, made, _event("players", PLAYER))  # the watcher's late report
+    assert (rig.tab.state, rig.tab.status_var.get()) == (how, before)
+    _post(rig, made, _event("players", ""))
+    assert (rig.tab.state, rig.tab.status_var.get()) == (how, before)
+
+
+def test_a_warning_survives_a_players_change(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING))
+    assert rig.tab.status_var.get() == f"{RUNNING} {RECORD_WARNING}"
+    _post(rig, made, _event("players", PLAYER))
+    assert rig.tab.status_var.get() == f"{RUNNING} {PLAYER} {RECORD_WARNING}"
+    _post(rig, made, _event("players", ""))
+    assert rig.tab.status_var.get() == f"{RUNNING} {RECORD_WARNING}"  # never without the warning
+
+
+def test_a_warning_before_running_survives_running(make_rig):
+    rig = make_rig()
+    made, _ = _start(rig)
+    _post(rig, made, _event("warning", WATCH_WARNING))  # the watcher's start warning comes before `running`
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", f"{RUNNING} {WATCH_WARNING}")
+
+
+def test_two_warnings_both_stay(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING), _event("warning", WATCH_WARNING), _event("players", PLAYER))
+    assert rig.tab.status_var.get() == f"{RUNNING} {PLAYER} {RECORD_WARNING} {WATCH_WARNING}"  # arrival order
+
+
+def test_a_new_start_clears_the_players_text_and_the_warnings(make_rig):
+    rig = make_rig()
+    made, thread = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING), _event("players", PLAYER))
+    _finish(rig, made, thread)
+    assert rig.tab.state == "ended"
+    made, _ = _start(rig)  # Start again
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)  # run 1's text and warning are gone
+
+
+def test_default_session_passes_the_watcher(monkeypatch):
+    built = {}
+
+    def fake_run_session(*args, **kwargs):
+        built.update(kwargs)
+        return "the session"
+
+    monkeypatch.setattr(route_tab_module, "RunSession", fake_run_session)
+    assert defaultSession("settings", "shared", print, bool, print) == "the session"  # type: ignore[arg-type]
+    assert built["make_watcher"] is Watcher
+
+
+def test_players_console_lines_reach_the_console_box(make_rig):
+    """The session's log line for a detection (called on the watcher's thread) reaches the box through `_postLine`."""
+    rig = make_rig()
+    made, _ = _running(rig)
+    line = "Another player is on this map: 1 stranger, seen for 2 s (12:34:56)."
+    poster = threading.Thread(target=lambda: made.log(line, False))
+    poster.start()
+    poster.join()
+    assert line not in _console(rig.gui)  # nothing touches Tk off its thread
+    rig.tab.drainEvents()
+    assert _console(rig.gui).endswith(line + "\n\n")
+
+
 def test_stop_button(make_rig):
     rig = make_rig()
     tab = rig.tab
@@ -1435,6 +1543,7 @@ def test_default_session_builds_the_run_from_the_tabs_settings(make_rig):
     assert made._shared is rig.gui.sharedInfo
     assert made._on_event == tab._events.put and made._may_walk == tab._mayWalk
     assert made._log == tab._postLine  # RDO110-D3 A: the run's lines go to the tab's line queue
+    assert made._make_watcher is Watcher  # Feature D Task 7: the app's runs watch for other players
     assert made._sigint is False  # no SIGINT handler in the app (spec 5.6)
     defaults = inspect.signature(RunSession).parameters  # and nothing else: the session's own defaults
     for name in ("make_positions", "wait_first_frame", "make_link", "make_clock", "make_stop", "start_capture", "sleep"):
