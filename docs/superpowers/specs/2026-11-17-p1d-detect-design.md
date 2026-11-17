@@ -50,9 +50,9 @@ progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
 - **Do party members count as "joined"? (PD194-D1, open: Hong has not answered.)** pd192-1 says how party dots look,
   not whether they count. The detector supports any set of counted colours (the one constant `dots.COUNTED`). Built
   provisionally on option A: only red (stranger) dots count; undo by adding "party" to that constant and re-running
-  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer. Under B the own marker's
-  orange-shaded edge (Colours measured, "The own dot's edge") matters on every solo walk: without the finder
-  dropping it, "joined" would fire 2 s after every Start.
+  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer. Under B the orange diamond icon
+  beside the own dot (Colours measured, "The own dot and the orange diamond") matters on every solo walk: without
+  the finder dropping it, "joined" would fire 2 s after every Start.
 - **The friend dot colour is unknown** (pd192-1). A check for Hong's hands: with his second account (or a friend) added
   as an in-game friend and not in his party, on his map, an agent captures the minimap (capture only, no key). Until
   then the colour table has no "friend" row; a friend whose dot is red counts as a stranger.
@@ -96,7 +96,7 @@ ring 1-2 px wide; NPCs are green capsules.
 
 Things on the minimap that must not count: NPC capsules H 60 (6x10); portals H 95-102 (11x11 rings); triangles H 150
 (magenta), H 85-86 (cyan), H 32-37 (yellow-green); in Black Heaven the map art, pink H 170-172 (S 121-198, V 141-220)
-and red-brown H 6-13 (S 122-237, V 141-178); the own dot's orange-shaded edge (see "The own dot's edge" below).
+and red-brown H 6-13 (S 122-237, V 141-178); the orange diamond icon near the own dot (see "The own dot and the orange diamond" below).
 
 Starting ranges, tested on both files: stranger H 0-6 or 174-179, S >= 150, V >= 180 gives the 6 red blobs of 000326
 (4x5 to 7x6, 13-33 px) and nothing in 000312; party H 13-23, S >= 150, V >= 180 gives the 3 orange dots of 000312
@@ -107,17 +107,33 @@ Caveats: 000312 looks resampled (soft edges, dots about 1.4 times the size of 00
 file fixes the dot size; the stranger range's margin to the red-brown map art is thin (V 178 against 180). The final
 constants come from Helix's own captured frames (plan Task 1) and the scorer (plan Task 3).
 
-The own dot's edge (Helix's frames, PD196-ADJ, re-run for PD196-PF). The own yellow marker's orange-shaded edge falls in
-the party range: with the starting party range and one dot's bounds a party blob appears in 1,821 of the 2,044 frames of
-run `2026-11-12T152109Z` (and in 1 of the 65 of `2026-11-12T130308Z`), 4x8 at H 20-23, mean RGB (230, 172, 24), for
-example in `frame_000400.png`; both runs are on Fossil Foundry 2 with nobody else on the map, so every such blob is the
-own marker. The stranger range finds none in the 2,109 frames. The finder must drop it (plan Task 2, "Own marker";
-Task 3 scores the negatives for a dot of any class). Only a blob of the own dot's size may do the dropping: a party dot's
-own shaded lower rim has pixels in the own yellow's H range (000312, the party dot at bbox (53,240): a 2x1 blob at H 24-25,
-touching the dot, while the own dot is 37 px away), and title text and map art give many 1-5 px blobs in that range, so an
-unbounded rule drops a real party dot (PD196-RR RR2-I1). With a size bound of 4 px on the short side and 12 px of area (the
-one-dot minimums) all 3 party dots of 000312 are kept and the 1,822 of the 2,109 negative frames that have a party blob
-have none left.
+The own dot and the orange diamond (Helix's frames, PD196-ADJ, re-run for PD196-PF and PD197-PF3; the diamond named in
+PD197-RR RR2R-I1). On Fossil Foundry 2 the minimap shows, besides the own yellow dot (a yellow circle with a grey ring,
+a solid 6x6 core of 32 px in Helix's frames), an orange diamond icon about 10 px across, described here by how it looks
+(what it is in the game is not known and not needed). From outside in: a 1 px black outline; a 1 px yellow rim of RGB
+(255, 238, 0), H 28, S 255, V 255, 20 px, a 10x10 blob in the own dot's yellow range; then the core, a diamond of 40 px
+(an 8x8 box) in the party range, H 20-23, S 221-255, V 204-255 (a 1 px border of (204, 136, 0), the inside
+(255, 204, 34)). It changes position during the run, and the own dot is sometimes drawn over part of it. The party
+range therefore finds it: with the starting party range and one dot's bounds a party blob appears in 1,821 of the 2,044
+frames of run `2026-11-12T152109Z` (and in 1 of the 65 of `2026-11-12T130308Z`), the whole core, 8x8, or the 4x8 part
+the own dot leaves, mean RGB (230, 172, 24), for example in `frame_000400.png` (the whole icon is in `frame_000180.png`);
+both runs are on Fossil Foundry 2 with nobody else on the map, so such a blob is not another player. The stranger range
+finds none in the 2,109 frames. The finder must drop it (plan Task 2, "Own marker"; Task 3 scores the negatives for a
+dot of any class). Only a blob of the own dot's size may do the dropping, and the diamond's own rim is one: of the 1,822
+frames with a party blob (one each), the rim alone is within 2 px of it in 644 (the own dot is not), the rim and the own
+dot both in 867, the own dot alone in 311 (it covers the rim). So the lower bounds of the size bound have a ceiling: at
+most 20 px of area (the rim; at 21 a party blob comes back in 644 frames) and at most 6 px on the short side (the own
+dot; at 7, in 316 frames), at the starting and the loose party thresholds alike. A party dot's own shaded lower rim has
+pixels in the own yellow's H range (000312, the party dot at bbox (53,240): a 2x1 blob at H 24-25, touching the dot,
+while the own dot is 37 px away), and title text and map art give many small blobs in that range, some of them
+own-dot-sized (000326's title letters are 6-9x5 px, 16-19 px of area; harmless in a walk, because Helix's frames are
+162x82 map-only crops with no title bar), so an unbounded rule drops a real party dot (PD196-RR RR2-I1). With a size
+bound of 4 px on the short side and 12 px of area (the one-dot minimums) all 3 party dots of 000312 are kept and the
+1,822 of the 2,109 negative frames that have a party blob have none left. The bound has no upper size limit, so a large
+patch of yellow map art on another map would also count as own-dot-sized and drop a party blob within 2 px of it (a
+missed party dot, never a false one). That is unmeasured: the largest yellow-range blob in Helix's 2,109 frames is the
+own dot's 32 px, and in Hong's two screenshots the own dots (59 and 122 px); no map with a bigger yellow patch has been
+seen.
 
 ## Design
 
@@ -131,11 +147,12 @@ and 9x8; 11x10 and 12x10 at S > 120, V > 140), so the top dot passes, and a coun
 clipped lower dot may drop. This is PD195-PF-D1, decided B as Hong (orch 196, PD196-ADJ): the provisional merged-blob
 rule (a blob 13 to 26 px long counting as present) is dropped; if Helix's own frames (plan Task 1 Step 5) show one
 dot-coloured blob wider than 12 px made of two dots, that is raised and a rule is sized from that blob. The own dot is
-yellow, its own colour, and is never counted, and neither is its orange-shaded edge, which falls in the party range
-("The own dot's edge", above): the finder drops a party blob that touches or lies within 2 px of a blob of the own dot's
-yellow that is the size of the own dot (at least 4 px on the short side and 12 px of area; a smaller yellow-range blob,
-such as a party dot's shaded rim, does not count) (starting rule; plan Task 2 "Own marker" and Task 3 Step 6 settle it on
-the frames). A table row is the only change
+yellow, its own colour, and is never counted, and neither is the orange diamond icon beside it, whose core falls in the
+party range ("The own dot and the orange diamond", above): the finder drops a party blob that touches or lies within
+2 px of a blob of the own dot's yellow that is the size of the own dot (at least 4 px on the short side and 12 px of
+area, and no higher minimums than 6 px and 20 px, the size of the own dot's core and of the diamond's rim; a smaller
+yellow-range blob, such as a party dot's shaded rim, does not count) (starting rule; plan Task 2 "Own marker" and
+Task 3 Step 6 settle it on the frames). A table row is the only change
 needed to add a colour.
 
 **Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
@@ -201,8 +218,8 @@ minimap recording (H62, `frames/`) already shows the dots themselves.
 
 | What | Target |
 |---|---|
-| Finder, positives | Every positive frame gives at least one dot of its class (not counting the own marker's edge). |
-| Finder, negatives | 0 counted dots on every negative frame, and 0 dots of any class (the own marker's edge included): the 2,109 frames that exist (2026-11-17), all Fossil Foundry 2, well under the 5,000 first aimed for; one map's negatives cannot show another map's red art, so other maps are covered only by the in-game sign-off and later runs (the scorer prints the number). |
+| Finder, positives | Every positive frame gives at least one dot of its class (not counting the orange diamond beside the own dot). |
+| Finder, negatives | 0 counted dots on every negative frame, and 0 dots of any class (the orange diamond beside the own dot included): the 2,109 frames that exist (2026-11-17), all Fossil Foundry 2, well under the 5,000 first aimed for; one map's negatives cannot show another map's red art, so other maps are covered only by the in-game sign-off and later runs (the scorer prints the number). |
 | Cost | One finder call on the largest minimap seen (800x500) under 2 ms at p99, so 10 calls a second take under 2% of one core. |
 | In-game sign-off (supervised, Hong) | A stranger (or Hong's second account, not in his party) entering the map is shown within 2 to 3 s; one already there at Start is shown about 2 s after the walk starts; "left" is shown after they go; 0 detections over his solo supervised walks. |
 
