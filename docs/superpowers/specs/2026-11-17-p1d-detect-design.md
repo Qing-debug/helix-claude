@@ -50,17 +50,15 @@ progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
 - **Do party members count as "joined"? (PD194-D1, open: Hong has not answered.)** pd192-1 says how party dots look,
   not whether they count. The detector supports any set of counted colours (the one constant `dots.COUNTED`). Built
   provisionally on option A: only red (stranger) dots count; undo by adding "party" to that constant and re-running
-  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer.
+  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer. Under B the own marker's
+  orange-shaded edge (Colours measured, "The own dot's edge") matters on every solo walk: without the finder
+  dropping it, "joined" would fire 2 s after every Start.
 - **The friend dot colour is unknown** (pd192-1). A check for Hong's hands: with his second account (or a friend) added
   as an in-game friend and not in his party, on his map, an agent captures the minimap (capture only, no key). Until
   then the colour table has no "friend" row; a friend whose dot is red counts as a stranger.
 - **The guild-member dot colour is unknown** (Hong has not mentioned guild members). Same visit, only if he has a guild
   member available (in his guild, not in his party, not a friend): the same capture and measurement. Until then there
   is no "guild" row; a guild member whose dot is red counts as a stranger.
-- **Touching dots (PD195-PF-D1, made provisionally).** Two dots whose cores touch are one blob wider than a single dot
-  ("3 (two overlap)" in Hong's party screenshot). The finder keeps such a blob as present (Design, below), so two
-  players standing close are not missed; it widens the "each side 4 to 12 px" bound of one dot. Undo: keep only the
-  bounds of one dot.
 - **What the Route tab shows, and the run-folder record (PD194-D2, PD194-D3, made provisionally).** Sections
   "What Hong sees" and "What is recorded" below are the provisional choices.
 
@@ -92,32 +90,46 @@ ring 1-2 px wide; NPCs are green capsules.
 |---|---|---|---|---|---|---|---|
 | Own (yellow) | 000326 | 1 | (226, 206, 48) | 25-30 (27) | 181-220 | 142-255 | 8x9, 59 |
 | Own (yellow) | 000312 | 1 | (221, 207, 73) | 26-29 (27) | 124-198 | 145-251 | 12x12, 122 |
-| Party (orange) | 000312 | 3 (two overlap) | (202-214, 142-151, 38-51) | 16-25 (18-19) | 121-255 | 141-255 | 10-12 x 10-11, 76-94 |
+| Party (orange) | 000312 | 3 (two overlap on screen, still 3 blobs) | (202-214, 142-151, 38-51) | 16-25 (18-19) | 121-255 | 141-255 | 10-12 x 10-11, 76-94 |
 | Stranger (red), whole dot | 000326 | 3 | (218-220, 6, 6) | 0 | 200-255 | 141-253 | 6-7 x 8, 40-42 |
 | Stranger (red), partly hidden | 000326 | 3 | (214-225, 38-44, 38-44) | 0 | 127-255 | 142-255 | 4-5 x 7-8, 26-37 |
 
 Things on the minimap that must not count: NPC capsules H 60 (6x10); portals H 95-102 (11x11 rings); triangles H 150
 (magenta), H 85-86 (cyan), H 32-37 (yellow-green); in Black Heaven the map art, pink H 170-172 (S 121-198, V 141-220)
-and red-brown H 6-13 (S 122-237, V 141-178).
+and red-brown H 6-13 (S 122-237, V 141-178); the own dot's orange-shaded edge (see "The own dot's edge" below).
 
 Starting ranges, tested on both files: stranger H 0-6 or 174-179, S >= 150, V >= 180 gives the 6 red blobs of 000326
 (4x5 to 7x6, 13-33 px) and nothing in 000312; party H 13-23, S >= 150, V >= 180 gives the 3 orange dots of 000312
 (9x9, 9x8, 9x9; 49-67 px) plus two wide blobs in the "MINI MAP" title text (14x5, 11x5) and, in 000326, two thin blobs
 on a quest NPC icon (3x4, 9x2), all of which a shape bound (each side 4 to 12 px, longer side at most twice the
-shorter) drops (with Design's touching-dots rule the 14x5 blob is still dropped, by its shorter side, 5 under 6).
+shorter) drops (at S > 120, V > 140 the title blobs are 17x6 and 16x7, still dropped by the 12 px side).
 Caveats: 000312 looks resampled (soft edges, dots about 1.4 times the size of 000326's), so neither
 file fixes the dot size; the stranger range's margin to the red-brown map art is thin (V 178 against 180). The final
 constants come from Helix's own captured frames (plan Task 1) and the scorer (plan Task 3).
+
+The own dot's edge (Helix's frames, PD196-ADJ, re-run for PD196-PF). The own yellow marker's orange-shaded edge falls in
+the party range: with the starting party range and one dot's bounds a party blob appears in 1,821 of the 2,044 frames of
+run `2026-11-12T152109Z` (and in 1 of the 65 of `2026-11-12T130308Z`), 4x8 at H 20-23, mean RGB (230, 172, 24), for
+example in `frame_000400.png`; both runs are on Fossil Foundry 2 with nobody else on the map, so every such blob is the
+own marker. The stranger range finds none in the 2,109 frames. The finder must drop it (plan Task 2, "Own marker";
+Task 3 scores the negatives for a dot of any class).
 
 ## Design
 
 **The dot finder** (`src/watch/dots.py`, pure numpy/cv2). For one RGB minimap frame: convert to HSV, mask each colour
 class of a table (`DOT_CLASSES`: name, HSV ranges; rows "stranger" and "party" now, "friend" when measured), take
 8-connected blobs, keep the ones inside the shape bounds, and return them as dots (class, centre, size). The shape
-bounds have two rules: one dot (each side 4 to 12 px, longer side at most twice the shorter, a minimum area), or two or
-more dots whose cores touch (longer side over 12 and at most 26 px, shorter side at least 6 px; no aspect bound), which
-is returned as one dot, so a count of players is a lower bound. Title text, icon slivers and large patches stay out. The
-own dot is yellow, its own colour, and is never counted. A table row is the only change needed to add a colour.
+bounds are one dot's: each side 4 to 12 px, longer side at most twice the shorter, a minimum area. Title text, icon
+slivers and large patches stay out. Two players close together are still found: the game draws the top dot whole, with
+its outline and ring, over the lower one (Hong's party screenshot, 000312: the two overlapping dots stay two blobs, 9x9
+and 9x8; 11x10 and 12x10 at S > 120, V > 140), so the top dot passes, and a count of players is a lower bound because a
+clipped lower dot may drop. This is PD195-PF-D1, decided B as Hong (orch 196, PD196-ADJ): the provisional merged-blob
+rule (a blob 13 to 26 px long counting as present) is dropped; if Helix's own frames (plan Task 1 Step 5) show one
+dot-coloured blob wider than 12 px made of two dots, that is raised and a rule is sized from that blob. The own dot is
+yellow, its own colour, and is never counted, and neither is its orange-shaded edge, which falls in the party range
+("The own dot's edge", above): the finder drops a party blob that touches or lies within 2 px of the own dot's yellow
+(starting rule; plan Task 2 "Own marker" and Task 3 Step 6 settle it on the frames). A table row is the only change
+needed to add a colour.
 
 **Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
 
@@ -142,9 +154,9 @@ goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
 
 - On "joined": the Route tab's status line gets " Another player is on this map (since HH:MM:SS)." after its running
   text ("Running. F12 or Stop ends the run. Clicking this app also stops it.", `route_tab.py:294`), and the console box
-  gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class, a lower bound for
-  touching dots). HH:MM:SS is local time, as the Saved runs list shows it (`route_tab.py:202-203`), of the moment
-  "joined" fires, 2 s after the dot's first frame (the same time in both lines).
+  gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class, a lower bound: a dot
+  drawn over another can hide it). HH:MM:SS is local time, as the Saved runs list shows it (`route_tab.py:202-203`),
+  of the moment "joined" fires, 2 s after the dot's first frame (the same time in both lines).
 - On "left": the players text leaves the status line and the console box gets "The other player has left the map
   (HH:MM:SS)."
 - The status line keeps the run's warnings (a recording stopped, the watcher not watching) after the players text, in
@@ -156,7 +168,9 @@ goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
 - If the watcher cannot watch (it fails to start, or the finder raises): one console line and the same words as a
   warning on the Route tab's status line, as a recording failure shows, "Not watching for other players: <reason>. The
   walk goes on." Without the warning the status line would read plain "Running" for the whole run, which looks like
-  "nobody came". On the walk CLI the printed line is the report.
+  "nobody came". If only the report of a detection fails (the watcher still watches), the warning says so instead:
+  "Could not report another player: <reason>. Watching and the walk go on." On the walk CLI the printed line is the
+  report.
 
 ## What is recorded (PD194-D3, made provisionally)
 
@@ -167,8 +181,9 @@ minimap recording (H62, `frames/`) already shows the dots themselves.
 ## Verification
 
 - Positives: Helix's own captured minimap frames with strangers (a town) and with party members (Hong's party), plus
-  his two screenshots; negatives: the minimap frames of past runs (`data/route/*/frames/`) and `data/recordings/`,
-  checked to have no other player.
+  his two screenshots; negatives: the minimap frames of past runs (`data/route/*/frames/`; 2,109 frames at
+  2026-11-17, all on Fossil Foundry 2), checked to have no other player. `data/recordings/ff2_2026-10-21` is not used: it
+  is 307 full-screen 1920x1080 captures, not minimap frames.
 - The scorer (`src/watch/harness/eval_dots.py`) prints, per class, positives hit and false dots on negatives.
 - Unit tests for the finder (synthetic dots in the measured colours, with ring), the tracker (fake clock), the watcher
   (fake frames) and the session and tab wiring (the fakes of `tests/route/test_session.py`).
@@ -179,8 +194,8 @@ minimap recording (H62, `frames/`) already shows the dots themselves.
 
 | What | Target |
 |---|---|
-| Finder, positives | Every positive frame gives at least one dot of its class. |
-| Finder, negatives | 0 counted dots on every negative frame (at least 5,000 frames, if that many exist; the scorer prints the number). |
+| Finder, positives | Every positive frame gives at least one dot of its class (not counting the own marker's edge). |
+| Finder, negatives | 0 counted dots on every negative frame, and 0 dots of any class (the own marker's edge included): the 2,109 frames that exist (2026-11-17), all Fossil Foundry 2, well under the 5,000 first aimed for; one map's negatives cannot show another map's red art, so other maps are covered only by the in-game sign-off and later runs (the scorer prints the number). |
 | Cost | One finder call on the largest minimap seen (800x500) under 2 ms at p99, so 10 calls a second take under 2% of one core. |
 | In-game sign-off (supervised, Hong) | A stranger (or Hong's second account, not in his party) entering the map is shown within 2 to 3 s; one already there at Start is shown about 2 s after the walk starts; "left" is shown after they go; 0 detections over his solo supervised walks. |
 
