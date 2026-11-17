@@ -2,17 +2,17 @@
 
 Plan: `docs/superpowers/plans/2026-11-17-p1d-detect.md`; spec: `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`. While a walk runs, the watcher reads the minimap frame Helix already captures, finds other players' dots by colour and size, and reports "joined" when a counted dot has been seen for 2 s and "left" when none has been seen for 2 s. A detection never stops the run and nothing here presses a key.
 
-- `dots.py`: `find_dots(rgb)` (:121), the pure finder (HSV colour classes, 8-connected blobs, the bounds of one dot, the own-marker rule), and `counted(found)` (:143), the dots whose class counts.
+- `dots.py`: `find_dots(rgb)` (:124), the pure finder (HSV colour classes, 8-connected blobs, the bounds of one dot, the own-marker rule), `counted_classes(count_party)` (:146), which classes count, and `counted(found, only=None)` (:152), the dots whose class counts.
 - `presence.py`: `Presence.feed(t_ns, dots)` (:63), the pure 2-second rule.
 - `watcher.py`: `Watcher`, the daemon thread `watch` that polls `SharedInfo.minimap_frame` `WATCH_FPS` (10) times a second, feeds each new frame through `find`, `counted` and `Presence`, and calls `on_event` / `on_error`.
 - `harness/eval_dots.py`: the offline scorer, `python -m src.watch.harness.eval_dots --positives <folder> --negatives <list file>` (its docstring has the exit codes).
 
 ## Seams
 
-- `dots.DOT_CLASSES` (:37): one `DotClass` row per colour (`stranger` red, `party` orange). A new colour (friend, guild) is a new row; the scorer then wants a folder of that name under `--positives`.
-- `dots.COUNTED` (:63): which classes count as another player. Provisional `{"stranger"}` (PD194-D1 option A, Hong has not answered); `{"stranger", "party"}` under B. `counted()` reads it at call time, so the scorer and the watcher (both call `counted(found)` with no set) follow a patched value; `find_dots`' `classes` default is bound at definition, so code that tunes or scores passes `classes=` explicitly (PD198-R2 m1).
+- `dots.DOT_CLASSES` (:38): one `DotClass` row per colour (`stranger` red, `party` orange). A new colour (friend, guild) is a new row; the scorer then wants a folder of that name under `--positives`.
+- `dots.COUNTED` (:66): which classes count as another player. The default is `{"stranger", "party"}`: Hong's decision (H124, PD194-D1) is to avoid anyone, with a setting to leave party members out. A stranger always counts; `PARTY` (:65) is the one class the user can turn off, through `counted_classes(count_party)` (:146), which reads `COUNTED` at call time and drops `PARTY` from it when `count_party` is False. The watcher calls `counted(found, counted_classes(self._count_party))`, so it follows a patched `COUNTED`; the scorer calls `counted(found)` with no set and so scores the default (both classes), whatever the setting; `find_dots`' `classes` default is bound at definition, so code that tunes or scores passes `classes=` explicitly (PD198-R2 m1).
 - `Presence(join_s=JOIN_S, leave_s=LEAVE_S, gap_s=GAP_S)`: 2.0 s (Hong, pd192-2), 2.0 s and 0.5 s (agent's values).
-- `Watcher(shared, *, on_event, on_error, find=find_dots, presence=None, clock=time.perf_counter_ns, fps=WATCH_FPS)`; `start()`, `step()` (one poll; tests drive it with no thread), `close(join_s=2.0)` (idempotent, never raises). `shared` is duck-typed (`minimap_frame_lock`, `minimap_frame`). `on_error(reason, stopped)`: `stopped` is True when watching has ended (a holder without the two names: "no minimap picture"; the finder raising: "<ExceptionName>: <text>"), False when only a report failed (`on_event` raising; the first failure only) and watching goes on. Callbacks run on the `watch` thread.
+- `Watcher(shared, *, on_event, on_error, find=find_dots, presence=None, clock=time.perf_counter_ns, fps=WATCH_FPS, count_party=True)` (`count_party` False: party dots do not count; `RunSession` passes the user's choice); `start()`, `step()` (one poll; tests drive it with no thread), `close(join_s=2.0)` (idempotent, never raises). `shared` is duck-typed (`minimap_frame_lock`, `minimap_frame`). `on_error(reason, stopped)`: `stopped` is True when watching has ended (a holder without the two names: "no minimap picture"; the finder raising: "<ExceptionName>: <text>"), False when only a report failed (`on_event` raising; the first failure only) and watching goes on. Callbacks run on the `watch` thread.
 - Contract "g watch is low" (`pyproject.toml:78`): `src.watch` imports none of `src.input`, `src.route`, `src.gui`, `src.vision`, `src.controller`, `src.route_view`, `src.main`.
 
 ## Constants and where they came from
@@ -25,10 +25,12 @@ The watcher reads only `minimap_frame`, under `minimap_frame_lock`, and nothing 
 
 ## Traps
 
-- A new frame is told by identity, not by copy: the capture thread assigns a new array to every frame it publishes, so the watcher keeps the last reference and skips a frame that `is` it (`watcher.py:93`). A copy under the lock would make every poll new, and an `id()` can be reused once a frame is freed.
+- A new frame is told by identity, not by copy: the capture thread assigns a new array to every frame it publishes, so the watcher keeps the last reference and skips a frame that `is` it (`watcher.py:96`). A copy under the lock would make every poll new, and an `id()` can be reused once a frame is freed.
 - The friend and guild colours are unmeasured (no capture yet): such a dot is not a class and is never found.
 - A finder error stops watching for the rest of the run (one `on_error(..., True)`; the walk goes on).
 - A dot drawn over another can hide it (the game draws the top dot whole over the lower one), so a count is a lower bound.
+- Known limit (PD196-RR): a party member whose dot touches or lies within 2 px of the own dot is dropped by the own-marker rule for as long as they stand there, so with party counted a party member standing on or beside Hong is missed while they touch (the 0.5 s gap bridges only a brief touch). A stranger beside the own dot is never dropped.
+- With party counted (the default), the own dot and the orange diamond beside it must never raise "joined": the own-marker rule is what stops it (the diamond's edge is a party-range blob in 1,821 of the 2,044 frames of run `2026-11-12T152109Z`); measured with the default on, the real `Watcher` over the 2,109 recorded negatives raises no event and the scorer's `negatives (all classes)` line reads 0 dots (PD201-TOGGLE). Orange map art of one dot's size would count too; none is in those frames (all Fossil Foundry 2), other maps are not measured.
 - The orange diamond icon that moves near the own dot (an 8x8 party-range core inside a 1 px yellow rim; not part of the own dot) is a party-range blob. The own-marker rule drops it, through its own rim or the own dot, and only an own-dot-sized yellow blob may drop a party blob: a party dot's own shaded rim is a small yellow-range blob. The yellow bounds have a ceiling, `OWN_MIN_AREA` at most 20 and `OWN_MIN_SIDE` at most 6, above which the diamond's core comes back on the negatives (plan Task 2 "Own marker").
 
 ## Commands

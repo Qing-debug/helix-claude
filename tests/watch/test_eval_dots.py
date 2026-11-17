@@ -114,7 +114,7 @@ def test_all_hit_and_clean_negatives_pass(tmp_path, capsys):
     assert verdicts(out) == ["stranger PASS", "party PASS", "negatives PASS", "negatives (all classes) PASS"]
     assert "stranger: 2/2 frames hit" in out
     assert "party: 2/2 frames hit" in out
-    assert "negatives: 5 frames scanned from 1 listed folder(s); counted classes: stranger" in out
+    assert "negatives: 5 frames scanned from 1 listed folder(s); counted classes: party, stranger" in out
 
 
 def test_a_missed_positive_fails_its_class(tmp_path, capsys):

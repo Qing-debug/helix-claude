@@ -2916,3 +2916,21 @@ Affects: spec D's Shipping section, branch `p1d-detect`.
 Cost if wrong: D lands before C; if C later needs D changed, that is a follow-up on top. Undo: Hong says so.
 
 Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:95`; question bank QB334; H4.
+
+## H124 (2026-11-17): party members count as other players by default, and the user can turn that off (Hong's page answer to need199-2, PD194-D1)
+
+Context: pd192-1 told us how party members (orange) and strangers (red) look on the minimap, not which of them count as "someone joined" (PD194-D1). Feature D was built provisionally on only the red dots (`COUNTED = {"stranger"}`, "option A"). The question went to his page as need199-2.
+
+Ruling [Hong], verbatim, page answer to need199-2 (PD194-D1), 2026-11-17: "we should have this as an option, the user can toggle wheether they wannt to hide from red dots or party members too but the default is to avoid anyone".
+
+In plain words: strangers (red dots) always count. Party members (orange dots) count too unless the user turns that off; the default counts both. The choice is a run setting on the Route tab beside Laps, Minutes and Countdown, a checkbox "Also count party members as other players", on by default, greyed out during a run, copied into the run's `session.json` as `count_party`, and passed to the watcher (`Watcher(count_party=...)`, `dots.counted_classes`). Like the other run settings it is not remembered when the app is closed: every start begins with the default (on). The provisional `{"stranger"}` is gone; `dots.COUNTED` is now the default set, `{"stranger", "party"}`.
+
+What this rests on, stated as measured: the player's own dot and the orange diamond beside it must never count as a party dot or the default would fire "joined" 2 s after every solo Start (the diamond's edge is a party-range blob in 1,821 of 2,044 frames of run `2026-11-12T152109Z`). The own-marker rule (PD196-PF, PD197-RR) stops it: with the default on, the real watcher over the 2,109 recorded frames of the two Fossil Foundry 2 runs raises no event, and the scorer reads 0 counted dots and 0 dots of any class on them (notes PD201-TOGGLE). Known limits: a party member whose dot touches the own dot is missed while they touch (PD196-RR); orange map art of one dot's size would count as a party member on a map that has it (none in the recorded frames, which are one map). "Joined" fires once while anyone is present, so a stranger arriving while a party member is already counted gives no second message; the page's earlier reason line "A also avoids the problem in B where a party member hides a stranger" overstated option A (notes q-20261117-195025-f2d3), and nothing here relies on it.
+
+Affects: `src/watch/dots.py`, `src/watch/watcher.py`, `src/route/session.py` (`RunSettings`, `session.json`), `src/gui/route_tab.py` (the checkbox), spec D "Open items" and "Counting", plan D Global Constraints, `docs/vision.md` Phase 1 item 5, `src/watch/CLAUDE.md`, `src/gui/CLAUDE.md`. Built in PD201-TOGGLE.
+
+Cost if wrong: a party member standing in the map makes "joined" fire, so a run that should have ignored a party member says another player is on the map; the user unticks the box. If the default should avoid strangers only: set `COUNTED` back to `{"stranger"}` or default the box off.
+
+Undo: Hong says so; `COUNTED` and the box's default are one line each.
+
+Pointer: question bank need199-2 (PD194-D1); `notes/q-20261117-195025-f2d3.md`, `notes/PD196-ADJ.md` concern 1, `notes/PD196-RR.md`, `notes/PD201-TOGGLE.md`.

@@ -10,8 +10,10 @@ On "joined" or "left" the watcher calls `on_event` on its own thread. It never s
 
 Anti-cheat (H56): the watcher reads only `minimap_frame`, under `minimap_frame_lock`; it touches nothing of the game's.
 
-Which dots count: `counted(found)`, called with no set, so `dots.COUNTED` is read at each poll (PD194-D1 is open; a
-patched `COUNTED` reaches the watcher). The default `find` is `find_dots` with its default classes.
+Which dots count (H124): `counted(found, counted_classes(count_party))`, so `dots.COUNTED` is read at each poll (a patched
+`COUNTED` reaches the watcher). Strangers always count; `count_party` (default True: avoid anyone) says whether party
+members' dots count too, and `RunSession` passes the user's choice. The default `find` is `find_dots` with its default
+classes.
 
 Errors go to `on_error(reason, stopped)` and are never raised; `stopped` is True when watching has ended, False when it
 goes on, so the caller can tell the user the truth (PD195-RR RR-m2):
@@ -37,7 +39,7 @@ from typing import cast
 
 import numpy as np
 
-from src.watch.dots import Dot, counted, find_dots
+from src.watch.dots import Dot, counted, counted_classes, find_dots
 from src.watch.presence import Presence, PresenceEvent
 
 WATCH_FPS = 10.0  # polls a second, as the recorder (`RECORD_FPS`); "joined" needs 2 s of frames
@@ -56,13 +58,14 @@ class Watcher:
     def __init__(self, shared: object, *, on_event: Callable[[PresenceEvent], None],
                  on_error: Callable[[str, bool], None], find: Callable[[np.ndarray], list[Dot]] = find_dots,
                  presence: Presence | None = None, clock: Callable[[], int] = time.perf_counter_ns,
-                 fps: float = WATCH_FPS) -> None:
+                 fps: float = WATCH_FPS, count_party: bool = True) -> None:
         self._shared = shared
         self._on_event = on_event
         self._on_error = on_error
         self._find = find
         self._presence = presence if presence is not None else Presence()
         self._clock = clock
+        self._count_party = count_party
         self._interval_ns = round(1e9 / fps)
         self._ended = threading.Event()  # watching has ended: closed, or stopped on an error
         self._end_lock = threading.Lock()  # one of `close` and an error ends watching; only an error then reports
@@ -95,7 +98,8 @@ class Watcher:
             else:
                 self._last = frame
                 t_ns = self._clock()  # after the lock is released
-                event = self._presence.feed(t_ns, counted(self._find(cast(np.ndarray, frame))))
+                found = self._find(cast(np.ndarray, frame))
+                event = self._presence.feed(t_ns, counted(found, counted_classes(self._count_party)))
         except Exception as e:
             failure = _describe(e)
         if failure is not None:

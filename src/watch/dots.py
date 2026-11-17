@@ -6,7 +6,8 @@ the blobs that have the shape of one dot. `counted` then keeps the classes that 
 
 Colour classes (spec "Dot colours measured"; Task 1 found no Helix capture of another player yet, so these are the
 screenshots' values, which Task 3 Step 6 may re-tune): a stranger's dot is red, a party member's is orange. The player's
-own dot is yellow and is not a class: it never counts.
+own dot is yellow and is not a class: it never counts. Both counted by default (H124); the user can leave party
+members out.
 
 Where the plan is silent:
 - The own-marker rule drops party blobs only. A red dot beside the player is a real stranger, so it is never dropped
@@ -58,9 +59,11 @@ OWN_MIN_AREA = 12
 OWN_NEAR_PX = 2
 OWN_MARKER_CLASSES: frozenset[str] = frozenset({"party"})
 
-# Which classes count as another player (PD194-D1). Provisional option A, "made provisionally": only red, "stranger"
-# dots. If Hong answers B (party counts too): frozenset({"stranger", "party"}) (plan Global Constraints, undo).
-COUNTED: frozenset[str] = frozenset({"stranger"})
+# Which classes count as another player (PD194-D1, Hong's decision H124): the default avoids anyone, so both the red
+# "stranger" dots and the orange "party" dots count. A stranger always counts; the party class is the one the user can
+# turn off (the Route tab's "Also count party members as other players"), through `counted_classes(count_party)`.
+PARTY = "party"
+COUNTED: frozenset[str] = frozenset({"stranger", PARTY})
 
 
 @dataclass(frozen=True)
@@ -138,6 +141,12 @@ def find_dots(rgb: np.ndarray, classes: Sequence[DotClass] = DOT_CLASSES) -> lis
         found += [Dot(cls.name, b.cx, b.cy, b.w, b.h, b.area) for b in blobs]
     found.sort(key=lambda d: (d.cls, d.x, d.y))
     return found
+
+
+def counted_classes(count_party: bool) -> frozenset[str]:
+    """The classes that count as another player: `COUNTED`, read now, and without `PARTY` when `count_party` is False
+    (H124: strangers always count, party members unless the user turns that off)."""
+    return COUNTED if count_party else COUNTED - {PARTY}
 
 
 def counted(found: Sequence[Dot], only: frozenset[str] | None = None) -> list[Dot]:

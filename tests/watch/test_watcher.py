@@ -347,9 +347,9 @@ def test_left_is_reported():
 
 
 @pytest.mark.parametrize("counted_classes, joins", [
-    (frozenset({"stranger"}), False),  # PD194-D1 A (provisional): a party dot does not count
-    (frozenset({"stranger", "party"}), True),  # B
-], ids=["A", "B"])
+    (frozenset({"stranger"}), False),  # COUNTED patched to strangers only: a party dot does not count
+    (frozenset({"stranger", "party"}), True),  # the default (H124)
+], ids=["strangers only", "both"])
 def test_the_watcher_counts_with_COUNTED_as_it_is_when_it_runs(monkeypatch: pytest.MonkeyPatch,
                                                                counted_classes: frozenset[str], joins: bool):
     holder, clock, calls = Holder(), Clock(), Calls()
@@ -357,6 +357,62 @@ def test_the_watcher_counts_with_COUNTED_as_it_is_when_it_runs(monkeypatch: pyte
     monkeypatch.setattr(dots, "COUNTED", counted_classes)  # after the watcher was made
     step_new_frames(w, holder, clock, range(21))
     assert [e.kind for e in calls.events] == (["joined"] if joins else [])
+
+
+def test_the_default_counts_strangers_and_party_members():
+    # H124: no `count_party` given: avoid anyone, a lone stranger and a lone party member each make "joined".
+    for only in ([STRANGER], [PARTY]):
+        holder, clock, calls = Holder(), Clock(), Calls()
+        w = make(holder, Find(lambda i, only=only: only), clock, calls)
+        step_new_frames(w, holder, clock, range(21))
+        assert [(e.kind, e.dots) for e in calls.events] == [("joined", tuple(only))]
+
+
+@pytest.mark.parametrize("count_party, joins", [(True, True), (False, False)], ids=["party counted", "party off"])
+def test_count_party_decides_whether_a_party_dot_counts(count_party: bool, joins: bool):
+    holder, clock, calls = Holder(), Clock(), Calls()
+    w = Watcher(holder, on_event=calls.on_event, on_error=calls.on_error, find=Find(lambda i: [PARTY]), clock=clock,
+                count_party=count_party)
+    step_new_frames(w, holder, clock, range(21))
+    assert [e.kind for e in calls.events] == (["joined"] if joins else [])
+
+
+def test_with_party_off_a_stranger_still_counts_beside_a_party_member():
+    holder, clock, calls = Holder(), Clock(), Calls()
+    w = Watcher(holder, on_event=calls.on_event, on_error=calls.on_error, find=Find(lambda i: [PARTY, STRANGER]),
+                clock=clock, count_party=False)
+    step_new_frames(w, holder, clock, range(21))
+    assert [(e.kind, e.dots) for e in calls.events] == [("joined", (STRANGER,))]  # the party dot is not reported
+
+
+OWN_RGB = (226, 206, 48)  # Helix's own dot, a solid 6x6 core
+DIAMOND_PART_RGB = (230, 172, 24)  # frame_000400.png: the party-range part of the orange diamond the own dot leaves
+PARTY_CORE_RGB = (210, 146, 44)
+
+
+def own_dot_frame(with_party_member: bool = False) -> np.ndarray:
+    img = np.empty((90, 120, 3), np.uint8)
+    img[:] = (20, 24, 30)
+    img[30:36, 30:36] = OWN_RGB
+    img[30:38, 36:40] = DIAMOND_PART_RGB  # 4x8, against the own dot (the shape that fills 1,821 of 2,044 real frames)
+    if with_party_member:
+        img[60:69, 80:89] = PARTY_CORE_RGB  # a 9x9 orange dot far from the own dot
+    return img
+
+
+def test_the_own_dot_never_counts_with_party_members_counted():
+    # H124 binding condition (PD196-ADJ concern 1): the real finder, the defaults, 4 s of new frames showing only the
+    # own dot and its diamond: no "joined". The same frames with a real party member in them do join, so a pass is
+    # not the watcher being blind to orange.
+    for member, joins in ((False, False), (True, True)):
+        holder, clock, calls = Holder(), Clock(), Calls()
+        w = Watcher(holder, on_event=calls.on_event, on_error=calls.on_error, clock=clock)
+        for k in range(41):
+            holder.minimap_frame = own_dot_frame(member)
+            clock.now = k * STEP
+            w.step()
+        assert [(e.kind, [d.cls for d in e.dots]) for e in calls.events] == ([("joined", ["party"])] if joins else [])
+        assert calls.errors == []
 
 
 def test_the_presence_given_is_the_one_fed():

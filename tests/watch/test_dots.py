@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from src.watch import dots
-from src.watch.dots import DOT_CLASSES, Dot, DotClass, counted, find_dots
+from src.watch.dots import DOT_CLASSES, Dot, DotClass, counted, counted_classes, find_dots
 
 BG = (20, 24, 30)
 OUTLINE_RGB = (95, 95, 95)  # V about 95: below every class's V floor
@@ -350,6 +350,25 @@ def test_counted_reads_COUNTED_at_call_time(monkeypatch):
     assert counted(found) == [_STRANGER_DOT]
     monkeypatch.setattr(dots, "COUNTED", frozenset({"stranger", "party"}))
     assert counted(found) == found  # fails if the set is bound at definition
+
+
+def test_the_default_counts_strangers_and_party_members():
+    # H124: Hong's default is to avoid anyone, so both colours count until the user turns the party one off.
+    found = [_STRANGER_DOT, _PARTY_DOT]
+    assert dots.COUNTED == frozenset({"stranger", "party"})
+    assert counted(found) == found
+
+
+def test_counted_classes_keeps_strangers_and_drops_party_only_when_asked(monkeypatch):
+    found = [_STRANGER_DOT, _PARTY_DOT]
+    assert counted_classes(True) == frozenset({"stranger", "party"})
+    assert counted_classes(False) == frozenset({"stranger"})
+    assert counted(found, counted_classes(True)) == found
+    assert counted(found, counted_classes(False)) == [_STRANGER_DOT]
+    monkeypatch.setattr(dots, "COUNTED", frozenset({"stranger"}))  # read at call time, like `counted`
+    assert counted_classes(True) == frozenset({"stranger"})
+    monkeypatch.setattr(dots, "COUNTED", frozenset({"stranger", "party", "friend"}))
+    assert counted_classes(False) == frozenset({"stranger", "friend"})  # only the party class is the optional one
 
 
 def test_a_new_class_row_is_found_without_code_changes():
