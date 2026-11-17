@@ -21,7 +21,8 @@ goes on, so the caller can tell the user the truth (PD195-RR RR-m2):
 `on_error` itself must not raise.
 
 Where the plan is silent:
-- Anything else that raises in a poll, from reading the frame to the tracker, ends watching as the finder does.
+- Anything else that raises in a poll, from reading the frame to the tracker, or in the clock reads that schedule the
+  polls, ends watching as the finder does.
 - `step` on a holder without the two names reports as `start` does and ends watching.
 - After `close`, or after watching ended on an error, `start` starts nothing and `step` polls nothing; a second `start`
   while the thread runs starts no second thread. An error found after `close` is not reported.
@@ -120,15 +121,28 @@ class Watcher:
             return getattr(self._shared, "minimap_frame", _NO_HOLDER)
 
     def _run(self) -> None:
-        due = self._clock()
-        while not self._ended.is_set():
+        due = self._schedule_clock()
+        while due is not None and not self._ended.is_set():
             self.step()
+            now = self._schedule_clock()
+            if now is None:
+                break
             due += self._interval_ns
-            wait_ns = due - self._clock()
+            wait_ns = due - now
             if wait_ns > 0:
                 self._ended.wait(wait_ns / 1e9)  # `close` wakes it at once
             else:
-                due = self._clock()  # running late: the next poll is one interval from now, not a burst to catch up
+                # Running late: the next poll runs at once and the one after it an interval later, not a burst of
+                # polls to catch up.
+                due = self._schedule_clock()
+
+    def _schedule_clock(self) -> int | None:
+        """The clock, read to schedule the polls, or None if it raised: watching then ends as on an error in a poll."""
+        try:
+            return self._clock()
+        except Exception as e:
+            self._stop_watching(_describe(e))
+            return None
 
     def _deliver(self, event: PresenceEvent) -> None:
         try:

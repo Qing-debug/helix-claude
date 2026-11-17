@@ -94,6 +94,15 @@ def test_rejoin_after_left_is_a_new_joined():
     assert kinds(events) == [("joined", at(2.0)), ("left", at(7.0)), ("joined", at(9.6))]
 
 
+def test_a_new_joined_counts_from_its_own_first_dot_frame():
+    # spec: after "left", the next 2 s of presence is a new "joined". With leave_s shorter than gap_s, "left" (1.3) comes
+    # within gap_s of the last dot frame before it (1.0); the dots from 1.4 still start a new count, so the new "joined"
+    # is at 2.4, a full join_s later, not at 1.4 (the stretch from 0.0 carried on).
+    p = Presence(join_s=1.0, leave_s=0.2, gap_s=0.5)
+    events = feed_span(p, 0.0, 1.0, dot=True) + feed_span(p, 1.1, 1.3, dot=False) + feed_span(p, 1.4, 3.0, dot=True)
+    assert kinds(events) == [("joined", at(1.0)), ("left", at(1.3)), ("joined", at(2.4))]
+
+
 def test_stale_frames_count_as_neither():
     # Joined, then no new frame for 3 s (minimap lost, a map change): no "left", and the dots after it are the same presence.
     p = Presence()
@@ -113,6 +122,16 @@ def test_a_stale_gap_ends_the_absence_stretch():
     p = Presence()
     events = feed_span(p, 0.0, 4.9, dot=True) + feed_span(p, 5.0, 6.0, dot=False) + feed_span(p, 9.0, 12.0, dot=False)
     assert kinds(events) == [("joined", at(2.0)), ("left", at(11.0))]
+
+
+def test_a_feed_gap_of_exactly_gap_s_ends_no_stretch():
+    # The plan: a gap between two fed frames "longer than gap_s" ends the stretch in progress; one of exactly 0.5 s does not.
+    # Presence: dot frames to 1.0, no frame until 1.5, dot frames from 1.5: the count from 0.0 goes on (not joined at 3.5).
+    p = Presence()
+    events = feed_span(p, 0.0, 1.0, dot=True) + feed_span(p, 1.5, 4.9, dot=True)
+    # Absence: dotless frames 5.0-6.0, no frame until 6.5, dotless from 6.5: the count from 5.0 goes on (not left at 8.5).
+    events += feed_span(p, 5.0, 6.0, dot=False) + feed_span(p, 6.5, 9.0, dot=False)
+    assert kinds(events) == [("joined", at(2.0)), ("left", at(7.0))]
 
 
 @pytest.mark.parametrize("start_s", [0.0, 5000.0])

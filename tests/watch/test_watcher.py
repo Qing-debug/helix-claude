@@ -41,16 +41,23 @@ class Holder:
 
 class TickingHolder:
     """Like the capture thread at 10 frames a second, on a fake clock: every read of `minimap_frame` is a new frame,
-    100 ms after the last. `clock` reads that time."""
+    100 ms after the last. `clock` reads that time. After `MAX_READS` reads the frame and the clock stop (the same
+    frame, the same time), so a thread that a broken `close` left running waits between polls instead of spinning: the
+    test fails in seconds rather than hanging the run."""
+
+    MAX_READS = 10_000  # far more than any test needs
 
     def __init__(self) -> None:
         self.minimap_frame_lock = threading.Lock()
         self.reads = 0
+        self._frame = new_frame()
 
     @property
     def minimap_frame(self) -> np.ndarray:
-        self.reads += 1
-        return new_frame()
+        if self.reads < self.MAX_READS:
+            self.reads += 1
+            self._frame = new_frame()
+        return self._frame
 
     def clock(self) -> int:
         return self.reads * STEP
@@ -202,6 +209,45 @@ def test_a_raising_finder_reports_once_and_stops_watching():
     finally:
         w.close()  # a thread left running would spin through the rest of the run
     assert errors == [("RuntimeError: bad frame", True)]
+
+
+@pytest.mark.parametrize("raising_read", [1, 2, 3, 4], ids=["at start", "frame time", "wait", "late"])
+def test_a_raising_clock_reports_once_and_stops_watching(raising_read: int):
+    # The thread reads the clock at its start (1), for a new frame's time (2), for the wait to the next poll (3) and,
+    # running late, to schedule the next poll (4). This clock moves 100 ms a read, so the first poll is late and every
+    # read happens; the one numbered `raising_read` raises.
+    holder = TickingHolder()
+    started = threading.Event()
+    threads: list[threading.Thread] = []
+    clock_reads = [0]
+    calls = Calls()
+    find = Find(lambda i: [])
+
+    def clock() -> int:
+        clock_reads[0] += 1
+        if clock_reads[0] == 1:
+            threads.append(threading.current_thread())
+            started.set()
+        if clock_reads[0] == raising_read:
+            raise RuntimeError("clock broke")
+        return clock_reads[0] * STEP
+
+    w = make(holder, find, clock, calls)
+    try:
+        w.start()
+        assert started.wait(WAIT_S)
+        threads[0].join(WAIT_S)
+        assert not threads[0].is_alive()  # the thread ended by itself, before any close
+    finally:
+        w.close()
+    assert calls.errors == [("RuntimeError: clock broke", True)]
+    polls = 0 if raising_read == 1 else 1
+    assert holder.reads == 1 + polls  # `start` reads the frame once to check the holder; no poll after the failure
+    assert len(find.frames) == (1 if raising_read >= 3 else 0)
+    assert w.step() is None
+    w.start()  # watching has ended: no poll, no thread
+    assert holder.reads == 1 + polls
+    assert calls.errors == [("RuntimeError: clock broke", True)]
 
 
 def test_a_raising_on_event_is_reported_and_watching_goes_on():

@@ -3,7 +3,7 @@
 Plan: `docs/superpowers/plans/2026-11-17-p1d-detect.md`; spec: `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`. While a walk runs, the watcher reads the minimap frame Helix already captures, finds other players' dots by colour and size, and reports "joined" when a counted dot has been seen for 2 s and "left" when none has been seen for 2 s. A detection never stops the run and nothing here presses a key.
 
 - `dots.py`: `find_dots(rgb)` (:121), the pure finder (HSV colour classes, 8-connected blobs, the bounds of one dot, the own-marker rule), and `counted(found)` (:143), the dots whose class counts.
-- `presence.py`: `Presence.feed(t_ns, dots)` (:45), the pure 2-second rule.
+- `presence.py`: `Presence.feed(t_ns, dots)` (:63), the pure 2-second rule.
 - `watcher.py`: `Watcher`, the daemon thread `watch` that polls `SharedInfo.minimap_frame` `WATCH_FPS` (10) times a second, feeds each new frame through `find`, `counted` and `Presence`, and calls `on_event` / `on_error`.
 - `harness/eval_dots.py`: the offline scorer, `python -m src.watch.harness.eval_dots --positives <folder> --negatives <list file>` (its docstring has the exit codes).
 
@@ -25,7 +25,7 @@ The watcher reads only `minimap_frame`, under `minimap_frame_lock`, and nothing 
 
 ## Traps
 
-- A new frame is told by identity, not by copy: the capture thread assigns a new array to every frame it publishes, so the watcher keeps the last reference and skips a frame that `is` it (`watcher.py:92`). A copy under the lock would make every poll new, and an `id()` can be reused once a frame is freed.
+- A new frame is told by identity, not by copy: the capture thread assigns a new array to every frame it publishes, so the watcher keeps the last reference and skips a frame that `is` it (`watcher.py:93`). A copy under the lock would make every poll new, and an `id()` can be reused once a frame is freed.
 - The friend and guild colours are unmeasured (no capture yet): such a dot is not a class and is never found.
 - A finder error stops watching for the rest of the run (one `on_error(..., True)`; the walk goes on).
 - A dot drawn over another can hide it (the game draws the top dot whole over the lower one), so a count is a lower bound.
