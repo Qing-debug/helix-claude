@@ -48,6 +48,8 @@ Only merge code that really works. A merges when its real-hardware targets pass.
 
 Affects: the Shipping section of each spec, branch layout (`p1a-input`, `p1b-*`, `p1c-*`, `p1d-*`) and what lands on `master`.
 
+Amended for Feature D only by H110 (2026-11-17).
+
 ## H5 (2026-10-21): "Prefer false stops" applies to the lie detector and white room too
 
 "Prefer false stops over misses" applies to the lie detector and the white room as well as whispers. Fine for now. The `docs/vision.md` edit changing "GM whisper" to "whisper" is okay.
@@ -2878,3 +2880,39 @@ In plain words: nothing more is built; the provisional choice is confirmed.
 Cost if wrong: the message may flash on each map change (an open review point, VIS162-FIX-review M1). Undo: Hong asks for option B.
 
 Pointer: question bank QB263; H97.
+
+## H109 (2026-11-17): Feature D is cut to one job: notice that another player is on the current map (Hong, chat 2026-11-16, and set pd192)
+
+Context: Feature D (watching and logging: the lie detector, any whisper, the white room, incident folders, a screen trail, rune logging) had a written plan on branch `p1d-watching` and two open question sets (pd182, pddanger186). Hong cut it in chat; the game facts and rules the cut feature needs were then asked on his Q&A page (set pd192).
+
+Ruling [Hong], verbatim, chat 2026-11-16: "honestly for now, feature D only really only nneeds onne thing, registerr wheen someone else has joined the current map so that we can swap to a new channel (same map just different channel). Everything else eis unnnecessary work for now".
+
+Ruling [Hong], verbatim, set pd192 (2026-11-17):
+- pd192-1, how other players show on the minimap: "Look at my two most recennt screennshots. The onee with orange dota denotes party members in the same map, the one with red dots denotes a stranger in the same minimap (not party nor a friend). I am not sure if someone you are friends with (game has each othe as friends thru the in gamee add friend mechanic) will be of a diffeerent colour so keep that as something we nneed to check".
+- pd192-2, how long a dot must stay before it counts as "someone joined": "2 seconds".
+- pd192-3, a player already there at Start: "Count it, the same as a new arrival" (option A).
+- pd192-4, what Helix does on a detection: "Show it in the Route tab and keep walking" (option A).
+
+In plain words: Feature D now notices, from the minimap only, that another player is on the current map: a red dot (a stranger) that stays 2 seconds, including one already there when the walk starts. It shows this in the Route tab and keeps walking; changing channel is the next step, not part of this feature, and nothing in it presses a key. Whether orange dots (party members) count is still open (PD194-D1); the friend dot's colour is a check for Hong's hands. Everything else in the old spec D is parked, not cancelled: H2's "any whisper stops the bot" and H5 stay on record, unused while parked. The question sets pd182 and pddanger186 are retired (pd182-3 became pd192-5, H110). The new spec `docs/superpowers/specs/2026-11-17-p1d-detect-design.md` replaces `2026-10-21-p1d-watching-and-logging-design.md`; the new plan is `docs/superpowers/plans/2026-11-17-p1d-detect.md`, on branch `p1d-detect`. Orange = party member and red = stranger is a candidate standing fact, not added to the list without Hong's yes.
+
+Affects: spec D and plan D (replaced), `docs/vision.md` Phase 1 item 5, branch `p1d-watching` (kept, parked: its old plan's screen recorder and Reddit download are not run), the Q&A sets pd182 and pddanger186.
+
+Cost if wrong: the parked detectors wait; their plan stays in git on `p1d-watching` (e42a7f4).
+
+Undo: Hong says so.
+
+Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:78` (chat) and `:95-99` (pd192); question bank QB330 to QB333; orchestrator notes `PDSCOPE192.md`, `PD194-REPLAN.md`.
+
+## H110 (2026-11-17): H4's merge rule is changed for Feature D only (Hong's pd192-5)
+
+Context: H4 says "B, C and D merge only after in-game sign-off. C branches off `p1b` and D off `p1c`." Feature C (runes) is blocked, so under H4 Feature D would wait for it. Asked on the Q&A page (set pd192, pd192-5, the re-ask of pd182-3).
+
+Ruling [Hong], verbatim: "Change your rule for Feature D only: build it off the route-walking branch, merge after review and your in-game sign-off" (option A).
+
+In plain words: Feature D is built on branch `p1d-detect` off `p1b-route-walking` and merges after review and Hong's in-game sign-off, without waiting for Feature C. H4 stands unchanged for every other feature. The option text does not name the branch D merges into; read with H4, that is the branch it was built from, `p1b-route-walking`, and from there `master` as for B.
+
+Affects: spec D's Shipping section, branch `p1d-detect`.
+
+Cost if wrong: D lands before C; if C later needs D changed, that is a follow-up on top. Undo: Hong says so.
+
+Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:95`; question bank QB334; H4.

@@ -47,7 +47,7 @@ The bot, on that map:
 2. Knows how far each movement skill travels. Kanna's main movement ability (teleport) is already measured by the user: 19 px horizontal, 23 px vertical on the minimap (`src/classes/classes.py`) (not measured on FF2; see docs/decisions.md H3). A calibration step is only needed for any other movement skills Phase 1 ends up using.
 3. Walks the map's route (the blue-node rotation from a map-editor CSV) reliably, using the character's movement abilities. No attacking yet.
 4. Notices a rune has spawned and, **once it finishes the node it is currently travelling to** (the "good stopping point"), goes to the rune, interacts with it, reads it (static and spinning arrows), and inputs the answer.
-5. Recognises when a lie detector or a whisper appears, saves a screenshot and a timestamped log entry for the user to review later, and handles it as below. The user won't always be there when it happens.
+5. Notices from the minimap that another player is on the current map (a dot that is not the character's own, seen for 2 seconds, including one already there at Start), shows it in the Route tab and keeps walking. Changing channel when that happens is the next step, not part of this item (Phase 3 lists it). Watching for the lie detector and whispers is parked (H109; spec `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`).
 
 ### Phase 2 — combat and routines: kill mobs well
 

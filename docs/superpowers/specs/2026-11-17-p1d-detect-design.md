@@ -1,0 +1,168 @@
+# Phase 1 · Feature D: notice another player on the map
+
+*Design, 2026-11-17. Part of Phase 1 in `docs/vision.md`; read that first. **Replaces**
+`docs/superpowers/specs/2026-10-21-p1d-watching-and-logging-design.md` (watching and logging), which stays in git as
+history; its goals are parked, not cancelled (H109). Plan: `docs/superpowers/plans/2026-11-17-p1d-detect.md`.*
+
+## Why
+
+Hong, chat 2026-11-16 (H109), verbatim: "honestly for now, feature D only really only nneeds onne thing, registerr
+wheen someone else has joined the current map so that we can swap to a new channel (same map just different channel).
+Everything else eis unnnecessary work for now".
+
+This feature builds the first half: Helix notices that another player is on the current map. The channel change that
+will use it is later work (Hong's pd192-4, below); nothing in this feature presses a key.
+
+## Goals
+
+1. While a walk runs, Helix watches the minimap picture it already captures for the dot of another player.
+2. A dot that stays on the minimap for 2 seconds counts as "someone joined".
+3. A player who is already on the map when the walk starts counts the same as one who arrives later.
+4. On a detection Helix shows it in the Route tab (and on the walk CLI's console) and keeps walking.
+
+## Non-goals
+
+- Changing channel, or any key press. Phase 3 in `docs/vision.md` keeps "changing channel (other players present,
+  ...)"; Hong's goal above makes it the next step after this feature, not part of it.
+- Everything else in the replaced spec: the lie detector, whispers, the white room, incident folders, full-screen
+  pictures, the rolling screen trail, rune logging (parked, H109). The old plan's screen recorder (T2) and Reddit
+  download (T3) stay parked on branch `p1d-watching`; nobody runs them.
+- Watching while no walk runs (the Route tab idle, the map editor). Goal 4 ties the detection to a walk.
+- Players the minimap does not show (a hidden GM, a hidden mode). Not detectable from the minimap.
+
+## Decided by Hong
+
+All verbatim from his Q&A page, set pd192 (2026-11-17; ledger `helix-share/.superpowers/sdd/2026-11-15-share/
+progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
+
+- pd192-1, how other players show (QB330): "Look at my two most recennt screennshots. The onee with orange dota
+  denotes party members in the same map, the one with red dots denotes a stranger in the same minimap (not party nor a
+  friend). I am not sure if someone you are friends with (game has each othe as friends thru the in gamee add friend
+  mechanic) will be of a diffeerent colour so keep that as something we nneed to check".
+- pd192-2, how long a dot counts (QB331): "2 seconds".
+- pd192-3, a player already there at Start (QB332): "Count it, the same as a new arrival" (option A).
+- pd192-4, what Helix does on a detection (QB333): "Show it in the Route tab and keep walking" (option A).
+- pd192-5, merge rule (QB334): "Change your rule for Feature D only: build it off the route-walking branch, merge after
+  review and your in-game sign-off" (option A). H4 is amended for D only (H110).
+
+## Open items
+
+- **Do party members count as "joined"? (PD194-D1, open.)** pd192-1 says how party dots look, not whether they count.
+  The detector supports any set of counted colours; the plan writes the counted set only from Hong's answer.
+- **The friend dot colour is unknown** (pd192-1). A check for Hong's hands: with his second account (or a friend) added
+  as an in-game friend and not in his party, on his map, an agent captures the minimap (capture only, no key). Until
+  then the colour table has no "friend" row; a friend whose dot is red counts as a stranger.
+- **What the Route tab shows, and the run-folder record (PD194-D2, PD194-D3, made provisionally).** Sections
+  "What Hong sees" and "What is recorded" below are the provisional choices.
+
+## Constraints and facts
+
+- Anti-cheat (H56, standing fact): detection reads only `SharedInfo.minimap_frame`, the RGB picture the vision thread
+  already grabs from the monitor (monitor capture is accepted, H58), under `minimap_frame_lock`, as
+  `src/route/position.py` does. Nothing reads MapleStory's memory or opens, queries or enumerates its process or window.
+  `tests/test_anti_cheat_names.py` scans `src/` and stays green.
+- No key is sent by this feature: `src/watch/` imports nothing from `src.input`, `src.route`, `src.gui` or `src.vision`
+  (an import-linter contract). So spec A's timing targets (Delivered timing, Timing realism) are untouched.
+- "The current map" needs no extra work: the minimap shows only the map the character is on, so any other player's dot
+  on it is on this map and this channel.
+- Any map (Hong's standing fact): no per-map values; the colours and dot sizes are the game's, measured once.
+- The walker and planner files stay frozen (`src/route/CLAUDE.md`, Traps); the watcher talks to the run only through
+  `RunSession`.
+
+### Dot colours measured from Hong's screenshots (2026-11-17)
+
+Files (his two newest, the ones pd192-1 points to): `C:/Users/Qing_programming/Pictures/Screenshots/Screenshot
+2026-11-17 000312.png` (298x283, Black Heaven Frenzied Ship: his yellow dot, 3 orange party dots, a green NPC) and
+`Screenshot 2026-11-17 000326.png` (427x177, Lake of Oblivion / Nameless Town: his yellow dot, red dots, green NPCs,
+portals). Method: the repo venv's OpenCV, `cv2.cvtColor(BGR2HSV)` (H 0-179, S and V 0-255); 8-connected blobs of the
+pixels with S > 120 and V > 140; per blob the mean RGB and the H, S, V ranges; then each candidate range below run on
+both files. The crops were also viewed enlarged (x4, x5): every player dot is a round colour core with a light grey
+ring 1-2 px wide; NPCs are green capsules.
+
+| Dot | File | Blobs | Mean RGB | H (median) | S | V | Core size (px) |
+|---|---|---|---|---|---|---|---|
+| Own (yellow) | 000326 | 1 | (226, 206, 48) | 25-30 (27) | 181-220 | 142-255 | 8x9, 59 |
+| Own (yellow) | 000312 | 1 | (221, 207, 73) | 26-29 (27) | 124-198 | 145-251 | 12x12, 122 |
+| Party (orange) | 000312 | 3 (two overlap) | (202-214, 142-151, 38-51) | 16-25 (18-19) | 121-255 | 141-255 | 10-12 x 10-11, 76-94 |
+| Stranger (red), whole dot | 000326 | 3 | (218-220, 6, 6) | 0 | 200-255 | 141-253 | 6-7 x 8, 40-42 |
+| Stranger (red), partly hidden | 000326 | 3 | (214-225, 38-44, 38-44) | 0 | 127-255 | 142-255 | 4-5 x 7-8, 26-37 |
+
+Things on the minimap that must not count: NPC capsules H 60 (6x10); portals H 95-102 (11x11 rings); triangles H 150
+(magenta), H 85-86 (cyan), H 32-37 (yellow-green); in Black Heaven the map art, pink H 170-172 (S 121-198, V 141-220)
+and red-brown H 6-13 (S 122-237, V 141-178).
+
+Starting ranges, tested on both files: stranger H 0-6 or 174-179, S >= 150, V >= 180 gives the 6 red blobs of 000326
+(4x5 to 7x6, 13-33 px) and nothing in 000312; party H 13-23, S >= 150, V >= 180 gives the 3 orange dots of 000312
+(9x9, 9x8, 9x9; 49-67 px) plus two wide blobs in the "MINI MAP" title text (14x5, 11x5) and, in 000326, two thin blobs
+on a quest NPC icon (3x4, 9x2), all of which a shape bound (each side 4 to 12 px, longer side at most twice the
+shorter) drops. Caveats: 000312 looks resampled (soft edges, dots about 1.4 times the size of 000326's), so neither
+file fixes the dot size; the stranger range's margin to the red-brown map art is thin (V 178 against 180). The final
+constants come from Helix's own captured frames (plan Task 1) and the scorer (plan Task 3).
+
+## Design
+
+**The dot finder** (`src/watch/dots.py`, pure numpy/cv2). For one RGB minimap frame: convert to HSV, mask each colour
+class of a table (`DOT_CLASSES`: name, HSV ranges; rows "stranger" and "party" now, "friend" when measured), take
+8-connected blobs, keep the ones inside the shape bounds, and return them as dots (class, centre, size). The own dot is
+yellow, its own colour, and is never counted. A table row is the only change needed to add a colour.
+
+**Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
+
+**The 2-second rule (pd192-2) and Start (pd192-3).** A presence tracker (`src/watch/presence.py`, pure, fake clock in
+tests) is fed every new frame. "Joined" fires once when frames have had a player for 2.0 s without a gap longer than
+0.5 s (a dot passing behind an NPC icon or under the own dot for a moment does not restart the count; agent's value).
+"Left" fires when 2.0 s of new frames have had no player (agent's value, the same 2 s). After "left", the next 2 s of
+presence is a new "joined". The tracker starts when the walk starts, so a player already there is "joined" 2 s after
+Start, like any arrival. A frame that is not new (same object as the last one: the minimap is lost, a map change)
+counts as neither; a gap of more than 0.5 s with no new frame ends the current stretch.
+
+**The watcher** (`src/watch/watcher.py`). A daemon thread `watch`, started by `RunSession` beside the recorder thread
+when the walk starts and closed in its cleanup. It polls the shared frame 10 times a second (as the recorder does,
+`RECORD_FPS`), copies nothing under the lock (it takes the reference, as `record_minimap.shared_frames` does), runs the
+finder and the tracker outside the lock, and on "joined" or "left" calls the callbacks `RunSession` gave it. It never
+stops the run and never presses a key. A finder that raises is reported once and the watcher stops watching; the walk
+goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
+
+## What Hong sees (PD194-D2, made provisionally)
+
+- On "joined": the Route tab's status line gets " Another player is on this map (since HH:MM:SS)." after its running
+  text ("Running. F12 or Stop ends the run. Clicking this app also stops it.", `route_tab.py:294`), and the console box
+  gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class).
+- On "left": the status line goes back to the running text alone and the console box gets "The other player has left
+  the map (HH:MM:SS)."
+- The walk CLI prints the same console lines. No window, sound, dialog or focus change (spec
+  `2026-10-31-route-tab-design.md` 5.12). The walk's end texts and exit codes do not change: a detection does not end
+  the run.
+- If the watcher cannot watch (a finder error), one console line "Not watching for other players: <reason>. The walk
+  goes on."
+
+## What is recorded (PD194-D3, made provisionally)
+
+Each run folder gains `players.jsonl`: one line per "joined" or "left", `{"event", "t_ns", "wall_utc", "dots": [{"class",
+"x", "y"}]}`, written as it happens. It is the sign-off's evidence and what the later channel change will read. The
+minimap recording (H62, `frames/`) already shows the dots themselves.
+
+## Verification
+
+- Positives: Helix's own captured minimap frames with strangers (a town) and with party members (Hong's party), plus
+  his two screenshots; negatives: the minimap frames of past runs (`data/route/*/frames/`) and `data/recordings/`,
+  checked to have no other player.
+- The scorer (`src/watch/harness/eval_dots.py`) prints, per class, positives hit and false dots on negatives.
+- Unit tests for the finder (synthetic dots in the measured colours, with ring), the tracker (fake clock), the watcher
+  (fake frames) and the session and tab wiring (the fakes of `tests/route/test_session.py`).
+
+## Reliability targets
+
+*Set by Claude; Hong can override any of them.*
+
+| What | Target |
+|---|---|
+| Finder, positives | Every positive frame gives at least one dot of its class. |
+| Finder, negatives | 0 counted dots on every negative frame (at least 5,000 frames, if that many exist; the scorer prints the number). |
+| Cost | One finder call on the largest minimap seen (800x500) under 2 ms at p99, so 10 calls a second take under 2% of one core. |
+| In-game sign-off (supervised, Hong) | A stranger (or Hong's second account, not in his party) entering the map is shown within 2 to 3 s; one already there at Start is shown about 2 s after the walk starts; "left" is shown after they go; 0 detections over his solo supervised walks. |
+
+## Shipping
+
+Only code that really works is merged (Hong, 2026-10-21). Under H110 (pd192-5, amending H4 for D only): branch
+`p1d-detect` off `p1b-route-walking`; it merges after review and Hong's in-game sign-off, without waiting for Feature C.
