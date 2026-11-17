@@ -47,11 +47,20 @@ progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
 
 ## Open items
 
-- **Do party members count as "joined"? (PD194-D1, open.)** pd192-1 says how party dots look, not whether they count.
-  The detector supports any set of counted colours; the plan writes the counted set only from Hong's answer.
+- **Do party members count as "joined"? (PD194-D1, open: Hong has not answered.)** pd192-1 says how party dots look,
+  not whether they count. The detector supports any set of counted colours (the one constant `dots.COUNTED`). Built
+  provisionally on option A: only red (stranger) dots count; undo by adding "party" to that constant and re-running
+  the scorer with party counted. The wording of `docs/vision.md:50` waits for his answer.
 - **The friend dot colour is unknown** (pd192-1). A check for Hong's hands: with his second account (or a friend) added
   as an in-game friend and not in his party, on his map, an agent captures the minimap (capture only, no key). Until
   then the colour table has no "friend" row; a friend whose dot is red counts as a stranger.
+- **The guild-member dot colour is unknown** (Hong has not mentioned guild members). Same visit, only if he has a guild
+  member available (in his guild, not in his party, not a friend): the same capture and measurement. Until then there
+  is no "guild" row; a guild member whose dot is red counts as a stranger.
+- **Touching dots (PD195-PF-D1, made provisionally).** Two dots whose cores touch are one blob wider than a single dot
+  ("3 (two overlap)" in Hong's party screenshot). The finder keeps such a blob as present (Design, below), so two
+  players standing close are not missed; it widens the "each side 4 to 12 px" bound of one dot. Undo: keep only the
+  bounds of one dot.
 - **What the Route tab shows, and the run-folder record (PD194-D2, PD194-D3, made provisionally).** Sections
   "What Hong sees" and "What is recorded" below are the provisional choices.
 
@@ -95,7 +104,8 @@ Starting ranges, tested on both files: stranger H 0-6 or 174-179, S >= 150, V >=
 (4x5 to 7x6, 13-33 px) and nothing in 000312; party H 13-23, S >= 150, V >= 180 gives the 3 orange dots of 000312
 (9x9, 9x8, 9x9; 49-67 px) plus two wide blobs in the "MINI MAP" title text (14x5, 11x5) and, in 000326, two thin blobs
 on a quest NPC icon (3x4, 9x2), all of which a shape bound (each side 4 to 12 px, longer side at most twice the
-shorter) drops. Caveats: 000312 looks resampled (soft edges, dots about 1.4 times the size of 000326's), so neither
+shorter) drops (with Design's touching-dots rule the 14x5 blob is still dropped, by its shorter side, 5 under 6).
+Caveats: 000312 looks resampled (soft edges, dots about 1.4 times the size of 000326's), so neither
 file fixes the dot size; the stranger range's margin to the red-brown map art is thin (V 178 against 180). The final
 constants come from Helix's own captured frames (plan Task 1) and the scorer (plan Task 3).
 
@@ -103,8 +113,11 @@ constants come from Helix's own captured frames (plan Task 1) and the scorer (pl
 
 **The dot finder** (`src/watch/dots.py`, pure numpy/cv2). For one RGB minimap frame: convert to HSV, mask each colour
 class of a table (`DOT_CLASSES`: name, HSV ranges; rows "stranger" and "party" now, "friend" when measured), take
-8-connected blobs, keep the ones inside the shape bounds, and return them as dots (class, centre, size). The own dot is
-yellow, its own colour, and is never counted. A table row is the only change needed to add a colour.
+8-connected blobs, keep the ones inside the shape bounds, and return them as dots (class, centre, size). The shape
+bounds have two rules: one dot (each side 4 to 12 px, longer side at most twice the shorter, a minimum area), or two or
+more dots whose cores touch (longer side over 12 and at most 26 px, shorter side at least 6 px; no aspect bound), which
+is returned as one dot, so a count of players is a lower bound. Title text, icon slivers and large patches stay out. The
+own dot is yellow, its own colour, and is never counted. A table row is the only change needed to add a colour.
 
 **Counting.** A frame "has a player" when it has at least one dot of a counted class (`COUNTED`, set by PD194-D1).
 
@@ -114,7 +127,9 @@ tests) is fed every new frame. "Joined" fires once when frames have had a player
 "Left" fires when 2.0 s of new frames have had no player (agent's value, the same 2 s). After "left", the next 2 s of
 presence is a new "joined". The tracker starts when the walk starts, so a player already there is "joined" 2 s after
 Start, like any arrival. A frame that is not new (same object as the last one: the minimap is lost, a map change)
-counts as neither; a gap of more than 0.5 s with no new frame ends the current stretch.
+counts as neither; a gap of more than 0.5 s with no new frame ends the current stretch, a stretch of presence before
+"joined" or a stretch of absence before "left" alike (the count of the next stretch starts at the next frame of that
+kind: with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frames counted from 9.0 s).
 
 **The watcher** (`src/watch/watcher.py`). A daemon thread `watch`, started by `RunSession` beside the recorder thread
 when the walk starts and closed in its cleanup. It polls the shared frame 10 times a second (as the recorder does,
@@ -127,14 +142,21 @@ goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
 
 - On "joined": the Route tab's status line gets " Another player is on this map (since HH:MM:SS)." after its running
   text ("Running. F12 or Stop ends the run. Clicking this app also stops it.", `route_tab.py:294`), and the console box
-  gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class).
-- On "left": the status line goes back to the running text alone and the console box gets "The other player has left
-  the map (HH:MM:SS)."
+  gets "Another player is on this map: 1 stranger, seen for 2 s (HH:MM:SS)." (counts per class, a lower bound for
+  touching dots). HH:MM:SS is local time, as the Saved runs list shows it (`route_tab.py:202-203`), of the moment
+  "joined" fires, 2 s after the dot's first frame (the same time in both lines).
+- On "left": the players text leaves the status line and the console box gets "The other player has left the map
+  (HH:MM:SS)."
+- The status line keeps the run's warnings (a recording stopped, the watcher not watching) after the players text, in
+  the order they arrived: running text, then the players text, then the warnings. A players change never erases a
+  warning, and a warning posted before the run's `running` event is kept.
 - The walk CLI prints the same console lines. No window, sound, dialog or focus change (spec
   `2026-10-31-route-tab-design.md` 5.12). The walk's end texts and exit codes do not change: a detection does not end
   the run.
-- If the watcher cannot watch (a finder error), one console line "Not watching for other players: <reason>. The walk
-  goes on."
+- If the watcher cannot watch (it fails to start, or the finder raises): one console line and the same words as a
+  warning on the Route tab's status line, as a recording failure shows, "Not watching for other players: <reason>. The
+  walk goes on." Without the warning the status line would read plain "Running" for the whole run, which looks like
+  "nobody came". On the walk CLI the printed line is the report.
 
 ## What is recorded (PD194-D3, made provisionally)
 
