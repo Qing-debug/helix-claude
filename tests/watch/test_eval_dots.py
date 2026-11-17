@@ -158,11 +158,11 @@ def test_a_positive_frame_with_only_the_diamond_is_a_miss(tmp_path, capsys):
     img = frame()
     box(img, 30, 30, 6, 6, OWN_RGB)
     box(img, 36, 30, 4, 8, DIAMOND_PART_RGB)
-    pos = positives_dir(tmp_path, party=[img])
+    pos = positives_dir(tmp_path, stranger=[stranger_img()], party=[img])  # every row needs its folder (PD198-R3-EXIT2)
     neg = negatives_list(tmp_path, [clean_img()])
     assert run(pos, neg) == 1
     out = capsys.readouterr().out
-    assert verdicts(out) == ["party FAIL", "negatives PASS", "negatives (all classes) PASS"]
+    assert verdicts(out) == ["stranger PASS", "party FAIL", "negatives PASS", "negatives (all classes) PASS"]
     assert "party: 0/1 frames hit" in out
 
 
@@ -222,6 +222,21 @@ def test_a_positives_folder_with_no_class_row_exits_2(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "friend" in captured.err
     assert "FAIL" not in captured.out + captured.err
+    assert verdicts(captured.out) == []
+
+
+@pytest.mark.parametrize("present", ["stranger", "party"])
+def test_a_class_row_with_no_folder_exits_2(tmp_path, capsys, present):
+    # PD198-R3-EXIT2: exit 0 would pass every class while one was never scored.
+    images = {"stranger": [stranger_img()], "party": [party_img()]}
+    missing = "party" if present == "stranger" else "stranger"
+    pos = positives_dir(tmp_path, **{present: images[present]})
+    neg = negatives_list(tmp_path, [clean_img()])
+    assert run(pos, neg) == 2
+    captured = capsys.readouterr()
+    assert f"'{missing}'" in captured.err  # the class
+    assert str(pos / missing) in captured.err  # and the folder expected
+    assert captured.out == ""
     assert verdicts(captured.out) == []
 
 
@@ -298,20 +313,23 @@ def test_a_class_row_added_to_DOT_CLASSES_is_scored(monkeypatch, tmp_path, capsy
     monkeypatch.setattr(dots, "DOT_CLASSES", DOT_CLASSES + (friend,))
     img = frame()
     draw_dot(img, 40, 30, 7, 8, (30, 60, 220))  # HSV H 115
-    pos = positives_dir(tmp_path, friend=[img])
+    pos = positives_dir(tmp_path, stranger=[stranger_img()], party=[party_img()], friend=[img])
     neg = negatives_list(tmp_path, [clean_img()])
     assert run(pos, neg) == 0
-    assert verdicts(capsys.readouterr().out) == ["friend PASS", "negatives PASS", "negatives (all classes) PASS"]
+    assert verdicts(capsys.readouterr().out) == ["stranger PASS", "party PASS", "friend PASS", "negatives PASS",
+                                                 "negatives (all classes) PASS"]
 
 
 def test_the_dot_ranges_are_printed_for_tuning(tmp_path, capsys):
-    pos = positives_dir(tmp_path, stranger=[stranger_img()])
-    neg = negatives_list(tmp_path, [clean_img(), party_img()])
+    pos = positives_dir(tmp_path, stranger=[stranger_img()], party=[party_img()])
+    neg = negatives_list(tmp_path, [clean_img(), party_img(), party_img()])
     run(pos, neg)
     out = capsys.readouterr().out
     h, s, v = (int(c) for c in cv2.cvtColor(np.array([[STRANGER_RGB]], np.uint8), cv2.COLOR_RGB2HSV)[0, 0])
-    assert f"stranger: n=1, H {h}-{h}, S {s}-{s}, V {v}-{v}, w 7-7, h 8-8, area 56-56" in out
-    # the party dot on the negative frame is listed under the negatives, not the positives
+    # the one party dot of the positives and the two of the negatives are counted apart
     positives_part, negatives_part = out.split("dots found in negative frames")
-    assert "party" not in positives_part.split("dots found in positive frames")[1]
-    assert "party: n=1" in negatives_part
+    positives_part = positives_part.split("dots found in positive frames")[1]
+    assert f"stranger: n=1, H {h}-{h}, S {s}-{s}, V {v}-{v}, w 7-7, h 8-8, area 56-56" in positives_part
+    assert "party: n=1," in positives_part
+    assert "party: n=2," in negatives_part
+    assert "stranger:" not in negatives_part  # no stranger dot on the negatives

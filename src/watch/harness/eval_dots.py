@@ -11,7 +11,7 @@ the HSV ranges and sizes of the dots found (for tuning the constants in `dots.py
 class, `negatives` (no counted dot on any negative frame) and `negatives (all classes)` (no dot of any class: each
 negative frame holds only the player's own marker, so a party or stranger dot there is the orange diamond or map art, the
 own-marker check of the plan's Review Focus 8). Exit 0 when every line passes, 1 when one fails, 2 when the setup is
-wrong: nothing is scored then and the message names the folder or file.
+wrong (below): the message names the folder or file, and no verdict is printed.
 
 The scorer sends no key, reads no screen and opens no OpenCV window (`tests/test_anti_cheat_names.py` bans the window
 calls, comments included): it reads PNG files, one at a time (thousands of frames do not fit in memory at once). It
@@ -21,10 +21,12 @@ no classes (PD198-R2 m1).
 
 Where the plan is silent:
 - A setup that would score nothing is exit 2, not a PASS over zero frames: a `--positives` folder with no class folder,
-  an empty list file, an empty or missing listed folder (a run folder instead of its `frames` folder finds no frame, since
-  the glob does not recurse; PD197-T1), and a PNG that cannot be read (it is never scored as a clean negative). The checks
-  run before the first frame is scored, so an exit-2 run prints no verdict.
-- The classes scored are the class folders found, in `DOT_CLASSES` order; a `DOT_CLASSES` row with no folder is not scored.
+  a `DOT_CLASSES` row with no class folder (every row is scored, in `DOT_CLASSES` order, so exit 0 never passes a class
+  that was not scored; PD198-R3-EXIT2), an empty list file, an empty or missing listed folder (a run folder instead of its
+  `frames` folder finds no frame, since the glob does not recurse; PD197-T1), and a PNG that cannot be read (it is never
+  scored as a clean negative). The folder and list checks run before the first frame is scored; an unreadable PNG is found
+  only when it is loaded, after the frames before it were scored, but the report is printed at the end, so an exit-2 run
+  prints no verdict (PD198-R3 m1).
 - The list file is read as UTF-8 with or without a BOM, blank lines skipped.
 - The HSV ranges of a dot are those of the pixels of the blob it was found as: the same class mask and 8-connected
   components as `find_dots`, matched by centroid. They are kept apart for the dots on positive and on negative frames.
@@ -74,7 +76,8 @@ def _find_positives(root: Path, classes: Sequence[DotClass]) -> Result[list[tupl
     found: list[tuple[str, list[Path]]] = []
     for name in known:
         if name not in folders:
-            continue
+            return Failure(f"{root / name}: not found; DOT_CLASSES row {name!r} has no class folder under --positives "
+                           "(every row is scored)")
         files = sorted(p for p in folders[name].rglob("*") if p.is_file() and p.suffix.lower() == ".png")
         if not files:
             return Failure(f"{folders[name]}: no PNG frame for class {name!r}")
