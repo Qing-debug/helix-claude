@@ -7,7 +7,7 @@ conftest.py under tests/). A fake `make_watcher` records how it was built and le
 import json
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 import test_session
@@ -170,6 +170,25 @@ def test_joined_logs_a_line_posts_players_and_writes_the_file(env, wall):
     assert _players(env.events) == [JOINED_TEXT]
     assert _players_lines(env.out) == [{"event": "joined", "t_ns": 123, "wall_utc": WALL.isoformat(),
                                         "dots": [{"class": "stranger", "x": 40.0, "y": 30.0}]}]
+
+
+def test_the_clock_in_the_lines_is_local_time_whatever_zone_the_wall_clock_has(env, monkeypatch):
+    """PD199-R6 m1: the wall clock is in a zone that is not the PC's own (one hour east of it), so a line that printed
+    the wall's own hour, as UTC (`now.strftime`) does, fails on any PC, one at UTC+0 included."""
+    elsewhere = timezone(WALL.astimezone().utcoffset() + timedelta(hours=1))
+    shifted = WALL.astimezone(elsewhere)
+    assert shifted.strftime("%H:%M:%S") != HHMMSS  # the premise: the wall's own hour is not the local one
+    monkeypatch.setattr(session, "_wall_now", lambda: shifted)
+    env.lines = []
+
+    def both(w: FakeWatcher) -> None:
+        _on_thread(lambda: w.on_event(JOINED))
+        _on_thread(lambda: w.on_event(LEFT))
+
+    env.make_watcher = Factory(both)
+    _assert_walk_as_without(env, env.run())
+    assert env.lines.count((JOINED_LINE, False)) == 1 and env.lines.count((LEFT_LINE, False)) == 1
+    assert _players(env.events) == [JOINED_TEXT, ""]
 
 
 def test_joined_counts_each_class():

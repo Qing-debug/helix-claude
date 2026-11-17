@@ -296,7 +296,7 @@ def test_session_and_walk_may_import_watch():
 
 def test_other_route_modules_may_not_import_watch():   # runtime.py and the harness are exempt from rule 6's vision/Windows checks, not from this one
     for rel in (WALKER, "src/route/planner.py", "src/route/position.py", "src/route/sim/run.py", "src/route/runtime.py",
-                "src/route/harness/record_minimap.py"):
+                "src/route/harness/record_minimap.py", "src/route/sim/session.py", "src/route/harness/walk.py"):  # nested files of the two names
         assert import_allowlist_violations(rel, "from src.watch.watcher import Watcher\n") != [], rel
 
 
