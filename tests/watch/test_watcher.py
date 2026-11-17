@@ -232,17 +232,21 @@ def test_a_raising_clock_reports_once_and_stops_watching(raising_read: int):
             raise RuntimeError("clock broke")
         return clock_reads[0] * STEP
 
+    polls = 0 if raising_read == 1 else 1
     w = make(holder, find, clock, calls)
     try:
         w.start()
         assert started.wait(WAIT_S)
         threads[0].join(WAIT_S)
         assert not threads[0].is_alive()  # the thread ended by itself, before any close
+        # Watching has ended, not only the thread (PD199-R7 m1): a failure that reports without ending it would let
+        # `step` poll again here. Before `close`, which would end watching itself.
+        assert w.step() is None
+        assert holder.reads == 1 + polls  # `start` reads the frame once to check the holder; no poll after the failure
     finally:
         w.close()
     assert calls.errors == [("RuntimeError: clock broke", True)]
-    polls = 0 if raising_read == 1 else 1
-    assert holder.reads == 1 + polls  # `start` reads the frame once to check the holder; no poll after the failure
+    assert holder.reads == 1 + polls
     assert len(find.frames) == (1 if raising_read >= 3 else 0)
     assert w.step() is None
     w.start()  # watching has ended: no poll, no thread
