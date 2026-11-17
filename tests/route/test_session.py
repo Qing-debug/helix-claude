@@ -112,7 +112,7 @@ def env(monkeypatch, tmp_path):
     e = SimpleNamespace(log=[], calls=[], stops=[], events=[], sleeps=[], walks=0, out=tmp_path / "run",
                         rotation=rotation, shared=runtime.SharedFrame(), map_csv=FIXTURE, laps=1, countdown_s=0.0,
                         first=Success(None), stop_start=Success(None), on_start=None, on_sleep=None, may_walk=None,
-                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None)
+                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None)
     e.shared.minimap_frame = np.zeros((4, 6, 3), np.uint8)
     e.link = HookLink(SimLink(world, clock, params), e.log)
     e.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
@@ -162,7 +162,7 @@ def env(monkeypatch, tmp_path):
         e.session = RunSession(settings, e.shared, on_event=on_event, make_positions=make_positions,
                                wait_first_frame=wait_first_frame, make_link=lambda: e.link, make_clock=e.make_clock,
                                make_stop=make_stop, start_capture=start_capture, may_walk=e.may_walk, sleep=sleep,
-                               **logged)
+                               make_watcher=e.make_watcher, **logged)  # test_session_watch.py sets `make_watcher`
         return e.session
 
     def run() -> int:

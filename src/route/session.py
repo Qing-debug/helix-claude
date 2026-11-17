@@ -4,8 +4,17 @@
 `run()` loads the route, starts the capture when it was given one, checks the first frame and the character, connects
 the link, builds the walker and the stop control (F12, Ctrl+C, the `--minutes` timer), writes the run files, counts
 down, records the minimap, then runs the walker. One `finally` does the cleanup in the plan's order (timer,
-release_all, recorder, stop.json, step log, leg log, link.close, stop control close); a failing step prints `cleanup
-failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
+release_all, recorder, watcher, stop.json, step log, leg log, link.close, stop control close); a failing step prints
+`cleanup failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
+
+Watching for other players (Feature D plan Task 6; PD194-D2 and PD194-D3 made provisionally): with a `make_watcher`
+(walk.py passes `src.watch.watcher.Watcher`; the simulator and `tools/route_tab_sim.py` pass none) the
+watcher is built and started right after the recorder thread, and closed by the cleanup step `watch` right after
+`record` (no step when building it raised: there is no watcher to close). Its "joined" and "left" reach `_on_players` on
+the watcher's thread: one console line, a `players` event and a `players.jsonl` line (`PLAYERS_FILE`, not in
+`OUT_FILES`: written only on a detection). Every watcher failure, a build or start exception included, reaches
+`_on_watch_error`: one line and a `warning` event, as the recorder's failure does; it never raises. A detection never
+changes the exit code, `stop.json` or the `ended` text.
 
 Rulings this builds on top of the plan text:
 - B19-D1 (lost character): every leg has a `LEG_TIMEOUT_S` (60 s) timeout, written into `session.json`. A leg that
@@ -53,7 +62,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -78,6 +88,8 @@ from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.step_log import MAP_COPY, SNAPSHOT, STEPS_FILE, RunHeader, StepLog
 from src.route.walker import Clock, PositionSource, RealClock, RouteWalker, RunSummary, WalkerConfig
+from src.watch.dots import Dot
+from src.watch.presence import JOIN_S, PresenceEvent
 
 _REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = _REPO / "data" / "route"
@@ -97,6 +109,9 @@ _FRAMES = "frames"
 # map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
+# One line per "joined" or "left" (PD194-D3). Not in OUT_FILES: it is written only on a detection, and a folder holding
+# only this file is not a run's.
+PLAYERS_FILE = "players.jsonl"
 
 
 class RunLink(Link, Protocol):
@@ -123,6 +138,21 @@ class MakeStop(Protocol):
     def __call__(self, on_stop: Callable[[], None], *, log: Callable[[str], None]) -> runtime.StopControl: ...
 
 
+class WatcherLike(Protocol):
+    """What `run()` needs of a watcher: `src.watch.watcher.Watcher` matches (its `close` has a defaulted `join_s`)."""
+
+    def start(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class MakeWatcher(Protocol):
+    """How `run()` builds its watcher (Feature D plan Task 6): the class `Watcher` matches; walk.py passes it."""
+
+    def __call__(self, shared: object, *, on_event: Callable[[PresenceEvent], None],
+                 on_error: Callable[[str, bool], None]) -> WatcherLike: ...
+
+
 @dataclass(frozen=True)
 class RunSettings:
     map_csv: Path
@@ -136,8 +166,8 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class RunEvent:
-    kind: Literal["status", "countdown", "running", "warning", "ended"]
-    text: str
+    kind: Literal["status", "countdown", "running", "warning", "ended", "players"]
+    text: str  # for "players": "" when nobody is there, else "Another player is on this map (since HH:MM:SS)."
     seconds_left: int | None = None
     code: int | None = None
 
@@ -167,6 +197,18 @@ def drive_name(path: Path) -> str:
 def _print_line(text: str, error: bool) -> None:
     """`RunSession`'s default `log`: one line, on stderr when `error`, else on stdout (walk's output as before)."""
     print(text, file=sys.stderr if error else sys.stdout)
+
+
+def _wall_now() -> datetime:
+    """The wall clock of a players report: `players.jsonl`'s `wall_utc` and the lines' HH:MM:SS (the tests patch it)."""
+    return datetime.now(UTC)
+
+
+def _joined_line(dots: Sequence[Dot], clock: str) -> str:
+    """The console line of a "joined" (spec "What Hong sees"): the counted dots per class, a lower bound."""
+    counts = Counter(dot.cls for dot in dots)
+    seen = ", ".join(f"{n} {cls}" for cls, n in sorted(counts.items()))
+    return f"Another player is on this map: {seen}, seen for {JOIN_S:g} s ({clock})."
 
 
 class _LostLegSink:
@@ -321,7 +363,7 @@ class RunSession:
                  start_capture: Callable[[FrameHolder], object] | None = None,
                  may_walk: Callable[[], bool] | None = None,
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
-                 log: Callable[[str, bool], None] = _print_line) -> None:
+                 log: Callable[[str, bool], None] = _print_line, make_watcher: MakeWatcher | None = None) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -335,6 +377,8 @@ class RunSession:
         self._sleep = sleep
         self._sigint = sigint
         self._log = log  # every line the run prints, with its error flag (route tab H71, RDO110-D3 A)
+        self._make_watcher = make_watcher
+        self._players_unwritable = False  # a players.jsonl write failed; only the watcher's thread reads or sets it
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
         # `trigger` calls `on_stop` on the caller's thread (the tests' fake) then re-enters it from `_on_stop`.
@@ -366,6 +410,48 @@ class RunSession:
     def _error_line(self, text: str) -> None:
         """The `log` the walker, the step log, the stop control and `run_cleanup` get: the session's own, as an error."""
         self._log(text, True)
+
+    def _on_players(self, event: PresenceEvent) -> None:
+        """The watcher's `on_event`, called on its thread: the console line, a `players` event, a `players.jsonl` line.
+        An exception from `log` or `on_event` goes back to the watcher, which reports it through `_on_watch_error`."""
+        now = _wall_now()
+        clock = now.astimezone().strftime("%H:%M:%S")  # local, as the Saved runs list shows times
+        if event.kind == "joined":
+            self._log(_joined_line(event.dots, clock), False)
+            self._on_event(RunEvent("players", f"Another player is on this map (since {clock})."))
+        else:
+            self._log(f"The other player has left the map ({clock}).", False)
+            self._on_event(RunEvent("players", ""))
+        self._write_players(event, now)
+
+    def _write_players(self, event: PresenceEvent, now: datetime) -> None:
+        """Append one line to the run folder's `players.jsonl`, closed (so flushed) at once. An `OSError` logs one
+        error line and stops the writes for the rest of the run; no warning event (the report itself was shown)."""
+        if self._players_unwritable:
+            return
+        line = json.dumps({"event": event.kind, "t_ns": event.t_ns, "wall_utc": now.isoformat(),
+                           "dots": [{"class": dot.cls, "x": dot.x, "y": dot.y} for dot in event.dots]})
+        try:
+            with open(self._settings.out / PLAYERS_FILE, "a", encoding="utf-8") as file:
+                file.write(line + "\n")
+        except OSError as exc:
+            self._players_unwritable = True
+            self._log(f"cannot write {PLAYERS_FILE}: {type(exc).__name__}: {exc}; other players are not recorded in "
+                      "the run folder from here on", True)
+
+    def _on_watch_error(self, reason: str, stopped: bool) -> None:
+        """The one place a watcher failure is reported: a build or start exception, the watcher's own `on_error` (no
+        minimap picture, a finder error: `stopped` True) and an `on_event` failure inside it (`stopped` False, watching
+        goes on, so the line must not say "Not watching"). One line and a `warning` event, as the recorder's failure.
+        Never raises: an `on_error` that raises leaves the watcher's thread dead with its end unset (PD199-R5)."""
+        if stopped:
+            line = f"Not watching for other players: {reason}. The walk goes on."
+        else:
+            line = f"Could not report another player: {reason}. Watching and the walk go on."
+        with contextlib.suppress(Exception):
+            self._log(line, True)
+        with contextlib.suppress(Exception):
+            self._on_event(RunEvent("warning", line))
 
     def _on_stop(self) -> None:
         """The stop control's `on_stop`. It stops the walker only once `_hand_over` has handed it over:
@@ -427,6 +513,7 @@ class RunSession:
         shared = self._shared
         code = 0
         link = layer = log = stop = walker = timer = rec_thread = rec_stop = None
+        watcher: WatcherLike | None = None
         connected = stop_started = False
         stop_payload: dict | None = None
         run_log: tuple[StepLog, Clock] | None = None  # the step log and its clock, once step 1 started it
@@ -558,6 +645,12 @@ class RunSession:
                                           args=(shared, out / _FRAMES, rec_stop, self._on_event, self._log),
                                           name="record", daemon=True)
             rec_thread.start()
+            if self._make_watcher is not None:  # Feature D Task 6: beside the recorder; the walk goes on without it
+                try:
+                    watcher = self._make_watcher(shared, on_event=self._on_players, on_error=self._on_watch_error)
+                    watcher.start()
+                except Exception as exc:
+                    self._on_watch_error(f"{type(exc).__name__}: {exc}", True)
             if s.minutes is not None:
                 timer = threading.Timer(60 * s.minutes, stop.trigger, args=("timer",))
                 timer.daemon = True
@@ -613,6 +706,8 @@ class RunSession:
                     ev.set()
                     th.join(RECORD_JOIN_S)
                 steps.append(("record", stop_recorder))
+            if watcher is not None:  # also one whose start() raised; `close` is idempotent and never raises
+                steps.append(("watch", watcher.close))
             if stop_payload is not None:
                 def write_stop(payload: dict = stop_payload, sc: runtime.StopControl | None = stop) -> None:
                     trigger_ns, source = self._stop_stamp(sc)

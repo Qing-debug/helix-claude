@@ -62,7 +62,9 @@ H8 (git actions, pushes), H9 (autonomy), H10 (Hong is asked only about spec devi
 6. **Imports.** Rooted at `src.`. Every module under `src/route/` (including `src/route/sim/`) imports only the
    standard library, numpy, networkx, returns, cv2, `src.input.{protocol,timing,actions,input_layer,link}`,
    `src.controller.*`, `src.classes.*` and other `src/route/` modules, **except** `src/route/harness/*`,
-   `src/route/runtime.py` and `src/route/walk.py`, which may import `src.vision` and Windows APIs.
+   `src/route/runtime.py` and `src/route/walk.py`, which may import `src.vision` and Windows APIs. 2026-11-17 (ruling
+   orch 182, Feature D plan Task 6): `src/route/session.py` and `src/route/walk.py`, and no other route module, may also
+   import `src.watch` (never `src.watch.harness`).
 7. **Size.** A task changes at most about three files of real code; tests and fixtures do not count.
 8. **Tests.** New test directories `tests/controller/` and `tests/route/`, no `__init__.py` (as `tests/input/`).
    Test file basenames must be unique across `tests/` (pytest's default rootdir import mode fails on duplicates).
