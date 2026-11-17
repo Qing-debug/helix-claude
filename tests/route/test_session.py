@@ -112,7 +112,8 @@ def env(monkeypatch, tmp_path):
     e = SimpleNamespace(log=[], calls=[], stops=[], events=[], sleeps=[], walks=0, out=tmp_path / "run",
                         rotation=rotation, shared=runtime.SharedFrame(), map_csv=FIXTURE, laps=1, countdown_s=0.0,
                         first=Success(None), stop_start=Success(None), on_start=None, on_sleep=None, may_walk=None,
-                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None)
+                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None,
+                        count_party=True)
     e.shared.minimap_frame = np.zeros((4, 6, 3), np.uint8)
     e.link = HookLink(SimLink(world, clock, params), e.log)
     e.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
@@ -155,7 +156,7 @@ def env(monkeypatch, tmp_path):
 
     def build() -> RunSession:
         settings = RunSettings(map_csv=e.map_csv, character="kanna", laps=e.laps, minutes=None,
-                               countdown_s=e.countdown_s, seed=1, out=e.out)
+                               countdown_s=e.countdown_s, seed=1, out=e.out, count_party=e.count_party)
         on_event = e.on_event if e.on_event is not None else e.events.append
         lines = getattr(e, "lines", None)  # a test that sets `env.lines` gets the run's lines there (RT-8c piece 4)
         logged = {} if lines is None else {"log": lambda text, error: lines.append((text, error))}

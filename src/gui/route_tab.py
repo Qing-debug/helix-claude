@@ -290,6 +290,7 @@ RUN_FOLDER_EXISTS_TEXT = "A run folder for this second already exists. Press Sta
 NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
+COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
 RUNNING_TEXT = "Running. F12 or Stop ends the run. Clicking this app also stops it."
@@ -351,6 +352,8 @@ class RouteTab:
     laps_var: tk.StringVar
     minutes_var: tk.StringVar
     countdown_var: tk.StringVar
+    count_party_var: tk.BooleanVar
+    count_party_check: tk.Checkbutton
     runs_list: tk.Listbox
     view_frame: tk.Frame
     back_button: tk.Button
@@ -419,6 +422,9 @@ class RouteTab:
         self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
         self.countdown_var = tk.StringVar(master=parent, value="5")
+        # PD194-D1, H124: a party member counts as another player unless unticked; like the three above, back to its
+        # default at each app start (PD201-NOSAVE: no settings file)
+        self.count_party_var = tk.BooleanVar(master=parent, value=True)
         self._build(parent)
         self._showMinimap()
         self._refreshReadiness()
@@ -446,6 +452,8 @@ class RouteTab:
         self.countdown_spinbox = tk.Spinbox(fields, from_=1, to=60, width=4, textvariable=self.countdown_var)
         self.countdown_spinbox.pack(side=tk.LEFT, padx=4)
         tk.Label(fields, text="s").pack(side=tk.LEFT)
+        self.count_party_check = tk.Checkbutton(top, text=COUNT_PARTY_TEXT, variable=self.count_party_var)
+        self.count_party_check.pack(side=tk.TOP, anchor="w")
 
         buttons = tk.Frame(top)
         buttons.pack(side=tk.TOP, fill=tk.X, pady=4)
@@ -910,7 +918,7 @@ class RouteTab:
         assert csv is not None and key is not None and shared is not None  # checks 1-2 passed; the app has a holder
         run = self._make_session(
             RunSettings(map_csv=csv, character=key, laps=laps, minutes=minutes, countdown_s=countdown, seed=None,
-                        out=out),
+                        out=out, count_party=self.count_party_var.get()),
             shared, self._events.put, self._mayWalk, self._postLine)
         self.session = run
         self._written = (self._readinessInputs(), READY_TEXT)  # the inputs this Start used
@@ -966,8 +974,8 @@ class RouteTab:
         saved runs come back, Stop goes grey and Start is left to the readiness refresh that follows in the drain."""
         self._gui.setRunLocked(locked)
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
-        for widget in (self.laps_entry, self.minutes_entry, self.countdown_spinbox, self.open_button,
-                       self.refresh_button, self.runs_list):
+        for widget in (self.laps_entry, self.minutes_entry, self.countdown_spinbox, self.count_party_check,
+                       self.open_button, self.refresh_button, self.runs_list):
             widget.configure(state=state)
         if locked:
             self.start_button.configure(state="disabled")

@@ -35,8 +35,8 @@ Where the plan is silent:
 - Without a seed one is drawn from the OS (`secrets.randbits(64)`) and written into `session.json`; the timing and
   planner generators are `SeedSequence(seed).spawn(2)`.
 - A leg log that cannot be opened (a permission error, say) returns 2, like the other bad-`--out` cases.
-- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62) and the
-  walker's leg timeout.
+- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62), the
+  walker's leg timeout and `count_party` (the watcher's `count_party`, PD194-D1, H124: a party dot counts).
 - Every walk writes `map.csv` (a byte copy of the map), `minimap.png` (the first frame it waited for) and
   `steps.jsonl` (the step log, the walker's observer) once the stop control has started (spec 5.9 step 1).
 - A step-1 failure prints one line (`step log unavailable: ...; walking without the route view`) and walks on with
@@ -150,7 +150,7 @@ class MakeWatcher(Protocol):
     """How `run()` builds its watcher (Feature D plan Task 6): the class `Watcher` matches; walk.py passes it."""
 
     def __call__(self, shared: object, *, on_event: Callable[[PresenceEvent], None],
-                 on_error: Callable[[str, bool], None]) -> WatcherLike: ...
+                 on_error: Callable[[str, bool], None], count_party: bool) -> WatcherLike: ...
 
 
 @dataclass(frozen=True)
@@ -162,6 +162,7 @@ class RunSettings:
     countdown_s: float
     seed: int | None            # None: drawn from the OS, written to session.json
     out: Path
+    count_party: bool = True    # PD194-D1, H124: a party member's dot counts as another player (the Route tab's box)
 
 
 @dataclass(frozen=True)
@@ -622,6 +623,7 @@ class RunSession:
                 "laps": s.laps,
                 "minutes": s.minutes,
                 "record": True,
+                "count_party": s.count_party,
             })
             self._log(f"Focus the game window. Starting in {s.countdown_s:g} s. F12 stops.", False)
             remaining = s.countdown_s
@@ -647,7 +649,8 @@ class RunSession:
             rec_thread.start()
             if self._make_watcher is not None:  # Feature D Task 6: beside the recorder; the walk goes on without it
                 try:
-                    watcher = self._make_watcher(shared, on_event=self._on_players, on_error=self._on_watch_error)
+                    watcher = self._make_watcher(shared, on_event=self._on_players, on_error=self._on_watch_error,
+                                                 count_party=s.count_party)
                     watcher.start()
                 except Exception as exc:
                     self._on_watch_error(f"{type(exc).__name__}: {exc}", True)

@@ -595,6 +595,52 @@ def test_settings_reach_the_session(make_rig):
     assert callable(made.on_event)
 
 
+def test_the_party_box_is_a_checkbox_that_starts_ticked(make_rig):
+    """PD194-D1, H124: the box is a plain `tk.Checkbutton` (no dialog, spec 5.12), on by default, with Hong's wording."""
+    tab = make_rig().tab
+    assert isinstance(tab.count_party_check, tk.Checkbutton)
+    assert tab.count_party_check.cget("text") == "Also count party members as other players"
+    assert tab.count_party_var.get() is True
+    assert str(tab.count_party_check.cget("variable")) == str(tab.count_party_var)
+
+
+def test_the_default_party_setting_counts_party_members(make_rig):
+    rig = make_rig()
+    rig.tab.startRun()
+    assert rig.sessions[0].settings.count_party is True
+
+
+def test_an_unticked_party_box_reaches_the_session(make_rig):
+    rig = make_rig()
+    rig.tab.count_party_check.invoke()  # a click, as Hong makes it
+    assert rig.tab.count_party_var.get() is False
+
+    rig.tab.startRun()
+
+    made = rig.sessions[0]
+    assert made.settings.count_party is False
+    assert made.settings == RunSettings(map_csv=rig.csv, character="kanna", laps=1, minutes=None, countdown_s=5,
+                                        seed=None, out=rig.out, count_party=False)
+
+
+def test_a_ticked_again_party_box_reaches_the_session(make_rig):
+    rig = make_rig()
+    rig.tab.count_party_check.invoke()
+    rig.tab.count_party_check.invoke()
+    rig.tab.startRun()
+    assert rig.sessions[0].settings.count_party is True
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_the_party_choice_reaches_the_default_session(make_rig, ticked):
+    """Box -> `RunSettings` -> `defaultSession`'s `RunSession`, which hands it to the watcher (test_session_watch.py)."""
+    rig = make_rig(make_session=defaultSession)
+    rig.tab.count_party_var.set(ticked)
+    rig.tab.startRun()
+    assert rig.tab.session._settings.count_party is ticked  # type: ignore[union-attr]
+    assert rig.tab.session._make_watcher is Watcher  # type: ignore[union-attr]
+
+
 def test_minutes_and_countdown_reach_the_session(make_rig):
     rig = make_rig()
     rig.tab.minutes_var.set("1.5")
@@ -854,8 +900,8 @@ def _state(widget):
 
 def _run_controls(tab):
     """Spec 5.2's Enabled column apart from Start and Stop: the settings and the saved runs."""
-    return (tab.laps_entry, tab.minutes_entry, tab.countdown_spinbox, tab.open_button, tab.refresh_button,
-            tab.runs_list)
+    return (tab.laps_entry, tab.minutes_entry, tab.countdown_spinbox, tab.count_party_check, tab.open_button,
+            tab.refresh_button, tab.runs_list)
 
 
 def _start(rig):
@@ -890,7 +936,7 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     assert (thread.target, thread.args, thread.name, thread.daemon) == (tab._work, (made,), "route-run", True)
     assert thread.started == 1 and tab.worker is thread
     assert (tab.state, tab.status_var.get()) == ("connecting", CONNECTING)
-    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("disabled", "normal")
     tab.drainEvents()  # readiness gives nothing back during a run
     assert _state(tab.start_button) == "disabled"
@@ -905,9 +951,30 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     tab.drainEvents()
 
     assert locks == [True, False] and tab.worker is None
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")  # the Ready row's controls
     assert (tab.state, tab.status_var.get()) == ("ended", "Ended: you pressed Stop.")  # the text stays (choice 8)
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_the_party_box_is_grey_during_a_run_keeps_its_choice_and_is_back_after(make_rig, ticked):
+    rig = make_rig()
+    tab = rig.tab
+    tab.count_party_var.set(ticked)
+    assert _state(tab.count_party_check) == "normal"
+
+    made, thread = _start(rig)
+
+    assert _state(tab.count_party_check) == "disabled"
+    assert tab.count_party_var.get() is ticked  # greyed, not reset
+    assert made.settings.count_party is ticked
+
+    made.on_event(_event("ended", "stopped/button", code=0))
+    thread.finish()
+    tab.drainEvents()
+
+    assert tab.worker is None and _state(tab.count_party_check) == "normal"
+    assert tab.count_party_var.get() is ticked
 
 
 def test_a_field_changed_just_before_start_does_not_overwrite_the_end_text(make_rig):
@@ -1134,7 +1201,7 @@ def test_worker_that_ends_without_ended(make_rig, folder_made):
         assert tab.status_var.get() == UNEXPECTED
     assert tab.state == "ended" and tab.worker is None
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
 
 
 def test_worker_that_ends_without_ended_race_order(make_rig):
@@ -1428,7 +1495,7 @@ def test_a_worker_that_cannot_start_ends_the_run(make_rig, gc_calls, failing):
     assert tab.status_var.get() == UNEXPECTED
     assert tab.calls == [("ended", None, "", "ended", CONNECTING)]  # `_onEnded` once, as for the watchdog
     assert _state(rig.gui.load_map_button) == "normal"
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
     assert gc.isenabled()
     assert [name for name, _ in gc_calls] == ([] if failing == "make_thread"
                                               else ["collect", "disable", "freeze", "unfreeze", "collect", "enable"])
@@ -1458,7 +1525,7 @@ def test_a_dead_worker_is_cleared_when_on_ended_raises(make_rig, gc_calls):
 
     assert tab.worker is None and tab.state == "ended"
     assert gc.isenabled() and gc.get_freeze_count() == 0 and gc_calls[-3:] == [("unfreeze", MAIN), ("collect", MAIN), ("enable", MAIN)]
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
     assert rig.scheduled[-1][1] == tab.drainEvents  # the loop goes on
     tab.drainEvents()  # nothing left to end: `_onEnded` is not called again, and Start comes back
     assert len(tab.calls) == 1 and _state(tab.start_button) == "normal"
@@ -1633,7 +1700,7 @@ def test_close_during_countdown_cancels_then_destroys(make_rig, monkeypatch, cap
         tab.drainEvents()
         assert tab.worker is None and tab.status_var.get() == CLOSING
         assert _state(rig.gui.load_map_button) == "disabled" and _state(tab.start_button) == "disabled"
-        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 6
+        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
     tab.startRun()  # no new run while the window waits to close
     assert len(rig.sessions) == 1 and len(rig.threads) == 1
 

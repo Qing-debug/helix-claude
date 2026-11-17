@@ -621,6 +621,7 @@ def test_end_to_end_over_the_simulator(sim):
     session_json = _json(sim.out / "session.json")
     assert session_json["leg_timeout_s"] == 60.0 and session_json["map"] == str(FIXTURE) and len(session_json["map_sha256"]) == 64
     assert isinstance(session_json["seed"], int)
+    assert session_json["count_party"] is True  # the CLI walk has no flag: the default counts party members (H124)
     assert sim.link.release_calls >= 1 and sim.link.close_calls >= 1
     assert _json(sim.out / "stop.json") == {"reason": "max_laps", "trigger_ns": None, "trigger_source": None}
     assert sim.stops[0].close_calls == 1

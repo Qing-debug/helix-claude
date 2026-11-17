@@ -146,6 +146,7 @@ greyed out.").
 +--------------------------------------------------------------------------------------------------+
 | Map: fossil_foundry_2.csv   Class: Kanna                                                         |
 | Laps [ 1  ] (empty = until stopped)   Minutes [    ] (empty = no limit)   Countdown [ 5 ] s      |
+| [x] Also count party members as other players                                                    |
 | [ Start ]  [ Stop ]                                    Recording: on (about 0.6 GB per hour)      |
 | Status: Ready. Press Start, then click the game.                                                  |
 +------------------------------------------------------+-------------------------------------------+
@@ -220,6 +221,7 @@ What the view area shows (H68, H69, H70):
 | Laps | entry | 1 (Hong, H83); empty means until stopped | whole number >= 1 | `--laps` |
 | Minutes | entry | empty (no limit) | number > 0, at most `threading.TIMEOUT_MAX / 60` (as `walk.py:325-329`) | `--minutes` |
 | Countdown | spinbox | 5 | whole seconds 1-60 | H61 |
+| Party members | checkbox, "Also count party members as other players" | ticked (Hong, H124): a party member's dot counts as another player, as a stranger's does; unticked, only strangers count | - (a checkbox has no bad value) | the watcher's `count_party` (`RunSettings.count_party`, written to `session.json`; Feature D) |
 | Seed | not shown | drawn from the OS per run, written to `session.json` | - | `--seed` |
 | Recording | not a setting | always on (H62); the line "Recording: on" is information only | - | frames at 10 fps |
 

@@ -36,11 +36,12 @@ class FakeWatcher:
     """What `make_watcher` returns: `start` runs the test's `on_start(self)` first; it and `close` are counted."""
 
     def __init__(self, shared: object, on_event: Callable[[PresenceEvent], None],
-                 on_error: Callable[[str, bool], None], on_start: Callable[["FakeWatcher"], None] | None,
-                 start_raises: Exception | None) -> None:
+                 on_error: Callable[[str, bool], None], count_party: bool,
+                 on_start: Callable[["FakeWatcher"], None] | None, start_raises: Exception | None) -> None:
         self.shared = shared
         self.on_event = on_event
         self.on_error = on_error
+        self.count_party = count_party
         self.on_start = on_start
         self.start_raises = start_raises
         self.starts = 0
@@ -68,10 +69,10 @@ class Factory:
         self.built: list[FakeWatcher] = []
 
     def __call__(self, shared: object, *, on_event: Callable[[PresenceEvent], None],
-                 on_error: Callable[[str, bool], None]) -> FakeWatcher:
+                 on_error: Callable[[str, bool], None], count_party: bool) -> FakeWatcher:
         if self.raises is not None:
             raise self.raises
-        watcher = FakeWatcher(shared, on_event, on_error, self.on_start, self.start_raises)
+        watcher = FakeWatcher(shared, on_event, on_error, count_party, self.on_start, self.start_raises)
         self.built.append(watcher)
         return watcher
 
@@ -142,6 +143,26 @@ def test_watcher_starts_at_running_and_closes_after_record(env, monkeypatch):
     assert test_session._kinds(env.events)[-2:] == ["running", "ended"]
 
 
+@pytest.mark.parametrize("count_party", [True, False])
+def test_the_party_setting_reaches_the_watcher_and_session_json(env, count_party):
+    """PD194-D1, H124: `RunSettings.count_party` is the watcher's `count_party` keyword and a `session.json` key."""
+    env.count_party = count_party
+    env.make_watcher = factory = Factory()
+    _assert_walk_as_without(env, env.run())
+    [watcher] = factory.built
+    assert watcher.count_party is count_party
+    assert _json(env.out / "session.json")["count_party"] is count_party
+
+
+def test_the_default_setting_counts_party_members(env):
+    """A `RunSettings` built without the field counts them (H124), and its session.json says so."""
+    assert session.RunSettings(map_csv=env.map_csv, character="kanna", laps=1, minutes=None, countdown_s=0.0, seed=1,
+                               out=env.out).count_party is True
+    env.make_watcher = factory = Factory()
+    _assert_walk_as_without(env, env.run())
+    assert factory.built[0].count_party is True and _json(env.out / "session.json")["count_party"] is True
+
+
 def test_no_watcher_without_make_watcher(env, monkeypatch):
     env.lines = []
     names = _cleanup_names(monkeypatch)
@@ -152,8 +173,10 @@ def test_no_watcher_without_make_watcher(env, monkeypatch):
     assert not (env.out / PLAYERS_FILE).exists()
 
 
-def test_the_real_watcher_runs_and_ends_with_the_run(env):
-    """`Watcher` matches `MakeWatcher` (walk.py passes the class); the env's one frame has no dot."""
+@pytest.mark.parametrize("count_party", [True, False])
+def test_the_real_watcher_runs_and_ends_with_the_run(env, count_party):
+    """`Watcher` matches `MakeWatcher` (walk.py passes the class; it takes `count_party`); the env's one frame has no dot."""
+    env.count_party = count_party
     env.make_watcher = Watcher
     _assert_walk_as_without(env, env.run())
     assert _warnings(env.events) == [] and _players(env.events) == []
