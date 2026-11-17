@@ -2012,7 +2012,7 @@ Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:241`; plan "De
 
 ## H125 (2026-11-17): The rune model files ship to other people, with anything that identifies Hong changed, and the rune detector still works (Hong's QB345, need199-4)
 
-Ruling [Hong]: his answer to Q&A question need199-4 ("Do the two rune model files ship, and with training details inside"), option Other, read as option C. His words, typos kept: "Other peole will need to be able to run the rune solver on their own but we should change anything that identifies me without casuing the runes detector code to stop working".
+Ruling [Hong]: his answer to Q&A question need199-4 ("Should the two rune model files go into the copy of Helix you share, and with your private details inside? [SHARE195-FW-D2]"), option Other, read as option C. His words, typos kept: "Other peole will need to be able to run the rune solver on their own but we should change anything that identifies me without casuing the runes detector code to stop working".
 
 Decision: the two rune model files (the Stage A and Stage B weights in `assets/models/`) ship with Helix when it is shared, so other people can run the rune solver themselves. Anything inside them that identifies Hong (for example a user-folder path in the training details saved inside the files) is changed or removed, and the rune detector must load them and read panels exactly as before.
 
@@ -2073,3 +2073,19 @@ Cost if wrong: a late rune the bot did solve earns no credit, and a run ended ca
 Undo: Hong says so, before the sign-off session.
 
 Pointer: Q&A answers file `inbox/20261117-191548-053308-answers-rune194.json` (set rune194); `.superpowers/orchestrator/2026-10-21-phase1/notes/N4b-orch-opus-xhigh.md` (N4b-D1).
+
+## H130 (2026-11-17): Spinning runes the bot fails on in play become new training examples (Hong, unprompted, during the Feature C pause)
+
+Ruling [Hong]: not an answer to a question: he said it unprompted while Feature C was paused (orch 77; recorded here in PC201-FIX, from `ledger-C.md:256`). His words, typos kept: "I  cant  find  alot  of clipso f spinning runes and theyappear quite  infrequently. As such, You'll have to build the spinning rune solver with the videos that I currently have. And if we ever arrive into any problems, we'll just use the in-game spinning runes that we find because we're unable to solve them as new examples to use the train on."
+
+Decision: the spinning-arrow reader is built from the videos he has now (the five clips, QB109), and spinning runes the bot cannot solve in game become new examples for the reader afterwards. The bot already saves the burst frames of every spinning try it fails (plan C18); Hong reads the arrows of those frames by eye, and a follow-up unit (plan C22 step X, after the merge) adds them to the spinning set as a new batch, through a burst reader beside the video one in C9's tool. Nothing before the sign-off waits on it.
+
+Reason: spinning runes are rare and he cannot find more clips.
+
+Affects: plan C22 step S (the table of tries) and the new step X, [Hong] H-7 and C9's batches. No code is built here.
+
+Cost if wrong: a follow-up unit that nobody needs; the saved bursts cost only disk space.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:256`; plan "Decided (2026-11-17)" and "PC201-FIX changes". H129 is reserved for another unit and is not used here.
