@@ -121,7 +121,11 @@ def _own_blobs(hsv: np.ndarray) -> list[_Blob]:
 def find_dots(rgb: np.ndarray, classes: Sequence[DotClass] = DOT_CLASSES) -> list[Dot]:
     """Every dot of the given colour classes in `rgb` (the shared RGB uint8 H x W x 3 frame, any size), sorted by
     (class, x, y). Overlapping dots: the game draws the top dot whole over the lower one, so the top one is found and the
-    lower one may drop; a count is a lower bound."""
+    lower one may drop; a count is a lower bound.
+
+    `classes` defaults to the `DOT_CLASSES` this module had when it was loaded (the default is bound at definition, unlike
+    `counted`'s `COUNTED`, read at call time): code that tunes or scores passes `classes=` explicitly and never relies on
+    patching `DOT_CLASSES`."""
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     found: list[Dot] = []
     own: list[_Blob] | None = None
