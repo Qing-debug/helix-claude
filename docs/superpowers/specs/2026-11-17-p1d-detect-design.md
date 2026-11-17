@@ -123,7 +123,7 @@ dot of any class). Only a blob of the own dot's size may do the dropping, and th
 frames with a party blob (one each), the rim alone is within 2 px of it in 644 (the own dot is not), the rim and the own
 dot both in 867, the own dot alone in 311 (it covers the rim). So the lower bounds of the size bound have a ceiling: at
 most 20 px of area (the rim; at 21 a party blob comes back in 644 frames) and at most 6 px on the short side (the own
-dot; at 7, in 316 frames), at the starting and the loose party thresholds alike. A party dot's own shaded lower rim has
+dot; at 7, in 317 frames), at the starting and the loose party thresholds alike. A party dot's own shaded lower rim has
 pixels in the own yellow's H range (000312, the party dot at bbox (53,240): a 2x1 blob at H 24-25, touching the dot,
 while the own dot is 37 px away), and title text and map art give many small blobs in that range, some of them
 own-dot-sized (000326's title letters are 6-9x5 px, 16-19 px of area; harmless in a walk, because Helix's frames are
