@@ -75,6 +75,14 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "g watch is low"
+type = "forbidden"
+source_modules = ["src.watch"]
+forbidden_modules = [
+    "src.input", "src.route", "src.gui", "src.vision", "src.controller", "src.route_view", "src.main",
+]
+
+[[tool.importlinter.contracts]]
 name = "route_view boundaries"
 type = "forbidden"
 source_modules = ["src.route_view"]
