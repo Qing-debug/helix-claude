@@ -619,7 +619,8 @@ def _sheet(clip: _Clip) -> np.ndarray | None:
 
 
 def _write_clip(out: Path, clip: _Clip) -> Result[None, str]:
-    """`<out>/clips/<clip_id>/` (clip.json last) and the sheet; a folder left half-written is removed."""
+    """`<out>/clips/<clip_id>/` and the sheet, clip.json last (it marks the clip done, so a stop at any point before it
+    leaves a clip that `--add` writes again, sheet included); a folder left half-written is removed."""
     folder = out / CLIPS_DIR / clip.clip_id
     try:
         folder.mkdir(parents=True)
@@ -634,11 +635,11 @@ def _write_clip(out: Path, clip: _Clip) -> Result[None, str]:
             entries = [{"t_ns": t_ns, "window": in_window} for _, t_ns, in_window in arrow.frames]
             (arrow_folder / FRAMES_FILE).write_text(json.dumps({"padded": arrow.padded, "frames": entries}) + "\n",
                                                     encoding="utf-8")
-        (folder / CLIP_FILE).write_text(json.dumps(clip.info, indent=1) + "\n", encoding="utf-8")
         sheet = _sheet(clip)
         if sheet is not None:
             (out / SHEETS_DIR).mkdir(exist_ok=True)
             _write_png(out / SHEETS_DIR / f"{clip.clip_id}.png", sheet)
+        (folder / CLIP_FILE).write_text(json.dumps(clip.info, indent=1) + "\n", encoding="utf-8")  # last: the clip is done
     except (OSError, cv2.error) as error:  # cv2.error: opencv cannot save or resize an empty picture
         shutil.rmtree(folder, ignore_errors=True)
         if isinstance(error, cv2.error):

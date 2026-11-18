@@ -330,6 +330,30 @@ def test_add_writes_again_a_clip_folder_left_without_clip_json(tmp_path: Path,
     assert "nothing to add" in capsys.readouterr().out
 
 
+def test_a_stop_while_the_sheet_is_written_leaves_the_clip_unfinished_so_add_writes_both_again(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    real = spin_truth._write_png
+
+    def stop_at_the_sheet(path: Path, image: np.ndarray) -> None:
+        if path.parent.name == "sheets":
+            raise KeyboardInterrupt  # Ctrl-C while the contact sheet is written
+        real(path, image)
+
+    monkeypatch.setattr(spin_truth, "_write_png", stop_at_the_sheet)
+    with pytest.raises(KeyboardInterrupt):
+        ingest(tmp_path, videos, data, out, TWO)
+    monkeypatch.setattr(spin_truth, "_write_png", real)
+    assert not (out / "clips" / "a_5" / "clip.json").exists()  # clip.json is written last: the clip is not finished
+    assert not (out / "sheets" / "a_5.png").exists()
+    capsys.readouterr()
+
+    assert ingest(tmp_path, videos, data, out, TWO, "--add") == 0
+    assert "nothing to add" not in capsys.readouterr().out
+    assert clip_json(out, "a_5")["time_s"] == 5
+    assert (out / "sheets" / "a_5.png").is_file()  # --add made the sheet too
+
+
 def test_an_empty_picture_stops_the_run_with_a_plain_message(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                                              monkeypatch: pytest.MonkeyPatch) -> None:
     videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
