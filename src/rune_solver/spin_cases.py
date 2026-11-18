@@ -17,7 +17,7 @@ cases and kept with `span=True`.
 
 `load_answers` is the one parser of Hong's `answers.csv` (`video,time,directions`, H127); only `eval_spin judge` and
 `spin_truth check-answers` call it (C11 test 8). Its messages never repeat a cell (a time cell may hold the directions
-when the columns are swapped), because check-answers prints them and is a format check that shows no direction (C9).
+when those two parts are swapped), because check-answers prints them and is a format check that shows no direction (C9).
 They count letters from 1, left to right, as Hong reads them.
 """
 
@@ -47,7 +47,7 @@ _TIME_HELP = "write the time as m:ss or h:mm:ss, e.g. 1:23 or 0:01:23"
 _DIRECTIONS_HELP = (f"write {PANEL_ARROWS} letters U, D, L or R, left to right, separated by spaces, e.g. U D L R")
 _UTF8_HELP = ("it is not saved as UTF-8 (Notepad's \"Unicode\" and Excel's \"Unicode text\" are UTF-16); save it as "
               "UTF-8: in Notepad, Save As with Encoding UTF-8; in Excel, Save As \"CSV UTF-8\"")
-NO_CLIP_HELP = (f"columns video and time: no clip of this video within {JOIN_TOLERANCE_S} s of this time; check the "
+NO_CLIP_HELP = (f"the video and time parts: no clip of this video within {JOIN_TOLERANCE_S} s of this time; check the "
                 f"video name (as in clips.csv) and that the time is m:ss or h:mm:ss, e.g. 1:23")
 _CLIP_KEYS = ("video", "time_s", "fps", "boxes", "stage_b", "spinning", "window_cut", "solved", "map", "batch")
 
@@ -98,7 +98,7 @@ def frame_png(k: int) -> str:
 
 def _time_seconds(text: str) -> Result[int, str]:
     """`parse_time`'s rule; the Failure text does not repeat `text`, so answers.csv can use it (a time cell there may
-    hold the directions when the columns are swapped, review C205-U4P1-R I1)."""
+    hold the directions when the time and directions parts are swapped, review C205-U4P1-R I1)."""
     parts = text.strip().split(":")
     if len(parts) not in (2, 3) or not all(part.isascii() and part.isdigit() for part in parts):
         return Failure(f"not a time; {_TIME_HELP}")
@@ -287,21 +287,22 @@ def load_spin_cases(root: Path, span: bool = False) -> Result[tuple[SpinCase, ..
 
 
 def _parse_answer_row(cells: list[str]) -> Result[tuple[str, int, tuple[Arrow, ...]], str]:
-    """One data row to (video, seconds, letters); the Failure text is 'column <name>: problem; fix'."""
+    """One data row to (video, seconds, letters); the Failure text is 'the <name> part: problem; fix', the word the
+    printed answers.csv help uses (spin_truth.ANSWERS_EXAMPLE)."""
     if len(cells) != len(ANSWER_COLUMNS):
-        return Failure(f"{len(cells)} columns, not {len(ANSWER_COLUMNS)}; write video,time,directions")
+        return Failure(f"{len(cells)} parts, not {len(ANSWER_COLUMNS)}; write video,time,directions")
     video, time_text, directions = (cell.strip() for cell in cells)
     if not video:
-        return Failure("column video: empty; write the video's file name as in clips.csv")
+        return Failure("the video part: empty; write the video's file name as in clips.csv")
     seconds = _time_seconds(time_text)  # not parse_time: its Failure quotes the cell
     if not is_successful(seconds):
-        return Failure(f"column time: {seconds.failure()}")
+        return Failure(f"the time part: {seconds.failure()}")
     letters = directions.upper().split()
     if len(letters) != PANEL_ARROWS:
-        return Failure(f"column directions: {len(letters)} letters, not {PANEL_ARROWS}; {_DIRECTIONS_HELP}")
+        return Failure(f"the directions part: {len(letters)} letters, not {PANEL_ARROWS}; {_DIRECTIONS_HELP}")
     for n, letter in enumerate(letters, start=1):
         if letter not in LETTERS:
-            return Failure(f"column directions: letter {n} is not U, D, L or R; {_DIRECTIONS_HELP}")
+            return Failure(f"the directions part: letter {n} is not U, D, L or R; {_DIRECTIONS_HELP}")
     return Success((video, seconds.unwrap(), tuple(LETTERS[letter] for letter in letters)))
 
 
@@ -309,7 +310,7 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
     """Join Hong's answers.csv to the clips under `truth_root` (same video, time within JOIN_TOLERANCE_S).
 
     The whole file is checked first: every bad line (format, a row matching two clips, a second row for one clip) is
-    named in one Failure with its line number, column and how to fix it. When two clips of one video are within
+    named in one Failure with its line number, the part and how to fix it. When two clips of one video are within
     JOIN_TOLERANCE_S of a row, the one at exactly the row's time wins; only with none at exactly that time is the row
     a bad line. A row with no clip is not a bad line: it is listed in `unmatched_lines`. A clip with no row is not an
     error (unanswered)."""
@@ -359,11 +360,11 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
             unmatched.append(lineno)
         elif len(matches) > 1:
             names = ", ".join(f"{clip.clip_id} at {_clock(clip.time_s)}" for clip in matches)
-            bad.append((lineno, f"line {lineno}, column time: matches more than one clip ({names}); "
+            bad.append((lineno, f"line {lineno}, the time part: matches more than one clip ({names}); "
                                 f"write the time of the one you read exactly as listed here"))
         elif matches[0].clip_id in rows:
             first = rows[matches[0].clip_id][0]
-            bad.append((lineno, f"line {lineno}, column time: a second row for clip {matches[0].clip_id} (first "
+            bad.append((lineno, f"line {lineno}, the time part: a second row for clip {matches[0].clip_id} (first "
                                 f"at line {first}); keep one row per clip"))
         else:
             rows[matches[0].clip_id] = (lineno, letters)

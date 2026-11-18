@@ -345,9 +345,13 @@ def test_bad_lines_are_one_failure_with_every_line_number(tmp_path: Path) -> Non
     for line in (2, 3, 4, 5, 6):
         assert f"line {line}," in message
     # so that one run of spin_truth check-answers names every line to fix (C205-U4P2)
-    assert "line 7, columns video and time: no clip" in message
+    assert "line 7, the video and time parts: no clip" in message
     assert message.index("line 6,") < message.index("line 7,") < message.index("line 8,")
-    assert "line 8, column time" in message
+    assert "line 8, the time part" in message
+    assert "line 2, the directions part: 3 letters" in message and "line 3, the directions part: letter 2" in message
+    assert "line 4, the time part" in message and "line 5, 2 parts, not 3" in message
+    assert "line 6, the video part: empty" in message
+    assert "column" not in message  # the printed answers.csv help speaks of three parts, so the messages do too
     # it never echoes a cell: a time cell may hold the directions (review C205-U4P1-R I1)
     assert "U R L" not in message and "L X R U" not in message and "D U R L" not in message
 
@@ -357,6 +361,7 @@ def test_second_row_for_the_same_clip_is_a_bad_line(tmp_path: Path) -> None:
     result = load_answers(_answers(tmp_path, "a.mp4,1:23,U R L D", "a.mp4,1:24,U L L D"), truth)
     assert not is_successful(result)
     assert "line 3," in result.failure() and "a_83" in result.failure() and "line 2" in result.failure()
+    assert "line 3, the time part: a second row" in result.failure() and "column" not in result.failure()
 
 
 def test_row_at_one_of_two_clips_1_s_apart_joins_that_clip(tmp_path: Path) -> None:
@@ -378,6 +383,7 @@ def test_row_between_two_close_clips_is_a_bad_line_whose_fix_works(tmp_path: Pat
     assert not is_successful(result)
     message = result.failure()
     assert "line 2," in message and "a_83 at 1:23" in message and "a_85 at 1:25" in message
+    assert "line 2, the time part: matches more than one clip" in message and "column" not in message
     answers = _loaded(_answers(tmp_path, "a.mp4,1:25,L D R U"), root)
     assert dict(answers.by_arrow) == {("a_85", 0): LEFT}
 

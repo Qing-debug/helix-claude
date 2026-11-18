@@ -550,7 +550,7 @@ def test_check_answers_names_each_bad_line_and_exits_2(tmp_path: Path, capsys: p
     answers.write_text("video,time,directions\nb.avi,0:10,U D L R\n", encoding="utf-8")  # only a row with no clip
     assert spin_truth.run(argv, repo_root=tmp_path) == 2
     err = capsys.readouterr().err
-    assert "line 2, columns video and time: no clip" in err and "U D L R" not in err
+    assert "line 2, the video and time parts: no clip" in err and "U D L R" not in err
 
 
 def test_check_answers_good_file_prints_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
