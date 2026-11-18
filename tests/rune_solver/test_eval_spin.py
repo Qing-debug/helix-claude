@@ -25,7 +25,6 @@ from src.rune_solver.harness.eval_spin import (
     Tally,
     append_look,
     choose_by_answers,
-    choose_label_free,
     code_sha256,
     codec_of,
     describe_tally,
@@ -219,26 +218,15 @@ def test_choose_by_answers_ranks_on_the_runtime_rate_not_the_video_rate() -> Non
     assert isinstance(chosen, Success) and chosen.unwrap().name == "runtime_ok"
 
 
-def test_choose_label_free_ranks_fewest_failures_then_mean_agreement_then_order() -> None:
-    cases = tuple(_case("t", i, 10 * (i + 1)) for i in range(4))
-    outlier = Scripted("x", {10: UP, 20: UP, 30: UP, 40: UP})
-    pair_1 = Scripted("y", {10: UP, 20: UP, 30: UP, 40: DOWN})
-    pair_2 = Scripted("z", {10: UP, 20: UP, 30: UP, 40: DOWN})
-    fails = Scripted("v", {10: UP, 20: UP, 30: UP, 40: None})  # a Failure ranks before any agreement
-
-    def pick(candidates: Sequence[Scripted]) -> str:
-        chosen = choose_label_free(candidates, cases)
-        assert isinstance(chosen, Success)
-        return chosen.unwrap().name
-
-    assert pick([outlier, pair_1, pair_2]) == "y"  # x agrees with y and z on 3 of 4, y with z on all 4
-    assert pick([pair_2, pair_1, outlier]) == "z"  # y and z tie: the order given
-    assert pick([fails, outlier, pair_1, pair_2]) == "y"  # v agrees with x on 3 of 4 but has one Failure
-
-
 def test_choosing_among_no_candidates_is_a_failure() -> None:
     assert isinstance(choose_by_answers([], _TUNE, _TUNE_ANSWERS), Failure)
-    assert isinstance(choose_label_free([], _TUNE), Failure)
+
+
+def test_there_is_one_choice_function_and_no_rule_gates_the_run_log() -> None:
+    """Plan C11 step 2: "one choice function, fixed here before any scoring"; step 3: nothing is gated on the log (H126)."""
+    assert [name for name in dir(eval_spin) if name.startswith("choose_")] == ["choose_by_answers"]
+    source = Path(eval_spin.__file__).read_text(encoding="utf-8")
+    assert "may_score" not in source and "JudgingRule" not in source
 
 
 # --- 5. subsampling ----------------------------------------------------------------------------------------------
@@ -266,16 +254,16 @@ _TALLY = Tally(correct=5, total=6, correct_runtime=4, total_runtime=6, failures=
                unmatched_lines=(), rune_results=())
 
 
-def _look(round_name: str = "r1", rule: str = "A") -> dict[str, object]:
-    return look_record(rule=rule, round_name=round_name, method="keypoints+reversal", code_sha256="ab" * 32,
+def _look(round_name: str = "r1") -> dict[str, object]:
+    return look_record(round_name=round_name, method="keypoints+reversal", code_sha256="ab" * 32,
                        batches=["b2", "b1", "b1"], tune_clip_ids=["t"], score_clip_ids=["s2", "s1"], tally=_TALLY,
                        utc="2026-11-18T10:00:00Z")
 
 
 def test_a_look_line_has_the_planned_fields_in_the_planned_order() -> None:
     record = _look()
-    assert list(record) == ["utc", "rule", "round", "method", "code_sha256", "batches", "tune_clip_ids",
-                            "score_clip_ids", "correct", "total", "correct_runtime", "total_runtime"]
+    assert list(record) == ["utc", "round", "method", "code_sha256", "batches", "tune_clip_ids", "score_clip_ids",
+                            "correct", "total", "correct_runtime", "total_runtime"]  # plan C11 step 3, no other field
     assert record["round"] == "r1" and record["utc"] == "2026-11-18T10:00:00Z"
     assert record["batches"] == ["b1", "b2"]  # each batch once, sorted
     assert (record["tune_clip_ids"], record["score_clip_ids"]) == (["t"], ["s2", "s1"])  # as given
@@ -283,7 +271,7 @@ def test_a_look_line_has_the_planned_fields_in_the_planned_order() -> None:
 
 
 def test_a_look_line_without_a_stamp_gets_the_current_utc_time() -> None:
-    record = look_record(rule="A", round_name="r", method="m", code_sha256="x", batches=[], tune_clip_ids=[],
+    record = look_record(round_name="r", method="m", code_sha256="x", batches=[], tune_clip_ids=[],
                          score_clip_ids=[], tally=_TALLY)
     utc = record["utc"]
     assert isinstance(utc, str) and len(utc) == 20 and utc.endswith("Z") and utc[10] == "T"
@@ -291,7 +279,7 @@ def test_a_look_line_without_a_stamp_gets_the_current_utc_time() -> None:
 
 def test_looks_are_appended_one_json_line_each_and_read_back_in_order(tmp_path: Path) -> None:
     assert read_looks(tmp_path).unwrap() == ()  # no log yet: no looks
-    first, second = _look("r1"), _look("r2", rule="B")
+    first, second = _look("r1"), _look("r2")
     assert append_look(tmp_path, first).unwrap() is None and append_look(tmp_path, second).unwrap() is None
     lines = (tmp_path / "looks.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(line) for line in lines] == [first, second]

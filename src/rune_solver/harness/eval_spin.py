@@ -14,12 +14,12 @@ read a short series is a Failure, never a skip.
 Output: `<data>/eval_spin/<UTC stamp>/{report.json, summary.txt}` (an existing `--out` is refused). Exit 0, or 2 when the
 tool could not run (a message naming the path or the problem goes to stderr, never a traceback).
 
-`score` (step 2) runs one candidate on cases against Hong's answers and gives a `Tally` at both rates; `choose_by_answers`
-and `choose_label_free` are the two choice functions. Decision H127: every spinning arrow with an answer row is a trial
-(`solved` is information only; a flagged clip is still scored), and each result is labelled `AGAINST_HONG`. `Tally`
-carries `Answers.unmatched_lines`, so a scored run cannot drop answers.csv lines that matched no clip. The run log
-(step 3) is `looks.jsonl` under the truth folder: `look_record`, `append_look`, `read_looks`, `code_sha256`; `judge`
-(piece 2) writes it, and a judging rule reads it before `load_answers` is called.
+`score` (step 2) runs one candidate on cases against Hong's answers and gives a `Tally` at both rates, in arrows and in
+runes (a rune is right when all its spinning arrows are); `choose_by_answers` is the one choice function. Decision H127:
+every spinning arrow with an answer row is a trial (`solved` is information only; a flagged clip is still scored), and
+each result is labelled `AGAINST_HONG`. `Tally` carries `Answers.unmatched_lines`, so a scored run cannot drop
+answers.csv lines that matched no clip. The run log (step 3) is `looks.jsonl` under the truth folder: `look_record`,
+`append_look`, `read_looks`, `code_sha256`; `judge` (piece 2) writes it, and nothing is gated on it (no sealing, H126).
 """
 
 import argparse
@@ -183,10 +183,6 @@ def describe_tally(tally: Tally) -> str:
     return "; ".join(parts)
 
 
-def _reads(candidates: Sequence[SpinSolver], cases: Sequence[SpinCase], runtime_fps: float) -> list[list[Reading]]:
-    return [[read_case(candidate, case, runtime_fps) for case in cases] for candidate in candidates]
-
-
 def agreement(first: Sequence[Reading], second: Sequence[Reading]) -> tuple[int, int]:
     """(cases where both gave the same direction, cases): a Failure never agrees with anything."""
     same = sum(1 for a, b in zip(first, second) if a.answer is not None and a.answer == b.answer)
@@ -208,25 +204,6 @@ def choose_by_answers(candidates: Sequence[SpinSolver], tune_cases: Sequence[Spi
         key = (-tally.runes_right_runtime, -accuracy, tally.failures_runtime, order)
         if best is None or key < best:
             best, chosen = key, candidate
-    return Success(chosen)
-
-
-def choose_label_free(candidates: Sequence[SpinSolver], cases: Sequence[SpinCase],
-                      runtime_fps: float = DEFAULT_RUNTIME_FPS) -> Result[SpinSolver, str]:
-    """The candidate with the fewest runtime-rate Failures over `cases` (no answers); ties by the highest mean
-    agreement with the other candidates, then by the order of `candidates` (plan C11 step 2)."""
-    if not candidates:
-        return Failure("no candidates to choose from")
-    reads = _reads(candidates, cases, runtime_fps)
-    best: tuple[int, float, int] | None = None
-    chosen = candidates[0]
-    for order, own in enumerate(reads):
-        failures = sum(reading.failure is not None for reading in own)
-        shares = [agreement(own, other)[0] / len(own) for i, other in enumerate(reads) if i != order and own]
-        mean = math.fsum(shares) / len(shares) if shares else 0.0
-        key = (failures, -mean, order)
-        if best is None or key < best:
-            best, chosen = key, candidates[order]
     return Success(chosen)
 
 
@@ -258,14 +235,14 @@ def code_sha256(repo_root: Path | None = None) -> Result[str, str]:
     return Success(digest.hexdigest())
 
 
-def look_record(*, rule: str, round_name: str, method: str, code_sha256: str, batches: Sequence[str],
+def look_record(*, round_name: str, method: str, code_sha256: str, batches: Sequence[str],
                 tune_clip_ids: Sequence[str], score_clip_ids: Sequence[str], tally: Tally,
                 utc: str | None = None) -> dict[str, object]:
-    """One looks.jsonl line (plan C11 step 3): `{utc, rule, round, method, code_sha256, batches, tune_clip_ids,
+    """One looks.jsonl line (plan C11 step 3): `{utc, round, method, code_sha256, batches, tune_clip_ids,
     score_clip_ids, correct, total, correct_runtime, total_runtime}`. `batches` is each batch once, sorted."""
     return {
         "utc": utc if utc is not None else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "rule": rule, "round": round_name, "method": method, "code_sha256": code_sha256,
+        "round": round_name, "method": method, "code_sha256": code_sha256,
         "batches": sorted(set(batches)), "tune_clip_ids": list(tune_clip_ids), "score_clip_ids": list(score_clip_ids),
         "correct": tally.correct, "total": tally.total,
         "correct_runtime": tally.correct_runtime, "total_runtime": tally.total_runtime}
@@ -286,8 +263,8 @@ def append_look(truth_root: Path, record: Mapping[str, object]) -> Result[None, 
 
 
 def read_looks(truth_root: Path) -> Result[tuple[dict[str, object], ...], str]:
-    """Every look in `<truth_root>/looks.jsonl`, oldest first; no file means no looks yet. A rule reads this before
-    `load_answers` is called (`may_score`). A line that is not a JSON object is a Failure naming the file and line."""
+    """Every look in `<truth_root>/looks.jsonl`, oldest first; no file means no looks yet. A line that is not a JSON
+    object is a Failure naming the file and line."""
     path = Path(truth_root) / LOOKS_FILE
     if not path.is_file():
         return Success(())
