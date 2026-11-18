@@ -317,6 +317,8 @@ def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(
     static = clip_json(out, "a_15")
     assert (static["stage_b"], static["spinning"]) == ([0, 1, 2, 3], [])
     assert not list((out / "clips" / "a_15").glob("arrow*"))
+    sheets = sorted(p.name for p in (out / "sheets").iterdir())
+    assert sheets == ["a_15.png"]  # a sheet needs a ready panel: none for no panel (a_3) or never 4 boxes (a_30)
     cases = load_spin_cases(out, span=True)
     assert is_successful(cases) and cases.unwrap() == ()
 

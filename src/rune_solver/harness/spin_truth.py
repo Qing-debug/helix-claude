@@ -561,7 +561,8 @@ def _tile(crop: np.ndarray) -> np.ndarray:
 
 def _sheet(clip: _Clip) -> np.ndarray | None:
     """The panel at ready with Stage B's class id per box (4 = spinning; ids only, never a direction letter), then per
-    spinning arrow 8 evenly spaced window crops and, after a gap, its last 3 span frames (H43). None with no panel."""
+    spinning arrow 8 evenly spaced window crops and, after a gap, its last 3 span frames (H43). None with no ready panel
+    (no panel found, or one that never gave 4 boxes: there is no ready frame to draw)."""
     if clip.panel_bgr is None:
         return None
     gap = SHEET_TILE // 2
