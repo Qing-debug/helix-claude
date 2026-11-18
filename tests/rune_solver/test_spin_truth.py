@@ -1,0 +1,375 @@
+"""Tests for `harness/spin_truth.py` (plan task C9, piece 2): init, the clips.csv check, ingest, batches, contact
+sheets and check-answers, on small synthetic MJPG .avi videos written here and a scripted fake detector pair.
+
+Each video frame carries its frame number in a strip of 12 black or white 8 x 8 blocks along its top edge. The fake
+Stage A reads it back, so the fakes see exactly the scene a test scripted for that frame: frame k is at k / FPS s
+(opencv's FFMPEG backend gives CAP_PROP_POS_MSEC = k * 50.0 for a 20 fps MJPG .avi; throwaway run, C205-U4P2 notes).
+A spinning arrow is drawn as a line that turns once a second, so its crops change from frame to frame.
+"""
+
+import json
+import math
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from returns.pipeline import is_successful
+from returns.result import Result, Success
+
+from src.rune_solver.arrows import Arrow, ArrowBox
+from src.rune_solver.harness import spin_truth
+from src.rune_solver.spin_cases import load_spin_cases
+
+FPS = 20
+W, H = 160, 96
+PANEL = (40, 40, 124, 72)  # frame px
+BOXES = ((2.0, 4.0, 18.0, 28.0), (22.0, 4.0, 38.0, 28.0), (42.0, 4.0, 58.0, 28.0), (62.0, 4.0, 78.0, 28.0))  # crop px
+BITS = 12
+ANGLE = {0: 90.0, 1: 270.0, 2: 180.0, 3: 0.0}  # a static arrow's drawn angle by Stage B class
+Scene = Callable[[int], tuple[int, ...] | None]  # frame number -> Stage B class per box shown, or None (no panel)
+
+
+def scene(*parts: tuple[float, float, tuple[int, ...]]) -> Scene:
+    """(start s, end s, classes) parts; a part with fewer than 4 classes shows the rightmost boxes (the leftmost
+    arrows were answered and disappeared, H43)."""
+    def at(k: int) -> tuple[int, ...] | None:
+        for start, end, classes in parts:
+            if round(start * FPS) <= k < round(end * FPS):
+                return classes
+        return None
+    return at
+
+
+def frame_number(frame: np.ndarray) -> int:
+    return sum(1 << bit for bit in range(BITS) if frame[2:6, 8 * bit + 2:8 * bit + 6].mean() > 127)
+
+
+def write_video(path: Path, seconds: float, at: Scene) -> Path:
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"MJPG"), FPS, (W, H))
+    assert writer.isOpened()
+    for k in range(round(seconds * FPS)):
+        frame = np.full((H, W, 3), 30, dtype=np.uint8)
+        for bit in range(BITS):
+            frame[0:8, 8 * bit:8 * bit + 8] = 255 if k >> bit & 1 else 0
+        classes = at(k)
+        if classes is not None:
+            x1, y1, x2, y2 = PANEL
+            frame[y1:y2, x1:x2] = 90
+            for (bx1, by1, bx2, by2), cls in zip(BOXES[len(BOXES) - len(classes):], classes, strict=True):
+                cx, cy = x1 + (bx1 + bx2) / 2, y1 + (by1 + by2) / 2
+                angle = math.radians(360.0 * k / FPS if cls == Arrow.SPINNING else ANGLE[cls])
+                tip = (round(cx + 9 * math.cos(angle)), round(cy - 9 * math.sin(angle)))
+                cv2.line(frame, (round(cx), round(cy)), tip, (230, 230, 230), 2)
+        writer.write(frame)
+    writer.release()
+    return path
+
+
+class FakePanel:
+    def __init__(self, at: Scene) -> None:
+        self.at = at
+        self.shown: tuple[int, ...] | None = None
+
+    def find(self, frame_bgr: np.ndarray) -> Result[tuple[int, int, int, int] | None, str]:
+        self.shown = self.at(frame_number(frame_bgr))
+        return Success(None if self.shown is None else PANEL)
+
+
+class FakeArrows:
+    def __init__(self, panel: FakePanel) -> None:
+        self.panel = panel
+
+    def boxes(self, crop_bgr: np.ndarray) -> Result[tuple[ArrowBox, ...], str]:
+        assert crop_bgr.shape[:2] == (PANEL[3] - PANEL[1], PANEL[2] - PANEL[0])  # Stage B gets the panel crop
+        shown = self.panel.shown or ()
+        boxes = BOXES[len(BOXES) - len(shown):]
+        return Success(tuple(ArrowBox(cls=Arrow(c), conf=0.9, xyxy=b) for c, b in zip(shown, boxes, strict=True)))
+
+
+def clips_csv(videos: Path, *rows: str) -> Path:
+    path = videos / "clips.csv"
+    path.write_text("\n".join(("video,time,solved,map,notes", *rows)) + "\n", encoding="utf-8")
+    return path
+
+
+def setup(tmp_path: Path, rows: Sequence[str], seconds: float, at: Scene) -> tuple[Path, Path, Path]:
+    data = tmp_path / "data" / "runes"
+    videos = data / "spin_videos"
+    videos.mkdir(parents=True)
+    write_video(videos / "a.avi", seconds, at)
+    clips_csv(videos, *rows)
+    return videos, data, data / "spin_truth"
+
+
+def ingest(tmp_path: Path, videos: Path, data: Path, out: Path, at: Scene, *extra: str) -> int:
+    panel = FakePanel(at)
+    argv = ["ingest", "--videos", str(videos), "--data", str(data), "--out", str(out), *extra]
+    return spin_truth.run(argv, repo_root=tmp_path, detectors=(panel, FakeArrows(panel)))
+
+
+def clip_json(out: Path, clip_id: str) -> dict[str, object]:
+    return json.loads((out / "clips" / clip_id / "clip.json").read_text(encoding="utf-8"))
+
+
+def frames_json(out: Path, clip_id: str, index: int) -> dict[str, object]:
+    return json.loads((out / "clips" / clip_id / f"arrow{index}" / "frames.json").read_text(encoding="utf-8"))
+
+
+def snapshot(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def report_line(text: str, clip_id: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(f"{clip_id}: "))
+
+
+# a 22 s video with two runes: the first answered from 7.8 s (its leftmost arrow disappears), the second closes at
+# 17.8 s; both spans end after ready + 1.3 s, so neither window is cut
+TWO = scene((6.0, 7.8, (4, 2, 4, 3)), (7.8, 10.0, (2, 4, 3)), (16.0, 17.8, (4, 4, 4, 4)))
+
+
+# --- 1. the clips.csv check --------------------------------------------------------------------------------------
+
+def test_clips_csv_bad_lines_are_each_named_in_one_run_and_exit_2(tmp_path: Path,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, [
+        "a.avi,1:7,y,Map A,",  # line 2: not a time
+        "a.avi,0:02,maybe,Map A,",  # line 3: solved
+        "zzz.avi,0:03,y,Map A,",  # line 4: no such video
+        "a.avi,0:30,n,Map A,",  # line 5: past the 10 s video's end
+        "a.avi,0:08,-,Map A,a good row",  # line 6
+    ], seconds=10, at=scene())
+    assert ingest(tmp_path, videos, data, out, scene()) == 2
+    err = capsys.readouterr().err
+    for line, column in ((2, "time"), (3, "solved"), (4, "video"), (5, "time")):
+        assert f"line {line}, column {column}:" in err
+    assert "line 6" not in err
+    assert "4 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
+    assert not out.exists()
+
+
+def test_good_clips_csv_parses(tmp_path: Path) -> None:
+    videos = tmp_path / "v"
+    videos.mkdir()
+    write_video(videos / "a.avi", 20, scene())
+    (videos / "clips.csv").write_text(
+        "﻿# No direction anywhere in this file: directions go only in answers.csv.\n"
+        "Video,Time,Solved,Map,Notes\n\n"
+        'a.avi,0:03,Y,Map A,"panel near the top, small"\n'
+        "# a comment\n"
+        "a.avi,0:00:15,-,Map B,\n", encoding="utf-8")
+    rows = spin_truth.read_clips_csv(videos / "clips.csv", videos)
+    assert is_successful(rows), rows.failure()
+    assert [(r.line, r.video, r.time_s, r.solved, r.map, r.notes, r.clip_id) for r in rows.unwrap()] == [
+        (4, "a.avi", 3, True, "Map A", "panel near the top, small", "a_3"),
+        (6, "a.avi", 15, None, "Map B", "", "a_15")]
+
+
+# --- 2. ingest of a 2-clip video ---------------------------------------------------------------------------------
+
+def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,", "a.avi,0:15,-,Map A,"], seconds=22, at=TWO)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    report = capsys.readouterr().out
+
+    clip = clip_json(out, "a_5")
+    assert "directions" not in clip and "split" not in clip
+    assert clip["video"] == "a.avi" and clip["time_s"] == 5 and isinstance(clip["time_s"], int)
+    assert (clip["fps"], clip["frame_wh"], clip["panel_xyxy"]) == (20.0, [160, 96], list(PANEL))
+    assert clip["boxes"] == [[b[0] + 40, b[1] + 40, b[2] + 40, b[3] + 40] for b in BOXES]
+    assert (clip["stage_b"], clip["spinning"]) == ([4, 2, 4, 3], [0, 2])
+    assert (clip["window_cut"], clip["solved"], clip["map"]) == (False, True, "Map A")
+    assert isinstance(clip["batch"], str) and clip["batch"]
+    assert len(str(clip["video_sha256"])) == 64
+    assert clip["span_ms"] == [6000, 7500]  # ready at 6 s; the box count drops at 7.8 s
+    assert clip["window_ms"] == [6300, 7300]
+    assert clip_json(out, "a_15")["solved"] is None and clip_json(out, "a_15")["span_ms"] == [16000, 17500]
+
+    frames = frames_json(out, "a_5", 0)
+    entries = frames["frames"]
+    assert isinstance(entries, list) and frames["padded"] is False
+    stamps = [e["t_ns"] for e in entries]
+    assert all(b > a for a, b in zip(stamps, stamps[1:]))
+    assert stamps[0] == 6_000_000_000 and stamps[-1] == 7_450_000_000  # span frame 0 is ready
+    window = [e["t_ns"] for e in entries if e["window"]]
+    assert abs(len(window) - FPS * 1.0) <= 1
+    assert window[0] - stamps[0] == 300_000_000
+    pngs = sorted(p.name for p in (out / "clips" / "a_5" / "arrow0").glob("*.png"))
+    assert pngs == [f"{k:04d}.png" for k in range(len(stamps))]
+
+    cases = load_spin_cases(out)
+    assert is_successful(cases), cases.failure()
+    assert [(c.clip_id, c.arrow_index) for c in cases.unwrap()] == [
+        ("a_15", 0), ("a_15", 1), ("a_15", 2), ("a_15", 3), ("a_5", 0), ("a_5", 2)]
+    first = cases.unwrap()[4]
+    assert all(crop.shape == (30, 30, 3) for crop in first.series.crops)  # C8's square for a 16 x 24 box
+    assert not np.array_equal(first.series.crops[0], first.series.crops[5])  # the arrow turns
+
+    for clip_id in ("a_5", "a_15"):
+        sheet = cv2.imdecode(np.fromfile(out / "sheets" / f"{clip_id}.png", dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert sheet is not None and sheet.shape[0] > 64
+        assert "160x96" in report_line(report, clip_id) and "20 fps" in report_line(report, clip_id)
+    assert "6 spinning arrow(s)" in report
+
+
+# --- 3. batches ----------------------------------------------------------------------------------------------------
+
+def test_existing_out_is_refused_without_add_and_add_makes_a_new_batch(tmp_path: Path,
+                                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    first = {**snapshot(out / "clips" / "a_5"), "sheet": (out / "sheets" / "a_5.png").read_bytes()}
+    capsys.readouterr()
+
+    assert ingest(tmp_path, videos, data, out, TWO) == 2
+    err = capsys.readouterr().err
+    assert str(out) in err and "--add" in err
+
+    clips_csv(videos, "a.avi,0:05,y,Map A,", "a.avi,0:15,-,Map A,")
+    assert ingest(tmp_path, videos, data, out, TWO, "--add") == 0
+    assert {**snapshot(out / "clips" / "a_5"), "sheet": (out / "sheets" / "a_5.png").read_bytes()} == first
+    batches = (clip_json(out, "a_5")["batch"], clip_json(out, "a_15")["batch"])
+    assert all(isinstance(b, str) and b for b in batches) and batches[0] != batches[1]
+
+
+# --- 4. no panel, not 4 boxes, no spinning arrow -----------------------------------------------------------------
+
+def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    at = scene((16.0, 20.0, (0, 1, 2, 3)), (31.0, 35.0, (4, 2, 3)))
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,", "a.avi,0:15,y,Map A,", "a.avi,0:30,n,Map A,"],
+                              seconds=40, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    report = capsys.readouterr().out
+    assert "no panel found" in report_line(report, "a_3")
+    assert "no spinning arrow" in report_line(report, "a_15")
+    assert "not 4 boxes" in report_line(report, "a_30")
+    no_panel = clip_json(out, "a_3")
+    assert (no_panel["boxes"], no_panel["stage_b"], no_panel["spinning"]) == ([], [], [])
+    static = clip_json(out, "a_15")
+    assert (static["stage_b"], static["spinning"]) == ([0, 1, 2, 3], [])
+    assert not list((out / "clips" / "a_15").glob("arrow*"))
+    cases = load_spin_cases(out, span=True)
+    assert is_successful(cases) and cases.unwrap() == ()
+
+
+# --- 5. missing folders; init ------------------------------------------------------------------------------------
+
+def test_missing_videos_or_data_folder_exits_2_naming_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=12, at=scene())
+    missing = tmp_path / "nope"
+    assert ingest(tmp_path, missing, data, out, scene()) == 2
+    assert str(missing) in capsys.readouterr().err
+    assert ingest(tmp_path, videos, missing, missing / "spin_truth", scene()) == 2
+    assert str(missing) in capsys.readouterr().err
+    assert spin_truth.run(["init", "--videos", str(missing)], repo_root=tmp_path) == 2
+    assert str(missing) in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_init_writes_clips_csv_and_tells_md_and_never_overwrites(tmp_path: Path,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    videos = tmp_path / "v"
+    videos.mkdir()
+    assert spin_truth.run(["init", "--videos", str(videos)], repo_root=tmp_path) == 0
+    printed = capsys.readouterr().out
+    clips = (videos / "clips.csv").read_text(encoding="utf-8").splitlines()
+    tells = (videos / "TELLS.md").read_text(encoding="utf-8").splitlines()
+    first = "# No direction anywhere in this file: directions go only in answers.csv."
+    assert clips[0] == first and tells[0] == first
+    assert clips[1] == "video,time,solved,map,notes"
+    assert len(clips) == 4 and all(line.startswith("#") for line in clips[2:])
+    assert [line for line in tells if line.startswith("## ")]
+    assert "video,time,directions" in printed
+    parsed = spin_truth.read_clips_csv(videos / "clips.csv", videos)
+    assert is_successful(parsed) and parsed.unwrap() == ()  # the template is a valid, empty clip list
+
+    (videos / "clips.csv").write_text("mine\n", encoding="utf-8")
+    (videos / "TELLS.md").write_text("my tells\n", encoding="utf-8")
+    assert spin_truth.run(["init", "--videos", str(videos)], repo_root=tmp_path) == 0
+    assert (videos / "clips.csv").read_text(encoding="utf-8") == "mine\n"
+    assert (videos / "TELLS.md").read_text(encoding="utf-8") == "my tells\n"
+
+
+# --- 6. the inputs are only read -----------------------------------------------------------------------------------
+
+def test_videos_clips_csv_and_answers_csv_are_byte_identical_after_the_run(tmp_path: Path) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=12, at=TWO)
+    (videos / "answers.csv").write_text("video,time,directions\na.avi,0:05,U D L R\n", encoding="utf-8")
+    (videos / "TELLS.md").write_text("my tells\n", encoding="utf-8")
+    before = snapshot(videos)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    assert spin_truth.run(["check-answers", "--answers", str(videos / "answers.csv"), "--truth", str(out)],
+                          repo_root=tmp_path) == 0
+    assert spin_truth.run(["init", "--videos", str(videos)], repo_root=tmp_path) == 0
+    assert snapshot(videos) == before
+
+
+# --- 7. check-answers ----------------------------------------------------------------------------------------------
+
+def truth_clip(truth: Path, clip_id: str, video: str, time_s: int, stage_b: Sequence[int]) -> None:
+    """clip.json only: load_answers reads no crop."""
+    folder = truth / "clips" / clip_id
+    folder.mkdir(parents=True)
+    clip = {"video": video, "time_s": time_s, "fps": 60.0, "boxes": [[0.0, 0.0, 10.0, 10.0]] * len(stage_b),
+            "stage_b": list(stage_b), "spinning": [i for i, c in enumerate(stage_b) if c == 4],
+            "window_cut": False, "solved": None, "map": "Map A", "batch": "20261118T120000Z"}
+    (folder / "clip.json").write_text(json.dumps(clip), encoding="utf-8")
+
+
+def test_check_answers_names_each_bad_line_and_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    truth = tmp_path / "truth"
+    truth_clip(truth, "a_83", "a.avi", 83, [4, 2, 4, 3])
+    answers = tmp_path / "answers.csv"
+    answers.write_text("video,time,directions\n"
+                       "a.avi,1:23,U R L\n"  # line 2: three directions
+                       "a.avi,1:23,U X L D\n"  # line 3: a letter X
+                       "b.avi,0:10,U D L R\n", encoding="utf-8")  # line 4: no clip
+    argv = ["check-answers", "--answers", str(answers), "--truth", str(truth)]
+    assert spin_truth.run(argv, repo_root=tmp_path) == 2
+    printed = capsys.readouterr()
+    for line in (2, 3, 4):
+        assert f"line {line}," in printed.err
+    assert "U R L" not in printed.err + printed.out and "U X L D" not in printed.err + printed.out
+
+    answers.write_text("video,time,directions\nb.avi,0:10,U D L R\n", encoding="utf-8")  # only a row with no clip
+    assert spin_truth.run(argv, repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "line 2, columns video and time: no clip" in err and "U D L R" not in err
+
+
+def test_check_answers_good_file_prints_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    truth = tmp_path / "truth"
+    truth_clip(truth, "a_83", "a.avi", 83, [4, 2, 4, 3])  # static LEFT at letter 2, RIGHT at letter 4
+    truth_clip(truth, "b_20", "b.avi", 20, [4, 4, 4, 4])
+    answers = tmp_path / "answers.csv"
+    answers.write_text("video,time,directions\na.avi,0:01:23,U D D R\n", encoding="utf-8")  # joins a_83 at 1:23
+    assert spin_truth.run(["check-answers", "--answers", str(answers), "--truth", str(truth)], repo_root=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "clips: 2 (2 with spinning arrows)" in out
+    assert "answered: 1 of the 2 clips with spinning arrows; unanswered: b_20" in out
+    assert "spinning arrows answered: 2 of 6" in out
+    assert "flagged for a recheck: 1" in out and "a_83: answers.csv line 2: letter 2 from the left" in out
+    assert "U D D R" not in out
+
+
+# --- 8. span and window end --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("after", [(2, 2, 3, 1), (2, 3, 1)], ids=["spinning_box_changes_class", "box_disappears"])
+def test_span_and_window_end_before_the_panel_changes(tmp_path: Path, after: tuple[int, ...]) -> None:
+    at = scene((4.0, 5.4, (4, 2, 3, 1)), (5.4, 8.0, after))  # ready at 4 s; the panel changes at 5.4 s
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    clip = clip_json(out, "a_3")
+    assert clip["span_ms"] == [4000, 5100] and clip["window_ms"] == [4300, 5100] and clip["window_cut"] is True
+    entries = frames_json(out, "a_3", 0)["frames"]
+    assert isinstance(entries, list)
+    assert entries[-1]["t_ns"] == 5_050_000_000
+    assert max(e["t_ns"] for e in entries if e["window"]) == 5_050_000_000
+    window_cases = load_spin_cases(out)
+    assert is_successful(window_cases) and window_cases.unwrap() == ()
+    span_cases = load_spin_cases(out, span=True)
+    assert is_successful(span_cases)
+    assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [5_050_000_000]

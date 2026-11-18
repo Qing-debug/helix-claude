@@ -47,6 +47,8 @@ _TIME_HELP = "write the time as m:ss or h:mm:ss, e.g. 1:23 or 0:01:23"
 _DIRECTIONS_HELP = (f"write {PANEL_ARROWS} letters U, D, L or R, left to right, separated by spaces, e.g. U D L R")
 _UTF8_HELP = ("it is not saved as UTF-8 (Notepad's \"Unicode\" and Excel's \"Unicode text\" are UTF-16); save it as "
               "UTF-8: in Notepad, Save As with Encoding UTF-8; in Excel, Save As \"CSV UTF-8\"")
+NO_CLIP_HELP = (f"columns video and time: no clip of this video within {JOIN_TOLERANCE_S} s of this time; check the "
+                f"video name (as in clips.csv) and that the time is m:ss or h:mm:ss, e.g. 1:23")
 _CLIP_KEYS = ("video", "time_s", "fps", "boxes", "stage_b", "spinning", "window_cut", "solved", "map", "batch")
 
 
@@ -327,7 +329,7 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
     if "\x00" in text:  # UTF-16 without a byte-order mark reads as UTF-8 with a NUL beside each ASCII letter
         return Failure(f"cannot read {answers_csv}: {_UTF8_HELP}")
 
-    bad: list[str] = []
+    bad: list[tuple[int, str]] = []  # (line, message)
     unmatched: list[int] = []
     rows: dict[str, tuple[int, tuple[Arrow, ...]]] = {}  # clip_id -> (line, letters)
     header_seen = False
@@ -337,7 +339,7 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
         try:
             cells = next(csv.reader([line]))
         except csv.Error as error:
-            bad.append(f"line {lineno}, not CSV: {error}")
+            bad.append((lineno, f"line {lineno}, not CSV: {error}"))
             continue
         if not header_seen:
             if [cell.strip().lower() for cell in cells] != list(ANSWER_COLUMNS):
@@ -347,7 +349,7 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
             continue
         row = _parse_answer_row(cells)
         if not is_successful(row):
-            bad.append(f"line {lineno}, {row.failure()}")
+            bad.append((lineno, f"line {lineno}, {row.failure()}"))
             continue
         video, seconds, letters = row.unwrap()
         matches = [clip for clip in clips if clip.video == video and abs(clip.time_s - seconds) <= JOIN_TOLERANCE_S]
@@ -357,19 +359,21 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
             unmatched.append(lineno)
         elif len(matches) > 1:
             names = ", ".join(f"{clip.clip_id} at {_clock(clip.time_s)}" for clip in matches)
-            bad.append(f"line {lineno}, column time: matches more than one clip ({names}); "
-                       f"write the time of the one you read exactly as listed here")
+            bad.append((lineno, f"line {lineno}, column time: matches more than one clip ({names}); "
+                                f"write the time of the one you read exactly as listed here"))
         elif matches[0].clip_id in rows:
             first = rows[matches[0].clip_id][0]
-            bad.append(f"line {lineno}, column time: a second row for clip {matches[0].clip_id} (first at line "
-                       f"{first}); keep one row per clip")
+            bad.append((lineno, f"line {lineno}, column time: a second row for clip {matches[0].clip_id} (first "
+                                f"at line {first}); keep one row per clip"))
         else:
             rows[matches[0].clip_id] = (lineno, letters)
     if not header_seen:
         return Failure(f"{answers_csv}: no header; the first line that is not a # comment must be "
                        f"{','.join(ANSWER_COLUMNS)}")
-    if bad:
-        return Failure(f"{answers_csv}: {len(bad)} bad line(s); fix each and run again:\n" + "\n".join(bad))
+    if bad:  # rows with no clip are listed too, so one run names every line to fix (spin_truth check-answers)
+        bad.extend((lineno, f"line {lineno}, {NO_CLIP_HELP}") for lineno in unmatched)
+        return Failure(f"{answers_csv}: {len(bad)} bad line(s); fix each and run again:\n"
+                       + "\n".join(message for _, message in sorted(bad)))
 
     by_arrow: dict[tuple[str, int], Arrow] = {}
     flagged: dict[str, str] = {}

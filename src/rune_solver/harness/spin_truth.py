@@ -1,0 +1,697 @@
+"""Spinning clips from the spinning-rune videos (plan task C9; the clips are contract R6b, read by `spin_cases`).
+
+    python -m src.rune_solver.harness.spin_truth init --videos data/runes/spin_videos
+    python -m src.rune_solver.harness.spin_truth ingest --videos data/runes/spin_videos --data data/runes
+        --out data/runes/spin_truth [--add]
+    python -m src.rune_solver.harness.spin_truth check-answers --answers data/runes/spin_videos/answers.csv
+        --truth data/runes/spin_truth
+
+Paths are relative to the repo root, or absolute. Exit 0 when done; 2 when the tool could not run or a file has bad
+lines (stderr names each with its line number and how to fix it), never a traceback.
+
+- `init` writes `clips.csv` (header and two `#` example rows) and `TELLS.md` (empty headings) into --videos when they
+  are absent, each starting with NO_DIRECTION_LINE, and prints the answers.csv header with an example row. It never
+  overwrites a file.
+- `ingest` reads `<videos>/clips.csv` only, never answers.csv. The whole file is checked first (`read_clips_csv`).
+  Then each row not yet in --out is scanned (`_scan`) and written as `<out>/clips/<clip_id>/` (the layout
+  `spin_cases.load_spin_cases` reads) plus a contact sheet `<out>/sheets/<clip_id>.png`, and a report is printed: per
+  clip its size, rate, spinning arrows, window, span and checks (reported, never fixed). Without --add an existing
+  --out is refused; with --add the new rows are a new batch and no existing clip file is rewritten. --out must lie
+  inside --data, so the clips stay in the gitignored data folder.
+- `check-answers` checks Hong's answers.csv with `spin_cases.load_answers` (its only parser) and prints counts; a row
+  with no clip is a bad line here. It prints no direction.
+
+The detectors are a (Stage A, Stage B) pair with `detector.PanelDetector.find` and `detector.ArrowDetector.boxes`;
+`run(argv, detectors=...)` takes fakes (the tests); without them `ingest` loads the real models, and only when it has
+a row to scan.
+
+Video reading (plan hard rule 11; throwaway run on opencv-python 4.13.0, FFMPEG backend, a 20 fps MJPG .avi and
+data/runes/spin_videos/spinninng.mp4, C205-U4P2 notes): `CAP_PROP_POS_MSEC` read after `read()` is the time of the
+frame just read (0.0, 50.0, 100.0 for frames 0-2), and after `set(CAP_PROP_POS_MSEC, 1000)` the next `read()` gives
+the frame at 1000.0 ms (frame 20). Times are kept as integer nanoseconds from the video's start.
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+import shutil
+import sys
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+import cv2
+import numpy as np
+from returns.pipeline import is_successful
+from returns.result import Failure, Result, Success
+
+from src.rune_solver.arrows import PANEL_ARROWS, Arrow, ArrowBox
+from src.rune_solver.burst import series_for, to_frame_xyxy
+from src.rune_solver.spin_cases import (CLIP_FILE, CLIPS_DIR, FRAMES_FILE, NO_CLIP_HELP, arrow_dir, frame_png,
+                                        load_answers, parse_time)
+
+CLIPS_CSV = "clips.csv"
+TELLS_MD = "TELLS.md"
+SHEETS_DIR = "sheets"
+CLIP_COLUMNS: tuple[str, ...] = ("video", "time", "solved", "map", "notes")
+SOLVED: dict[str, bool | None] = {"y": True, "n": False, "-": None}
+NO_DIRECTION_LINE = "# No direction anywhere in this file: directions go only in answers.csv."
+SCAN_BEFORE_S = 3  # the panel is looked for from this long before the clips.csv time ...
+SCAN_AFTER_S = 6  # ... until this long after it
+READS_PER_S = 5  # Stage A + B reads per second, while scanning for the panel and while following the span
+STILL_AFTER_S = 1.0  # the panel at ready and at ready + this must overlap by at least STILL_IOU
+STILL_IOU = 0.9
+WINDOW_DELAY_S = 0.3  # the runtime's order: read the panel first, then a 1 s burst (RuneParams.burst_s) ...
+WINDOW_S = 1.0  # ... so the window is [ready + 0.3 s, ready + 1.3 s); cut shorter than WINDOW_S: window_cut
+CHANGE_MARGIN_S = 0.3  # the span ends this long before the panel first changes (the player starts typing, H43)
+SPAN_MAX_S = 10.0  # with no change, the span stops this long after ready, or at the video's end
+MIN_FPS = 30
+GAME_WH = (1366, 768)  # the game pictures we hold
+SHEET_WINDOW_CROPS = 8
+SHEET_LAST_SPAN = 3
+SHEET_TILE = 64  # px per crop on a contact sheet
+_NS = 1_000_000_000
+
+CLIPS_TEMPLATE = (f"{NO_DIRECTION_LINE}\n{','.join(CLIP_COLUMNS)}\n"
+                  "# example: spin1.mp4,1:23,y,Arcana,the panel shows near the top of the screen\n"
+                  "# example: spin2.mp4,0:01:05,-,Lachelein,the clip ends before the game shows the result\n")
+TELLS_TEMPLATE = (f"{NO_DIRECTION_LINE}\n\n"
+                  "Write each tell (something you look at to read a spinning arrow's real direction) under its own "
+                  "heading, like the empty ones below. Add or remove headings as you need.\n\n"
+                  "## Tell 1\n\n## Tell 2\n\n## Tell 3\n")
+ANSWERS_EXAMPLE = ("answers.csv goes in the same folder: one row per rune, with the video and time as in clips.csv and "
+                   "the 4 directions left to right as you read them by eye, as letters U D L R with spaces. "
+                   "It starts with this header (lines starting with # are skipped):\n"
+                   "video,time,directions\n"
+                   "# example: spin1.mp4,1:23,U L D R\n")
+_UTF8_HELP = "it is not saved as UTF-8; save it as UTF-8 (in Excel: Save As \"CSV UTF-8\")"
+_SETTINGS = (f"settings: the panel is looked for from {SCAN_BEFORE_S} s before to {SCAN_AFTER_S} s after the clips.csv "
+             f"time, {READS_PER_S} reads a second; ready = the first panel with {PANEL_ARROWS} boxes; still = IoU >= "
+             f"{STILL_IOU} between ready and ready + {STILL_AFTER_S:g} s; window = ready + {WINDOW_DELAY_S:g} s for "
+             f"{WINDOW_S:g} s; span = ready until {CHANGE_MARGIN_S:g} s before the panel first changes (at most "
+             f"{SPAN_MAX_S:g} s)")
+
+_Box = tuple[int, int, int, int]
+
+
+class PanelFinder(Protocol):
+    """Stage A, as `detector.PanelDetector` has it: the panel box in frame pixels, or None."""
+
+    def find(self, frame_bgr: np.ndarray) -> Result[_Box | None, str]: ...
+
+
+class ArrowFinder(Protocol):
+    """Stage B, as `detector.ArrowDetector` has it: every arrow box on the panel crop, left to right."""
+
+    def boxes(self, crop_bgr: np.ndarray) -> Result[tuple[ArrowBox, ...], str]: ...
+
+
+Detectors = tuple[PanelFinder, ArrowFinder]
+
+
+@dataclass(frozen=True)
+class ClipRow:
+    """One checked clips.csv row."""
+
+    line: int
+    video: str  # the file name in --videos as written: clip.json `video`, the join key for answers.csv
+    time_s: int  # parse_time's whole seconds
+    solved: bool | None
+    map: str
+    notes: str
+
+    @property
+    def clip_id(self) -> str:
+        return f"{Path(self.video).stem}_{self.time_s}"
+
+
+@dataclass(frozen=True)
+class _Arrow:
+    index: int
+    padded: bool
+    frames: tuple[tuple[np.ndarray, int, bool], ...]  # (C8 square, t_ns, inside the window), span order
+
+
+@dataclass(frozen=True)
+class _Clip:
+    clip_id: str
+    info: dict[str, Any]  # clip.json
+    arrows: tuple[_Arrow, ...]
+    panel_bgr: np.ndarray | None  # the panel at ready, for the sheet
+    panel_boxes: tuple[ArrowBox, ...]  # Stage B at ready, panel-crop pixels
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def _clock(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _ms(t_ns: int) -> float:
+    return round(t_ns / 1_000_000, 3)
+
+
+def _bad_lines(path: Path, bad: list[tuple[int, str]]) -> str:
+    return f"{path}: {len(bad)} bad line(s); fix each and run again:\n" + "\n".join(text for _, text in sorted(bad))
+
+
+# --- init --------------------------------------------------------------------------------------------------------
+
+def init(videos: Path) -> Result[str, str]:
+    """Write clips.csv and TELLS.md into `videos` when absent; never overwrite."""
+    if not videos.is_dir():
+        return Failure(f"--videos folder not found: {videos}")
+    lines: list[str] = []
+    for name, text in ((CLIPS_CSV, CLIPS_TEMPLATE), (TELLS_MD, TELLS_TEMPLATE)):
+        path = videos / name
+        try:
+            with path.open("x", encoding="utf-8", newline="") as handle:  # "x": fails if the file exists
+                handle.write(text)
+        except FileExistsError:
+            lines.append(f"{path} exists: left as it is")
+            continue
+        except OSError as error:
+            return Failure(f"cannot write {path}: {error}")
+        lines.append(f"wrote {path}")
+    return Success("\n".join(lines) + "\n" + ANSWERS_EXAMPLE)
+
+
+# --- the clips.csv check -------------------------------------------------------------------------------------------
+
+def _video_seconds(path: Path) -> Result[float, str]:
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            return Failure("cannot be opened as a video")
+        fps, count = capture.get(cv2.CAP_PROP_FPS), capture.get(cv2.CAP_PROP_FRAME_COUNT)
+    finally:
+        capture.release()
+    if not (fps > 0 and count > 0):
+        return Failure("has no frame rate or frame count that opencv can read")
+    return Success(count / fps)
+
+
+def _clip_row(lineno: int, cells: list[str], videos: Path, lengths: dict[str, Result[float, str]]
+              ) -> Result[ClipRow, str]:
+    """One data row; the Failure text is 'column <name>: problem; fix'."""
+    if len(cells) != len(CLIP_COLUMNS):
+        return Failure(f"{len(cells)} columns, not {len(CLIP_COLUMNS)}; write {','.join(CLIP_COLUMNS)} (notes may be "
+                       f"empty: end the row with a comma)")
+    video, time_text, solved, map_name, notes = (cell.strip() for cell in cells)
+    if not video or Path(video).name != video:
+        return Failure("column video: write the file name of a video in the videos folder, e.g. spin1.mp4")
+    if not (videos / video).is_file():
+        return Failure(f"column video: {video!r} is not in {videos}; write the file name of a video in that folder")
+    seconds = parse_time(time_text)
+    if not is_successful(seconds):
+        return Failure(f"column time: {seconds.failure()}")
+    if solved.lower() not in SOLVED:
+        return Failure(f"column solved: {solved!r} is not y, n or -; write y if the clip shows the game accepting the "
+                       f"player's answer, n if it shows the game not accepting it, - if the clip does not show")
+    if video not in lengths:
+        lengths[video] = _video_seconds(videos / video)
+    length = lengths[video]
+    if not is_successful(length):
+        return Failure(f"column video: {video!r} {length.failure()}")
+    if seconds.unwrap() > length.unwrap():
+        return Failure(f"column time: {time_text} is past the video's end ({_clock(length.unwrap())}); write the time "
+                       f"the panel appears")
+    return Success(ClipRow(line=lineno, video=video, time_s=seconds.unwrap(), solved=SOLVED[solved.lower()],
+                           map=map_name, notes=notes))
+
+
+def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]:
+    """Check the whole clips.csv first: every bad line is named in one Failure with its line number, column and how to
+    fix it (H16's style). Blank and # lines are skipped; the header is the first other line (any case); a BOM is
+    accepted. A time past the video's length (frame count / fps) is a bad line."""
+    if not path.is_file():
+        return Failure(f"clips file not found: {path}; run init, then write one row per rune")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return Failure(f"cannot read {path}: {_UTF8_HELP}")
+    except OSError as error:
+        return Failure(f"cannot read {path}: {error}")
+    if "\x00" in text:  # UTF-16 without a byte-order mark
+        return Failure(f"cannot read {path}: {_UTF8_HELP}")
+    bad: list[tuple[int, str]] = []
+    rows: list[ClipRow] = []
+    lengths: dict[str, Result[float, str]] = {}
+    header_seen = False
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        try:
+            cells = next(csv.reader([line]))
+        except csv.Error as error:
+            bad.append((lineno, f"line {lineno}, not CSV: {error}"))
+            continue
+        if not header_seen:
+            if [cell.strip().lower() for cell in cells] != list(CLIP_COLUMNS):
+                return Failure(f"{path}: line {lineno}, header: the first line that is not a # comment must be the "
+                               f"header {','.join(CLIP_COLUMNS)}")
+            header_seen = True
+            continue
+        row = _clip_row(lineno, cells, videos, lengths)
+        if is_successful(row):
+            rows.append(row.unwrap())
+        else:
+            bad.append((lineno, f"line {lineno}, {row.failure()}"))
+    if not header_seen:
+        return Failure(f"{path}: no header; the first line that is not a # comment must be {','.join(CLIP_COLUMNS)}")
+    seen: dict[str, ClipRow] = {}
+    for row in rows:  # two videos with one name before the dot, at one time, would share a clip folder
+        first = seen.setdefault(row.clip_id, row)
+        if first is not row and first.video.casefold() != row.video.casefold():
+            bad.append((row.line, f"line {row.line}, column video: gives clip id {row.clip_id}, as line {first.line} "
+                                  f"does; rename one of the two videos"))
+    if bad:
+        return Failure(_bad_lines(path, bad))
+    return Success(tuple(rows))
+
+
+# --- ingest ----------------------------------------------------------------------------------------------------------
+
+def load_detectors() -> Result[Detectors, str]:
+    """The real Stage A and Stage B models (ultralytics is imported inside `detector`'s load only)."""
+    from src.rune_solver.detector import ArrowDetector, PanelDetector
+
+    panel = PanelDetector.load()
+    if not is_successful(panel):
+        return Failure(f"cannot load the Stage A panel detector: {panel.failure()}")
+    arrows = ArrowDetector.load()
+    if not is_successful(arrows):
+        return Failure(f"cannot load the Stage B arrow detector: {arrows.failure()}")
+    return Success((panel.unwrap(), arrows.unwrap()))
+
+
+def _look(frame: np.ndarray, detectors: Detectors) -> Result[tuple[_Box | None, tuple[ArrowBox, ...]], str]:
+    """Stage A on the frame, then Stage B on the panel crop: (panel, boxes left to right), (None, ()) with no panel."""
+    finder, reader = detectors
+    found = finder.find(frame)
+    if not is_successful(found):
+        return Failure(f"Stage A: {found.failure()}")
+    panel = found.unwrap()
+    if panel is None:
+        return Success((None, ()))
+    x1, y1, x2, y2 = panel
+    boxes = reader.boxes(frame[y1:y2, x1:x2])
+    if not is_successful(boxes):
+        return Failure(f"Stage B: {boxes.failure()}")
+    return Success((panel, boxes.unwrap()))
+
+
+def _frames(capture: cv2.VideoCapture, start_ns: int) -> Iterator[tuple[np.ndarray, int]]:
+    """Frames from `start_ns` on, each with its time from CAP_PROP_POS_MSEC read after the read (module docstring). A
+    frame before `start_ns` or not after the one before is skipped, so t_ns strictly increases."""
+    capture.set(cv2.CAP_PROP_POS_MSEC, start_ns / 1_000_000)
+    last = -1
+    while True:
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            return
+        t_ns = round(capture.get(cv2.CAP_PROP_POS_MSEC) * 1_000_000)
+        if t_ns < start_ns or t_ns <= last:
+            continue
+        last = t_ns
+        yield np.asarray(frame), t_ns
+
+
+def _next_read(next_ns: int, t_ns: int, step_ns: int) -> int:
+    while next_ns <= t_ns:
+        next_ns += step_ns
+    return next_ns
+
+
+def _iou(a: _Box, b: _Box) -> float:
+    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = width * height
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _video_checks(fps: float, frame_wh: tuple[int, int]) -> list[str]:
+    checks: list[str] = []
+    if fps < MIN_FPS:
+        checks.append(f"fps {fps:g} is under {MIN_FPS}")
+    if frame_wh != GAME_WH:
+        checks.append(f"frame size {frame_wh[0]}x{frame_wh[1]} is not the game's {GAME_WH[0]}x{GAME_WH[1]}")
+    return checks
+
+
+def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detectors: Detectors) -> Result[_Clip, str]:
+    """Find ready, follow the span and cut the spinning arrows' C8 squares (plan C9 `ingest`)."""
+    step = _NS // READS_PER_S
+    start = max(0, row.time_s - SCAN_BEFORE_S) * _NS
+    end = (row.time_s + SCAN_AFTER_S) * _NS
+    checks: list[str] = []
+    frames = _frames(capture, start)
+    ready: tuple[np.ndarray, int, _Box, tuple[ArrowBox, ...]] | None = None
+    most = -1  # the most boxes Stage B found on a panel; -1: no panel
+    next_ns = start
+    for frame, t_ns in frames:
+        if t_ns > end:
+            break
+        if t_ns < next_ns:
+            continue
+        next_ns = _next_read(next_ns, t_ns, step)
+        look = _look(frame, detectors)
+        if not is_successful(look):
+            return Failure(look.failure())
+        panel, boxes = look.unwrap()
+        if panel is None:
+            continue
+        most = max(most, len(boxes))
+        if len(boxes) == PANEL_ARROWS:
+            ready = (frame, t_ns, panel, boxes)
+            break
+    if ready is None:
+        where = f"between {_clock(start / _NS)} and {_clock(end / _NS)}"
+        checks.append(f"no panel found {where}" if most < 0 else
+                      f"not {PANEL_ARROWS} boxes: Stage B found at most {most} on the panel {where}")
+        info["checks"] = checks + info["checks"]
+        return Success(_Clip(row.clip_id, info, (), None, ()))
+
+    frame0, ready_ns, panel0, boxes0 = ready
+    region = (0, 0, frame0.shape[1], frame0.shape[0])
+    boxes_frame = tuple(to_frame_xyxy(panel0, box) for box in boxes0)
+    classes0 = tuple(box.cls for box in boxes0)
+    spinning = tuple(i for i, cls in enumerate(classes0) if cls is Arrow.SPINNING)
+    crops: dict[int, list[tuple[np.ndarray, int]]] = {i: [] for i in spinning}
+    padded: dict[int, bool] = {i: False for i in spinning}
+
+    def take(frame: np.ndarray, t_ns: int) -> Result[None, str]:
+        cut = series_for([(frame, t_ns)], region, boxes_frame, spinning)
+        if not is_successful(cut):
+            return Failure(cut.failure())
+        for series in cut.unwrap():
+            crops[series.index].append((series.crops[0], t_ns))
+            padded[series.index] = series.padded
+        return Success(None)
+
+    taken = take(frame0, ready_ns)
+    if not is_successful(taken):
+        return Failure(taken.failure())
+    still_at = ready_ns + round(STILL_AFTER_S * _NS)
+    limit = ready_ns + round(SPAN_MAX_S * _NS)
+    next_ns = ready_ns + step
+    change: int | None = None
+    still_read = False
+    still: float | None = None  # IoU at ready + 1 s; None: no panel there
+    last = ready_ns
+    for frame, t_ns in frames:
+        if t_ns > limit:
+            break
+        last = t_ns
+        if change is None:
+            taken = take(frame, t_ns)
+            if not is_successful(taken):
+                return Failure(taken.failure())
+        if t_ns >= next_ns:
+            next_ns = _next_read(next_ns, t_ns, step)
+            look = _look(frame, detectors)
+            if not is_successful(look):
+                return Failure(look.failure())
+            panel, boxes = look.unwrap()
+            if not still_read and t_ns >= still_at:
+                still_read, still = True, (None if panel is None else _iou(panel0, panel))
+            if change is None and (len(boxes) != PANEL_ARROWS or tuple(box.cls for box in boxes) != classes0):
+                change = t_ns
+        if change is not None and still_read:
+            break
+
+    fps = float(info["fps"])
+    period = round(_NS / fps) if fps > 0 else 0
+    span_end = change - round(CHANGE_MARGIN_S * _NS) if change is not None else min(limit, last + period)
+    span_end = max(span_end, ready_ns + 1)  # the ready frame was read before any change: it always stays
+    window_start = ready_ns + round(WINDOW_DELAY_S * _NS)
+    window_end = min(ready_ns + round((WINDOW_DELAY_S + WINDOW_S) * _NS), span_end)
+    window_cut = window_end - window_start < round(WINDOW_S * _NS)
+    arrows = tuple(_Arrow(index=i, padded=padded[i], frames=tuple(
+        (crop, t_ns, window_start <= t_ns < window_end) for crop, t_ns in crops[i] if t_ns < span_end))
+        for i in spinning)
+
+    if not spinning:
+        checks.append("no spinning arrow: Stage B read none (a check on Stage B only, not a spinning case)")
+    if not still_read:
+        checks.append(f"the panel could not be checked for movement: the video ends before ready + "
+                      f"{STILL_AFTER_S:g} s")
+    elif still is None:
+        checks.append(f"no panel at ready + {STILL_AFTER_S:g} s, so whether it held still is unknown")
+    elif still < STILL_IOU:
+        checks.append(f"the panel moved: IoU {still:.2f} between ready and ready + {STILL_AFTER_S:g} s (under "
+                      f"{STILL_IOU})")
+    if window_cut:
+        checks.append(f"window cut to {max(0, window_end - window_start) // 1_000_000} ms (under {WINDOW_S:g} s): "
+                      f"left out of the window cases")
+    info.update({
+        "panel_xyxy": list(panel0), "boxes": [list(box) for box in boxes_frame],
+        "stage_b": [int(cls) for cls in classes0], "spinning": list(spinning),
+        "window_ms": [_ms(window_start), _ms(max(window_start, window_end))], "span_ms": [_ms(ready_ns), _ms(span_end)],
+        "window_cut": window_cut, "checks": checks + info["checks"],
+    })
+    x1, y1, x2, y2 = panel0
+    return Success(_Clip(row.clip_id, info, arrows, frame0[y1:y2, x1:x2].copy(), boxes0))
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _ingest_clip(row: ClipRow, video: Path, batch: str, detectors: Detectors) -> Result[_Clip, str]:
+    try:
+        sha = _sha256(video)
+    except OSError as error:
+        return Failure(f"cannot read {video}: {error}")
+    capture = cv2.VideoCapture(str(video))
+    try:
+        if not capture.isOpened():
+            return Failure(f"cannot open {video}")
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        frame_wh = (int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        info: dict[str, Any] = {
+            "video": row.video, "video_sha256": sha, "time_s": row.time_s, "fps": fps, "frame_wh": list(frame_wh),
+            "panel_xyxy": None, "boxes": [], "stage_b": [], "spinning": [], "window_ms": None, "span_ms": None,
+            "window_cut": False, "solved": row.solved, "map": row.map, "batch": batch,
+            "checks": _video_checks(fps, frame_wh),
+        }
+        return _scan(row, capture, info, detectors)
+    finally:
+        capture.release()
+
+
+def _write_png(path: Path, image: np.ndarray) -> None:
+    ok, data = cv2.imencode(".png", image)
+    if not ok:
+        raise OSError(f"cannot encode {path} as PNG")
+    np.asarray(data).tofile(path)  # not cv2.imwrite, which cannot write non-ASCII Windows paths
+
+
+def _banner(text: str, width: int) -> np.ndarray:
+    strip = np.zeros((18, width, 3), dtype=np.uint8)
+    cv2.putText(strip, text, (4, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+    return strip
+
+
+def _tile(crop: np.ndarray) -> np.ndarray:
+    return np.asarray(cv2.resize(crop, (SHEET_TILE, SHEET_TILE), interpolation=cv2.INTER_NEAREST))
+
+
+def _sheet(clip: _Clip) -> np.ndarray | None:
+    """The panel at ready with Stage B's class id per box (4 = spinning; ids only, never a direction letter), then per
+    spinning arrow 8 evenly spaced window crops and, after a gap, its last 3 span frames (H43). None with no panel."""
+    if clip.panel_bgr is None:
+        return None
+    gap = SHEET_TILE // 2
+    width = (SHEET_WINDOW_CROPS + SHEET_LAST_SPAN) * SHEET_TILE + gap
+    panel = clip.panel_bgr
+    scale = min(width / panel.shape[1], 4 * SHEET_TILE / panel.shape[0])
+    size = (max(1, round(panel.shape[1] * scale)), max(1, round(panel.shape[0] * scale)))
+    big = np.zeros((size[1] + 14, width, 3), dtype=np.uint8)
+    big[14:, :size[0]] = np.asarray(cv2.resize(panel, size, interpolation=cv2.INTER_NEAREST))
+    for i, box in enumerate(clip.panel_boxes):
+        x1, y1, x2, y2 = (round(v * scale) for v in box.xyxy)
+        colour = (0, 0, 255) if box.cls is Arrow.SPINNING else (0, 255, 0)
+        cv2.rectangle(big, (x1, y1 + 14), (x2, y2 + 14), colour, 1)
+        cv2.putText(big, f"{i}:{int(box.cls)}", (x1, 11), cv2.FONT_HERSHEY_SIMPLEX, 0.4, colour, 1, cv2.LINE_AA)
+    rows = [_banner(f"{clip.clip_id}: Stage B class id per box (4 = spinning)", width), big]
+    for arrow in clip.arrows:
+        window = [crop for crop, _, in_window in arrow.frames if in_window]
+        picks = [window[k] for k in sorted({round(x) for x in np.linspace(0, len(window) - 1, SHEET_WINDOW_CROPS)})
+                 ] if window else []
+        last = [crop for crop, _, _ in arrow.frames[-SHEET_LAST_SPAN:]]
+        rows.append(_banner(f"arrow {arrow.index}: {len(picks)} window crops | last {len(last)} span frames", width))
+        strip = np.zeros((SHEET_TILE, width, 3), dtype=np.uint8)
+        for k, crop in enumerate(picks):
+            strip[:, k * SHEET_TILE:(k + 1) * SHEET_TILE] = _tile(crop)
+        x0 = SHEET_WINDOW_CROPS * SHEET_TILE + gap
+        for k, crop in enumerate(last):
+            strip[:, x0 + k * SHEET_TILE:x0 + (k + 1) * SHEET_TILE] = _tile(crop)
+        rows.append(strip)
+    return np.vstack(rows)
+
+
+def _write_clip(out: Path, clip: _Clip) -> Result[None, str]:
+    """`<out>/clips/<clip_id>/` (clip.json last) and the sheet; a folder left half-written is removed."""
+    folder = out / CLIPS_DIR / clip.clip_id
+    try:
+        folder.mkdir(parents=True)
+    except OSError as error:
+        return Failure(f"cannot make {folder}: {error}")
+    try:
+        for arrow in clip.arrows:
+            arrow_folder = folder / arrow_dir(arrow.index)
+            arrow_folder.mkdir()
+            for k, (crop, _, _) in enumerate(arrow.frames):
+                _write_png(arrow_folder / frame_png(k), crop)
+            entries = [{"t_ns": t_ns, "window": in_window} for _, t_ns, in_window in arrow.frames]
+            (arrow_folder / FRAMES_FILE).write_text(json.dumps({"padded": arrow.padded, "frames": entries}) + "\n",
+                                                    encoding="utf-8")
+        (folder / CLIP_FILE).write_text(json.dumps(clip.info, indent=1) + "\n", encoding="utf-8")
+        sheet = _sheet(clip)
+        if sheet is not None:
+            (out / SHEETS_DIR).mkdir(exist_ok=True)
+            _write_png(out / SHEETS_DIR / f"{clip.clip_id}.png", sheet)
+    except OSError as error:
+        shutil.rmtree(folder, ignore_errors=True)
+        return Failure(f"cannot write {folder}: {error}")
+    return Success(None)
+
+
+def _report_line(clip: _Clip) -> str:
+    info = clip.info
+    parts = [f"{info['frame_wh'][0]}x{info['frame_wh'][1]} at {info['fps']:g} fps"]
+    if info["span_ms"] is not None:
+        ready_ms, span_end_ms = info["span_ms"]
+        boxes = info["boxes"]
+        sizes = ", ".join(f"{i} ({boxes[i][2] - boxes[i][0]:.0f}x{boxes[i][3] - boxes[i][1]:.0f} px)"
+                          for i in info["spinning"])
+        parts += [f"ready at {ready_ms / 1000:.1f} s", f"spinning arrows {sizes or 'none'}",
+                  f"window {info['window_ms'][1] - info['window_ms'][0]:.0f} ms",
+                  f"span {span_end_ms - ready_ms:.0f} ms"]
+    checks = "; ".join(info["checks"]) or "none"
+    return f"{clip.clip_id}: " + ", ".join(parts) + f"; checks: {checks}"
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    path, folder = path.resolve(), folder.resolve()
+    return path != folder and path.is_relative_to(folder)
+
+
+def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors | None) -> Result[str, str]:
+    """Scan every clips.csv row not yet in `out` as one new batch; the report text, or a Failure naming the problem.
+    A model error stops the run; the clips written before it stay, and a run with --add does the rest."""
+    if not videos.is_dir():
+        return Failure(f"--videos folder not found: {videos}")
+    if not data.is_dir():
+        return Failure(f"--data folder not found: {data}")
+    if not _inside(out, data):
+        return Failure(f"--out {out} is not inside --data {data}; the clips go under the data folder")
+    if out.exists() and not add:
+        return Failure(f"--out {out} already exists; to add the clips.csv rows that are not in it yet, as a new "
+                       f"batch, run again with --add")
+    checked = read_clips_csv(videos / CLIPS_CSV, videos)
+    if not is_successful(checked):
+        return Failure(checked.failure())
+    rows = checked.unwrap()
+    if not rows:
+        return Failure(f"{videos / CLIPS_CSV} has no rows; write one row per rune under the header")
+    todo = [row for row in rows if not (out / CLIPS_DIR / row.clip_id).exists()]
+    if not todo:
+        return Success(f"nothing to add: every clips.csv row is in {out} already\n")
+    if detectors is None:
+        loaded = load_detectors()
+        if not is_successful(loaded):
+            return Failure(loaded.failure())
+        detectors = loaded.unwrap()
+    batch = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    lines = [f"ingest batch {batch}: {len(todo)} new clip(s) from {videos / CLIPS_CSV} "
+             f"({len(rows) - len(todo)} already in {out})", _SETTINGS]
+    spinning = cut = 0
+    for row in todo:
+        clip = _ingest_clip(row, videos / row.video, batch, detectors)
+        if not is_successful(clip):
+            return Failure(f"{row.clip_id} (clips.csv line {row.line}): {clip.failure()}; the clips before it are "
+                           f"written: fix the problem and run again with --add")
+        written = _write_clip(out, clip.unwrap())
+        if not is_successful(written):
+            return Failure(written.failure())
+        lines.append(_report_line(clip.unwrap()))
+        spinning += len(clip.unwrap().info["spinning"])
+        cut += bool(clip.unwrap().info["window_cut"])
+    lines.append(f"total: {len(todo)} clip(s), {spinning} spinning arrow(s), {cut} window(s) cut short; "
+                 f"sheets in {out / SHEETS_DIR}")
+    return Success("\n".join(lines) + "\n")
+
+
+# --- check-answers ---------------------------------------------------------------------------------------------------
+
+def check_answers(answers: Path, truth: Path) -> Result[str, str]:
+    """Hong's answers.csv against the clips: counts, or every bad line (a row with no clip included). No direction."""
+    loaded = load_answers(answers, truth)
+    if not is_successful(loaded):
+        return Failure(loaded.failure())
+    result = loaded.unwrap()
+    if result.unmatched_lines:
+        return Failure(_bad_lines(answers, [(n, f"line {n}, {NO_CLIP_HELP}") for n in result.unmatched_lines]))
+    spinning: dict[str, list[int]] = {}
+    for folder in sorted(p for p in (truth / CLIPS_DIR).iterdir() if p.is_dir()):  # load_answers checked each
+        spinning[folder.name] = json.loads((folder / CLIP_FILE).read_text(encoding="utf-8"))["spinning"]
+    with_spin = {clip_id: indices for clip_id, indices in spinning.items() if indices}
+    answered = [clip_id for clip_id, indices in with_spin.items()
+                if any((clip_id, i) in result.by_arrow for i in indices)]
+    unanswered = [clip_id for clip_id in with_spin if clip_id not in answered]
+    lines = [f"answers file: {answers}",
+             f"clips: {len(spinning)} ({len(with_spin)} with spinning arrows)",
+             f"answered: {len(answered)} of the {len(with_spin)} clips with spinning arrows; unanswered: "
+             f"{', '.join(unanswered) or 'none'}",
+             f"spinning arrows answered: {len(result.by_arrow)} of {sum(len(v) for v in with_spin.values())}",
+             f"flagged for a recheck: {len(result.flagged)} (a static letter differs from the detector; the spinning "
+             f"letters still count)"]
+    lines += [f"  {clip_id}: {reason}" for clip_id, reason in sorted(result.flagged.items())]
+    return Success("\n".join(lines) + "\n")
+
+
+def run(argv: Sequence[str], repo_root: Path | None = None, detectors: Detectors | None = None) -> int:
+    """CLI entry. Exit 0 done, 2 the tool could not run or a file has bad lines (message on stderr)."""
+    parser = argparse.ArgumentParser(prog="python -m src.rune_solver.harness.spin_truth",
+                                     description="Spinning clips from the spinning-rune videos (plan task C9).")
+    commands = parser.add_subparsers(dest="command", required=True)
+    init_parser = commands.add_parser("init", help="write clips.csv and TELLS.md templates (never overwrites)")
+    init_parser.add_argument("--videos", required=True, type=Path, help="the videos folder")
+    ingest_parser = commands.add_parser("ingest", help="turn the clips.csv rows into clips")
+    ingest_parser.add_argument("--videos", required=True, type=Path, help="the videos folder with clips.csv; only read")
+    ingest_parser.add_argument("--data", required=True, type=Path, help="the data/runes folder")
+    ingest_parser.add_argument("--out", required=True, type=Path, help="the clips folder, inside --data")
+    ingest_parser.add_argument("--add", action="store_true", help="add the rows not in --out yet as a new batch")
+    check_parser = commands.add_parser("check-answers", help="check answers.csv's format and join; prints counts")
+    check_parser.add_argument("--answers", required=True, type=Path, help="Hong's answers.csv; only read")
+    check_parser.add_argument("--truth", required=True, type=Path, help="the clips folder ingest wrote")
+    args = parser.parse_args(list(argv))
+    root = _repo_root() if repo_root is None else repo_root
+    if args.command == "init":
+        result = init(root / args.videos)
+    elif args.command == "ingest":
+        result = ingest(root / args.videos, root / args.data, root / args.out, args.add, detectors)
+    else:
+        result = check_answers(root / args.answers, root / args.truth)
+    if not is_successful(result):
+        print(result.failure(), file=sys.stderr)
+        return 2
+    print(result.unwrap(), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(sys.argv[1:]))

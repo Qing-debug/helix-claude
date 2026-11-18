@@ -327,15 +327,17 @@ def test_bad_lines_are_one_failure_with_every_line_number(tmp_path: Path) -> Non
                     "a.mp4,1:2x,U R L D",    # line 4: bad time
                     "a.mp4,1:23",            # line 5: two columns
                     ",1:23,U R L D",         # line 6: no video
-                    "c.mp4,1:23,U D L R",    # line 7: good format, no clip: not a format error
+                    "c.mp4,1:23,U D L R",    # line 7: good format, no clip: listed beside the format errors
                     "a.mp4,D U R L,1:23")    # line 8: time and directions swapped
     result = load_answers(path, truth)
     assert not is_successful(result)
     message = result.failure()
-    assert str(path) in message
+    assert str(path) in message and "7 bad line(s)" in message
     for line in (2, 3, 4, 5, 6):
         assert f"line {line}," in message
-    assert "line 7," not in message
+    # so that one run of spin_truth check-answers names every line to fix (C205-U4P2)
+    assert "line 7, columns video and time: no clip" in message
+    assert message.index("line 6,") < message.index("line 7,") < message.index("line 8,")
     assert "line 8, column time" in message
     # it never echoes a cell: a time cell may hold the directions (review C205-U4P1-R I1)
     assert "U R L" not in message and "L X R U" not in message and "D U R L" not in message
