@@ -148,6 +148,8 @@ greyed out.").
 | Laps [ 1  ] (empty = until stopped)   Minutes [    ] (empty = no limit)   Countdown [ 5 ] s      |
 | [ Start ]  [ Stop ]                                    Recording: on (about 0.6 GB per hour)      |
 | Status: Ready. Press Start, then click the game.                                                  |
++--------------------------------------------------------------------------------------------------+
+| Route view  ended: done  data/runs/2026-10-31T140231Z                              zoom 2x 3x 4x |
 +------------------------------------------------------+-------------------------------------------+
 |                                                      | Lap 2/5  leg 4/9  target 7                |
 |   minimap at 4x: rotation nodes numbered,            | Move: teleport up (Alt+Up)                |
@@ -159,13 +161,22 @@ greyed out.").
 | Saved runs (a list, 4 rows visible, scrolls):                              [ Open ] [ Refresh ]  |
 |   2026-10-31 14:02  fossil_foundry_2  5 laps  312 MB                                               |
 |   2026-10-31 11:40  fossil_foundry_2  2 laps  130 MB                                               |
-| replay bar (when a saved run is open): |< < > >|  slider  2x 3x 4x                                |
+| replay bar (when a saved run is open): |< < > >|  slider                                         |
 +--------------------------------------------------------------------------------------------------+
 ```
 
 The view area and its panel are `RouteViewWindow`'s widgets (section 5.9), unchanged in look except the time column
 (section 5.10). The window grows to 1120x1000 so the 4x view (648x328 canvas plus the 450 px panel, `window.py:51`)
 fits beside nothing else; the Setup tab keeps its own scrollbar (5.1).
+
+The zoom buttons (Hong's zoom205-1 = B and zoom205-2 = A, 2026-11-18) sit at the right end of the route view's title
+line, the line above the view and its panel, as ` zoom 2x 3x 4x` (`window.py:114-121`; the sketch shows their place, but a live run does not draw them).
+They show after a run has ended, on the run's kept view (`route_tab.py:734`), and in a replay (the replay is built
+with `live=False`, `route_tab.py:1083`, and `window.py:121` shows the row for a view that is not live). They are
+hidden while the bot is walking and while it is stopping: the run's view is built with `live=True`, which hides the
+row (`window.py:121`), and nothing shows it until the run has ended (`route_tab.py:734`, in `_onEnded`). Showing and
+hiding only pack or unpack widgets in the view's own frame (`window.py:274-281`), so nothing about focus, windows or
+clicking the app to stop a run (section 9) changes: while the bot walks there is no zoom button to click.
 
 Hosting: `RouteViewWindow(parent, folder, model, *, live)` is built for one folder (`window.py:69`). The tab keeps one
 container Frame for the view and, for each new live run and each replay it opens, destroys the old `RouteViewWindow`
@@ -206,7 +217,8 @@ What the view area shows (H68, H69, H70):
   (Hong answered RDO110-D1 = A, H78.) A run that ends before Running has no run view to keep, so the minimap stays.
 - At the end of a run its live view stays in place, frozen (H69): it reads the lines no poll has read yet and stops
   following; the last live picture, the panel and the why lines stay as last drawn, with no replay bar, and the
-  title's mode part reads `ended: <reason>` (as a replay's title does), or `ended` when no `end` line was read. A
+  title's mode part reads `ended: <reason>` (as a replay's title does), or `ended` when no `end` line was read. The
+  zoom buttons show on its title line from this moment (`route_tab.py:734`). A
   "Back to live minimap" button shows above the view area while such a kept view is shown; it drops the view and
   shows the idle live minimap. Start, or opening a saved run (5.11), also leaves the kept view.
 - A saved run opened from the list replaces what is shown with its replay, bar included (5.11). (RDO110-D2 answer A)
@@ -906,8 +918,10 @@ the class picker, the map editor and the dev buttons stays (they change the grap
 
 ## 10. Related items outside this spec (they do not block it)
 
-- RV80-ADJ-D1: the scale buttons sit in the replay bar, so they are hidden while live (as built,
-  `src/route_view/CLAUDE.md`). Kept as built.
+- RV80-ADJ-D1: the scale buttons were in the replay bar, so they were hidden while live and after a run. Answered by
+  Hong (Q&A set zoom205, 2026-11-18): zoom205-1 = B, "Zoom buttons only after the walk ends and in replays; hidden
+  while the bot is walking", and zoom205-2 = A, "At the right end of the view's title line, as ' zoom 2x 3x 4x'."
+  Built in C205-ZOOM-B (section 5.2, 12.1).
 - His question on RVT93-4 ("Is this a risky? What's the likelihood this gets flagged by the anticheat?") goes to the
   Q&A page; the hook stays as H59 records.
 - The B21 walk test and Feature C stay paused (H47).
@@ -978,6 +992,7 @@ plan's own message. Hashes are in build order within a task. The commit that las
 | H35-ANA-D1 | `120ef31` | the capture's floor between frames is 20 ms, Hong's pick (H80; 12.3) |
 | RT-13B minors | `02adf2d` | doc minors N2-N4 and P2-m4: the stale RV3-D6 markers, two line cites (route-view plan, spec 5.10), the `extend` cite |
 | RT-FIX-2 | `f91e21f` | Hong's three live-check items (H83): the saved-run list reads again when a run ends (5.11), the stop and not-started texts also go to the console box (5.5), Laps starts at 1 (5.2, 5.3) |
+| C205-ZOOM-B | `8f1e532`, `bef74be` | the zoom buttons move from the replay bar to the right end of the route view's title line, shown after a run and in replays, hidden while the bot walks (zoom205-1 = B, zoom205-2 = A; 5.2, 10); the docs commit that follows them is not listed |
 
 ### 12.2 RT-12's measurement: the in-app key path against the CLI's
 
