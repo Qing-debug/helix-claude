@@ -232,7 +232,12 @@ def _video_seconds(path: Path) -> Result[float, str]:
 def _clip_row(lineno: int, cells: list[str], videos: Path, lengths: dict[str, Result[float, str]]
               ) -> Result[ClipRow, str]:
     """One data row; the Failure text is 'column <name>: problem; fix'."""
-    if len(cells) != len(CLIP_COLUMNS):
+    if len(cells) > len(CLIP_COLUMNS):  # the likeliest slip: a comma inside the map or the notes
+        return Failure(f"{len(cells)} columns, not {len(CLIP_COLUMNS)}: a comma inside the video name, the map or the "
+                       f"notes cuts that part in two; put the part that has the comma in double quotes, for example "
+                       f"\"near the top, small\", or leave the comma out; an extra comma at the end of the row also "
+                       f"adds a column")
+    if len(cells) < len(CLIP_COLUMNS):
         return Failure(f"{len(cells)} columns, not {len(CLIP_COLUMNS)}; write {','.join(CLIP_COLUMNS)} (notes may be "
                        f"empty: end the row with a comma)")
     video, time_text, solved, map_name, notes = (cell.strip() for cell in cells)

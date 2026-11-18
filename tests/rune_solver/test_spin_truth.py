@@ -125,6 +125,11 @@ def report_line(text: str, clip_id: str) -> str:
     return next(line for line in text.splitlines() if line.startswith(f"{clip_id}: "))
 
 
+def err_line(text: str, lineno: int) -> str:
+    """The bad-line message for clips.csv line `lineno`."""
+    return next(line for line in text.splitlines() if line.startswith(f"line {lineno}, "))
+
+
 # a 22 s video with two runes: the first answered from 7.8 s (its leftmost arrow disappears), the second closes at
 # 17.8 s; both spans end after ready + 1.3 s, so neither window is cut
 TWO = scene((6.0, 7.8, (4, 2, 4, 3)), (7.8, 10.0, (2, 4, 3)), (16.0, 17.8, (4, 4, 4, 4)))
@@ -140,13 +145,21 @@ def test_clips_csv_bad_lines_are_each_named_in_one_run_and_exit_2(tmp_path: Path
         "zzz.avi,0:03,y,Map A,",  # line 4: no such video
         "a.avi,0:30,n,Map A,",  # line 5: past the 10 s video's end
         "a.avi,0:08,-,Map A,a good row",  # line 6
+        "a.avi,0:08,y,Map A,panel near the top, small",  # line 7: a comma in the notes
+        "a.avi,0:08,y,Arcana, Cave of Life,",  # line 8: a comma in the map
+        "a.avi,0:08,y,Map A",  # line 9: a part missing
     ], seconds=10, at=scene())
     assert ingest(tmp_path, videos, data, out, scene()) == 2
     err = capsys.readouterr().err
     for line, column in ((2, "time"), (3, "solved"), (4, "video"), (5, "time")):
         assert f"line {line}, column {column}:" in err
     assert "line 6" not in err
-    assert "4 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
+    assert "7 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
+    for line in (7, 8):  # a comma inside map or notes: the way out is quotes, not another comma
+        text = err_line(err, line)
+        assert "6 columns, not 5" in text and "double quotes" in text and "leave the comma out" in text
+        assert "end the row with a comma" not in text
+    assert "4 columns, not 5" in err_line(err, 9) and "end the row with a comma" in err_line(err, 9)
     assert not out.exists()
 
 
