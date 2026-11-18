@@ -197,22 +197,27 @@ def agreement(first: Sequence[Reading], second: Sequence[Reading]) -> tuple[int,
     return same, len(first)
 
 
+def rank_by_tally(tallies: Sequence[Tally]) -> tuple[int, ...]:
+    """The positions of `tallies`, best first: the most runes right at the runtime rate, then the highest runtime-rate
+    arrow accuracy, then fewer runtime-rate Failures; a tie keeps the order given (pass candidates in `all_candidates()`
+    order). The one ranking behind `choose_by_answers` and step J's ranking (plan C11 step 2 and J): the choice and
+    the order cannot drift apart."""
+    def key(position: int) -> tuple[int, float, int, int]:
+        tally = tallies[position]
+        accuracy = tally.correct_runtime / tally.total_runtime if tally.total_runtime else 0.0
+        return -tally.runes_right_runtime, -accuracy, tally.failures_runtime, position
+    return tuple(sorted(range(len(tallies)), key=key))
+
+
 def choose_by_answers(candidates: Sequence[SpinSolver], tune_cases: Sequence[SpinCase], answers: Answers,
                       runtime_fps: float = DEFAULT_RUNTIME_FPS) -> Result[SpinSolver, str]:
-    """The candidate with the most runes right at the runtime rate on `tune_cases`; ties by the highest runtime-rate
-    arrow accuracy, then fewer runtime-rate Failures, then the order of `candidates` (pass `all_candidates()`). Fixed
-    here, before any scoring (plan C11 step 2)."""
+    """The first candidate of `rank_by_tally` on `tune_cases`: the most runes right at the runtime rate; ties by the
+    highest runtime-rate arrow accuracy, then fewer runtime-rate Failures, then the order of `candidates` (pass
+    `all_candidates()`). Fixed here, before any scoring (plan C11 step 2)."""
     if not candidates:
         return Failure("no candidates to choose from")
-    best: tuple[int, float, int, int] | None = None
-    chosen = candidates[0]
-    for order, candidate in enumerate(candidates):
-        tally = score(candidate, tune_cases, answers, runtime_fps)
-        accuracy = tally.correct_runtime / tally.total_runtime if tally.total_runtime else 0.0
-        key = (-tally.runes_right_runtime, -accuracy, tally.failures_runtime, order)
-        if best is None or key < best:
-            best, chosen = key, candidate
-    return Success(chosen)
+    tallies = [score(candidate, tune_cases, answers, runtime_fps) for candidate in candidates]
+    return Success(candidates[rank_by_tally(tallies)[0]])
 
 
 def _repo_root() -> Path:

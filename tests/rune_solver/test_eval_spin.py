@@ -29,6 +29,7 @@ from src.rune_solver.harness.eval_spin import (
     codec_of,
     describe_tally,
     look_record,
+    rank_by_tally,
     read_looks,
     run,
     score,
@@ -229,6 +230,24 @@ def test_choose_by_answers_ranks_on_the_runtime_rate_not_the_video_rate() -> Non
     runtime_ok = Scripted("runtime_ok", {10: UP, 20: DOWN}, min_frames=3)  # 1/2 at both rates
     chosen = choose_by_answers([video_only, runtime_ok], cases, answers, runtime_fps=60.0)
     assert isinstance(chosen, Success) and chosen.unwrap().name == "runtime_ok"
+
+
+def test_rank_by_tally_gives_the_whole_order_ties_in_input_order_and_choose_takes_its_first() -> None:
+    cases, answers = _three_clips()
+    x = Scripted("x", {10: UP, 30: DOWN, 50: UP, 70: DOWN, 90: UP, 110: UP})  # 4/6 arrows, 1/3 runes, no Failure
+    y = Scripted("y", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: DOWN})  # 4/6, 2/3, one Failure
+    y_twin = Scripted("y_twin", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: DOWN})  # the same figures as y
+    z = Scripted("z", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP, 110: UP})  # 6/6, 3/3
+    candidates = [x, y, y_twin, z]
+    tallies = [score(candidate, cases, answers) for candidate in candidates]
+    assert rank_by_tally(tallies) == (3, 1, 2, 0)  # z, then y before its twin (input order), then x
+    assert [candidates[i].name for i in rank_by_tally(tallies)] == ["z", "y", "y_twin", "x"]
+    flipped = rank_by_tally(tallies[::-1])  # the same four in the other order: the twin now comes first
+    assert [candidates[::-1][i].name for i in flipped] == ["z", "y_twin", "y", "x"]
+    assert rank_by_tally([]) == ()
+    for order in (candidates, candidates[::-1], [y_twin, x, z, y]):
+        ranked = rank_by_tally([score(candidate, cases, answers) for candidate in order])
+        assert _pick(order, cases, answers) == order[ranked[0]].name  # one order behind the ranking and the choice
 
 
 def test_choosing_among_no_candidates_is_a_failure() -> None:
