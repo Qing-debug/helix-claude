@@ -288,7 +288,7 @@ def test_static_letter_that_differs_from_stage_b_flags_the_clip_and_keeps_its_sp
     assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN, ("b_200", 0): LEFT}
     assert list(answers.flagged) == ["a_83"]
     reason = answers.flagged["a_83"]
-    assert "arrow 2" in reason and "line 2" in reason
+    assert "letter 3 from the left" in reason and "line 2" in reason  # counted from 1, as Hong reads (R I2)
     for name in ("UP", "DOWN", "LEFT", "RIGHT"):  # the reason names no direction (check-answers prints it)
         assert name not in reason
 
@@ -309,6 +309,16 @@ def test_comments_blank_lines_lower_case_letters_and_a_bom_are_accepted(tmp_path
     assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN}
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])  # with and without a byte-order mark
+def test_answers_file_not_saved_as_utf8_says_to_save_it_as_utf8(tmp_path: Path, encoding: str) -> None:
+    truth = _truth(tmp_path)
+    path = tmp_path / "answers.csv"
+    path.write_text("video,time,directions\na.mp4,1:23,U R L D\n", encoding=encoding)
+    result = load_answers(path, truth)
+    assert not is_successful(result)
+    assert str(path) in result.failure() and "save it as UTF-8" in result.failure()
+
+
 def test_bad_lines_are_one_failure_with_every_line_number(tmp_path: Path) -> None:
     truth = _truth(tmp_path)
     path = _answers(tmp_path,
@@ -317,7 +327,8 @@ def test_bad_lines_are_one_failure_with_every_line_number(tmp_path: Path) -> Non
                     "a.mp4,1:2x,U R L D",    # line 4: bad time
                     "a.mp4,1:23",            # line 5: two columns
                     ",1:23,U R L D",         # line 6: no video
-                    "c.mp4,1:23,U D L R")    # line 7: good format, no clip: not a format error
+                    "c.mp4,1:23,U D L R",    # line 7: good format, no clip: not a format error
+                    "a.mp4,D U R L,1:23")    # line 8: time and directions swapped
     result = load_answers(path, truth)
     assert not is_successful(result)
     message = result.failure()
@@ -325,7 +336,9 @@ def test_bad_lines_are_one_failure_with_every_line_number(tmp_path: Path) -> Non
     for line in (2, 3, 4, 5, 6):
         assert f"line {line}," in message
     assert "line 7," not in message
-    assert "U R L" not in message and "L X R U" not in message  # it never echoes the directions cell
+    assert "line 8, column time" in message
+    # it never echoes a cell: a time cell may hold the directions (review C205-U4P1-R I1)
+    assert "U R L" not in message and "L X R U" not in message and "D U R L" not in message
 
 
 def test_second_row_for_the_same_clip_is_a_bad_line(tmp_path: Path) -> None:

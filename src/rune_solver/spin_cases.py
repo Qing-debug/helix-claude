@@ -16,8 +16,9 @@ the indices of the class-4 boxes), `window_cut`, `solved`
 cases and kept with `span=True`.
 
 `load_answers` is the one parser of Hong's `answers.csv` (`video,time,directions`, H127); only `eval_spin judge` and
-`spin_truth check-answers` call it (C11 test 8). Its messages never repeat a directions cell, because check-answers
-prints them and is a format check that shows no direction (C9).
+`spin_truth check-answers` call it (C11 test 8). Its messages never repeat a cell (a time cell may hold the directions
+when the columns are swapped), because check-answers prints them and is a format check that shows no direction (C9).
+They count letters from 1, left to right, as Hong reads them.
 """
 
 import csv
@@ -44,6 +45,8 @@ JOIN_TOLERANCE_S = 1  # an answers.csv row joins the clip of the same video whos
 LETTERS: Mapping[str, Arrow] = {"U": Arrow.UP, "D": Arrow.DOWN, "L": Arrow.LEFT, "R": Arrow.RIGHT}
 _TIME_HELP = "write the time as m:ss or h:mm:ss, e.g. 1:23 or 0:01:23"
 _DIRECTIONS_HELP = (f"write {PANEL_ARROWS} letters U, D, L or R, left to right, separated by spaces, e.g. U D L R")
+_UTF8_HELP = ("it is not saved as UTF-8 (Notepad's \"Unicode\" and Excel's \"Unicode text\" are UTF-16); save it as "
+              "UTF-8: in Notepad, Save As with Encoding UTF-8; in Excel, Save As \"CSV UTF-8\"")
 _CLIP_KEYS = ("video", "time_s", "fps", "boxes", "stage_b", "spinning", "window_cut", "solved", "map", "batch")
 
 
@@ -91,18 +94,27 @@ def frame_png(k: int) -> str:
     return f"{k:04d}.png"
 
 
-def parse_time(text: str) -> Result[int, str]:
-    """`m:ss` or `h:mm:ss` (whole seconds) to seconds: `1:23` and `0:01:23` are both 83. Anything else is a Failure."""
+def _time_seconds(text: str) -> Result[int, str]:
+    """`parse_time`'s rule; the Failure text does not repeat `text`, so answers.csv can use it (a time cell there may
+    hold the directions when the columns are swapped, review C205-U4P1-R I1)."""
     parts = text.strip().split(":")
     if len(parts) not in (2, 3) or not all(part.isascii() and part.isdigit() for part in parts):
-        return Failure(f"{text!r} is not a time; {_TIME_HELP}")
+        return Failure(f"not a time; {_TIME_HELP}")
     if any(len(part) != 2 or int(part) >= 60 for part in parts[1:]):
-        return Failure(f"{text!r} is not a time (minutes and seconds after a colon are two digits, 00 to 59); "
-                       f"{_TIME_HELP}")
+        return Failure(f"not a time (minutes and seconds after a colon are two digits, 00 to 59); {_TIME_HELP}")
     seconds = 0
     for part in parts:
         seconds = seconds * 60 + int(part)
     return Success(seconds)
+
+
+def parse_time(text: str) -> Result[int, str]:
+    """`m:ss` or `h:mm:ss` (whole seconds) to seconds: `1:23` and `0:01:23` are both 83. Anything else is a Failure
+    that quotes `text` (fine for clips.csv, which holds no direction; `load_answers` never quotes a cell)."""
+    seconds = _time_seconds(text)
+    if not is_successful(seconds):
+        return Failure(f"{text!r} is {seconds.failure()}")
+    return seconds
 
 
 def _is_int(value: object) -> bool:
@@ -270,7 +282,7 @@ def _parse_answer_row(cells: list[str]) -> Result[tuple[str, int, tuple[Arrow, .
     video, time_text, directions = (cell.strip() for cell in cells)
     if not video:
         return Failure("column video: empty; write the video's file name as in clips.csv")
-    seconds = parse_time(time_text)
+    seconds = _time_seconds(time_text)  # not parse_time: its Failure quotes the cell
     if not is_successful(seconds):
         return Failure(f"column time: {seconds.failure()}")
     letters = directions.upper().split()
@@ -297,8 +309,12 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
     clips = clips_result.unwrap()
     try:
         text = answers_csv.read_text(encoding="utf-8-sig")  # -sig: Notepad and Excel may save a BOM
-    except (OSError, UnicodeDecodeError) as error:
+    except UnicodeDecodeError:
+        return Failure(f"cannot read {answers_csv}: {_UTF8_HELP}")
+    except OSError as error:
         return Failure(f"cannot read {answers_csv}: {error}")
+    if "\x00" in text:  # UTF-16 without a byte-order mark reads as UTF-8 with a NUL beside each ASCII letter
+        return Failure(f"cannot read {answers_csv}: {_UTF8_HELP}")
 
     bad: list[str] = []
     unmatched: list[int] = []
@@ -353,8 +369,13 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
                 by_arrow[(clip.clip_id, index)] = letters[index]
         differ = [index for index, cls in enumerate(clip.stage_b[:len(letters)])
                   if index not in clip.spinning and cls is not letters[index]]
-        if differ:
-            arrows = ", ".join(str(index) for index in differ)
-            flagged[clip.clip_id] = (f"answers.csv line {lineno}: Stage B's class for static arrow {arrows} differs "
-                                     f"from the letter there; recheck that letter")
+        if differ:  # counted from 1, as Hong reads the letters (review C205-U4P1-R I2)
+            where = ", ".join(str(index + 1) for index in differ)
+            if len(differ) == 1:
+                what = (f"letter {where} from the left is a static arrow that the detector (Stage B) read as a "
+                        f"different direction; recheck that letter")
+            else:
+                what = (f"letters {where} from the left are static arrows that the detector (Stage B) read as "
+                        f"different directions; recheck those letters")
+            flagged[clip.clip_id] = f"answers.csv line {lineno}: {what}"
     return Success(Answers(by_arrow=by_arrow, flagged=flagged, unmatched_lines=tuple(unmatched)))
