@@ -309,10 +309,12 @@ def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]
         return Failure(f"{path}: no header; the first line that is not a # comment must be {','.join(CLIP_COLUMNS)}")
     seen: dict[str, ClipRow] = {}
     for row in rows:  # two videos with one name before the dot, at one time, would share a clip folder
-        first = seen.setdefault(row.clip_id, row)
+        first = seen.setdefault(row.clip_id.casefold(), row)  # any case: Windows' A_5 and a_5 are one folder
         if first is not row and first.video.casefold() != row.video.casefold():
-            bad.append((row.line, f"line {row.line}, the video part: gives clip id {row.clip_id}, as line {first.line} "
-                                  f"does; rename one of the two videos"))
+            bad.append((row.line, f"line {row.line}, the video part: {row.video} and {first.video} (line {first.line}) "
+                                  f"have the same name before the dot (capital letters do not count) and the same "
+                                  f"time, so both clips would be saved in one folder, {first.clip_id}; rename one of "
+                                  f"the two videos"))
     scan_s = SCAN_BEFORE_S + SCAN_AFTER_S
     for index, row in enumerate(rows):  # two scans of one video that overlap would find the same rune twice
         near = next((e for e in rows[:index] if e.video.casefold() == row.video.casefold()

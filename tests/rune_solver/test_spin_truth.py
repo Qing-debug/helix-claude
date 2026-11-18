@@ -210,6 +210,19 @@ def test_two_rows_of_one_video_under_9_s_apart_are_refused(tmp_path: Path) -> No
     assert "line 3, the time part:" in failure and "line 2" in failure
 
 
+def test_two_videos_whose_names_differ_only_in_capitals_at_one_time_are_refused(tmp_path: Path) -> None:
+    videos = tmp_path / "v"
+    videos.mkdir()
+    write_video(videos / "a.avi", 20, scene())
+    write_video(videos / "A.mkv", 20, scene())  # another file, but its clip folder A_5 is a_5's folder on Windows
+    path = clips_csv(videos, "a.avi,0:05,y,Map A,", "A.mkv,0:05,y,Map A,")
+    result = spin_truth.read_clips_csv(path, videos)
+    assert not is_successful(result)
+    line = err_line(result.failure(), 3)
+    assert "the video part:" in line and "A.mkv" in line and "a.avi (line 2)" in line and "rename one" in line
+    assert "line 2," not in result.failure()
+
+
 # --- 2. ingest of a 2-clip video ---------------------------------------------------------------------------------
 
 def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
