@@ -7,6 +7,7 @@ Stage A reads it back, so the fakes see exactly the scene a test scripted for th
 A spinning arrow is drawn as a line that turns once a second, so its crops change from frame to frame.
 """
 
+import csv
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -311,7 +312,13 @@ def test_init_writes_clips_csv_and_tells_md_and_never_overwrites(tmp_path: Path,
     first = "# No direction anywhere in this file: directions go only in answers.csv."
     assert clips[0] == first and tells[0] == first
     assert clips[1] == "video,time,solved,map,notes"
-    assert len(clips) == 4 and all(line.startswith("#") for line in clips[2:])
+    assert all(line.startswith("#") for line in clips[2:])  # the rest is the explanation and two examples, as comments
+    assert max(len(line) for line in clips) <= 110  # short lines: readable in an editor without word wrap
+    examples = [line for line in clips if line.startswith("# EXAMPLE ROW")]
+    assert len(examples) == 2
+    for example in examples:  # each example, without its start, is a row of five parts
+        assert len(next(csv.reader([example.split(": ", 1)[1]]))) == 5
+    assert any("double quotes" in line and "notes" in line for line in clips)  # a comma inside map or notes
     assert [line for line in tells if line.startswith("## ")]
     assert "video,time,directions" in printed
     parsed = spin_truth.read_clips_csv(videos / "clips.csv", videos)

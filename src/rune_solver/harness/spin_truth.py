@@ -9,7 +9,7 @@
 Paths are relative to the repo root, or absolute. Exit 0 when done; 2 when the tool could not run or a file has bad
 lines (stderr names each with its line number and how to fix it), never a traceback.
 
-- `init` writes `clips.csv` (header and two `#` example rows) and `TELLS.md` (empty headings) into --videos when they
+- `init` writes `clips.csv` (the header, short `#` lines that explain it and two `#` example rows) and `TELLS.md` (empty headings) into --videos when they
   are absent, each starting with NO_DIRECTION_LINE, and prints the answers.csv header with an example row. It never
   overwrites a file.
 - `ingest` reads `<videos>/clips.csv` only, never answers.csv. The whole file is checked first (`read_clips_csv`; two
@@ -76,23 +76,26 @@ SHEET_LAST_SPAN = 3
 SHEET_TILE = 64  # px per crop on a contact sheet
 _NS = 1_000_000_000
 
-CLIPS_TEMPLATE = (f"{NO_DIRECTION_LINE}\n{','.join(CLIP_COLUMNS)}\n"
-                  "# EXAMPLE ROW 1 (a line that starts with # is ignored, so this one changes nothing; copy its shape "
-                  "for your own rows, without the # and the word EXAMPLE). Each row is one rune, and its five parts, "
-                  "separated by commas, are: video = the file name of the video, exactly as it appears in this "
-                  "folder; time = how far into the video the rune's four arrows first appear, as minutes:seconds "
-                  "(1:23 means 1 minute 23 seconds; for a video longer than an hour write hours:minutes:seconds, "
-                  "like 1:02:05); solved = y if the video shows the game accepting the player's answer, n if it "
-                  "shows the game not accepting it, - if the video does not show either; map = the name of the "
-                  "map, any words; notes = anything you want to say, any words, or nothing at all (still end the "
-                  "row with its last comma): spin1.mp4,1:23,y,Arcana,the panel is near the top of the screen\n"
-                  "# EXAMPLE ROW 2 (two more things to know: a video whose file name has a comma in it must have "
-                  "its name inside double quotes, as below; and a video with several runes gets one row for each "
-                  "rune, but two rows of the same video must be at least 9 seconds apart, because the tool looks "
-                  "for the rune from 3 seconds before to 6 seconds after each time you give, and two rows closer "
-                  "than that would find the same rune twice): "
-                  "\"Screen recording, part 2.mp4\",0:01:05,-,Lachelein,the video ends before the game shows the "
-                  "result\n")
+CLIPS_TEMPLATE = "\n".join((
+    NO_DIRECTION_LINE,
+    ",".join(CLIP_COLUMNS),
+    "# A line that starts with # is ignored, so these explaining lines and the two example rows change nothing.",
+    "# Under the header above, write one row for each rune, with five parts separated by commas:",
+    "#   video = the file name of the video, exactly as it appears in this folder",
+    "#   time = how far into the video the rune's four arrows first appear, as minutes:seconds",
+    "#     (1:23 means 1 minute 23 seconds; for a video over an hour write hours:minutes:seconds, like 1:02:05)",
+    "#   solved = y if the video shows the game accepting the player's answer,",
+    "#     n if it shows the game not accepting it, - if the video shows neither",
+    "#   map = the name of the map, any words",
+    "#   notes = anything you want to say, any words, or nothing at all (then still end the row with a comma)",
+    "# If a video name, a map or your notes have a comma in them, put that part in double quotes.",
+    "# A video with several runes gets one row for each rune, but two rows of the same video must be",
+    "# at least 9 seconds apart: the tool looks from 3 seconds before to 6 seconds after each time you give,",
+    "# so two rows closer than that would find the same rune twice.",
+    "# To use an example row, copy it without its start (the # and EXAMPLE ROW and the number):",
+    "# EXAMPLE ROW 1: spin1.mp4,1:23,y,Arcana,the panel is near the top of the screen",
+    '# EXAMPLE ROW 2: "Screen recording, part 2.mp4",0:01:05,-,Lachelein,"the video ends, so no result shows"',
+)) + "\n"
 TELLS_TEMPLATE = (f"{NO_DIRECTION_LINE}\n\n"
                   "This file is for your tells. A tell is something you look at to work out which way a spinning "
                   "arrow really points, for example a way its pointing end looks different from its other end. "
