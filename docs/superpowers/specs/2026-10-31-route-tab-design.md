@@ -151,9 +151,9 @@ greyed out.").
 +--------------------------------------------------------------------------------------------------+
 | Route view  ended: done  data/runs/2026-10-31T140231Z                              zoom 2x 3x 4x |
 +------------------------------------------------------+-------------------------------------------+
-|                                                      | Lap 2/5  leg 4/9  target 7                |
+|                                                      | Lap 5/5  leg 9/9  target 1                |
 |   minimap at 4x: rotation nodes numbered,            | Move: teleport up (Alt+Up)                |
-|   next target highlighted, planned route,            | Route: 3 > 7 > 8                          |
+|   next target highlighted, planned route,            | Route: 8 > 9 > 1                          |
 |   character, move on each hop                        |-------------------------------------------|
 |                                                      | why log (time of day)                     |
 |                                                      | 14:02:31.204 at (52,40): teleport up ...  |
@@ -170,7 +170,8 @@ The view area and its panel are `RouteViewWindow`'s widgets (section 5.9), uncha
 fits beside nothing else; the Setup tab keeps its own scrollbar (5.1).
 
 The zoom buttons (Hong's zoom205-1 = B and zoom205-2 = A, 2026-11-18) sit at the right end of the route view's title
-line, the line above the view and its panel, as ` zoom 2x 3x 4x` (`window.py:114-121`; the sketch shows their place, but a live run does not draw them).
+line, the line above the view and its panel, as ` zoom 2x 3x 4x` (`window.py:114-121`). The sketch shows a run that
+has ended (title `ended: done`, the panel at the run's last step); a live run does not draw the buttons.
 They show after a run has ended, on the run's kept view (`route_tab.py:734`), and in a replay (the replay is built
 with `live=False`, `route_tab.py:1083`, and `window.py:121` shows the row for a view that is not live). They are
 hidden while the bot is walking and while it is stopping: the run's view is built with `live=True`, which hides the
