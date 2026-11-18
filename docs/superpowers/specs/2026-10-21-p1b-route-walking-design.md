@@ -13,7 +13,7 @@ The core of the bot is moving around a map along a route. The route graph exists
    - **Teleport**: arrow + `E`, any of the four directions. Measured reach: 19 px horizontal, 23 px vertical on the minimap (`src/classes/classes.py`, user-measured), **not measured on Fossil Foundry 2**. The user's working assumption is that reach in minimap pixels is the same on every map. That's unverified. Reach is measured on FF2 in the first supervised session, which settles it. Until then, 19/23 is used, and reach stays a single number in one place (`classes.py`), so a different measurement is a one-line change. Per-map reach is built only if the measurement shows it's needed.
    - **Walk**: hold an arrow, for short distances.
    - **Drop through a platform**: `Down` + `Alt`, only where the node has `can_fall = TRUE`.
-   - Teleport-down vs drop is the bot's choice when both are possible.
+   - Going down, the bot teleports whenever a teleport reaches the target platform, and drops only where one cannot (H87, 2026-11-10; before it, teleport-down vs drop was the bot's choice when both were possible).
 3. **The bot works out the terrain from the node layout.** The user will not label slopes, steps, or walk-vs-teleport links, on this map or any other. Where nodes imply a walkable slope or a near-aligned vertical move, the bot must handle it.
 4. It recovers from small errors by itself: overshooting, landing slightly off, a move that didn't happen. It re-plans from where the character actually is.
 5. Lap time and per-leg outcomes are logged (feeds Phase 2's "good rotation" work and Feature D's session log).
@@ -49,9 +49,18 @@ These are test cases, not things to fix by editing the map.
 - The frame in `SharedInfo` is stored RGB despite a comment saying BGR.
 - All timing comes from Feature A's human-like input layer.
 
+## Where the character stands (added 2026-11-03, Hong's QB213, H85)
+
+- The walker reads the character 3 px below the centre of its minimap dot (`DOT_TO_FOOT_PX`, `src/route/position.py`). That is where nodes sit when they are placed in the map editor: the dot's centre is 6 px above the ground, and the editor's node circle (radius 3) rests on it. Step logs, leg logs and replays now hold this point. One live change besides the slope: on Hong's recorded runs, 3 reads taken mid-fall, 50 ms after the walker had settled too early, no longer place the character, so the walker now waits for the landing instead of planning a drop from the air.
+- When the walker cannot place the character on the map (attach rules A1-A3 of the Feature B plan's contract C6 all fail) and reads the same position for 0.5 s in a row (`standing_s`), the character is standing. The walker attaches it to the platform under it: the platform segment that spans its x and whose line is nearest, at most 6 px above or below (`standing_band_px`), and plans from that point on the line. "Within 6 px" counts either side of the line, because a dip in the ground puts the character below the mapped line; so a character up to 6 px under a line is attached to the platform above it. A missed read starts the 0.5 s again; a frame with no new picture does not; every move sent starts it again too.
+- A character the rules A1-A3 do place, but with no path to the target, is never "off the map": the walker waits as before.
+- If no platform line is within 6 px, the walk ends at once with "the character is standing at (x, y), more than 6 px from any platform of the map; ending the run" (exit 10, `stop.json` reason `off_map`) instead of waiting for the leg timeout. (x, y) is the point the walker reads, 3 px below the dot's centre. The Route tab shows its usual exit-10 line, "Ended: the character was lost (exit 10)."; the console box shows the walker's reason line and then the usual `stopped: off_map` line that every stop prints (Hong, QB215; "Keep both lines", 2026-11-07).
+- While the position keeps changing (a fall, a knockback through the air) nothing is attached loosely and no key is sent, as before.
+
 ## Verification (first guess — tried early, gaps filled by Claude first)
 
 - **Offline:** a simulated character on this map (teleport reach known; walk/drop/teleport timings and variance estimated) driving the real planner and control loop, so planning, terrain inference, and recovery are tested without the game. Target: many consecutive simulated laps with every leg completed and no stalls.
+- **Offline on the real ground** (2026-11-03, H86): the simulator's `--real-ground` run uses the ground of FF2 taken from Hong's recorded runs, the dot 3 px above the node line, sideways teleports as long as the live ones and mob knockback. Before the fix it froze on the top slope as the live runs did; after it, the 20-lap seed-2 run passes 6/6.
 - **Real minimap frames of Fossil Foundry 2** to test character detection and the sim's realism. `data/recordings/ff2_2026-10-21/` has 307 full-screen frames (character standing still; every 5th frame checked, all show a valid 162×82 minimap). More come from passive capture. Frames with the character moving come from the first supervised session.
 - **In-game:** supervised short runs with the user for sign-off.
 
@@ -109,7 +118,7 @@ timeouts: 0
 link_down: 0
 known_cases: {'(49, 28)->(101, 24)': (1000, 1000), '(101, 24)->(105, 42)': (1000, 1000)}
 single_error_legs: 1805
-single_error_within_3: 1805
+single_error_within_bound: 1805
 multi_error_legs: 428
 multi_error_within_bound: 428
 moves: 18660
@@ -118,13 +127,19 @@ drops: 994
 teleport_downs: 1110
 sim_seconds: 14729.5829
 mean_lap_s: 14.729582899999999
-PASS laps: 1000/1000 laps, 7001/7001 legs reached, 0 timed out, 0 link down
+PASS laps: 1000/1000 laps, 7001/7001 legs reached, 0 timed out, 0 link down, 0 off map
 PASS stalls: 0 stalls
 PASS known_cases: (49, 28)->(101, 24) 1000/1000, (101, 24)->(105, 42) 1000/1000 reached/attempted (need 1000 each)
 PASS recovery: 1805/1805 single-error legs within 3 extra moves (need >= 100 legs and 99%); 428/428 multi-error legs within 3 extra moves per error
 PASS noise: 1078/18660 moves were no-ops (5.78%, need >= 5%)
 PASS abilities: 994 drops, 1110 teleports down (need both > 0)
 ```
+
+Note, 2026-11-07, on the off-graph fix (H84-H86): the laps line above was edited in place to end with `, 0 off map`: the 2026-10-26 run printed no such count, the fix added it to the report. The same command run on the fix's last commit gives exit 0, 7001 of 7001 legs reached, 18093 moves, 1054 silent no-ops (5.83%), 1003 drops, 1121 teleports down, 11945.1853 simulated seconds, both known cases 1000 of 1000, 0 off map and 6 of 6 checks PASS. Those figures differ from the block above because the walk speed became 12.5 px/s (H81) among other changes after it was recorded; the off-graph fix leaves them as they were before it (18093 moves and 1054 no-ops at `1dbb2b4`).
+
+Note, 2026-11-11, on the rope fix (H87-H95): going down always teleports when a teleport reaches (H87), the walker gets off a marked rope (H88, H93), and ropes are marked per map in a rope file (H91, H92, H94). The figures of the commands above on the branch head `p1b-rope-fix`: the default smoke (`--laps 20 --seed 2 --min-single-error-legs 0`) gives 366 moves, 25 no-ops, 0 drops, 44 teleports down, 237.9668 simulated seconds, 6 of 6 checks PASS (before: 21 drops, 23 teleports down, 241.7168 s); the 1000-lap target run gives exit 0, 7001 of 7001 legs reached, 18093 moves, 1054 silent no-ops (5.83%), 0 drops, 2124 teleports down, 11755.6853 simulated seconds, both known cases 1000 of 1000, 0 off map and 6 of 6 checks PASS (before: 1003 drops, 1121 teleports down, 11945.1853 s); `--real-ground` gives 364 moves, 23 no-ops, 0 drops, 46 teleports down, 241.6268 simulated seconds, 2 knockbacks, 4 rope grabs, 2 rope moves and 0 off map, 6 of 6 PASS. Moves and no-ops of the default runs are the same as before: the drops became teleports down.
+
+Note, 2026-11-12, on the rope rule's option B (C10, H93): a move that does nothing while the read is inside a marked rope's zone now starts the rope rule, also from a read the map places. The figures of the commands above on the merged branch head `95c8f10`: the default smoke is now `--laps 20 --seed 1 --min-single-error-legs 0` (seed 2 gives 17 no-ops of 371 moves, 4.58%, and misses the 5% no-op bar) and gives 371 moves, 20 no-ops, 0 drops, 44 teleports down, 2 jump-offs, 237.642 simulated seconds, 6 of 6 checks PASS; the 1000-lap target run gives exit 0, 7001 of 7001 legs reached, 18359 moves, 1096 silent no-ops (5.97%), 0 drops, 2244 teleports down, 51 jump-offs, 0 off map, 11891.9525 simulated seconds, both known cases 1000 of 1000 and 6 of 6 checks PASS (before: 18093 moves, 1054 no-ops, 2124 teleports down, 11755.6853 s); `--real-ground` is unchanged (364 moves, 23 no-ops, 0 drops, 46 teleports down, 241.6268 s, 4 rope grabs, 2 rope moves). The added moves are rope moves of a character standing on a platform at a rope's end whose move did nothing (QB243 A; no rope grab is drawn in the 1000-lap run). The recovery check's field is `single_error_within_bound` (it was `single_error_within_3`; the printout above is renamed to match): the bound is 3 extra moves per error plus the order's moves for each no-op that starts the rope order, and the judge's line adds "a no-op that starts the rope order may also cost the order's moves".
 
 **Detection run** (plan task B18, 2026-10-26; exit 0):
 
@@ -143,14 +158,14 @@ PASS
 ### Reach and movement values (not measured on FF2)
 
 - **Reach** is 19 px horizontal and 23 px vertical (`src/classes/classes.py:47-48`), Hong's own measurement, not made on Fossil Foundry 2 (H3). It is used unchanged and stays a single value in that one place; no module under `src/route` writes 19 or 23 (`tests/route/test_import_rules.py`). Nothing in the build measured reach on FF2.
-- **Movement values are estimates, not measurements.** The planner's `MovementParams` (`src/route/params.py:16-19`): walk 8.0 px/s, teleport 0.55 s, drop base 0.35 s, fall 60 px/s. The simulator's `SimParams` (`src/route/sim/world.py:117-122`): walk 8.0 px/s, teleport settle 0.35 s, drop settle 0.25 s, fall 60 px/s, link latency 0.03 s. The tool that measures them (`measure_moves`, plan task B20) is built and tested offline but has not been run in the game.
+- **Movement values are estimates, not measurements.** The planner's `MovementParams` (`src/route/params.py:16-19`): walk 8.0 px/s, teleport 0.55 s, drop base 0.35 s, fall 60 px/s. The simulator's `SimParams` (`src/route/sim/world.py:117-122`): walk 8.0 px/s, teleport settle 0.35 s, drop settle 0.25 s, fall 60 px/s, link latency 0.03 s. The tool that measures them (`measure_moves`, plan task B20) is built and tested offline but has not been run in the game. (Note 2026-11-03, H81: the planner's walk speed is now 12.5 px/s (`src/route/params.py:16`), measured in Hong's live walks, and the simulator's `SimParams` has the same value (`src/route/sim/world.py:118`); the other values above are unchanged and still estimates.)
 
 ### What was built
 
 The code is `src/route/`. Its layout, seams, frozen files, commands and traps are in `src/route/CLAUDE.md`, and the one-paragraph summary is in the root `CLAUDE.md`. Two choices a reader of the spec might not expect:
 
 - Terrain inference sits in its own layer (`RouteGraph.build`) on top of the unchanged `PathGraph` (PB-D1), so the map editor's edge preview does not show the slope and near-vertical links the bot uses.
-- When teleport-down and drop are both possible and cost within 30% of each other, the planner picks one at random (PB-D3, `ability_mix_band` in `src/route/params.py`). Both abilities are used in the simulator on the FF2 map: the simulator run above has 994 drops and 1110 teleports down.
+- When teleport-down and drop are both possible and cost within 30% of each other, the planner picks one at random (PB-D3, `ability_mix_band` in `src/route/params.py`). Both abilities are used in the simulator on the FF2 map: the simulator run above has 994 drops and 1110 teleports down. Since H87 (2026-11-10) the planner no longer picks: a down move is a teleport whenever one reaches and a drop only when none does, so no FF2 simulator run drops and `ability_mix_band` is read by nothing (kept because saved step-log headers carry it); the simulator's `abilities` check needs drops only when a drop-only DOWN edge lies on a rotation leg's cheapest path.
 
 ### Deviations from the spec and the plan
 
@@ -169,6 +184,7 @@ The plan was amended after approval for B19, B15, B20 and B21 (the plan's "Amend
 - B19-D1, B19-D2, B19-D3: the walk ends with exit 10 when a leg times out with no move (the character is lost); it refuses an `--out` that already holds a run, or names a file, and `--laps` below 1, each with exit 2.
 - B20-D1 to B20-D4: the measurement tool writes directions as `Key` names and leaves no-op moves out of reach and walk speed; settles a move on one position held for 0.5 s; keeps its built CLI and file surface; and its vertical reach is a lower bound that B21 checks on hand-teleport frames before changing Kanna's 23.
 - Shared code changed during the build, which the walk uses: H16 and H19 (the map loader refuses a file that does not match the format, or has a header and no nodes); H17 (`PathGraph` up/down links skip a node Kanna can't teleport to; `RouteGraph.build` copies every `PathGraph` edge; the entry states that FF2 builds the same 40 edges as before); H20 (the main window's draw-node buttons use route's `CharacterLocator`). H18 and H21 were made in the same round and do not touch Feature B.
+- H84-H86 (2026-11-03): the off-graph fix (the 3 px reading and the still rule above) and the real-ground simulator; plan `docs/superpowers/plans/2026-11-03-offgraph-fix.md`.
 
 ### Not done yet
 

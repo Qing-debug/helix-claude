@@ -14,6 +14,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.controller.node import Node
+from src.controller.rope_file import RopeMark
 from src.input.protocol import Key
 from src.route.locate import Anchor, attach
 from src.route.route_graph import EdgeKind, RouteGraph, down_options, horizontal_cost_s
@@ -23,12 +24,13 @@ class MoveKind(StrEnum):
     WALK = "walk"
     TELEPORT = "teleport"
     DROP = "drop"
+    JUMP_OFF = "jump_off"
 
 
 @dataclass(frozen=True)
 class Move:
     kind: MoveKind
-    direction: Key | None  # Key.LEFT/RIGHT for WALK; LEFT/RIGHT/UP/DOWN for TELEPORT; None for DROP
+    direction: Key | None  # Key.LEFT/RIGHT for WALK and JUMP_OFF; LEFT/RIGHT/UP/DOWN for TELEPORT; None for DROP
     walk_ms: float | None  # only for WALK
 
 
@@ -166,26 +168,41 @@ def _offered(rg: RouteGraph) -> RouteGraph:
 
 
 def _go_down(rg: RouteGraph, g: Node, h: Node, rng: np.random.Generator) -> Move:
-    """P5's DOWN edge: teleport down or drop. Within `ability_mix_band` of each other the two are a coin flip."""
+    """P5's DOWN edge (H87): teleport down whenever a teleport reaches the target platform; drop only when it cannot.
+    Nothing is drawn from `rng`, which stays in the signature for `route_preview`'s call. `_offered` and the graph
+    cost have already left out an edge with no option, so a move that is not a teleport here is a drop."""
     options = down_options(abs(h.minimap_position[1] - g.minimap_position[1]), bool(g.can_fall), rg.reach_v, rg.params)
-    if len(options) == 1:
-        choice = next(iter(options))
-    else:
-        cheap, dear = sorted(options, key=options.__getitem__)  # a tie keeps "teleport" first
-        if options[dear] <= options[cheap] * (1 + rg.params.ability_mix_band):
-            choice = "drop" if rng.random() < 0.5 else "teleport"
-        else:
-            choice = cheap
-    if choice == "drop":
-        return Move(MoveKind.DROP, None, None)
-    return Move(MoveKind.TELEPORT, Key.DOWN, None)
+    if "teleport" in options:
+        return Move(MoveKind.TELEPORT, Key.DOWN, None)
+    return Move(MoveKind.DROP, None, None)
+
+
+def rope_move(mark: RopeMark, pos: tuple[int, int], target: Node, tries: int, reach_v: float,
+              blink_tries: int) -> Move | None:
+    """The `tries`-th move of the rope rule (H88, H93) for a character read at `pos` on `mark`'s rope, or None when the
+    order is used up. Pure: no rng, no graph.
+
+    When a blink is in reach (`gap <= reach_v`), the order is `blink_tries` blinks toward the closer platform
+    (`TELEPORT DOWN`, or `TELEPORT UP` when the platform above is strictly closer, a tie goes down) and then one
+    `JUMP_OFF` toward the target's x (C3: right when level); with no blink in reach it is the one `JUMP_OFF`.
+    The gaps are `pos.y - mark.top_y` up and `mark.bottom_y - pos.y` down.
+    """
+    up, down = pos[1] - mark.top_y, mark.bottom_y - pos[1]
+    direction, gap = (Key.UP, up) if up < down else (Key.DOWN, down)
+    blinks = blink_tries if gap <= reach_v else 0
+    if tries < blinks:
+        return Move(MoveKind.TELEPORT, direction, None)
+    if tries == blinks:
+        return Move(MoveKind.JUMP_OFF, Key.LEFT if target.minimap_position[0] < pos[0] else Key.RIGHT, None)
+    return None
 
 
 def next_move(rg: RouteGraph, pos: tuple[int, int], target: Node, rng: np.random.Generator) -> Result[Decision, str]:
     """The next move from `pos` toward `target`, or `Decision(None, 0.0, None)` when the character is at `target`.
 
     `Failure` when `target` is not in the route graph, `pos` is off the graph (`attach`'s message, unchanged), or no
-    path leads to `target`. `rng` is drawn from only to choose between teleporting down and dropping.
+    path leads to `target`. `rng` is no longer drawn from (H87: a down move teleports when a teleport reaches, else
+    drops); the parameter stays for the walker, the simulator and the route preview.
     """
     if target not in rg.graph:
         return Failure(f"target {target.minimap_position!r} is not in the route graph")

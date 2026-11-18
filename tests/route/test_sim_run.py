@@ -15,6 +15,11 @@ import pytest
 from returns.pipeline import is_successful
 
 import src.route.sim.run as run_module
+from src.classes.classes import Kanna
+from src.controller.controller import MapleAgent
+from src.controller.node import Node
+from src.route.params import MovementParams
+from src.route.route_graph import EdgeKind, RouteGraph
 from src.route.sim.run import SimReport, judge, main, run_sim
 from src.route.sim.world import NoiseConfig, SimParams
 
@@ -111,7 +116,7 @@ def test_6_a_known_case_that_is_not_a_rotation_leg_is_never_attempted_and_fails(
 def _good_report(**changes):
     report = SimReport(
         laps_requested=10, laps_completed=10, legs=71, legs_reached=71, stalls=0, timeouts=0, link_down=0,
-        known_cases={}, single_error_legs=100, single_error_within_3=99, multi_error_legs=0,
+        known_cases={}, single_error_legs=100, single_error_within_bound=99, multi_error_legs=0,
         multi_error_within_bound=0, moves=1000, no_ops=50, drops=1, teleport_downs=1, sim_seconds=1.0,
         mean_lap_s=0.1,
     )
@@ -126,10 +131,10 @@ def test_judge_passes_a_good_report_and_says_none_listed_without_known_cases():
 
 
 @pytest.mark.parametrize("changes, minimum, ok", [
-    (dict(single_error_legs=0, single_error_within_3=0), 0, True),     # 0/0 passes only with a minimum of 0
-    (dict(single_error_legs=0, single_error_within_3=0), 1, False),
-    (dict(single_error_legs=100, single_error_within_3=98), 100, False),
-    (dict(single_error_legs=99, single_error_within_3=99), 100, False),  # too few single-error legs
+    (dict(single_error_legs=0, single_error_within_bound=0), 0, True),     # 0/0 passes only with a minimum of 0
+    (dict(single_error_legs=0, single_error_within_bound=0), 1, False),
+    (dict(single_error_legs=100, single_error_within_bound=98), 100, False),
+    (dict(single_error_legs=99, single_error_within_bound=99), 100, False),  # too few single-error legs
     (dict(multi_error_legs=100, multi_error_within_bound=99), 100, True),
     (dict(multi_error_legs=100, multi_error_within_bound=98), 100, False),
 ])
@@ -140,14 +145,62 @@ def test_judge_recovery_shares_and_minimum(changes, minimum, ok):
 
 @pytest.mark.parametrize("changes, name", [
     (dict(laps_completed=9), "laps"), (dict(legs_reached=70), "laps"), (dict(timeouts=1), "laps"),
-    (dict(link_down=1), "laps"), (dict(stalls=1), "stalls"),
+    (dict(link_down=1), "laps"), (dict(off_map=1), "laps"), (dict(stalls=1), "stalls"),
     (dict(known_cases={"a->b": (10, 10), "c->d": (9, 10)}), "known_cases"),
     (dict(no_ops=49), "noise"), (dict(moves=0, no_ops=0), "noise"),
-    (dict(drops=0), "abilities"), (dict(teleport_downs=0), "abilities"),
+    (dict(drops=0, drop_only_edges=2), "abilities"), (dict(teleport_downs=0), "abilities"),
 ])
 def test_judge_fails_only_the_check_a_bad_field_belongs_to(changes, name):
     checks = judge(_good_report(**changes))
     assert [c.name for c in checks if not c.ok] == [name]
+
+
+# The `abilities` check after H87 (C4): teleports down > 0, and drops > 0 only when a rotation leg's cheapest path uses a
+# drop-only DOWN edge (ROPE151-T1-D1: the plan counted every such edge, and Fossil Foundry 2 has one no leg uses).
+
+def test_abilities_check_without_drop_only_edges():
+    check = _by_name(judge(_good_report(drops=0, teleport_downs=5, drop_only_edges=0)))["abilities"]
+    assert check.ok
+    assert check.detail == ("0 drops, 5 teleports down "
+                            "(need teleports > 0, and drops > 0 when 0 drop-only edges > 0)")
+
+
+def test_abilities_check_with_drop_only_edges():
+    check = _by_name(judge(_good_report(drops=0, teleport_downs=5, drop_only_edges=2)))["abilities"]
+    assert not check.ok
+    assert _by_name(judge(_good_report(drops=1, teleport_downs=5, drop_only_edges=2)))["abilities"].ok
+
+
+def test_abilities_check_needs_teleports_down():
+    for drop_only_edges in (0, 2):
+        check = _by_name(judge(_good_report(drops=3, teleport_downs=0, drop_only_edges=drop_only_edges)))["abilities"]
+        assert not check.ok
+
+
+def _route_graph(nodes):
+    """A RouteGraph over `nodes` (index -> Node), built the way the runtime builds it."""
+    path_graph = MapleAgent(characterClass=Kanna()).buildPathGraphFor(nodes).unwrap()
+    assert is_successful(path_graph.buildGraph())
+    return RouteGraph.build(path_graph, MovementParams()).unwrap()
+
+
+def test_drop_only_edges_counts_the_ones_a_rotation_leg_uses():
+    nodes = {0: Node("blue_node", (10, 10), True, False, False, False),
+             1: Node("blue_node", (10, 40), False, False, False, False)}  # 30 px down: beyond a teleport, a drop reaches
+    rg = _route_graph(nodes)
+    assert rg.graph.edges[nodes[0], nodes[1]]["kind"] == EdgeKind.DOWN and 30 > rg.reach_v
+    assert run_module._drop_only_edges_used(rg, (nodes[0], nodes[1])) == 1  # leg 0 -> 1 drops; leg 1 -> 0 has no path
+    assert run_module._drop_only_edges_used(rg, (nodes[1],)) == 0           # a rotation that never leaves the floor
+
+
+def test_drop_only_edges_ignores_an_edge_no_rotation_leg_uses():
+    """Fossil Foundry 2's map has a DOWN edge of 32 px that its rotation never takes: the check must not ask for a drop."""
+    agent = MapleAgent(characterClass=Kanna())
+    assert is_successful(agent.loadMap(CSV))
+    rg = RouteGraph.build(agent.pathGraph, MovementParams()).unwrap()
+    assert any(kind == EdgeKind.DOWN and abs(v.minimap_position[1] - u.minimap_position[1]) > rg.reach_v
+               for u, v, kind in rg.graph.edges(data="kind"))
+    assert run_module._drop_only_edges_used(rg, tuple(agent.map_rotation_order)) == 0
 
 
 def test_out_dir_gets_one_jsonl_line_per_leg_and_lap(tmp_path):
@@ -174,7 +227,7 @@ def test_run_counts_are_consistent_with_the_lap_structure():
     assert report.legs_reached == report.legs
     assert report.no_ops < report.moves
     assert report.single_error_legs + report.multi_error_legs <= report.legs
-    assert report.single_error_within_3 <= report.single_error_legs
+    assert report.single_error_within_bound <= report.single_error_legs
     assert report.multi_error_within_bound <= report.multi_error_legs
 
 

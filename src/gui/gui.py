@@ -8,16 +8,23 @@ import networkx as nx
 import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
 import tkinter.ttk as ttk
+from src.gui.minimap_lost import clear_lost, read_minimap, show_lost
 from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
 from src.classes.classes import CharacterClass
 from src.gui.map_editor import MapEditor
+from src.gui.route_tab import RouteTab
 from src.route.character import CharacterLocator
 
 # Shown where the minimap will appear, and in the console by the buttons that need it, until the first frame arrives.
 MINIMAP_NOT_FOUND_LABEL = ("Minimap not found yet. Waiting for the game's minimap to be visible on the captured "
                            "monitor; it appears here as soon as it is found.")
 MINIMAP_NOT_FOUND_MESSAGE = "Minimap not found yet: make the game's minimap visible on the captured monitor, then try again."
+
+# The box the Route tab asks on a second press of the close button, 10 s into a cleanup that has not ended (spec 5.5,
+# H79). The question is Hong's mockup (QB182).
+CLOSE_ANYWAY_TITLE = "Helix"
+CLOSE_ANYWAY_MESSAGE = "The run is still cleaning up. Close anyway?"
 
 # The character icon the buttons look for on the minimap (the route walker's finder, decision H20).
 _CHARACTER_ASSETS = Path(__file__).resolve().parent.parent.parent / "assets" / "chr"
@@ -32,7 +39,14 @@ CHARACTER_NOT_FOUND_REASONS = {
 
 
 class MapleGUI:
-    def __init__(self, controller = None, sharedInfo = None ):
+    # Built by _setupGUI (contract C4, docs/superpowers/plans/2026-10-31-route-tab.md): the window is a Notebook of the
+    # Setup tab (everything the window held before the Route tab) and the Route tab's frame.
+    notebook: ttk.Notebook
+    setup_tab: tk.Frame
+    route_tab_frame: tk.Frame
+    scroll_canvas: tk.Canvas  # scrolls the Setup tab's column; set by _setupScrollableContainer, used by _onMouseWheel
+
+    def __init__(self, controller = None, sharedInfo = None, *, route_tab_factory = RouteTab):
         self.minimap_canvas_width = None
         self.minimap_canvas_height = None
         self.minimap_canvas = None
@@ -41,6 +55,9 @@ class MapleGUI:
         self.gui = tk.Tk()
         self.gui_console = None #created in _setupGUI so it can be parented to the scrollable inner frame
         self.scrollable_frame = None #inner frame inside the scrolling canvas; parent for all content widgets
+        self._route_tab_factory = route_tab_factory  # called as factory(route_tab_frame, self) at the end of _setupGUI;
+        # None builds no Route tab (the tests of the window alone)
+        self.route_tab = None  # the factory's product: None until _setupGUI has run, and with no factory
         self.node_count = 0
         self.controller = controller
         self.sharedInfo = sharedInfo
@@ -52,14 +69,20 @@ class MapleGUI:
         self.zoom_step = 0.1
         self._base_font_sizes = {}
 
-    def start(self):
+    def start(self, startup_notice = None):
+        """Build the window and run it. `startup_notice`, when given, is the first line of the Setup tab's console box
+        (`src/main.py` passes the not-elevated warning, H82)."""
         self._setupGUI()
+        if startup_notice:
+            self._printToGUIConsole(startup_notice)
+        if self.route_tab is not None:
+            self.route_tab.startPolling()  # the tab's 100 ms drain; nothing else starts it (contract C5)
         self._updateCanvas()
         self.gui.mainloop()
 
     def _setupScrollableContainer(self):
-        """Build the scrollable wrapper. Returns the inner Frame that should parent all content widgets."""
-        container = tk.Frame(self.gui)
+        """Build the scrollable wrapper in the Setup tab. Returns the inner Frame that should parent all content widgets."""
+        container = tk.Frame(self.setup_tab)
         container.pack(fill=tk.BOTH, expand=True)
 
         scroll_canvas = tk.Canvas(container, bg='lightblue', highlightthickness=0)
@@ -77,14 +100,19 @@ class MapleGUI:
         # Make the inner frame's width track the canvas width so children can fill horizontally
         scroll_canvas.bind('<Configure>', lambda e: scroll_canvas.itemconfig(inner_window_id, width=e.width))
 
-        # Mouse wheel scroll (Windows: event.delta is ±120 per notch)
-        def _on_mousewheel(event):
-            if isinstance(event.widget, (tk.Text, tk.Listbox)):
-                return  # let the inner scrollable widget handle its own scroll
-            scroll_canvas.yview_scroll(int(-1 * (event.delta / 120)), 'units')
-        scroll_canvas.bind_all('<MouseWheel>', _on_mousewheel)
+        self.scroll_canvas = scroll_canvas
+        scroll_canvas.bind_all('<MouseWheel>', self._onMouseWheel)
 
         return inner
+
+    def _onMouseWheel(self, event):
+        """Mouse wheel scroll (Windows: event.delta is ±120 per notch). bind_all catches every widget of the window, so
+        it acts only while the Setup tab is shown: the Route tab's canvas and slider keep their own wheel (spec 5.7)."""
+        if not self.isSetupTabShown():
+            return
+        if isinstance(event.widget, (tk.Text, tk.Listbox)):
+            return  # let the inner scrollable widget handle its own scroll
+        self.scroll_canvas.yview_scroll(int(-1 * (event.delta / 120)), 'units')
 
     def _captureBaseFontSizes(self):
         # Record each named font's original size so zoom is relative to defaults, not previous zoom state.
@@ -139,12 +167,48 @@ class MapleGUI:
         self.gui.bind('<Control-0>', self._zoomReset)
         self.gui.bind('<Control-MouseWheel>', self._onCtrlMouseWheel)
 
+    def isSetupTabShown(self):
+        return self.notebook.select() == str(self.setup_tab)
+
+    def setRunLocked(self, locked):
+        """Grey out the Setup tab for a run, or bring it back (spec 5.1): the eleven buttons and the class picker. The
+        console Text stays editable on purpose: a disabled Text drops _printToGUIConsole's inserts. The tab's header
+        is left alone: it stays selectable (H74, Hong's answer A to RTF98-1-D1)."""
+        state = "disabled" if locked else "normal"
+        for button in (self.draw_blue_node_button, self.draw_orange_node_button, self.clear_gui_console_button,
+                       self.clear_gui_minimap_button, self.load_map_button, self.open_editor_button,
+                       self.setup_agent_button, self.display_graph_button, self.connect_character_node_button,
+                       self.delete_node_button, self.get_path_button):
+            button.configure(state=state)
+        self.character_picker.configure(state="disabled" if locked else "readonly")
+
+    def askCloseAnyway(self) -> bool:
+        """The Route tab's "Close anyway?" box (spec 5.5, H79): a Yes/No question on the main window, No the default
+        button, so Enter keeps waiting. True for Yes. It lives here and not in `route_tab.py` because the tab's source
+        holds no dialog name (spec 5.12 rule 2; its test scans it); this one box is the rule's single exception."""
+        return messagebox.askyesno(CLOSE_ANYWAY_TITLE, CLOSE_ANYWAY_MESSAGE, default=messagebox.NO, parent=self.gui)
+
+    def _onClose(self):
+        """WM_DELETE_WINDOW: the Route tab decides when the window may go (it waits for a live run's cleanup)."""
+        if self.route_tab is None:
+            self.gui.destroy()
+        else:
+            self.route_tab.onAppClose(self.gui.destroy)
+
     def _setupGUI(self):
         self.gui.configure(bg='lightblue')
-        self.gui.geometry("1000x1000")
+        self.gui.geometry("1120x1000")
+        self.gui.protocol("WM_DELETE_WINDOW", self._onClose)
 
         self._captureBaseFontSizes()
         self._bindZoomShortcuts()
+
+        self.notebook = ttk.Notebook(self.gui)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+        self.setup_tab = tk.Frame(self.notebook, bg='lightblue')
+        self.route_tab_frame = tk.Frame(self.notebook)
+        self.notebook.add(self.setup_tab, text="Setup")
+        self.notebook.add(self.route_tab_frame, text="Route")
 
         self.scrollable_frame = self._setupScrollableContainer()
         parent = self.scrollable_frame
@@ -152,17 +216,17 @@ class MapleGUI:
         self.gui_console = tk.Text(parent)
         self.gui_console.pack()
 
-        draw_blue_node_button = tk.Button(parent, text="draw blue node on character", command=self.drawBlueNodeOnCharacter)
-        draw_blue_node_button.pack(side=tk.TOP, pady=5)
+        self.draw_blue_node_button = tk.Button(parent, text="draw blue node on character", command=self.drawBlueNodeOnCharacter)
+        self.draw_blue_node_button.pack(side=tk.TOP, pady=5)
 
-        draw_orange_node_button = tk.Button(parent, text="draw orange node on character", command=self.drawOrangeNodeOnCharacter)
-        draw_orange_node_button.pack(side=tk.TOP, pady=5)
+        self.draw_orange_node_button = tk.Button(parent, text="draw orange node on character", command=self.drawOrangeNodeOnCharacter)
+        self.draw_orange_node_button.pack(side=tk.TOP, pady=5)
 
-        clear_gui_console_button = tk.Button(parent, text = "clear console", command = self.clearGUIConsole)
-        clear_gui_console_button.pack(side=tk.TOP, pady=5)
+        self.clear_gui_console_button = tk.Button(parent, text = "clear console", command = self.clearGUIConsole)
+        self.clear_gui_console_button.pack(side=tk.TOP, pady=5)
 
-        clear_gui_minimap_button = tk.Button(parent, text = "clear drawn nodes on minimap", command = self._clearDrawnNodesOnGUIMinimap)
-        clear_gui_minimap_button.pack(side=tk.TOP, pady=5)
+        self.clear_gui_minimap_button = tk.Button(parent, text = "clear drawn nodes on minimap", command = self._clearDrawnNodesOnGUIMinimap)
+        self.clear_gui_minimap_button.pack(side=tk.TOP, pady=5)
 
         # --- Character picker (above Load Map) ---
         character_picker_label = tk.Label(parent, text="Character:")
@@ -171,21 +235,21 @@ class MapleGUI:
         self._character_class_options = {cls.__name__: cls for cls in CharacterClass.__subclasses__()}
         # Empty-string sentinel is the dropdown's first entry — represents "no selection."
         self._character_picker_var = tk.StringVar(value="")
-        character_picker = ttk.Combobox(
+        self.character_picker = ttk.Combobox(
             parent,
             textvariable=self._character_picker_var,
             values=list(self._character_class_options.keys()),
             state="readonly",
             width=20,
         )
-        character_picker.pack(side=tk.TOP, pady=(0, 10))
-        character_picker.bind("<<ComboboxSelected>>", self._onCharacterPickerChange)
+        self.character_picker.pack(side=tk.TOP, pady=(0, 10))
+        self.character_picker.bind("<<ComboboxSelected>>", self._onCharacterPickerChange)
 
-        load_map_button = tk.Button(parent, text="Load Map (Browse...)", command=self._loadMapBrowse)
-        load_map_button.pack(side=tk.TOP, pady=5)
+        self.load_map_button = tk.Button(parent, text="Load Map (Browse...)", command=self._loadMapBrowse)
+        self.load_map_button.pack(side=tk.TOP, pady=5)
 
-        open_editor_button = tk.Button(parent, text="Open Map Editor", command=self._openMapEditor)
-        open_editor_button.pack(side=tk.TOP, pady=5)
+        self.open_editor_button = tk.Button(parent, text="Open Map Editor", command=self._openMapEditor)
+        self.open_editor_button.pack(side=tk.TOP, pady=5)
 
         #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
         # parse_CSV_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) parse CSV", command = self.controller.parseCSV)
@@ -195,24 +259,24 @@ class MapleGUI:
         # build_graph_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) create edges", command = self.controller.buildGraph)
         # build_graph_button.pack(side=tk.TOP, pady=5)
 
-        setup_agent_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) setup agent", command = self.mockSetupAgentEnvironment)
-        setup_agent_button.pack(side = tk.TOP, pady=5)
+        self.setup_agent_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) setup agent", command = self.mockSetupAgentEnvironment)
+        self.setup_agent_button.pack(side = tk.TOP, pady=5)
 
         #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        display_graph_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to visualise the graph", command=self._drawGraph)
-        display_graph_button.pack(side=tk.TOP, pady=5)
+        self.display_graph_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to visualise the graph", command=self._drawGraph)
+        self.display_graph_button.pack(side=tk.TOP, pady=5)
 
         #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        connect_character_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to add character node to graph (node is d in just for testing purposes only)", command=self.controller.connectCharacterNode)
-        connect_character_node_button.pack(side=tk.TOP, pady=5)
+        self.connect_character_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to add character node to graph (node is d in just for testing purposes only)", command=self.controller.connectCharacterNode)
+        self.connect_character_node_button.pack(side=tk.TOP, pady=5)
         #
         #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        delete_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to delete character node from graph (node is hardcoded in just for testing purposes only)", command=self.controller.deleteNode)
-        delete_node_button.pack(side=tk.TOP, pady=5)
+        self.delete_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to delete character node from graph (node is hardcoded in just for testing purposes only)", command=self.controller.deleteNode)
+        self.delete_node_button.pack(side=tk.TOP, pady=5)
 
         # delete once we have no need for direct testing
-        get_path = tk.Button(parent, text="(delete after done testing) used get the path to goal node", command=self.showPathToGoalNode)
-        get_path.pack(side=tk.TOP, pady=5)
+        self.get_path_button = tk.Button(parent, text="(delete after done testing) used get the path to goal node", command=self.showPathToGoalNode)
+        self.get_path_button.pack(side=tk.TOP, pady=5)
 
         #delete once we have no need for direct testing of the setup_agent function
         # setup_agent = tk.Button(parent, text="(delete after done testing) setup agent", command=self.controller.setupAgent)
@@ -228,6 +292,16 @@ class MapleGUI:
         # arrives; until then this label stands where it will go, and the buttons that need it say so in the console.
         self.minimap_status_label = tk.Label(parent, text=MINIMAP_NOT_FOUND_LABEL, bg='lightblue')
         self.minimap_status_label.pack(side=tk.TOP, pady=10)
+
+        # The Route tab goes last so its constructor can read every Setup-tab widget; the focus bindings that call it
+        # come after it, and only with a tab (spec 9: each focus event of the window schedules one re-read of Tk's
+        # focus record). With the factory None (a test of the window alone) the tab stays an empty frame, route_tab is
+        # None and nothing is bound.
+        if self._route_tab_factory is not None:
+            self.route_tab = self._route_tab_factory(self.route_tab_frame, self)
+        if (tab := self.route_tab) is not None:
+            for sequence in ("<FocusIn>", "<FocusOut>"):
+                self.gui.bind(sequence, lambda _event: self.gui.after_idle(tab.rereadFocus), add="+")
 
     def _minimapReady(self):
         """True once the minimap area exists. Before that, say so in the console and return False: the buttons that
@@ -247,7 +321,7 @@ class MapleGUI:
                 return None
             self._character_locator = built.unwrap()
         # Read the frame under the lock and match outside it, as _updateCanvas does: the vision thread stores a new
-        # array for every frame (src/vision/vision.py:81), so this array is not mutated while it is searched.
+        # array for every frame (src/vision/vision.py:80), so this array is not mutated while it is searched.
         shared = self.sharedInfo
         assert shared is not None  # _minimapReady() passed, so a frame came from it (the default None is for tests)
         with shared.minimap_frame_lock:
@@ -439,31 +513,39 @@ class MapleGUI:
 
     #draws minimap on GUI
     def _updateCanvas(self):
-        # Read the reference under the lock and draw outside it: the lock is never held across a Tk call.
-        # The vision thread stores a new array for every frame (src/vision/vision.py:81), so the array read here is not mutated.
-        with self.sharedInfo.minimap_frame_lock:
-            frame = self.sharedInfo.minimap_frame
-        if frame is not None:
-            canvas = self.minimap_canvas
-            if canvas is None:
-                canvas = self._createMinimapCanvas(frame)
+        try:
+            # While a run is live and the Setup tab is hidden nobody sees this picture: skip it, so the walker shares the
+            # interpreter with one redraw (the Route tab's) instead of two (spec 5.7). The 10 ms loop itself goes on.
+            picture_unseen = (self.route_tab is not None and self.route_tab.isRunLive()
+                              and not self.isSetupTabShown())
+            # Read the reference under the lock and draw outside it: the lock is never held across a Tk call.
+            # The vision thread stores a new array for every frame (src/vision/vision.py:80), so the array read here is not mutated.
+            frame, lost = read_minimap(self.sharedInfo)
+            if frame is not None and not picture_unseen:
+                canvas = self.minimap_canvas
+                if canvas is None:
+                    canvas = self._createMinimapCanvas(frame)
+                if lost:  # the capture lost the minimap: say so in place of the frozen picture (VIS162-FIX)
+                    show_lost(canvas, self.minimap_canvas_width, self.minimap_canvas_height)
+                    return  # the finally below still schedules the next pass
+                clear_lost(canvas)
 
-            # Image conversion pipeline: numpy array → PIL Image → Tkinter PhotoImage
-            pil_minimap = Image.fromarray(frame)
-            minimap_img = ImageTk.PhotoImage(pil_minimap)
+                # Image conversion pipeline: numpy array → PIL Image → Tkinter PhotoImage
+                pil_minimap = Image.fromarray(frame)
+                minimap_img = ImageTk.PhotoImage(pil_minimap)
 
-            # Prevent garbage collection by maintaining reference
-            canvas.image = minimap_img
-            # Canvas image management: create once, update thereafter
-            if self.minimap_canvas_bg_img_id is None:
-                # Initial creation: place image at canvas center
-                self.minimap_canvas_bg_img_id = canvas.create_image(0,
-                                                                    0,
-                                                                    image=minimap_img,
-                                                                    anchor= tk.NW)
-            else:
-                # Subsequent updates: modify existing image item (preserves layer order)
-                canvas.itemconfig(self.minimap_canvas_bg_img_id, image=minimap_img)
-
-        # Schedule next frame update
-        self.gui.after(10, self._updateCanvas)
+                # Prevent garbage collection by maintaining reference
+                canvas.image = minimap_img
+                # Canvas image management: create once, update thereafter
+                if self.minimap_canvas_bg_img_id is None:
+                    # Initial creation: place image at canvas center
+                    self.minimap_canvas_bg_img_id = canvas.create_image(0,
+                                                                        0,
+                                                                        image=minimap_img,
+                                                                        anchor= tk.NW)
+                else:
+                    # Subsequent updates: modify existing image item (preserves layer order)
+                    canvas.itemconfig(self.minimap_canvas_bg_img_id, image=minimap_img)
+        finally:
+            # Schedule the next frame, also after a body that raised: one bad frame does not end the loop
+            self.gui.after(10, self._updateCanvas)

@@ -2,11 +2,14 @@
 
 No test here installs a real hook except the Windows-only one marked below, and none sends a key."""
 
+import inspect
+import itertools
 import json
 import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +21,7 @@ from returns.result import Failure, Result, Success
 from src.classes.classes import Kanna
 from src.input import input_layer
 from src.input.link import InputError
-from src.route import runtime, walk
+from src.route import runtime, session, step_log, walk
 from src.route.character import CharacterLocator
 from src.route.leg_log import LegOutcome, LegRecord, MemorySink, MoveEntry
 from src.route.runtime import StopControl
@@ -268,6 +271,19 @@ def test_start_off_the_main_thread_fails_and_close_removes_the_hook(hook, saved_
     assert hook.calls == 1
 
 
+def test_start_without_sigint_off_the_main_thread_succeeds_and_installs_no_handler(hook, saved_sigint):
+    stop = StopControl(lambda: None)
+    results: list[object] = []
+    th = threading.Thread(target=lambda: results.append(stop.start(sigint=False)))
+    th.start()
+    th.join(10)
+    assert results == [Success(None)]
+    assert signal.getsignal(signal.SIGINT) is saved_sigint
+    stop.close()
+    assert not _worker_alive()
+    assert hook.calls == 1
+
+
 def test_trigger_before_start_calls_on_stop_once_started(hook, saved_sigint):
     ran = threading.Event()
     stop = StopControl(ran.set)
@@ -277,6 +293,83 @@ def test_trigger_before_start_calls_on_stop_once_started(hook, saved_sigint):
         assert ran.wait(1.0)
     finally:
         stop.close()
+
+
+# ---- RT-8c piece 4b: the runtime's lines go through `log` (route tab H71); its default prints them on stderr as before
+
+def _raise_x() -> None:
+    raise RuntimeError("x")
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_run_cleanup_line_goes_to_log_or_stderr(capsys, given):
+    lines: list[str] = []
+    ran: list[str] = []
+    steps = [("a", _raise_x), ("b", lambda: ran.append("b"))]
+    if given:
+        runtime.run_cleanup(steps, log=lines.append)
+    else:
+        runtime.run_cleanup(steps)
+    assert ran == ["b"]  # the next step still runs
+    expected = "cleanup failed: a: RuntimeError: x"
+    assert lines == ([expected] if given else [])
+    assert capsys.readouterr() == ("", "" if given else expected + "\n")
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_stop_control_close_lines_go_to_log_or_stderr(monkeypatch, saved_sigint, capsys, given):
+    """A worker that does not end within the join and a close step that raises: one line each."""
+    def broken_remove() -> None:
+        raise RuntimeError("gone")
+
+    monkeypatch.setattr(StopControl, "_install_hook", lambda self: broken_remove)
+    monkeypatch.setattr(runtime, "_JOIN_S", 0.01)
+    release = threading.Event()
+
+    def on_stop() -> None:
+        release.wait(5.0)
+
+    lines: list[str] = []
+    stop = StopControl(on_stop, log=lines.append) if given else StopControl(on_stop)
+    assert is_successful(stop.start(sigint=False))
+    stop.trigger()
+    try:
+        stop.close()
+    finally:
+        release.set()
+        assert stop._worker is not None
+        stop._worker.join(5.0)
+    expected = ["stop control: the worker thread did not end (on_stop is still running)",
+                "stop control: close hook failed: RuntimeError: gone"]
+    assert lines == (expected if given else [])
+    assert capsys.readouterr() == ("", "" if given else "".join(line + "\n" for line in expected))
+
+
+def test_stop_control_passes_its_log_to_the_hook(monkeypatch):
+    """The hook's own two lines (`remove()` in `_install_keyboard_hook`) go to the stop control's `log`."""
+    seen: list[object] = []
+
+    def install(vk, on_key, *, log):
+        seen.append(log)
+        return lambda: None
+
+    monkeypatch.setattr(runtime, "_install_keyboard_hook", install)
+    lines: list[str] = []
+    StopControl(lambda: None, log=lines.append)._install_hook()
+    assert seen == [lines.append]
+
+
+def test_runtime_log_defaults_are_the_old_stderr_print(capsys):
+    for target in (runtime.run_cleanup, StopControl, runtime._install_keyboard_hook):
+        assert inspect.signature(target).parameters["log"].default is runtime._print_error, target
+    runtime._print_error("stop control: x")
+    assert capsys.readouterr() == ("", "stop control: x\n")
+
+
+def test_walk_hands_the_sessions_log_to_the_stop_control():
+    lines: list[str] = []
+    made = walk._make_stop_control(lambda: None, log=lines.append)
+    assert isinstance(made, StopControl) and made._log == lines.append
 
 
 def _shared(frame=None) -> SimpleNamespace:
@@ -378,8 +471,11 @@ class FakeStop:
         self.triggers: list[str] = []
         self.plays_at_trigger: int | None = None
         self.close_calls = 0
+        self.sigint: bool | None = None  # what start() was called with (choice 16)
+        self.log_line: Callable[[str], None] | None = None  # the `log` the session built it with (RT-8c piece 4b)
 
-    def start(self):
+    def start(self, sigint: bool = True):
+        self.sigint = sigint
         return self.start_result
 
     def trigger(self, source: str = "hotkey") -> None:
@@ -408,12 +504,19 @@ class LostAfter:
 
     def read(self):
         if self.lost:
-            return self.lost_read
+            return self.lost_read() if callable(self.lost_read) else self.lost_read
         if self.reads is not None:
             self.reads -= 1
             if self.reads <= 0:
                 self.lost = True
         return self.inner.read()
+
+
+def _drifting_off_graph():
+    """A lost character that is never still: far outside the minimap, a pixel further at every read. (A character read
+    still there for 0.5 s ends its leg `off_map`, QB213; this one keeps the 60 s leg watchdog, B19-D1, under test.)"""
+    reads = itertools.count(500)
+    return lambda: Success((next(reads), 500))
 
 
 def _alive_names() -> set[str]:
@@ -435,7 +538,7 @@ def _json(path: Path) -> dict:
 @pytest.fixture
 def sim(monkeypatch, tmp_path):
     """The end-to-end seams of plan B19: FF2 terrain, noise off, start at (113, 60), one SimClock everywhere."""
-    rg, rotation = walk._load_route(FIXTURE, Kanna()).unwrap()
+    rg, rotation, _ropes = session._load_route(FIXTURE, Kanna()).unwrap()
     clock = SimClock()
     params = SimParams()
     world = SimWorld(load_terrain(TERRAIN).unwrap(), rg.reach_h, rg.reach_v, params, NoiseConfig.off(),
@@ -456,8 +559,9 @@ def sim(monkeypatch, tmp_path):
         env.link_calls += 1
         return env.link
 
-    def make_stop(on_stop):
+    def make_stop(on_stop, *, log):
         stop = FakeStop(on_stop, env.log, env.stop_start, env.stop_calls_on_stop, env.link)
+        stop.log_line = log
         env.stops.append(stop)
         return stop
 
@@ -467,6 +571,7 @@ def sim(monkeypatch, tmp_path):
     monkeypatch.setattr(walk, "_make_link", make_link)
     monkeypatch.setattr(walk, "_make_clock", lambda: clock)
     monkeypatch.setattr(walk, "_make_stop_control", make_stop)
+    monkeypatch.setattr(walk, "_is_elevated", lambda: True)  # the walk CLI never relaunches; unelevated it exits 11
     monkeypatch.setattr(walk, "_countdown_s", 0)
     monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
     monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
@@ -513,9 +618,9 @@ def test_end_to_end_over_the_simulator(sim):
     assert sim.main("--laps", "1") == 0
     assert len(_lines(sim.out / "legs.jsonl")) == 1 + len(sim.rotation) == 8
     assert len(_lines(sim.out / "laps.jsonl")) == 1
-    session = _json(sim.out / "session.json")
-    assert session["leg_timeout_s"] == 60.0 and session["map"] == str(FIXTURE) and len(session["map_sha256"]) == 64
-    assert isinstance(session["seed"], int)
+    session_json = _json(sim.out / "session.json")
+    assert session_json["leg_timeout_s"] == 60.0 and session_json["map"] == str(FIXTURE) and len(session_json["map_sha256"]) == 64
+    assert isinstance(session_json["seed"], int)
     assert sim.link.release_calls >= 1 and sim.link.close_calls >= 1
     assert _json(sim.out / "stop.json") == {"reason": "max_laps", "trigger_ns": None, "trigger_source": None}
     assert sim.stops[0].close_calls == 1
@@ -569,6 +674,7 @@ def test_e_missing_map_exits_5(sim, tmp_path):
     code = walk.main(["--map", str(tmp_path / "nope.csv"), "--supervised", "--out", str(sim.out)])
     assert code == 5
     assert sim.link_calls == 0
+    assert sim.capture_calls == 0
 
 
 def test_e_character_icon_failure_exits_5(sim, monkeypatch):
@@ -576,6 +682,7 @@ def test_e_character_icon_failure_exits_5(sim, monkeypatch):
     monkeypatch.setattr(CharacterLocator, "from_files", staticmethod(lambda *args: Failure("no icon")))
     assert sim.main("--laps", "1") == 5
     assert sim.link_calls == 0
+    assert sim.capture_calls == 0
 
 
 # (f) the --minutes timer
@@ -613,6 +720,14 @@ def test_one_lap_is_accepted(sim):
     assert sim.main("--laps", "1") == 0
 
 
+# spec 5.13: the walk no longer starts a viewer, so --view is an unknown option
+
+def test_view_is_rejected_with_exit_2(sim, capsys):
+    assert sim.main("--laps", "1", "--view") == 2  # --laps 1: if --view were ever accepted again the walk would end
+    assert "unrecognized arguments: --view" in capsys.readouterr().err
+    assert sim.capture_calls == 0
+
+
 # (h) the --minutes range
 
 @pytest.mark.parametrize("minutes", ["0", "-1", "nan", "inf", "1e6"])
@@ -647,6 +762,25 @@ def test_i_record_never_starts_when_connect_fails(sim):
     sim.link.connect_result = Failure("x")
     assert sim.main("--laps", "1", "--record") == 4
     assert not (sim.out / "frames").exists()
+
+
+@pytest.mark.parametrize("extra", [(), ("--record",)])
+def test_record_is_accepted_and_every_walk_records(sim, extra):
+    sim.frame = np.zeros((4, 4, 3), np.uint8)
+    assert sim.main("--laps", "1", *extra) == 0
+    assert len((sim.out / "frames" / "index.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+    assert _json(sim.out / "session.json")["record"] is True
+
+
+def test_the_cli_starts_the_stop_control_with_sigint(sim):
+    assert sim.main("--laps", "1") == 0
+    assert [stop.sigint for stop in sim.stops] == [True]
+
+
+def test_the_moved_names_live_in_session():
+    assert callable(session._load_route) and isinstance(session._LostLegSink, type)
+    assert session.CLASSES == {"kanna": Kanna}
+    assert not hasattr(walk, "_load_route")
 
 
 # (j) cleanup order (PB-amend2-D1, B19-record-D1)
@@ -710,6 +844,47 @@ def test_k_release_all_and_close_both_raising(sim, monkeypatch, capsys):
     assert failed == ["cleanup failed: release_all: RuntimeError: r", "cleanup failed: link.close: RuntimeError: c"]
 
 
+BELOW_THE_SESSION = [  # RT-8c piece 4b: one line from each component below the session, in the order a run prints them
+    "leg log write failed (not reported again this run): disk full",  # the walker's sink failure
+    "route view observer failed, not called again this run: RuntimeError: boom",  # the walker's observer guard
+    "step log write failed (not reported again this run): bad event",  # the step log's writer
+    "step log: bad event",  # the session's own line about it
+    "cleanup failed: link.close: RuntimeError: x",  # run_cleanup
+    "stop control: close hook failed: RuntimeError: y",  # what the stop control prints, through the log it was given
+]
+
+
+def break_below_the_session(monkeypatch, link) -> None:
+    """Make the walker, the step log and run_cleanup each print one line (BELOW_THE_SESSION's first five)."""
+    real_run = RouteWalker.run
+
+    def boom() -> None:
+        raise RuntimeError("boom")
+
+    def run(self):
+        self._log(Failure("disk full"))
+        self._emit(boom)  # drops the step log as observer: its only event left is the cleanup's `end`
+        return real_run(self)
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    monkeypatch.setattr(step_log, "event_line", lambda event: Failure("bad event"))
+    link.close_raises = RuntimeError("x")
+
+
+def test_k_lines_below_the_session_print_on_stderr_as_before(sim, monkeypatch, capsys):
+    """The CLI is unchanged (RT-8c piece 4b): the walker's, the step log's, run_cleanup's and the stop control's lines
+    reach stderr through the session's default log, word for word, and none reaches stdout."""
+    sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts
+    break_below_the_session(monkeypatch, sim.link)
+    assert sim.main("--laps", "1") == 0
+    stop = sim.stops[0]
+    assert stop.log_line is not None
+    stop.log_line("stop control: close hook failed: RuntimeError: y")
+    out, err = capsys.readouterr()
+    assert err.splitlines() == BELOW_THE_SESSION
+    assert not any(line in out for line in BELOW_THE_SESSION)
+
+
 def test_k_keyboard_interrupt_in_a_step_is_reraised_after_the_last_step(sim):
     sim.link.close_raises = KeyboardInterrupt()
     with pytest.raises(KeyboardInterrupt):
@@ -751,7 +926,7 @@ def _leg(outcome: LegOutcome, moves: int = 0, misses: int = 0, off_graph: int = 
 def test_lost_leg_sink_triggers_then_stops_the_walker(rec, expected):
     inner = MemorySink()
     calls: list[str] = []
-    sink = walk._LostLegSink(inner)
+    sink = session._LostLegSink(inner)
     sink.arm(calls.append, lambda: calls.append("stop_now"))
     assert sink.write_leg(rec) == Success(None)
     assert inner.legs == [rec]
@@ -770,7 +945,7 @@ def test_lost_on_the_approach_leg_exits_10_no_position(sim):
 
 
 def test_lost_mid_lap_off_graph_exits_10_and_sends_no_move_after_the_trigger(sim, monkeypatch, capsys):
-    positions = LostAfter(sim.positions, OFF_GRAPH)
+    positions = LostAfter(sim.positions, _drifting_off_graph())
     sim.positions = positions
 
     def before(lap: int, leg: int) -> None:
@@ -843,7 +1018,7 @@ def test_out_naming_a_file_is_refused(sim, capsys):
 def test_lost_leg_with_the_stop_controls_own_stop_also_firing_exits_10(sim, monkeypatch):
     """B19-R M4(b): the stop control's on_stop (walker.stop_now) fires inside trigger, then the sink's own stop_now."""
     sim.stop_calls_on_stop = True
-    positions = LostAfter(sim.positions, OFF_GRAPH)
+    positions = LostAfter(sim.positions, _drifting_off_graph())
     sim.positions = positions
 
     def before(lap: int, leg: int) -> None:
@@ -859,6 +1034,33 @@ def test_lost_leg_with_the_stop_controls_own_stop_also_firing_exits_10(sim, monk
     assert legs[-1]["outcome"] == "stopped" and legs[-1]["moves"] == []
     assert _json(sim.out / "stop.json")["reason"] == "off_graph"
     assert sim.link.release_calls >= 1 and sim.link.close_calls == 1 and stop.close_calls == 1
+
+
+# Off-graph fix Task 7 (QB213, QB215; OFFG-R6 m3): a character read still, off the map, ends the run with exit 10
+
+def test_a_still_off_map_read_exits_10_with_the_walkers_line_only(sim, capsys):
+    """The pre-check read succeeds, then the character is read at (500, 500) for ever: the first leg stands 0.5 s
+    (QB213), finds no platform within 6 px and ends `off_map`. Exit 10, `stop.json` reason `off_map`, no key, and the
+    walker's one line on stderr is the only console line about it (Hong's QB215, "Console line only"); the session's
+    own `stopped: off_map` is the line every stop.json write prints, on stdout. The 60 s watchdog (B19-D1) never
+    fires and nothing triggers the stop control."""
+    sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
+    sim.positions = LostAfter(sim.positions, OFF_GRAPH, reads=1)  # main's pre-check read succeeds
+    assert sim.main("--laps", "1") == 10
+    out, err = capsys.readouterr()
+    assert err.splitlines() == ["the character is standing at (500, 500), more than 6 px from any platform of the "
+                                "map; ending the run"]
+    assert "stopped: off_map" in out.splitlines()
+    legs = _lines(sim.out / "legs.jsonl")
+    assert [leg["outcome"] for leg in legs] == ["off_map"] and legs[0]["moves"] == []
+    stop = _json(sim.out / "stop.json")
+    assert stop["reason"] == "off_map" and stop["trigger_source"] is None and stop["trigger_ns"] is None
+    steps = _lines(sim.out / "steps.jsonl")
+    assert [ev["outcome"] for ev in steps if ev.get("ev") == "leg_end"] == ["off_map"]
+    assert (steps[-1]["ev"], steps[-1]["reason"], steps[-1]["code"]) == ("end", "off_map", 10)
+    assert sim.stops[0].triggers == []
+    assert sim.link.plays == 0
+    assert sim.link.release_calls >= 1 and sim.link.close_calls == 1 and sim.stops[0].close_calls == 1
 
 
 # B19-R M2: a seed numpy rejects
@@ -878,7 +1080,7 @@ def test_a_seed_above_64_bits_is_accepted(sim):
 # B19-R M4(a): the leg log cannot be opened after connect
 
 def test_leg_log_open_failure_exits_2_with_keys_released_and_link_closed(sim, monkeypatch, capsys):
-    monkeypatch.setattr(walk.JsonlLegLog, "open", classmethod(lambda cls, directory: Failure("cannot open")))
+    monkeypatch.setattr(session.JsonlLegLog, "open", classmethod(lambda cls, directory: Failure("cannot open")))
     assert sim.main("--laps", "1") == 2
     assert "error: cannot open" in capsys.readouterr().err
     assert sim.link.plays == 0

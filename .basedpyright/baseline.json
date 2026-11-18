@@ -284,16 +284,16 @@
             {
                 "code": "reportOptionalMemberAccess",
                 "range": {
-                    "startColumn": 218,
-                    "endColumn": 238,
+                    "startColumn": 223,
+                    "endColumn": 243,
                     "lineCount": 1
                 }
             },
             {
                 "code": "reportOptionalMemberAccess",
                 "range": {
-                    "startColumn": 220,
-                    "endColumn": 230,
+                    "startColumn": 225,
+                    "endColumn": 235,
                     "lineCount": 1
                 }
             },
@@ -458,26 +458,10 @@
                 }
             },
             {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 47,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 36,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportAttributeAccessIssue",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 24,
+                    "startColumn": 23,
+                    "endColumn": 28,
                     "lineCount": 1
                 }
             }
@@ -1180,8 +1164,8 @@
             {
                 "code": "reportArgumentType",
                 "range": {
-                    "startColumn": 36,
-                    "endColumn": 39,
+                    "startColumn": 49,
+                    "endColumn": 52,
                     "lineCount": 1
                 }
             }

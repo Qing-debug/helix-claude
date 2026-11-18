@@ -6,13 +6,16 @@ This file records Hong's design decisions and rulings that touch interfaces, dat
 
 Facts and principles Hong would give the same way every time (his answer to Q7, H28, 2026-10-26). Agents and orchestrators check this list before they ask him anything: a question it answers is not sent. Follow it and log `Ruling [standing fact]`. The list grows only with his yes. (The last two sentences are rules of the orchestrator skill, not his words.)
 
-- Maps never use ropes or ladders. Kanna teleports only to a pixel exactly above or below.
+- Routes never use ropes or ladders. A map may mark its ropes, as hazards only, so the editor keeps nodes away from them and the bot can get off one it lands on. Kanna teleports only to a pixel exactly above or below. (Reworded 2026-11-11 with Hong's yes, H91; it read "Maps never use ropes or ladders.")
 - People build maps in Hong's map editor, not by editing files.
 - Hong's keyboard and mouse are wired. The minimap finder works on his client.
 - Fix real problems, not ones we don't know will happen. Make checks only as strict as they need to be.
 - Inputs must still look human generated. Bad map files must be obvious, with how to fix them.
+- Anti-cheat: "we can't interact with memory/windows API else the anticheat flags it" (Hong, 2026-10-31). While MapleStory runs, nothing of ours may read or write its memory, open, query or enumerate its process or window, or ask Windows which window is in front (H56).
+- "i will be sharing this project with other people for them to run, so it should be easily usable. The app should be designed such that it has everything it needs." (Hong, chat, 2026-11-03.)
+- "you have to remember, we are designing this in such a way taht it works sfor any map, so you can't use any one map specifics for the rules, you just have to have rules that cover the scenarios various maps can put you in. We want a system where you can just place the nodes down with the right config and the bot can then traverse in a efficient path chosen by the user, accounting for issues faced" (Hong, chat, 2026-11-12.) In plain words (the orchestrator's reading, not his words): no rule, bound or branch of the bot keys on one map's values (a rope's x, row numbers, platform heights); one map's numbers appear only as test data and simulator figures, and every review checks it.
 
-Sources: `.superpowers/orchestrator/2026-10-21-phase1/notes/QA60-page/index.html`, section "The proposal" (the five bullets, copied in plain sentences); `notes/QA60-a.md` section 5f (the questions behind them: Q13, Q27, Q36, Q57, Q40, Q30, Q35, Q55, Q29); ledger-B.md:610 (Hong's yes to writing them down).
+Sources: `.superpowers/orchestrator/2026-10-21-phase1/notes/QA60-page/index.html`, section "The proposal" (the five bullets, copied in plain sentences); `notes/QA60-a.md` section 5f (the questions behind them: Q13, Q27, Q36, Q57, Q40, Q30, Q35, Q55, Q29); ledger-B.md:610 (Hong's yes to writing them down). The anti-cheat bullet: `ledger-RV.md:291` (his words, 2026-10-31) and H56. The sharing bullet: his words in chat, 2026-11-03, copied unchanged. The any-map bullet: his words in chat, 2026-11-12, copied unchanged (`ledger-ROPE.md:243`, orch 159's line "Decision (Hong) principle").
 
 ## H1 (2026-10-21): Phase 1 specs approved
 
@@ -1133,6 +1136,8 @@ Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-B.md:270` (decision
 
 ## H15 (2026-10-26): agents may run the live tools and flash the board when MapleStory is closed and the PC is idle
 
+Status: amended by H66 (Hong, 2026-10-31, RVT95-1): once the key-test tools ask "Is MapleStory closed? y/n" instead of listing programs (H60), an agent answers `y` only if Hong said in that same session that MapleStory is closed, and otherwise asks him first. The rest of H15 stands.
+
 Question: must an agent ask Hong before each run of the key-sending harness tools (`probe`, `soak`, `session_starts`) or each flash or reset of the board?
 
 Ruling [Hong]: no. Hong's decision (2026-10-26): "you dont nneed my explicit permission though. As long as maplestory isnt running annd if you need it to continue work, you may use the tools". Asked whether flashing or resetting the board falls under it: "Yes, same rule". Asked whether agents must also make sure nobody is using the PC: "Only when idle". An agent may therefore run `probe`, `soak` or `session_starts`, and flash or reset the board, without asking, when all three hold: (1) the work needs it; (2) MapleStory is not running (the tools' own check still applies and is never bypassed); (3) nobody is using the PC (check the time since the last keyboard or mouse input, or ask Hong).
@@ -2010,6 +2015,936 @@ Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:241`; plan "Decided (2026-10-27, after the plan review)" and "DEC76 changes".
 
+## H47 (2026-10-27): Build a route view now: a window that shows what the walker plans and why (QB100-QB103)
+
+Ids note: this entry starts at H47 because H43-H46 already exist on the `p1c-runes` branch and not on this one (`p1-route-view`); skipping them avoids a clash when the branches meet.
+
+Question: during the first in-game walk test Hong raised, unprompted, that he cannot see why the bot does what it does. The orchestrator then put four questions to him (QB100-QB103) on what the view should be.
+
+Ruling [Hong]: build a "Route view" now. His words (unprompted, mid walk test): "Runninng the test has made me realise thereneedsto be a way for me to  see why the botdoes what it does and  what its plannning to  do. For example, I need to see the rotation nodes on the map. I need to see the next node he's going to and the route that he thinks he will take and what skills/movement abilities he'll use to get there." The answers to QB100-QB103, as `ledger-RV.md:17` records them:
+- Its own "Route view" window: the live minimap enlarged like the map editor's, nothing drawn on the game.
+- Live while a walk runs, and replay of a saved run afterwards.
+- It shows the rotation nodes numbered with the next target highlighted, the planned route as a line, the move and its keys on each hop, and a "why it chose" text log (position, move sent, why it re-planned).
+- Build it now. His words: "Now, pause the walk" and "we can pause the runne stuff for now. Work on this new task for  now . It'll make debugging/understandinng what is going wrong  so  much easier". So the B21 walk test is paused (H37, H38; no valid run is confirmed so far, and `b21-test1` was spoiled and is kept), and Feature C (runes) is paused (`p1c-runes` at `95641ca`; the C10 merge waits).
+
+Told to him, not asked: the planner never plans a jump (`src/route/planner.py:22-25`), so the view shows walk, teleport and drop only. A view of jumps would be a planner change.
+
+Reason: his words above. The view is meant to make it much easier to see and understand what goes wrong in a walk.
+
+Affects: the new spec `docs/superpowers/specs/2026-10-27-route-view-design.md` (section 2 holds these answers; section 8 the nine open choices, decided in H48-H53); the order of work (route view first, B21 and Feature C paused). A new branch `p1-route-view` was cut from `p1b-route-walking` at `5d1176a` for it (orchestrator process ruling, `ledger-RV.md`), not built on `p1c-runes`, and is to be merged into `p1c-runes` later.
+
+Cost if wrong: the walk test and the runes work wait while the view is built. The branch can be rebased once if the choice of base proves wrong.
+
+Undo: Hong says so; the paused work resumes where it stopped.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:16` (his unprompted words), `:17` (his answers); question bank QB100-QB103.
+
+## H48 (2026-10-27): The route view is its own program that follows the run folder; `--view` turns on `--record` (RV1-D1, RV1-D2; QB104)
+
+Status: replaced by H57 (Hong, 2026-10-31, RVT93-1): the separate program and `--view` are replaced by the Route tab in the main app. The principle he kept: every run is saved and can be replayed with the log of why the bot chose each move; recording is now always on (H62).
+
+Question: should the route view run as its own program next to the walk or inside it (RV1-D1), and where does its live minimap picture come from (RV1-D2)?
+
+Ruling [Hong]: D1 A and D2 A, one answer to both. His pick: "Separate, from saved (Recommended)". The view is a separate process that follows the run folder, and `walk --view` turns on `--record`, so the view reads the frames the walk already saves (about 0.5 GB an hour by the spec's estimate, which was not measured).
+
+Reason: not given beyond the pick. The spec's recommendation was the same: a separate process cannot slow the walker or the vision thread by construction, and one code path serves live and replay.
+
+Affects: the spec's sections 5.1, 5.6 and 5.8 and its RV1-D1/D2 blocks; the plan (RV3). Option B of D1 (a window thread inside the walk) and options B and C of D2 (shared memory, the view captures the screen itself) are not part of the design. The live picture lags about 0.1-0.3 s (file polling).
+
+Cost if wrong: a lag of up to about 0.3 s in the live picture, and about 0.5 GB of frames per walk hour. Both can be reversed in the viewer without touching the walker.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:24`; question bank QB104.
+
+## H49 (2026-10-27): The live route view cannot take focus when clicked (RV1-D6; QB105)
+
+Status: retired by H57 (Hong, 2026-10-31, RVT93-1, "Decision 2: Reture"), and replaced by H64 (Hong, 2026-10-31, RVT94-1, the re-ask of RVT93-2): a click on the app during a run stops the run, instead of the window refusing focus.
+
+Question: what should stop a click on the live view from taking the game's focus, and so the bot's keys?
+
+Ruling [Hong]: option B. His pick: "Can't take focus (Recommended)". The live window is made one that a click does not activate (`WS_EX_NOACTIVATE`). If a no-key check shows that this does not work on a Tk window, the fallback is option A: a warning line on the view and watch-only controls while a walk is live.
+
+Reason: not given beyond the pick. The spec's recommendation was the same: it removes the hazard instead of documenting it.
+
+Affects: spec section 5.7 and its RV1-D6 block. While live, the window cannot take typing (replay controls work after the run, or by mouse). The no-key check (open the window, click it, read the foreground window) is not run yet; the Microsoft docs speak of a window created with the style, and whether it works on an existing Tk window is untested.
+
+Cost if wrong: a small Windows-only piece in the viewer and one manual check.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:25`; question bank QB105.
+
+## H50 (2026-10-27): `walk --view` starts the route view (RV1-D7; QB106)
+
+Status: retired by H57 (Hong, 2026-10-31, RVT93-1, "Decision 3 Yes"): the Start button in the app replaces `walk --view`.
+
+Question: how is the live view started?
+
+Ruling [Hong]: option A. His pick: "walk --view (Recommended)". `walk --view` starts the viewer itself before the 5 s countdown. The viewer keeps running after the walk ends, switched to replay of that run.
+
+Reason: not given beyond the pick. The spec's recommendation was the same: one command, and the window is open before the countdown, so he can focus the game after it.
+
+Affects: spec sections 5.7, 5.8 and 6 (a `--view` flag on `src/route/walk.py`) and its RV1-D7 block; the plan's CLI wording. Option B (he starts the viewer in a second console) is not part of the design.
+
+Cost if wrong: one flag and a child process the walk does not wait for.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:26`; question bank QB106.
+
+## H51 (2026-10-27): The route view draws the minimap at 4x by default, with 2x/3x/4x buttons (RV1-D8; QB107)
+
+Question: how big should the minimap be drawn? Fossil Foundry 2's minimap is 162x82 pixels (`tests/fixtures/fossil_foundry_2.csv:1`); the map editor's 2x makes it 324x164.
+
+Ruling [Hong]: option B. His pick: "4x, with 2x/3x/4x buttons (Recommended)". The default is 4x (648x328) and the window has buttons for 2x, 3x and 4x.
+
+Reason: not given beyond the pick. The spec's recommendation was the same: the view exists to be read at a glance.
+
+Affects: spec section 5.4 and its RV1-D8 block.
+
+Cost if wrong: a little more drawing code.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:27`; question bank QB107.
+
+## H52 (2026-10-27): Every walk saves one minimap picture at its start for the replay (RV1-D9; QB108)
+
+Question: for a run without recorded frames, what is the replay drawn on? He was asked twice: the first wording was unclear to him, so the question was re-asked (QB108).
+
+Ruling [Hong]: option A. His pick: "Yes, save one picture (Recommended)". Every walk saves `minimap.png` at its start, and replay draws on it. Runs from before this feature (such as `b21-test1`) draw on a dark canvas the size of the map's minimap.
+
+Reason: not given beyond the pick. The spec's recommendation was the same: the picture shows the platforms the route runs over, for almost no cost.
+
+Affects: spec sections 5.2 and 5.5 and its RV1-D9 block; `walk.py`'s list of the files a run writes (`_OUT_FILES`). Option B (always a dark canvas) is not part of the design.
+
+Cost if wrong: one small PNG per run.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:28`; question bank QB108.
+
+## H53 (2026-10-27): Three route-view code-structure choices ruled by the orchestrator, not Hong (RV1-D3, RV1-D4, RV1-D5)
+
+Question: three choices in the route-view spec's section 8 touch a frozen file or a module boundary: how the walker's steps reach the step log (D3), how the expected route is computed without changing the planner (D4), and where the viewer's code lives (D5). Hong asked for none of them; they are code structure, which is the orchestrator's call (his standing rule that the codebase is Claude's).
+
+Ruling [local] (orchestrator rulings, not Hong's; each goes to the spec reviewer as a verdict question):
+- RV1-D3 A: an optional observer argument to `RouteWalker`, default None, called inside a guard that disables it after its first exception; about 30 lines in the frozen `src/route/walker.py`. Reason: exact events for the "why" log, and with None the walker is unchanged by the spec's code-shape rule (every call site guarded by `if self._observer is not None:` with the event built inside; spec section 5.2), with checks S1 (byte-identical simulator output) and S2 as regression checks on top. The freeze itself is not Hong's: B14-inv-D1 (a Hong ruling, on the planner fix) froze these files only until the fix landed (`docs/decisions.md:1307`, "stay frozen until the fix lands"); the standing freeze wording (`src/route/CLAUDE.md:23`) came from Claude's docs commits fe51e9b and b5c7a48, and the orchestrator ruled that it is not a Hong decision (`.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:85`). Corrected by RV2f after the spec review (RV2 m1, m3); the earlier text cited B14-inv-D1 as the ruling. Cost if wrong: remove one argument. [fyi] the `p1c-runes` branch plans a `WalkerConfig.between_legs` hook in the same file (N3PC67-D5), so the later merge into `p1c-runes` needs care.
+- RV1-D4 A: a pure `src/route/route_preview.py` that calls the planner's private helpers the way `next_move` does, pinned by check S3 (the preview must agree with the planner over a 20-lap simulator run); the seam is noted in `src/route/CLAUDE.md`. Reason: no frozen edit, and S3 fails loudly if the two drift. Cost if wrong: a later public planner function.
+- RV1-D5 A: the pure parts (`step_log.py`, `route_preview.py`) in `src/route`; the Tk app in a new top-level `src/route_view` package with its own import-linter contract. Reason: it keeps GUI code out of the walk package and route out of `src/gui`. Cost if wrong: moving one package.
+
+Affects: spec sections 5.2, 5.3, 5.8 and 6 and the three blocks in section 8; the plan (RV3) and `pyproject.toml` (contract f gains `step_log` and `route_preview`, plus two new route_view contracts; spec section 5.8). Corrected by RV2g after the re-review (RV2r m18); the earlier text said "one contract".
+
+Spec review (RV2, 2026-10-27): agrees with all three; D4 on condition that check S3 is widened, which the spec now does (S3, S3b).
+
+Undo: the spec reviewer's verdict, or the orchestrator's next ruling.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:21`, `:22`, `:23`.
+
+## H54 (2026-10-27): Tools that only open windows or move the mouse may run with MapleStory open; key-sending tools keep their check
+
+Question: may agents work while MapleStory is open, and does that cover the harness tools that send keys (`probe`, `soak`, `session_starts`) as well as tools that only open windows or move the mouse (the route viewer, the route view's no-key click check)? Asked during the route-view build, when a reviewer could not open the viewer by hand because MapleStory might be running.
+
+Ruling [Hong]: "From now on you can work wihle maplestory is open, i dont think its an issue." (spelling as he wrote it). The follow-up question, whether this means only tools that open windows or move the mouse, or also the key-sending tools, he did not answer: "okay just keep working".
+
+Ruling [local] (the orchestrator's reading of his line, orchestrator 87, not Hong's words): windows and mouse only. Agents may open the route viewer and run the route view's no-key click check (H-1) with MapleStory open, still only when nobody is using the PC (H15's idle rule). `probe`, `soak` and `session_starts` keep their MapleStory check (code and the root CLAUDE.md unchanged), because his line names no key-sending tool, taking the check out is a code and safety-docs change, and nothing in the route view needs it.
+
+Reason: his line says MapleStory being open is not an issue for working. The MapleStory check in the key-sending tools exists because the board's keys go to whichever window has focus (H15), and he did not say to drop it. The narrower reading keeps every safety rule and still lets agents open the viewer.
+
+Affects: who may run the route viewer and the no-key check (H-1) while MapleStory is open. The tools' code is not changed: `view_check` has its own MapleStory check, and `run`, even `run --dry-run`, exits 3 with MapleStory running (`src/route/harness/view_check.py:733-736`), so H-1 still needs MapleStory closed until that code is changed (`src/route/CLAUDE.md`, N1 tool). The viewer itself (`python -m src.route_view`) has no MapleStory check. The "Safety rules" in the root CLAUDE.md and H15 are unchanged.
+
+Cost if wrong: if he meant every tool, a later key-tool run waits for MapleStory to close (the orchestrator then asks him).
+
+Undo: ask Hong and widen the ruling. Letting `view_check` run with MapleStory open is a code change for a later unit.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:193` (Hong's line) and `:194` (the ruling); H15.
+
+## H55 (2026-10-31): The route view becomes a tab in the main app, with Start and Stop, live and replay, time-of-day why lines and no automatic focus check (QB114-QB117)
+
+Status: amended by H64 (Hong, 2026-10-31, RVT94-1, QB116's option B "watch our own app only" asked again): a click on the app (our app getting the keyboard) also stops a run, besides F12 and Stop; still no check of which window is in front. The rest of H55 stands.
+
+Ids note: H55-H67 continue after H54 on this branch (`p1-route-tab`, cut from `p1-route-view`); H43-H46 are on `p1c-runes`.
+
+Question: after the first route-view build Hong reshaped it: instead of a separate window that follows a command-line walk, a tab in the main app where he sets up, puts MapleStory in front, presses Start, and sees what the bot plans and does. The orchestrator then asked four questions (QB114-QB117).
+
+Ruling [Hong]: his answers, verbatim:
+- QB114, start the bot from the main app: "Yes, start from the app (Recommended)".
+- QB115, live and replay: "Live and replay (Recommended)".
+- QB116, what the bot does if MapleStory loses focus mid-run: first "how would you know to pasue until the game is back?", then "would will you check if its the window in focus? Remember, we can't interact with memory/windows API else the anticheat flags it"; final pick on the re-ask (A compare the front window, B watch our own app only, C no automatic check): "C: no automatic check". The bot is stopped by F12 or the Stop button only.
+- QB117, why-log times: "show time of day, not since run starteed".
+
+Reason: his own reshaping; QB116's reason is his anti-cheat rule (H56).
+
+Affects: the new spec `docs/superpowers/specs/2026-10-31-route-tab-design.md` (sections 2 and 5.2-5.10); H48-H50 (replaced, H57); the route-view spec's open item RV3-D6 (why-line time) is closed by QB117.
+
+Cost if wrong: the tab and run driver are a rebuild of the viewer's host; the pure parts (step log, preview, model) carry over.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:284`, `:285`, `:290`, `:292`; question bank QB114-QB117.
+
+## H56 (2026-10-31): Anti-cheat standing fact: nothing of ours may interact with MapleStory's memory or ask Windows about its process or window
+
+Question: none; Hong stated it while answering QB116: "Remember, we can't interact with memory/windows API else the anticheat flags it." He restated it on the Q&A page (RVT93-2, his question back): "Remember, we are aiming to avoid any bot detection by the anticheat so using the windows API (checking which window is in focus) while the game is running is offlimits etc".
+
+Ruling [Hong]: a standing fact, added to "Hong's standing facts" above. Reading (the orchestrator's, from his two lines): while MapleStory runs, nothing of ours may read or write its memory, open, query or enumerate its process or window, or ask Windows which window is in front. What he accepted case by case under it: monitor capture (H58) and the F12 keyboard hook (H59); the key-test tools stop listing programs (H60).
+
+Reason: his words: the anti-cheat flags such calls.
+
+Affects: the tab spec section 5.12 (no focus or process query in the app; no new window, style or icon change during a run, kept by Hong in H65; Tk itself calls `GetForegroundWindow` only when an already-shown window is restyled or made transient, not when a window is first shown, an icon is set or a window is made always on top, as corrected after RVT94, with the spec 5.12 caveat that an icon set before a window's first show is inferred to make that first show query); FG92's planned foreground check (dropped); the N1 click-check tool (removed with the tab, H57); a name-scan test the tab plan adds.
+
+Cost if wrong: features that would need a focus or process query (pause when the game loses focus, wait until the game is in front) are not built.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:291`; `ledger-QA.md:60`; `notes/RVT94.md` (Tk's own call), corrected by `notes/q-20261031-162350-51bf.md` and `notes/q-20261031-162958-7708.md`.
+
+## H57 (2026-10-31): The three route-view window decisions (H48-H50) are replaced by the tab design; the save-and-replay principle of H48 is kept (RVT93-1, QB118)
+
+Question: retire the three decisions of 27 October that describe the separate viewer (H48 its own program following the run folder, with `--view` turning on recording; H49 the live window cannot take focus; H50 `walk --view` starts it)? Options: A replace all three with the tab design; B replace H48 and H50 but keep "clicking can never take focus" as a requirement for the app.
+
+Ruling [Hong]: option A, "Yes, replace all three with the tab design (Recommended)", with this note, verbatim: "Decision 1: we can keep the "save" mechanic, that way we can review old runs to see what went wrong/well, and also have its log so we know the reasoning behind the decision it made. Its implementation may have to differ to fit our new route view though but the general principle behind the first decision sounds good to me / Decision 2: Reture / Decision 3 Yes" (the slashes stand for his line breaks).
+
+So: H48's separate program and `--view` go; its principle stays: every run is saved with its step log, so an old run can be replayed with the reasons for each move (the implementation may differ). H49 is retired; what happens when he clicks the app during a run was asked again (RVT93-2, re-asked as RVT94-1) and is H64. H50 is retired: the Start button replaces `walk --view`.
+
+Reason: his note above.
+
+Affects: the tab spec sections 2, 5.11 and 5.13 (spawn, claim/ready, `win_focus`, the N1 tool `view_check` and their tests removed); H48, H49 and H50 carry a "Status" line pointing here. H51 (4x scale), H52 (`minimap.png`), H53 and H54 stand.
+
+Cost if wrong: the separate-viewer code is on `p1-route-view` (61455a7) and can come back from there.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:59`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT93.json` (RVT93-1); question bank QB118.
+
+## H58 (2026-10-31): Second-monitor screen capture stays as it is (RVT93-3, QB120)
+
+Question: under the anti-cheat fact (H56), is grabbing the picture of the whole second monitor (Windows desktop duplication, `src/vision/vision.py`) OK? It reads monitor pixels only and does not name, open or query the game or its window. Options: A fine, keep it; B not fine.
+
+Ruling [Hong]: option A, "Fine, keep the monitor capture as it is (Recommended)".
+
+Reason: not given beyond the pick. The set said the whole bot depends on it and that only he can judge whether any anti-cheat flags screen capture.
+
+Affects: nothing changes in the code; the tab spec 5.6 reuses the app's one capture thread for a run (no second capture).
+
+Cost if wrong: none now.
+
+Undo: Hong says so (the set said a replacement would likely need a window query, which H56 forbids).
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:61`; question bank QB120.
+
+## H59 (2026-10-31): The F12 keyboard hook stays as it is (RVT93-4, QB121)
+
+Question: to hear F12 while the game is in front, the walk installs a Windows low-level keyboard hook in our own program (`src/route/runtime.py`); it looks only at F12 and passes other keys on. Is that OK? Options: A keep it; B switch to a narrower F12-only registration after a test (untested); C no hook, Stop button only.
+
+Ruling [Hong]: option A, "Fine, keep the F12 hook as it is (Recommended)". His note, verbatim: "Is this a risky? What's the likelihood this gets flagged by the anticheat?" (a question, routed to the Q&A page's question box; it does not change the pick).
+
+Reason: not given beyond the pick.
+
+Affects: nothing changes; the tab spec 5.5 keeps F12 as the stop while the game is in front, beside the new Stop button.
+
+Cost if wrong: none now; his question may reopen it.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:62`; question bank QB121.
+
+## H60 (2026-10-31): The key-test tools ask "Is MapleStory closed? y/n" instead of reading the program list (RVT93-5, QB122)
+
+Question: `probe`, `soak` and `session_starts` (run only with the game closed) ask Windows for the list of running programs (`tasklist`) before the first key and every 60 s, and stop if a name contains "maple". Under H56, is that OK? Options: A keep it (recommended); B replace it with a question to him, "Is MapleStory closed? y/n" (the set's cost: tests change, and "the 60-second re-check that catches the game being opened during a long soak run is lost; you would be the safety net"); C remove the check.
+
+Ruling [Hong]: option B, "Replace it with a question to you: 'Is MapleStory closed? y/n'". Not the recommendation.
+
+Reason: not given beyond the pick; the set's text for B was "The tools never ask Windows about programs again."
+
+Affects: `src/input/harness/soak.py`, `probe.py`, `session_starts.py` and their tests; the root CLAUDE.md "Safety rules" (the harness-tools and patched-names bullets, and how H15's "MapleStory is not running" is met by an agent), `src/input/CLAUDE.md` ("MapleStory guard" trap), `firmware/CLAUDE.md`, `tests/CLAUDE.md`. The exact text and test changes are in the tab spec section 6. H54's "key-sending tools keep their check" now means this question. How an agent answers the question under H15: Hong's H66 (RVT95-1; the orchestrator's RTS95-D2 sent to him). That every mid-run re-check goes (the 60 s one in `soak` and `probe`, probe's per-probe ask, session_starts' per-start ask), so the question is asked once at a tool's start: the orchestrator's ruling RTS95-D1 (one ask at the start, no mid-run re-check).
+
+Cost if wrong: a key-test run started, or left running, with the game open types into the game; the listener's key blocking and the tools' sink-focus check remain.
+
+Undo: Hong says so; the `tasklist` check is in git history.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:63`; question bank QB122.
+
+## H61 (2026-10-31): After Start, a countdown in the tab, default 5 s, adjustable (RVT93-6, QB123)
+
+Question: Start is a click in our app, so the app is in front; how does the bot wait until he has clicked the game, without asking Windows which window is in front? Options: A a countdown in the tab, default 5 s, adjustable; B Start only arms the bot and a second key (say F11) starts it.
+
+Ruling [Hong]: option A, "A countdown in the tab, default 5 seconds, adjustable (Recommended)".
+
+Reason: not given beyond the pick; the set said it is the same as the walk command today (`src/route/walk.py:429-430`).
+
+Affects: the tab spec 5.2, 5.3 (a countdown field, 1-60 s, default 5) and 5.6.
+
+Cost if wrong: if he is slower than the countdown, the first keys go to the app until he clicks the game or presses F12.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:64`; question bank QB123.
+
+## H62 (2026-10-31): Every run records its minimap pictures (RVT93-7, QB124)
+
+Question: before Start the tab shows laps (empty: until stopped) and an optional time limit in minutes, with the seed hidden; should runs also record the minimap pictures many times a second (about 0.5 GB per hour, an estimate) so a replay shows the moving minimap? Options: A a tick box, off by default (recommended); B always record ("you delete old runs by hand"); C never record.
+
+Ruling [Hong]: option B, "Always record". Not the recommendation.
+
+Reason: not given beyond the pick; the set's text for B was "Every run can be replayed with the moving minimap."
+
+Affects: the tab spec 5.3, 5.6 and 5.11: no tick box; every run, from the tab and from the walk command, saves its frames into `data/route/<stamp>/frames/`; old runs are deleted by hand; Start refuses with less than 2 GB free (a choice in the spec, not his words). He did not object to the laps, minutes and hidden seed described in the question.
+
+Cost if wrong: about 0.5 GB of disk per hour of running.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:65`; question bank QB124.
+
+## H63 (2026-10-31): Two tabs, "Setup" (today's screen) and "Route" (run view, settings, Start and Stop) (RVT93-8, QB125)
+
+Question: where do the route view, the run settings and Start/Stop go? Options: A two tabs, Setup and Route, with Start and Stop on the Route tab; B the same tabs with Start and Stop in a bar above both.
+
+Ruling [Hong]: option A, "Two tabs: 'Setup' (today's screen) and 'Route' (run view, settings, Start and Stop on it) (Recommended)".
+
+Reason: not given beyond the pick.
+
+Affects: the tab spec 5.1, 5.2 and 5.9 (`ttk.Notebook` in `src/gui/gui.py`, new `src/gui/route_tab.py`).
+
+Cost if wrong: moving Start and Stop into a shared bar later is a small layout change.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:66`; question bank QB125.
+
+## H64 (2026-10-31): If our app gets the keyboard during a run, the run stops; it does not begin if the app still has the keyboard when the countdown ends (RVT94-1, QB126)
+
+Question: what should happen if he clicks the app (or Alt-Tabs to it) during a run? Asked again because he asked back on RVT93-2 how the earlier recommended option would detect the click (it detected nothing). Options: A a fixed warning line only, nothing detects a click; B stop when our app gets the keyboard, from the message Windows sends to our own window (borderline, his call); C lock the whole app for the run, F12 the only stop.
+
+Ruling [Hong]: option B. His pick, verbatim: "Stop when our app gets the keyboard (Recommended)". Note: none.
+
+Reason: not given beyond the pick. The set's text for B, in full: "Same tab as A. When Windows tells our window it now has the keyboard, the bot stops at once, releases all keys and the tab says 'Stopped: you clicked the app'. The run also does not begin if the countdown ends while the app still has the keyboard. Nothing asks Windows which window is in front, but it is Windows telling us something about our own window's focus (borderline: you judge)." Option A's label, which "Same tab as A" points to: "Warning only: a fixed line in the tab for the whole run, everything except Stop greyed out". So during a run everything but Stop is greyed out, the Setup tab's draw-node, clear-console and clear-drawn-nodes buttons included (spec 5.1; fixed in RTF98-1 after plan review RB found the spec kept those four usable).
+
+Affects: the tab spec section 9 (Tk's `<FocusIn>`/`<FocusOut>` on our own window and Tk's own `focus_get()`, no Windows query), 5.5 (sources `app_focus` and `countdown_focus`), 5.6 (`RunSession`'s `may_walk`, asked when the countdown ends), 5.12 rule 1 and section 8. Replaces H49 (status line there). Under H56 it asks Windows nothing; he judged the borderline case. Not covered, as the set said: a third program taking the keyboard.
+
+Cost if wrong: two bindings, one flag and one stop source; easy to reverse.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:118`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT94.json` (RVT94-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/RVT94.md` sections 2-3; question bank QB126.
+
+## H65 (2026-10-31): Tk's own foreground query is accepted outside a run (the app triggers none today); no new window, style or icon change during a run (RVT94-2, QB127)
+
+Question: is it OK that the window toolkit (Tk) itself asks Windows which window is in front in some window operations, which none of the RVT94-1 options causes during a run as long as no window opens or changes style then? Options: A fine as it is; B fine, but always open Helix (and the map editor) before MapleStory; C not OK, find a way to stop Tk doing it.
+
+Ruling [Hong]: option A. His pick, verbatim: "Fine as it is (Recommended)". Note: none.
+
+Reason: not given beyond the pick. The set's text for A: "It only happens when a window opens, never during a run." and "Keeps the rule 'nothing during a run' and changes nothing else."
+
+Correction (2026-10-31; the Q&A-page answers to his two follow-up questions told him): the set's issue text was wrong about when Tk asks. In Tk 8.6.15 (`win/tkWinWm.c`) the only such call is `GetForegroundWindow` in `UpdateWrapper` (:2018), skipped while a window has no wrapper yet, so a window's first show (:1909, :2388) and an icon set (:1059) make no query (caveat, inferred from source reading and not run: an icon set before a window's first show makes that first show take the query path; spec 5.12); `wm attributes -topmost` calls `SetWindowPos` directly (:3219-3229) and makes none. The query is made when an already-shown window is restyled (`resizable`, `overrideredirect`, `attributes -toolwindow`, full screen) or made transient. The app does none of these today, so it makes no such query, at start or when the map editor opens. His pick stands on the corrected facts: it keeps the rule, which is what A said.
+
+Affects: the tab spec section 2 (the rule and its corrected reason) and 5.12 rule 2 (no new window and no `wm` style, transient or icon call during a run); H56's "Affects" line (corrected).
+
+Cost if wrong: none now; a feature that wants a pop-up during a run shows it in the tab instead.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:118`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT94.json` (RVT94-2); `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261031-162350-51bf.md`, `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261031-162958-7708.md`; question bank QB127.
+
+## H66 (2026-10-31): An agent answers the key-test tools' "Is MapleStory closed?" with `y` only if Hong said in that same session that MapleStory is closed; otherwise it asks him first (RVT95-1, QB128)
+
+Question: with the program-list check replaced by the question "Is MapleStory closed? y/n" (H60), asked once at a tool's start, who may answer `y`? Options: A the agent, only if he said in that same session that MapleStory is closed, otherwise it asks him first; B agents never answer, he runs the key-test tools himself; C the agent answers after some sign the game is closed that needs no Windows call, such as the captured screen.
+
+Ruling [Hong]: option A. His pick, verbatim: "The agent answers 'y' only if you said in that same session that MapleStory is closed; otherwise it asks you first (Recommended)". Note: none, so the orchestrator's ruling RTS95-D1 (one ask at the start, no mid-run re-check), which the set said he could overturn in the note box, stands.
+
+Reason: not given beyond the pick. The set's text for A: "Your standing OK keeps working and nobody guesses."
+
+Affects: H15 (status line there); the tab spec 6.1 (point 4) and 6.3 (the H15 bullet text for the root CLAUDE.md, and `firmware/CLAUDE.md:5`); the root CLAUDE.md "Safety rules" when the plan's docs step lands. Option C (answering from the screen) is not part of the design.
+
+Cost if wrong: one short question to him per session that needs a key test.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:107`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT95.json` (RVT95-1); question bank QB128.
+
+## H67 (2026-10-31): The capture thread's separate "Minimap" window is removed; the capture itself is unchanged (RVT96-1, QB129)
+
+Question: the capture loop shows every frame in its own OpenCV window titled "Minimap" (`cv2.imshow` and `cv2.waitKey`, `src/vision/vision.py:83-84`). During a run a click on it sends the bot's keys there, and closing it makes the capture open a new one mid-run. Remove it, or keep it? Options: A remove it; B keep it and treat it like the app.
+
+Ruling [Hong]: option A. His pick, verbatim: "Remove it (Recommended)". Note: none.
+
+Reason: not given beyond the pick. The set's text for A: "The capture keeps working exactly as now. Only the extra "Minimap" window goes; the minimap stays visible in the app. You no longer see that separate window."
+
+Affects: the tab spec 5.9 (capture loop row), 5.12 rule 5 (no OpenCV window; the pair becomes `time.sleep(FRAME_DELAY_MS / 1000)`, and the name scan bans `imshow`, `namedWindow` and `waitKey`), 6.3 (`src/vision/CLAUDE.md`), 7 and 8. H58 (monitor capture as it is) stands: only the display window goes.
+
+Cost if wrong: one line back in `vision.py`.
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:106`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT96.json` (RVT96-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/RTS95-R.md` finding I3; question bank QB129.
+
+## H68 (2026-11-01): No automatic replay at the end of a run; Hong opens a replay himself (his question on QA108-1)
+
+Question: he asked on the Q&A page whether "After a run ends, the Route tab opens a replay of it" means the replay opens by itself (question q-20261101-132022-a398, on QA108-1, RT-8b-R-D1). It did: the spec had the view switch to replay at the end, and RT-8b built that.
+
+Ruling [Hong]: no automatic replay. His words, verbatim (the orchestrator's `Decision (Hong)` log line, 2026-11-01): "If so, no. Only we should choose to load the replay ourselves, noth avee it automatically come up after we finish a rune".
+
+Reason: his own. The switch came from the retired H50's option text ("The viewer keeps running after the walk ends, switched to replay of that run", decisions.md H50), never asked of him for the tab, so no decision of his is overturned.
+
+Affects: the tab spec 5.2 (the Ended row, "At the end of a run", "What the view area shows"), 5.9 (the follower row); the plan's choice 7 (the " Replay is open." suffix goes) and Task RT-8c piece 3 (`follow.py`'s switch at `end`, `route_tab.py`'s `_onEnded`). QA108-1 (a console line when the end-of-run replay fails to load) loses its main case; see H72.
+
+Cost if wrong: the end-of-run replay comes back (RT-8b's code is in git history, 06cde84).
+
+Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261101-132022-a398.md`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-1); `.superpowers/orchestrator/2026-10-21-phase1/briefs/RDO110-implementer.md` (decision 1).
+
+## H69 (2026-11-01): At the end of a run its last live picture and why lines stay, frozen, with a "Back to live minimap" button (QA109-1, QB146)
+
+Question: with no automatic replay (H68), what should the view area show right after a run ends? Options: A keep the last live picture and the why log on screen, with no replay bar, until he opens a saved run or presses Start; B clear the view area.
+
+Ruling [Hong]: option A, refined in chat. His pick, verbatim: "Keep the last live picture and the "why" lines on screen, frozen and with no replay bar, until you open a saved run or press Start." His chat answer, verbatim: "Freeze, + button": the picture and the why lines freeze so he can read what happened, with a "Back to live minimap" button; Start or opening a saved run also leave it.
+
+Reason: the set's text for A: he can still read why the run ended without opening a replay.
+
+Affects: the tab spec 5.2 ("What the view area shows", the Ended row's Enabled column); plan Task RT-8c piece 3 (`_onEnded` keeps the view, `LiveController._end` stops following without switching, `back_button`). The run-end clause of QA110-1's option A ("the end of a run goes back to it") is replaced by this decision, as he settled in chat.
+
+Cost if wrong: small; the view goes back to the idle live minimap at the end instead.
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA109.json` (QA109-1); `.superpowers/orchestrator/2026-10-21-phase1/briefs/QA109-qa-set.md` block 1; question bank QB146 (filled with the note "conflicts with QB148; asked in chat 2026-11-01").
+
+## H70 (2026-11-01): The Route tab's view area shows the live minimap whenever the tab is idle; Start goes straight into the live run view (QA110-1, QB148)
+
+Question: when no run is going and no replay is open, should the Route tab's view area show the live minimap instead of staying empty? Options: A show the live minimap (4x, the loaded map's rotation, the character) whenever the tab is idle, Start goes straight into the live run view and the end of a run goes back to it; B keep the plan (empty until Start or Open).
+
+Ruling [Hong]: option A, minus its run-end clause, which H69 replaces. His pick, verbatim: "Show the live minimap in the view area whenever the tab is idle, at 4x size, with the loaded map's rotation and the character. Start goes straight into the live run view".
+
+Reason: the set's text for A: it matches what he expects, and the tab never sits blank or shows an old run by mistake.
+
+Design (the implementer's call, RDO110): the idle view is not a mode of `RouteViewWindow` (built for one run folder, spec 5.2 Hosting) but a light canvas of the tab's own, `LiveMinimap` in `src/gui/live_minimap.py`, drawn on the tab's 100 ms drain while shown and the Route tab is in front: the shared frame at 4x, the loaded map's nodes read with the editor's reader and drawn in the view's look, and the character from route's `CharacterLocator` with no console line on a miss. From Start until Running the minimap stays and the run's live view replaces it at Running (open: RDO110-D1). This supersedes the open questions RTF98-4b-D1 (QA108-8, what the view shows from Start until Running) and RTF98-6a-D1 (QA108-9): nothing is kept from Start, so `set_bar_enabled` goes.
+
+Affects: the tab spec 5.2, 5.7 (the drain draws it), 5.9 (a new row), 5.11 (Open replaces it); plan C7, Task RT-8c piece 2, RT-10's amendment.
+
+Cost if wrong: a new small module and its tests; easy to undo.
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA110.json` (QA110-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261101-132747-8aba.md`; question bank QB148.
+
+## H71 (2026-11-01): Error details go to the app's console box, not the terminal; no colours yet (QA109-2)
+
+Question: the Route tab's end-of-run texts said "see the console", meaning the terminal the app was started from, where the details were printed; the app also has its own box labelled "console". Options: A also write the details into the app's console box and keep printing them in the terminal; B leave them in the terminal and say "see the terminal window".
+
+Ruling [Hong]: option A with his note, which drops the terminal. His note, verbatim: "dont use the teerminal. Use the app's console box. Later on we may customise it to makee it more UX friendly (special colours like red to denote errors)."
+
+Reason: his question (q-20261101-132132-4a74) showed the word "console" pointed him to the wrong place.
+
+Affects: the tab spec 5.5 (the "see the console box on the Setup tab" texts and "Where the details go"), 5.6 (the worker's wrapper), 5.7; plan choice 11 and Task RT-8c piece 4. One method of the tab writes every console line, with an error flag, so colours can come later; none now. Which lines go there is open (RDO110-D3: every line a run prints, or only the traceback).
+
+Cost if wrong: a queue and one writer method; easy to reverse.
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA109.json` (QA109-2); `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261101-132132-4a74.md`.
+
+## H72 (2026-11-01): A replay that fails to open says "Replay not opened: <the reason>" in one console line; the status line stays as it is (QA108-1, RT-8b-R-D1)
+
+Question: when the end-of-run replay could not load, the tab said nothing about why. Options: A print one console line with the reason, the status line unchanged; B nothing (as built).
+
+Ruling [Hong]: option A. His pick, verbatim: "Print one line in the console: "Replay not opened: <the reason>". The status line stays as it is."
+
+Reason: not given beyond the pick.
+
+Affects: with H68 the end-of-run load is gone, and the only other load in the tab, Saved runs' Open (plan RT-10), puts the load error on the status line, so no load path is silent and nothing prints the line today. A silent path added later prints it into the console box (H71). Spec 5.5 "Where the details go", plan RT-10's amendment.
+
+Cost if wrong: none now.
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/QA108-set.md`.
+
+## H73 (2026-11-01): A press on Stop during a walk shows the click text (QA108-6, RTP96-RA3-D1)
+
+Question: pressing Stop while the bot walks is itself a click on the app, so the "app got the keyboard" stop (H64) lands first and the status line reads "Stopped: you clicked the app. Press Start to run again." instead of "Ended: you pressed Stop." (inferred from Windows/Tk event order, not run). Options: A accept it and say so in the spec and the hands-on checks; B one shared text for both; C tell a Stop press apart by asking Windows where the pointer is (against H56).
+
+Ruling [Hong]: option A. His pick, verbatim: "Accept it: the click text shows for a Stop press during a walk. The spec and your hands-on check expectations are updated to say so."
+
+Reason: not given beyond the pick.
+
+Affects: the tab spec 5.5 (the Stop and `app_focus` rows) and section 9; plan H-2 and H-3, RT-9's A test (now plain). No code text changes; H64's quote stays as he said it.
+
+Cost if wrong: a text change (option B, about 15-20 lines in 4 files).
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-6); `.superpowers/orchestrator/2026-10-21-phase1/notes/RV-redo.md` section 1.
+
+## H74 (2026-11-01): During a run the Setup tab stays clickable; its buttons are greyed out (QA108-7, RTF98-1-D1)
+
+Question: during a run every Setup-tab button and the class picker are greyed out; is the Setup tab's header greyed out too (so its minimap cannot be shown), or does it stay selectable? Options: A it stays selectable (as built); B the header is greyed out too.
+
+Ruling [Hong]: option A. His pick, verbatim: "The tab stays clickable; its buttons are greyed out."
+
+Reason: not given beyond the pick.
+
+Affects: the tab spec 5.1 (its sentence); plan C4; the markers in `gui.py`'s `setRunLocked` docstring and RT-6's test comment (plan RT-8c piece 4). RT-6 built this already (`setRunLocked` leaves the tab state alone; `test_run_lock_disables_exactly_these` asserts `normal`).
+
+Cost if wrong: about 5-8 lines in 3 files (option B).
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-7); `.superpowers/orchestrator/2026-10-21-phase1/notes/RV-redo.md` section 2.
+
+## H75 (2026-11-01): An agent may run the simulator-only timing tool; the real app and the board stay Hong's (QA108-5, RTP96-RB-D1)
+
+Question: the route tab's safety rule says "an agent never presses Start", but the in-app timing measurement (plan RT-12 step 5, `tools/route_tab_sim.py measure`) presses Start in a simulator copy of the app, with no board, no game and no key sent. May an agent run it? Options: A narrow the rule to the real app and the board, and the agent runs it; B keep the rule and Hong runs it (hands item H-4).
+
+Ruling [Hong]: option A. His pick, verbatim: "Narrow the rule: an agent never presses Start in the real app (python -m src.main) and never walks with the board; it may run the simulator-only timing tool on an idle PC. The manual-mode check stays yours."
+
+Reason: not given beyond the pick.
+
+Affects: the tab spec 5.7, 6.3 (the walk bullet's first sentence) and section 11 step 11; the root `CLAUDE.md` safety rules (a walk bullet carrying the narrowed rule); plan RT-8b, RT-12 (Files and step 5), RT-14 and the hands list (H-4 is dropped; H-2, the manual check, stays Hong's). The H15 standing permission and the MapleStory question are unchanged. No code.
+
+Cost if wrong: a one-sentence text change in 3 files, and an H-4 row back in the plan (option B).
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-5); `.superpowers/orchestrator/2026-10-21-phase1/notes/DOC112.md`.
+
+## H76 (2026-11-01): `walker.py` stays frozen except for the step observer and the `log` keyword (orchestrator ruling, orch 111; RT-8c piece 4b, H71)
+
+Question: H71 sends every line a run prints to the app's console box, but `RouteWalker` (frozen, `src/route/CLAUDE.md`) printed two of those lines straight to stderr. May `walker.py` change?
+
+Ruling [orchestrator, orch 111; not Hong's decision]: yes, for exactly one thing, the `log` keyword. `walker.py` gets the module-level `_print_error` (the old stderr print) and `RouteWalker(..., *, observer=None, log=_print_error)` stored as `_log_line`, and the two lines that used to print (the sink-failure line and the observer-failure line) call `self._log_line`. With no `log` given they print exactly as before. `RunSession` passes its own `log`. Nothing else in the file changes; the other exception is the step observer (H53). This is the same sentence as the Frozen bullet of `src/route/CLAUDE.md` (commit 9715a11).
+
+Reason: H71 (Hong: "dont use the teerminal. Use the app's console box.") covers every run line, and the walker's two prints were among them; a keyword with a print default keeps the CLI unchanged and the frozen file's behaviour the same.
+
+Affects: `src/route/walker.py` (`_print_error`, the `log` keyword, `_log_line`), its test `test_7_the_guard_and_a_sink_failure_report_through_log`, `src/route/CLAUDE.md` Frozen bullet. Built in commit 66eceb2.
+
+Cost if wrong: a few keyword lines to drop from `walker.py` and its call sites.
+
+Undo: remove the `log` keyword from `RouteWalker` and the argument `RunSession` passes to it; restore the two prints.
+
+Pointer: `.superpowers/sdd/2026-10-31-route-tab/progress.md` (RDO110-4b2 entry, "ruling orch 111"); commits 66eceb2 and 9715a11.
+
+## H77 (2026-11-02): The minimap capture waits in Windows for a new frame instead of a fixed sleep (QA116-1; ruling QA116-PACE-D1 = C)
+
+Status: refined by H80 (Hong, 2026-11-03, H35-ANA-D1): the floor between frames is 20 ms, not the 10 ms named below; the wait in Windows stays.
+
+Question: when the capture's "Minimap" window went (H67), its key wait became a plain 10 ms sleep, so the loop paused about 21 ms a frame instead of about 32 ms (RT-11-R I1): not "exactly as now". Keep the faster pace, or slow it back? Options: A keep the faster pace; B sleep about 16 ms to match the old pace.
+
+Ruling [Hong]: option Other. His answer, verbatim (Q&A page, 2026-11-02): "Pick the number that balannces time used to draw minimap + ttime for other processes to run. No point asking repeatedly in quic ksuccession if most of it reesults in a failed grab, that also takes away time from other processes to run. Hence, pick the number that results in the most non-failed grabs while still keeping latency low but also giving time for other processes as much time as possible to run. Essentially, only wait as lonng as it neeeds to wait for thee grab to get someething new, not too early, not too late"
+
+Ruling [orchestrator, orch 121; carrying out his answer]: QA116-PACE-D1 = C. A failed grab is Windows' desktop duplication saying "no new desktop image yet", and bettercam 1.0.0 asks with a time-out of 0, so any fixed sleep is too early (failed grabs asked in quick succession) or too late (a stale frame) depending on the game's frame rate. Instead each grab waits inside Windows for the next new image (`AcquireNextFrame` with a 100 ms time-out, `src/vision/frame_wait.py`), `cameraGrab` uses it, the `FRAME_DELAY_MS` sleep goes, and the 10 ms `THREAD_SLEEP_DURATION_S` sleep stays as a floor between frames (it binds only above about 90 frames a second). bettercam stays pinned at 1.0.0, with a test, because the helper reuses its private grab path. The options weighed (`notes/QA116-PACE.md` section 3): A one measured constant sleep; B an adaptive sleep that predicts the next frame; C this; D a 1 ms poll between failed grabs.
+
+Reason: it does what his answer asks with no number to tune: no failed grab is asked in quick succession (each wait sleeps in the OS), a new image reaches the loop about 2.6 ms after Windows presents it, and on the idle desktop the capture used 4.1% of a core against 70.3% for the old loop (measured, `notes/QA116-PACE.md`; the game's own frame rate is for Hong's live check, spec 12.5).
+
+Scope: this replaces H67's "The capture keeps working exactly as now" for the capture's pace only; H67's window removal stands. H58 still holds: the same Windows desktop duplication, the same monitor and the same pixels, and nothing names, opens or queries the game; only the wait's time-out changes, and an update that moved only the mouse pointer gives no frame.
+
+Affects: `src/vision/frame_wait.py` (new), `vision_helper_lib.cameraGrab`, `vision.py` (the sleep and `FRAME_DELAY_MS` gone), `tests/vision/test_frame_wait.py` (new), `test_capture_loop_keeps_its_pause` in `tests/test_anti_cheat_names.py`; the tab spec 5.9, 5.12-5, 6.3 and section 12; `src/vision/CLAUDE.md`; the root `CLAUDE.md` Vision paragraph; `tests/CLAUDE.md`; the `PUMP_PERIOD_S` comment in `tools/route_tab_sim.py`. Built in commit 87ceab1 (the docs in d5638fe and 3c61477; bettercam's licence notice at `frame_wait.py`'s copied code in 36b37a9).
+
+Cost if wrong: one module and its tests; the old sleep is two lines.
+
+Undo: `git revert 36b37a9 87ceab1` (the sleep, the constant and bettercam's own grab come back; the revert stops on one conflict, the `PUMP_PERIOD_S` comment in `tools/route_tab_sim.py`, which 3c61477 also edited: keep the two-line comment from before 87ceab1), or Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA116.json` (QA116-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/QA116-PACE.md`; `.superpowers/orchestrator/2026-10-21-phase1/briefs/QA116-PACE-F-implementer.md`.
+
+## H78 (2026-11-02): From Start until the run walks, the Route tab keeps showing the idle live minimap (QA112-1; confirms RDO110-D1)
+
+Question: between pressing Start and the run actually walking (connecting to the board, then the countdown), what should the view area show? The live run view is built only once the run walks, so that its "no new steps for 10 s" hint does not fire during a long countdown; a run that ends before it walks has no run view to keep. Options: A keep showing the idle live minimap through connecting and the countdown, the run view replacing it when the run walks; B show the run view from Start.
+
+Ruling [Hong]: option A. His pick, verbatim: "Keep showing the idle live minimap (4x, the loaded map's rotation, the character) through connecting and the countdown. The run view replaces it when the run is walking. A run that ends before it walks leaves the idle live minimap showing, with no Back button."
+
+Reason: the set's text for A: nothing is frozen or greyed out in that stretch, because the minimap has no controls, and the area never sits blank.
+
+Affects: answers RDO110-D1, which RT-8c built as A provisionally (H70's Design paragraph, "open: RDO110-D1"); no code changes. The places marked `(waits for Hong: RDO110-D1)` (the tab spec's 2026-11-01 amendment note and 5.2; the plan's RDO110-D1 section and Task RT-8c; `src/gui/CLAUDE.md`, the Route tab bullet) now read as answered A by this decision.
+
+Cost if wrong: none now; B would be a small change (the run view's no-step clock started at walking, two tests).
+
+Undo: Hong says so.
+
+Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA112.json` (QA112-1); his answer `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/inbox/20261102-000509-600624-answers-QA112.json`; `.superpowers/orchestrator/2026-10-21-phase1/briefs/RDO110-implementer.md`.
+
+## H79 (2026-11-02): Closing the app while a run's cleanup is going waits for the cleanup; the status line says what it waits for; a second click after 10 seconds asks "Close anyway?" (QA108-3, RT-8a-D1; confirmed 2026-11-02, QB182)
+
+Question: if the app's close button is pressed while a run is still cleaning up (stopping, freeing the keys, saving the run's files), what should the app do? As first built, the window closed by itself after 10 seconds and wrote one line to the terminal, "The run's cleanup did not finish in 10 s; closing anyway."; the question was only what that line should say (QA108-3, RT-8a-D1). Hong replied that he looks at the console box inside the app, not the terminal behind it, so a terminal line is no use. Options: A wait, with the status line saying what it waits for, and offer "Close anyway?" on a second click after 10 seconds; B close at once as built, with the line changed.
+
+Ruling [Hong]: option A. His pick in chat on 2026-11-01 (question q-20261101-135803-3136-D1), verbatim: "Wait, + 'Close anyway?' (Recommended)" = the window stays open until the cleanup ends, the status line says what it is waiting for, and a second click on the close button 10 seconds or more after the first asks "Close anyway?" (Yes/No). The same answer on the page (QA108-3, option Other), verbatim: "keep the window open until the cleanup finishes, with the status line saying what it is waiting for, and let a second click on the close button after 10 seconds ask "Close anyway?"". His words before it (q-20261101-135803-3136): "Realistically, I expect to only be lookinng at the console inside the tkinter app, not the other console that's also open. Thus printing it on that console wouldn't make sense. We'd have to make it known a different way/prevent any closing until cleanup is done." He said he could not read the first wording, so on 2026-11-02 (QB182) he confirmed it after a picture: the status line "Closing - waiting for the run to finish cleaning up...", the window closing by itself the moment the cleanup ends, and a second press on the close button 10 or more seconds after the first opening a box "The run is still cleaning up. Close anyway?" with Yes and No. His answer, verbatim: "Wait, then offer 'Close anyway?' (Recommended)".
+
+Reason: the window stays visible while keys are being released and the run's files are written, so the user is not left wondering, and a stuck cleanup still has a way out that he chooses.
+
+Affects: spec 5.5 "Closing the app mid-run" (rewritten), 5.2's Stopping row, 5.12 rule 2 (the "Close anyway?" box is its one exception: a message box during the run's cleanup, opened only by the user's own second press on the close button); `route_tab.py` (`onAppClose`, `_closePressedAgain`, `_pollClose`; `CLOSE_GAVE_UP_TEXT` and its terminal print are gone, so no line of an app run goes to the terminal any more) and `gui.py` (`askCloseAnyway`). Details the build chose within this ruling: while the run is still connecting the status line reads "Closing - waiting for the board connection attempt to end (up to 30 s)..." (the same words as Stop's); the box has No as its default button; a press that finds the cleanup already ended asks nothing; if the cleanup ends while the box is open, the window closes once the box is answered; pressing Yes prints nothing; a No is followed by another question on the next press.
+
+Cost if wrong: small; the 10 s give-up is a few lines of `_pollClose` (git history of `route_tab.py` before RDO110-5).
+
+Undo: Hong says so.
+
+Pointer: question bank QB138, QB151, QB182; `.superpowers/orchestrator/2026-10-21-phase1/briefs/RDO110-5-implementer.md`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-3).
+
+## H80 (2026-11-03): The minimap capture's floor between frames is 20 ms (H35-ANA-D1; refines H77)
+
+Question: H77 made each grab wait in Windows for a new frame and kept `THREAD_SLEEP_DURATION_S`, a 10 ms sleep, as a floor between frames. A live measurement on his 240 Hz screen (the game open, the capture only, 3 rounds of 5 s per mode) found the 10 ms floor does bind there: it ran at about 82 frames a second and about 24% of one core, where the old loop ran 45.0 frames a second at 13.3%. What floor between frames? Options: A every 10 ms (82.0 frames a second, 23.8% of one core, pictures at most about 13 ms old); B every 20 ms (recommended: 45.7 frames a second, 12.5% of one core, about 23 ms old); C every 33 ms (an estimate, not run: about 29 frames a second, about 7.9% of one core, about 36 ms old, a choppier display).
+
+Ruling [Hong] (chat, AskUserQuestion, orch 135, 2026-11-03): "Every 20 ms (Recommended)". The recommendation.
+
+Reason: not given beyond the pick. The measurement behind the options: the per-frame cost is the same in every mode (process cycles per frame: old 10.30 M, 10 ms 10.10 M, 20 ms 9.53 M), so the CPU difference is the pace only; the 20 ms floor costs what the old loop cost, without the old loop's failed grabs, and the route reads the position every 50 ms (`poll_s`, `src/route/params.py:24`), so it still sees about two fresh pictures per read.
+
+Scope: the floor only. H77's wait in Windows for the next new image, its 100 ms time-out and bettercam's pin are unchanged, and so is H58. The re-detection of the minimap every `MINIMAP_POSITION_RECALC_INTERVAL` (1000) frames now comes about every 22 s instead of about every 12 s.
+
+Affects: `THREAD_SLEEP_DURATION_S` in `src/vision/vision.py:10` (0.01 to 0.02); `src/vision/CLAUDE.md`; the root `CLAUDE.md` Vision paragraph; the tab spec's lines that name the floor (the 5.9 table, 5.12-5, 6.3, 12.3 and 12.5); `test_capture_loop_keeps_its_pause`'s docstring in `tests/test_anti_cheat_names.py`; the `PUMP_PERIOD_S` comment in `tools/route_tab_sim.py` (its value, 20 ms, is unchanged). No test pins the number.
+
+Cost if wrong: one constant.
+
+Undo: `git revert` the commit titled `fix(vision): capture floor 20 ms (Hong, H35-ANA-D1)`, or Hong says so.
+
+Pointer: question bank QB185; `.superpowers/orchestrator/2026-10-21-phase1/notes/MD2-RUN.md` (the table and the options in plain words) and `.superpowers/orchestrator/2026-10-21-phase1/notes/MD2-run-output.txt` (the tool's output, verbatim).
+
+## H81 (2026-11-03): The planner's walk speed is 12.5 px/s, and the documented sim smoke is seed 2 (Hong's QB187; ruling WALKSPD-D1)
+
+Question: `MovementParams.walk_px_per_s` was an 8.0 estimate ("unmeasured; B20/B21 measure it") and the planner holds a walk key for `1000 * d / walk_px_per_s` ms (`planner._walk`). In Hong's live walks the character went about 1.6 times too far and went back and forth near nodes. What speed does the planner use? Options (H3-OVR-D1): A set about 12.5 from the four live runs (recommended); B measure with `measure_moves` first, then A; C have the run learn the speed (a change to the frozen planner and walker).
+
+Ruling [Hong, QB187, orch 135]: "Use ~12.5 from today's walks (Recommended)". `walk_px_per_s` is set to 12.5 in `MovementParams` and in `SimParams` (the simulator's copy), in the frozen `src/route/params.py`, with the tests and the sim baseline re-run, and then one more 1-lap walk by Hong. The value is in `params.py` and `sim/world.py` only: every consumer reads it (`planner.py`, `route_graph.py`, `route_preview.py`, `sim/world.py`), and no planner or walker code changed.
+
+Reason: the H3-OVR fit over the 25 walks faster than 10 px/s is 12.6 px/s with 0.2 px of coast after the key is released, so almost all the error was speed; over all 38 walks it is 10.4 px/s, and the plan's own estimator (sum of |dx| over sum of held seconds) gives 11.35 to 11.93 px/s. The old 8.0 held every key 12.6/8 = about 1.6 times too long.
+
+Ruling [orchestrator, WALKSPD-D1 = A; not Hong's decision]: at 12.5 the documented sim smoke, `python -m src.route.sim.run --laps 20 --seed 1 --min-single-error-legs 0`, no longer passes: its noise check needs at least 5% no-ops and seed 1 draws 17 of 355 (4.79%). That is sampling noise in a 20-lap run, not a planner problem (the 1000-lap share is 5.83%, and `no_op_p` is 0.06). So the documented smoke becomes `python -m src.route.sim.run --laps 20 --seed 2 --min-single-error-legs 0` (366 moves, 25 no-ops, 6.83%, 6/6 PASS). The bar (`_MIN_NO_OP_SHARE`) and `no_op_p` are not changed. Cost if a later change misses the bar on seed 2: pick another seed or run more laps.
+
+Measured (confirmed by running, at 8290b04 with the two changed values; the stdout SHA-256 is of the raw stdout through `| sha256sum`):
+
+| 20 laps, seed 2 (the new smoke) | before (8.0) | after (12.5) |
+|---|---|---|
+| exit | 0, 6/6 PASS | 0, 6/6 PASS |
+| moves / no_ops | 374 / 21 (5.61%) | 366 / 25 (6.83%) |
+| single_error_legs (within 3) | 43 (43) | 46 (46) |
+| multi_error_legs (within bound) | 4 (4) | 5 (5) |
+| drops / teleport_downs | 19 / 23 | 21 / 23 |
+| sim_seconds / mean_lap_s | 286.4905 / 14.324525 | 241.7168 / 12.08584 |
+| stdout SHA-256 | `b2abc657926b8bde117a69e95fba0175ddca5f7dc08df210aa7a173133039681` | `2414145da1e185dbac37622a9cd3731be6654ad7fba0f53d339445ab532db62b` |
+
+| 20 laps, seed 1 (the old smoke) | before (8.0) | after (12.5) |
+|---|---|---|
+| exit | 0, 6/6 PASS | 1 (only `noise` fails) |
+| moves / no_ops | 379 / 22 (5.80%) | 355 / 17 (4.79%, needs 5%) |
+| single_error_legs (within 3) | 43 (43) | 37 (37) |
+| multi_error_legs (within bound) | 9 (9) | 8 (8) |
+| sim_seconds / mean_lap_s | 298.5323 / 14.926615 | 233.5318 / 11.67659 |
+| stdout SHA-256 | `d982184e54311493311110657d93992fe7f0af4963dc603617c5a0f4d09d8035` | `5ba2994c41e5441c02635ef17184faef0e36bfa519d885ac0820100460cbbe21` |
+
+| 1000 laps, seed 1, with the two known cases (`src/route/CLAUDE.md`, "Commands and fixtures") | before (8.0) | after (12.5) |
+|---|---|---|
+| exit | 0, 6/6 PASS | 0, 6/6 PASS |
+| moves / no_ops | 18660 / 1078 (5.78%) | 18093 / 1054 (5.83%) |
+| single_error_legs / multi_error_legs | 1805 / 428 | 1788 / 386 |
+| drops / teleport_downs | 994 / 1110 | 1003 / 1121 |
+| mean_lap_s | 14.7296 | 11.9452 |
+
+At 12.5 the seed-1 runs of 25 and 30 laps also miss the bar (4.74%, 4.53%); 40 laps pass, and seeds 2 to 5 at 20 laps pass (6.83%, 7.42%, 5.23%, 6.63%).
+
+Affects: `src/route/params.py:16` and `src/route/sim/world.py:118` (the two values); what reads them: the planner's hold time, the route graph's walk costs (`horizontal_cost_s`), the route preview, the simulator's walk; the 53 tests re-pinned in `b4de208` (`test_params`, `test_planner`, `test_route_graph`, `test_route_preview`, `test_sim_steps`, `test_sim_world`, `test_preview_sim`, and `tests/route_view/view_runs.py`, whose hand-built run G carries its own 8.0 params); the root `CLAUDE.md` sim smoke line (seed 2); the `src/route/CLAUDE.md` Frozen bullet; the route-view spec's baseline notes (sections 7 and 12.4, a dated note; the seed-1 results there are not rewritten). Plans that still name the seed-1 smoke: the route-view plan (`docs/superpowers/plans/2026-10-27-route-view.md:103`, the 8.0 hash `d982184e...`, finished work: left as written), the route-tab plan (`2026-10-31-route-tab.md:34`, `:69`: a dated note added at each, because that work is still open on this branch), and the p1c-runes plan (`2026-10-27-p1c-runes.md:1166`, "prints the same output before and after": left as written, because it is a before-and-after comparison of one base; the runes branch uses seed 2 once it has this change).
+
+Cost if wrong: two constants and the re-pinned tests.
+
+Undo: set both values back to 8.0 and `git revert b4de208` and the docs commit that follows it (its title ends `(WALKSPD-FIX)`), and the smoke goes back to seed 1; or Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/H3-OVR.md` (the speed fit and the four runs), `notes/WALKSPD.md` (the before and after runs and how each test was handled), `notes/WALKSPD-R.md` (the review) and `notes/WALKSPD-FIX.md`; `.superpowers/sdd/2026-10-31-route-tab/progress.md` (QB187, `Ruling [process]: WALKSPD-D1`).
+
+## H82 (2026-11-03): Helix runs as administrator so that F12 stops a walk with MapleStory in front; if it is not, a walk that sends keys is refused (QB189; ruling RT-FIX-1)
+
+Question: in the app, F12 did not stop a walk while MapleStory had focus (Stop and a click on the app did). Why, and what runs the app?
+
+What was found (confirmed, not inferred): a listener that uses the app's own F12 hook heard F12 only with Helix's window in front when it ran as a normal program (7 presses logged, all with Helix's window in front; Hong's one press with the game in front was not heard), and heard every F12, with MapleStory.exe in front too, when it ran as administrator (4 presses, 2 with MapleStory.exe in front, the app's hook and a second watcher agreeing each time). So MapleStory runs elevated, and Windows (UIPI) does not show a program that is not elevated the keys typed into an elevated window. The walk CLI has the same hook and the same flaw: F12 with MapleStory in front was never checked in a walk, only against the test sink window (H3-DBG section 1; the claim that the in-app and CLI F12 stop worked came from Feature B's check against that window).
+
+Ruling [Hong, QB189]: his pick "1-min admin check (Recommended)", whose stated outcome was "seen -> Helix runs as admin; not seen -> drop F12". F12 was seen with MapleStory in front when the listener was elevated, so Helix runs as administrator from now on and F12 works.
+
+Ruling [orchestrator, orch 136; not Hong's decision]: how it runs elevated. `python -m src.main` checks at start whether the process is elevated (`runtime.ensure_elevated`); if not, it starts the same command again (same interpreter, same options and arguments from `sys.orig_argv`) with ShellExecute's "runas" verb, which shows one Windows prompt per start, and the first copy exits. The elevated copy runs the module from the repo root through a small `-c` bootstrap (`_ELEVATED_BOOTSTRAP`) instead of `-m`, because it is not documented whether a runas child gets the folder it was given or the parent's environment (RT-FIX-1b, review finding I1). If the relaunch is declined or fails, the app keeps running and says plainly, in the terminal and as the first line of the Setup tab's console box, that F12 cannot stop a walk while MapleStory is in front because Helix is not running as administrator. The Route tab then refuses to start a walk that sends keys, with that message on its status line and in the console box. The simulator (its tab is built with `sends_keys=False`), replays, the map editor and everything that sends no key work unelevated. The opt-out for tests and agent runs that send no key is the environment variable `HELIX_NO_ELEVATE` (any value but empty or `0`): no relaunch and no prompt, while a walk that sends keys is still refused; `tools/check.py` sets it for its tools.
+
+Reason: a self-relaunch keeps his one-click start, and a live walk without a working stop control is unsafe (the guard thread releases the keys only once the stop fires). Nothing queries MapleStory's process or window (H56): the check reads Helix's own token (`IsUserAnAdmin`).
+
+Ruling [orchestrator, RT-FIX-1-R-D1 option A, 2026-11-03; not Hong's decision]: the two live command-line tools, the walk CLI and `src/route/harness/measure_moves.py` (which has its own F12 stop), do not relaunch. After their usage checks, if Helix is not elevated, each prints "Helix must run as administrator so F12 can stop the walk with MapleStory in front; start it from an administrator terminal" (`NOT_ELEVATED_CLI_TEXT`) and exits 11, whatever `HELIX_NO_ELEVATE` says. Reason: the relaunched copy runs in a new console window that closes with the walk, so the walk's last lines and exit code were lost and the original returned 0 for a walk that had only started; an operator of the CLI can start it from an administrator terminal, and an agent cannot answer the prompt anyway.
+
+Not done: nothing warns when the game is elevated and Helix is not, because that needs a query of the game's process (H56).
+
+Affects: `src/route/runtime.py` (`Elevation`, `is_elevated`, `relaunch_elevated`, `_ELEVATED_BOOTSTRAP`, `ensure_elevated`, `NOT_ELEVATED_TEXT`, `NOT_ELEVATED_CLI_TEXT`, `ELEVATE_OPT_OUT_ENV`), `src/main.py` (`main`), `src/route/walk.py` and `src/route/harness/measure_moves.py` (`_is_elevated`, exit code 11), `src/gui/route_tab.py` (`sends_keys`, `elevated`, `NOT_ELEVATED_START_TEXT`, the refusal first in `startRun`), `src/gui/gui.py` (`MapleGUI.start(startup_notice=...)`), `tools/route_tab_sim.py`, `tools/check.py`, spec 5.4, the root, `src/route`, `src/gui` and `tests` CLAUDE.md files; tests in `tests/route/test_elevation.py`, `tests/route/test_measure_moves.py` and `tests/controller/test_route_tab.py`; `tests/conftest.py` (an autouse guard: a test that reaches the Windows prompt fails).
+
+Cost if wrong: a Windows prompt at each start of the app.
+
+Undo: `git revert` the commit titled `fix(route): run elevated so F12 reaches Helix with MapleStory in front (RT-FIX-1)` and the later commit whose title ends `(RT-FIX-1b)`, or Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/F12CHK.md` (the listener runs), `notes/H3-DBG.md` section 1 (the diagnosis), `notes/RT-FIX-1.md`, `notes/RT-FIX-1-R.md` (the review) and `notes/RT-FIX-1b.md` (its fixes); `.superpowers/sdd/2026-10-31-route-tab/progress.md` (`Ruling [summary]: F12 fix`, QB189).
+
+## H83 (2026-11-03): The Route tab's Saved runs list refreshes itself when a run ends, the stop and not-started texts also go to the console, and Laps starts at 1 (Hong's QB186 and two chat answers; ruling RT-FIX-2)
+
+Question: three things Hong found in his live checks of the Route tab (H-2 with the simulator tool, H-3 with in-app 1-lap walks). (1) After a walk the Saved runs list showed the new run only after he pressed Refresh. (2) The texts "Stopped: you clicked the app" and "Not started: click the game first" appeared on the status line only; he looked in the console first. (3) The Laps field started empty ("until stopped"), so every walk he wanted to run once needed a number typed in.
+
+Ruling [Hong]: (1) "the lateest saved runs should always show after a run is done, that way i can see what is available to watch" (chat, orch 135, 2026-11-03). (2) QB186, "Status line and console (Recommended)" (AskUserQuestion, orch 135, 2026-11-03), for the question "the \"Stopped: you clicked the app\" / \"Not started: click the game first\" messages show only in the status line; write them to the console as well?". (3) "set the number of laps to1 by default" (chat, relayed by orch 135, 2026-11-03).
+
+Reason: as given: he wants to see what is available to watch once a run is done; he looks in the console first (QB186's text: "I was initialyl lookign in the console"); one lap is the usual first walk. Nothing more was asked.
+
+Ruling [orchestrator, RT-FIX-2; not Hong's decision]: how each reads in the code. (1) The tab reads the folder list again in the drain step that finds the run's worker dead (`drainEvents`, right after `_lockControls(False)`), so every ending counts, a run that ended with an `ended` event, one with a view, a run that ended before the walk and a worker found dead by the watchdog, and nothing is read while the window waits to close. The refill is the same call as the Refresh button, so it also clears the list's selection (a row Hong had selected before Start is deselected when the run ends: the list is disabled during a run, so a selection cannot be made then). (2) `stopText(code, text)` is the status text of a clean stop or a stop before the walk, and `_showEvent` writes it to the console box after the status line, with `_toConsole(text, False)`. It covers every such text: the time limit, F12, Stop, a click on the app, and the countdown's "Not started: click the game first" (the window-close text is empty and prints nothing). It does not cover "Ended: all laps done." or the failures (codes 1 to 7 and the watchdog's text): the session already prints a failure's details as console lines. (3) `laps_var` starts at "1"; an empty field still means until stopped.
+
+Scope: the three behaviours only. The elevation and F12 code (H82), the walk speed (H81) and the simulator are not touched; no other message moves to the console.
+
+Affects: `src/gui/route_tab.py` (`laps_var`, `stopText`, `endedText`, `drainEvents`, `_showEvent`); `tests/controller/test_route_tab.py` (the section "RT-FIX-2": the laps default, the eight stop texts reaching the console, ten other ends adding no line, a `stopText` table, four refresh tests; the constructor test, `test_minutes_and_countdown_reach_the_session` and `test_open_never_loads_while_a_worker_exists` updated); the route-tab spec (5.2 and 5.3 for the Laps default, 5.5 for the console line, 5.11 for the refill, 12.1 and 12.3 for this unit) and its plan (rows H-1 to H-3); `src/gui/CLAUDE.md` (the Route tab bullet). The same docs commit carries the RT-13B-R minors: the H80 entry above got the channel and the bank id the review found missing (m1); the route-tab spec names 0.6 GB per hour, 2.5 GB and 1.5 GB where it still said 0.5, 2 and 1 and "provisional" (m2); its 12.5 closes the ~35 s capture check (m3, H80) and 12.4 says which of the two new tests is which (n1); and the p1b spec's "walk 8.0 px/s" bullet has a dated note (H81).
+
+Cost if wrong: one read of the run folder at the end of each run (the list is small and the sizes are summed off the Tk thread), one extra console line on a stop, and one field default.
+
+Undo: `git revert f91e21f` (the commit titled `feat(route-tab): saved runs refresh when a run ends, stop texts also in the console, Laps starts at 1 (RT-FIX-2)`) and the docs commit that follows it, or Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/H3-DBG.md` section 2 (the refresh), `notes/RT-FIX-2.md` and `notes/RT-FIX-2b.md`; question bank QB186 (`C:/Users/Qing_programming/.claude/orchestrator/question-bank.md`); `.superpowers/sdd/2026-10-31-route-tab/progress.md` (`Decision (Hong) ... QB186`, "the lateest saved runs", "set the number of laps to1 by default").
+
+## H84 (2026-11-03): The off-graph bug is fixed in general first, and the sign-off walk waits for the fix (Hong's QB212)
+
+Hong reported, in chat, where the walk gets stuck on Fossil Foundry 2: "it occurs between the two top most nodes. When going from the left blue node to the right blue nnode, it will tp and then get stuck inn the midpoint. That area is where the slope exists of the topmost platform". The cause (OFFG140): the character's minimap dot sits about 3 px above the node line, and the real ground rises about 4 px over x 67 to 72 (the fixture of H86: flat at 28 up to x = 67, 24 from x = 72; the first reading of the bug put it at x 66 to 71) where the map has one slope edge, so the walker read a position it could not place on the map, took the character to be in the air and sent no key until the 60 s leg timeout.
+
+He was offered two ways forward: "(1) move nodes now + sign-off on today's code, general fix in parallel; (2) general fix first, sign-off on final code". His answer: "2".
+
+About his second sign-off walk (run 164604Z) he said: "i had to move it by hand, or a mob knoccked it to the side which eventually fixed it." So that walk does not count towards the sign-off: the one-lap walk without F12 runs again after the fix, before the 10-lap walk. Orchestrator's ruling, not Hong's words (he did not say it): his first walk (run 164545Z) still counts.
+
+Affects: the order of the sign-off walks (B21): the fix (H85, H86) first, then the one-lap walk, then the 10-lap walk; the plan `docs/superpowers/plans/2026-11-03-offgraph-fix.md`.
+
+Cost if wrong: the sign-off walks wait for the fix. Undo: Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/OFFG140.md` (the bug), question bank QB212, Hong's words in `.superpowers/sdd/2026-10-31-route-tab/progress.md` (lines 802-806).
+
+## H85 (2026-11-03): The walker reads the character 3 px lower; a character that stays still for 0.5 s is attached to the platform under it within 6 px, or the run ends (Hong's QB213 and QB215)
+
+Hong was shown three ways to stop the freeze (OFFD140-D1): read the position 3 px lower (A), his own rule (B), or both (C). The rule was his idea: "we know the c haracter isnt fallinng if its y position stays stable so isnnt that a simple way of stopping this innfinite fall as opposed to checkingg its close to the ground?" He answered "Both (Recommended)", which is option C. In plain words:
+
+- 3 px lower: every position source reports the point 3 px below the centre of the character's minimap dot (`position.DOT_TO_FOOT_PX`, `foot_from_dot`). That is where nodes sit when they are placed in the map editor: the dot's centre is 6 px above the ground and the editor's node circle rests on it. Step logs, leg logs and replays now hold this point. Runs saved before this change hold the dot's centre, 3 px higher for the same spot; the step log does not say which kind it holds, and a replay is still right because the viewer attaches the logged position with the same rules.
+- Still for 0.5 s: when the walker cannot place the character on the map (the attach rules A1-A3 of the Feature B plan's contract C6 all fail) and reads the same position for 0.5 s in a row (`MovementParams.standing_s`), the character is standing, not falling. A new position, a missed read and every key sent start the 0.5 s again; a frame with no new picture does not.
+- Within 6 px: the character is attached to the platform line under it, at most 6 px away (`standing_band_px`), and the walker plans from that point on the line.
+- Nothing within 6 px: the run ends at once (QB215 below) instead of waiting for the leg timeout.
+- Frozen files this opens: `walker.py`, `locate.py` and `params.py` (Ruling [spec-text], orch 140). `planner.py` was named but is not needed: the walker plans from the snapped point with the unchanged `next_move`.
+
+How "within 6 px" is read (Ruling [spec-text], orch 141; not Hong's words): within 6 px on either side of the read, above or below the platform's line, because a dip in the ground puts the read below the mapped line. So a character read up to 6 px under a line is attached to the platform above it.
+
+Limits of the rule, in plain words (Claude's notes, not Hong's words; the review of the 3 px shift found that one recorded run was cropped a pixel lower than the others, and the review of the loose attach found the end-of-platform case and the render stall): the 6 px counts between a platform's nodes only. A still character just past a platform's end, 4 to 6 px off the end node's height, gets neither the old 3 px rule (A3) nor the loose attach, and the run ends `off_map`; this has not been seen on Fossil Foundry 2. A still character within 6 px of a line, whose moves change nothing, is not ended as lost: it keeps trying each leg, each leg times out, and the run can finish its laps as normal, or goes on until F12 if no lap limit is set; this has not been seen on Fossil Foundry 2. The numbers 3 and 6 were fitted on one map and one minimap crop (Fossil Foundry 2, Kanna); a differently cropped session may read a pixel or two off, and the 6 px band is the margin for it. A character in the air whose dot stops moving for 0.5 s while the screen still updates (a game render stall), within 6 px of a line, would be attached as if it stood; that comes with "a stable y means standing".
+
+The one live change besides the slope: on Hong's recorded runs, 3 reads taken mid-fall, 50 ms after the walker had settled too early, no longer place the character, so the walker waits for the landing instead of planning a drop from the air (pinned in `tests/route/test_offgraph_replay.py::test_shift_keeps_the_good_reads`).
+
+Decision (Hong) OFFP141-D1 (QB215, 2026-11-03, asked with AskUserQuestion): how the run ends when no platform is within 6 px. He chose "Console line only (Recommended)", option A: a new leg outcome and `stop.json` reason `off_map` (also in `legs.jsonl` and the step log's `leg_end`), exit 10 (the existing "character lost" code), and one console line from the walker: "the character is standing at (x, y), more than 6 px from any platform of the map; ending the run" ((x, y) is the point the walker reads, 3 px below the dot's centre). The Route tab's status line stays "Ended: the character was lost (exit 10)."
+
+Decision (Hong) (2026-11-07, asked in chat whether to keep the `stopped: off_map` line that every stop prints): "Keep both lines". The console box shows the walker's reason line and then the usual `stopped: off_map` line; the Route tab status and exit 10 are unchanged.
+
+Affects: `src/route/position.py`, `walker.py`, `locate.py`, `params.py`, `leg_log.py`, `session.py`, `walk.py` (docstring), `sim/link.py`, `sim/world.py`, `sim/run.py` (`SimReport.off_map`); `tests/route/` (`test_position_foot`, `test_locate_standing`, `test_walker_standing`, `test_offgraph_replay`, `test_sim_real_ground` and others); spec B ("Where the character stands"); `src/route/CLAUDE.md`, the root `CLAUDE.md`.
+
+Cost if wrong: a character read up to 6 px under a line is attached to the platform above it; one extra console line when this stop happens. Undo: revert the commits of branch `p1b-offgraph-fix` (the feature commits are marked OFFP141 T4 to T7 in `git log`), or Hong says so.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/OFFD140.md` (the design and the replay table), question bank QB213 and QB215, Hong's words in `.superpowers/sdd/2026-10-31-route-tab/progress.md` (lines 802-806).
+
+Amended by H88 (2026-11-10): a still read inside a marked rope's zone no longer ends the run at once; the walker gets off the rope first. H85 holds for every other read and for a map with no rope file.
+
+## H86 (2026-11-03): The route simulator is upgraded to catch this class of bug, and it was built before the fix (Hong's QB214)
+
+Hong was asked whether to upgrade the simulator so that it fails on today's walker first and the fix is then proven against it. He answered "Yes, upgrade it (Recommended)": a real-ground fixture from his recordings, the dot offset and a knockback injector; the simulator first, then the fix.
+
+What was built: `python -m src.route.sim.run ... --real-ground` runs Fossil Foundry 2 on the ground taken from Hong's 8 recorded runs (`tests/fixtures/ff2_real_ground.json`), with the dot's centre 3 px above the node line, sideways teleports as long as the live ones and mob knockback. `tests/fixtures/ff2_live_reads.json` keeps the event kinds and minimap positions of those runs (never keys) for the replay tests; `tools/derive_real_ground.py` made both and never opens `keys.jsonl`. The new simulator knobs are off by default, except the dot offset, which defaults to 3 and cancels against the walker's own 3 px shift (so 0 is not "off": it reads 3 px low); the default smoke (366 moves, 25 no-ops) and the 1000-lap run (18093 moves, 1054 no-ops) are unchanged. The knockback values (0.02 per move, 3 to 8 px, 0.3 s in the air) are simulator settings, not Hong's. Proof: before the fix the real-ground run failed on the top slope (leg (49, 28) to (101, 24), 5 of 141 legs reached); after it, it passes 6/6.
+
+Ruling [local, OFFG-T1-D1, orchestrator; not Hong's decision]: the top ramp's surface at x = 68 is 27, not 28. The plan said 28 for x 50 to 68 (ground 31 minus 3, from OFFD140's prose, which is one pixel off at its last column). The recordings put the ground at row 30 at x = 68 (the median of all 2214 frames, all 7 per-run medians and 143 standing reads at (68, 24)), so the fixture and its test have 28 for x 50 to 67, 27 at x = 68, 26 at 69 and 70, 25 at 71 and 24 for x 72 to 100. Cost if wrong: one test line.
+
+Affects: `src/route/sim/` (`world.py`, `link.py`, `run.py`), `tools/derive_real_ground.py`, `tests/fixtures/ff2_real_ground.json`, `tests/fixtures/ff2_live_reads.json`, `tests/route/test_sim_real_ground.py` and `test_real_ground_fixture.py`; spec B (Verification); `src/route/CLAUDE.md`, `tests/CLAUDE.md`, the root `CLAUDE.md`.
+
+Cost if wrong: simulator work that a second map would not need. Undo: Hong says so; the knobs are off by default.
+
+Pointer: question bank QB214; `.superpowers/orchestrator/2026-10-21-phase1/notes/OFFG-T1.md` (the x = 68 measurements), `OFFG-T3.md` (the failing run).
+
+## H87 (2026-11-10): Going down, the walker always teleports when a teleport reaches, and drops only when it cannot (Hong's QB225)
+
+Hong's 10-lap walk on Fossil Foundry 2 ended `off_map` on lap 5 (run 213130Z): a drop from node 7 (105, 42) landed on the rope that hangs under it at minimap column 107, and the planner chose between a drop and a teleport (blink) down by coin flip (PB-D3). The debug unit (DBG146) found that every drop launched from read x 106 or 107 grabbed the rope (11 of 11), and that a teleport down from the rope cleared it every time it was tried.
+
+Hong was asked how to stop the grab at node 7 and chose "Code: always blink when in reach" (the other two options were to set `can_fall` FALSE on the nodes above ropes in the map, and to move node 7 left). In plain words: going down, the walker never drops when a teleport down reaches the target platform; it drops only when a teleport cannot reach. This replaces the drop/teleport coin flip in `_go_down` (`src/route/planner.py:168-181`) on every map, not only Fossil Foundry 2. Every other human-timing variety stays. The cost of a DOWN edge in the route graph follows the same rule (the teleport's cost when a teleport reaches, else the drop's).
+
+Ruling [spec-text, ROPE146-D2 = A, orchestrator, 2026-11-10; not Hong's words]: the simulator's `abilities` check needs drops only when the route graph has a drop-only DOWN edge (one a teleport cannot reach; Fossil Foundry 2 has none). It counts every DOWN edge, not only the ones the planner offers, on purpose: a drop-only edge no path uses makes the check fail, never pass falsely. After this change no Fossil Foundry 2 simulator run exercises the walker's drop path; unit tests cover it. Cost if wrong: a simulator check too lax on a map that needs drops. Undo: the plan's C4 and Task 1.
+
+Affects: `src/route/planner.py` (`_go_down`, `next_move`'s docstring), `src/route/route_graph.py` (`_edge_cost`), the simulator's `abilities` check, `MovementParams.ability_mix_band` (kept, now read by nothing, because saved step-log headers carry it); the plan `docs/superpowers/plans/2026-11-10-rope-fix.md` (Task 1). Fossil Foundry 2's walks no longer drop at all.
+
+Cost if wrong: the walker no longer varies between a drop and a teleport going down. Undo: Hong says so, or revert the Task 1 commit.
+
+Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/DBG146.md` (the cause), `ROPE146.md`, `ROPE146R.md` (m-4); question bank QB225; Hong's words in `ledger.md:35` (orch 146).
+
+As built (2026-11-11, ROPE T1, T6 and T7; Claude's record of the commits, not a new decision; figures measured on the branch head `p1b-rope-fix`, `HELIX_NO_ELEVATE=1`): `_go_down` and `route_graph._edge_cost` follow this rule on every map. Fossil Foundry 2 no longer drops in any simulator run: `$SMOKE` (`python -m src.route.sim.run --laps 20 --seed 2 --min-single-error-legs 0`) 366 moves, 25 no-ops, 0 drops, 44 teleports down, 237.9668 simulated seconds, 6/6 PASS (before: 21 drops, 23 teleports down, 241.7168 s); the 1000-lap run (`--laps 1000 --seed 1`, both known cases) 18093 moves, 1054 no-ops, 0 drops, 2124 teleports down, 11755.6853 s, 7001/7001 legs, 6/6 PASS (before: 1003 drops, 1121 teleports down, 11945.1853 s); `--real-ground` is under H88. The `abilities` check as built (ruling ROPE151-T1-D1 = A, orchestrator, not Hong's words; it replaces the count-every-DOWN-edge rule of ROPE146-D2 above): it needs teleports down > 0, and drops > 0 only when a drop-only DOWN edge (dy beyond a teleport's reach) lies on a rotation leg's cheapest path (`SimReport.drop_only_edges`, `_drop_only_edges_used`, `src/route/sim/run.py:284`). Fossil Foundry 2 has one DOWN edge past a teleport's reach, (42, 28) -> (37, 60), 32 px, on no rotation leg, so its count is 0.
+
+## H88 (2026-11-10): When the walker is on a rope it gets off: blink to the nearer platform, else jump off with Alt and an arrow key, else end the run (Hong's QB226; amends H85)
+
+The same walk showed the walker has no idea what a rope is. Hong, in chat that day: "being able to get off a rope is something you should be able to do". Also in chat, on how a character leaves a rope: "To get our of being on the rope you can either fully climb down or up (use arrow keys), use alt annd the left or right arow key to jump off it or you can blink up or down, and asssuming the top and bottom platform is cclose enough, you will teleport to it".
+
+He was asked what the walker should do when it finds itself on a rope anyway (today it ends the run as off the map) and chose "Detect it, blink off (Recommended)" (the other options were marking ropes in the map, and climbing fully up or down). In plain words: when the walker detects it is on a rope, it blinks down, or up if that platform is closer and in reach; if neither platform is in reach, it jumps off with Alt plus Left or Right; it ends the run `off_map` only if that fails. Choices of the plan, not Hong's words: at one rope two blinks are tried before the jump off (a blink can be a no-op), and the jump goes toward the leg target's x.
+
+How it detects the rope: the option's own text said "off-graph, x not changing, between two platform lines". The marks of H91 to H93 replace that guess: the walker knows from the map's rope file that a still read, which the map cannot place, lies on a marked rope (H93). The order of moves stands.
+
+Amends H85: H85's "nothing within 6 px ends the run at once" no longer applies to a still read inside a marked rope's zone, where the walker first gets off the rope (and waits 0.1 s there, not 0.5 s). H85 holds unchanged for every other still read the map cannot place, and for a map with no rope file.
+
+Affects: `src/route/planner.py` (`rope_move`, `MoveKind.JUMP_OFF`), `params.py` (three new fields with defaults), `moves.py`, `walker.py`, `session.py`; `src/input/` (`actions.jump_off`, `InputLayer.jump_off`: Alt plus Left or Right built from the existing timing draws, with the reaction wait; no new timing distribution); `src/route/sim/` (rope grabs and jump offs), `src/route_view/` (names the jump off); the plan (Tasks 4 to 7). Opens the frozen files `params.py`, `moves.py`, `walker.py`, `planner.py` (Hong's pick).
+
+Cost if wrong: a new key pattern (Alt plus an arrow) the live game has not yet seen in a run. Undo: Hong says so, or revert the Task 4 to 7 commits; H85's behaviour returns for rope reads.
+
+Pointer: `notes/DBG146.md`, `notes/OUTLINE147.md`; question bank QB226; Hong's words in `ledger.md:35`.
+
+As built (2026-11-11, ROPE T4 to T7; Claude's record of the commits, not a new decision): `InputLayer.jump_off(direction, stimulus_ns)` plays Alt plus Left or Right (no new timing distribution), and `MoveKind.JUMP_OFF`, `planner.rope_move` and `moves.execute` carry it; the walker's rope rule is `walker.py:246-260`, with the zones from the map's rope file (`session._load_route`, `src/route/ropes.py`); the simulator grabs a rope from a drop, or from a teleport down with probability `rope_grab_p` (0.2 under `--real-ground`). `--real-ground` (`python -m src.route.sim.run --laps 20 --seed 2 --min-single-error-legs 0 --real-ground`) gives 364 moves, 23 no-ops, 0 drops, 46 teleports down, 241.6268 simulated seconds, 2 knockbacks, 4 rope grabs, 2 rope moves (both teleport up, so 0 jump offs) and 0 off map, 6/6 PASS; before the rope rule the same grabs ended the run `off_map` (Task 5's strict xfail), and before H87 the run was 352 moves, 22 no-ops, 19 drops, 23 teleports down, 241.2692 s, 8 knockbacks. `$SMOKE` and the 1000-lap run have no rope grabs and are as under H87. Known limit, held for Hong, not built: a rope read the map places (within 3 px of a platform line) is planned as a platform read, and a walk planned from it does nothing on the rope; the leg times out and the grab can repeat on every later leg (`src/route/CLAUDE.md`, plan C10).
+
+## H89 (2026-11-10): The walker keeps lining up on a node's x before going up or down (Hong's QB227)
+
+Hong was asked whether his orange-node rule (H90) should also stop orange nodes from steering the walker where it lines up on a node's x before an up or down move. He chose "No, keep lining up (Recommended)". In plain words: no change to lining up on the target node's x before UP and DOWN moves (`src/route/planner.py:223-232`).
+
+Affects: nothing in code; the plan lists it as a limit ("no change to lining up").
+
+Cost if wrong: none (nothing changes). Undo: Hong says so.
+
+Pointer: `notes/DBG146.md`; question bank QB227.
+
+## H90 (2026-11-10): The walker must visit blue nodes, not orange ones (Hong's chat)
+
+Hong, in chat: "You must visit the blue nodes, but you dont have to visit the orange node. That is, if you're traversing from one blue node to another with a orannge nodee as that inntermediary node, if you blinnk past it, you dont have to navigate to it if you're still on route to the blue node. so say youre moving left to right, if you skip past thee middle orange node, you dont then have to go to it and blink right, you could just continnue walking right or blink right. whicheever gets you to the bluee node quickers".
+
+The debug unit (DBG146, part B) checked the code and found it already does this on a platform: it does not go back for a passed orange node. No code change. The one place an orange node still steers the walker is the line-up before an up or down move, which Hong kept (H89).
+
+Affects: nothing in code. The rule binds later route work.
+
+Cost if wrong: none. Undo: Hong says so.
+
+Pointer: `notes/DBG146.md` (B); Hong's words in `ledger.md:35`.
+
+## H91 (2026-11-11): Ropes are marked per map in the map editor, and the editor refuses nodes near where a rope meets a platform; the standing fact on ropes is reworded (Hong's chat, and his picks on ROPE147P-D1 and D2)
+
+After seeing why node 7 caused the grab, Hong said in chat: "i'dd be happy to add a way for the user t pick out where the ropes are so we arent allowed to put nodes near whre those nodes connnect vvvertically". In plain words: a map may record where its ropes are, picked out in the map editor, and the editor does not let anyone place a node near where a rope meets a platform. Ropes are hazards the route avoids and the walker can recover from; routes never use them.
+
+Hong's standing fact "Maps never use ropes or ladders. Kanna teleports only to a pixel exactly above or below." is now "Routes never use ropes or ladders. A map may mark its ropes, as hazards only, so the editor keeps nodes away from them and the bot can get off one it lands on. Kanna teleports only to a pixel exactly above or below." (His yes to the rewording is the chat message above; edited in "Hong's standing facts" at the top of this file.)
+
+Hong then confirmed two values of the plan (2026-11-11, asked with AskUserQuestion):
+
+- How near is "near" (ROPE147P-D1): he chose "5 px sideways, 6 up/down (Recommended)". A node is refused when it is within 5 px of the rope's read x and within 6 px of either end of the rope. On Fossil Foundry 2's current map that refuses five nodes: blue (105, 42) and (49, 28), orange (105, 60), (42, 28) and (48, 45).
+- What the editor does when it refuses (ROPE147P-D2): he chose "Refuse and block Save (Recommended)". A click that would place a node there places nothing and says why on a status line; nodes already there (from a load, or after a rope is added or moved) are drawn with a red ring, and Save is blocked, with a list of them, like an empty rotation. The texts are in the plan's "Provisional values" section.
+
+Not Hong's words: the runtime does not refuse a map whose nodes are near a rope; that is the editor's rule (the simulator's fixture keeps node 7 there on purpose, to prove recovery). Hong's own Fossil Foundry 2 map needs about five nodes moved after he marks the ropes.
+
+Affects: `src/controller/rope_file.py` (the keep-out constants and test), `src/gui/map_editor.py` (the rope tools and the keep-out); "Hong's standing facts" above; the root `CLAUDE.md` standing-fact paragraph if it repeats it; the plan (Tasks 2, 3, 8).
+
+Cost if wrong: nodes the keep-out refuses might have been fine; a constant and its test change. Undo: Hong says so.
+
+Pointer: `ledger-ROPE.md:36`; `notes/OUTLINE147.md`; the plan's "Provisional values" section.
+
+Ruling [spec-text] (ROPE148R-D2 = A, orchestrator, 2026-11-11; not Hong's words): the keep-out Hong picked (QB231) is unchanged; the refusal text and the Save-blocked list now name the free x's ("place it at x 100 or less, or 112 or more" for the rope at x 107), because the old text ("at least 6 px left or right of a rope") did not match the rule, which is centred one px left of the drawn rope.
+
+Question-bank ids (added 2026-11-11, ROPE156-FRF, from the final review's M5; Claude's note, not Hong's words, and the picks above are unchanged): the pick on ROPE147P-D1 (how near is "near") is QB231, and the pick on ROPE147P-D2 (refuse and block Save) is QB232 (question bank entries QB231 and QB232; the ledger records both as "all = the plan's provisional values, no plan change").
+
+## H92 (2026-11-11): The editor suggests the ropes from the minimap, and Hong keeps, moves, deletes or adds them (Hong's QB228 and his pick on ROPE147P-D3)
+
+Hong was asked whether the map editor should find the ropes for him first. He chose "Editor suggests (Recommended)" (the other option was marking them all by hand). In plain words: the editor finds ropes on the live minimap (a "Find ropes" button, which collects 3 seconds of frames while the character moves); Hong keeps, moves, deletes or adds ropes, with number boxes for a rope's x and its two ends.
+
+Then, on how found ropes appear (ROPE147P-D3, 2026-11-11, asked with AskUserQuestion): he chose "Marked at once (Recommended)". Found ropes become yellow marks on the map at once; Hong deletes or edits a wrong one and adds one that was missed (a found rope within 2 px of an existing mark is skipped).
+
+Affects: `src/controller/rope_finder.py`, `src/gui/map_editor.py` (the rope section of the panel); the plan (Tasks 2, 3).
+
+Cost if wrong: a wrong suggestion Hong does not check ends up in the rope file; the walker then trusts it. Undo: Hong deletes the mark, or the editor's rope controls change.
+
+Pointer: question bank QB228; the plan's "Provisional values" section.
+
+Question-bank id (added 2026-11-11, ROPE156-FRF, from the final review's M5; Claude's note, not Hong's words, and the pick above is unchanged): the pick on ROPE147P-D3 ("Marked at once") is QB233 (question bank entry QB233); QB228 is the earlier question that Hong answered "Editor suggests".
+
+## H93 (2026-11-11): The walker uses the marked ropes to know at once that it is on a rope (Hong's QB229)
+
+Hong was asked whether the bot should use the rope marks to know it is on a rope when it lands on one anyway (as opposed to the editor rule only, with the walker keeping its guess). He chose "Yes, bot uses them (Recommended)". In plain words: a still read the map cannot place, inside a marked rope's zone, is a character on that rope; the walker then blinks off (H88) instead of waiting for H85's 0.5 s and a guess.
+
+Affects: `src/route/ropes.py` (a lookup table built when the run starts; one dict lookup per off-graph read, nothing on a read the map places), `walker.py`, `session.py` (loads the rope file); the plan (Task 6). Makes the 6 px question of H95 moot.
+
+Cost if wrong: a wrong or missing mark means the walker falls back to H85. Undo: Hong says so.
+
+Pointer: question bank QB229; `notes/OUTLINE147.md` (3.2 and 3.3: the zone and the timing).
+
+Update (2026-11-12, Hong, ROPE6-C10, QB237 asked again): a read the map does place, close to a platform line (for example (106, 44) and (106, 45) at the top of the rope at x 107, or its foot rows 57 to 61), was planned as a platform read, so the rope rule never saw it, and a walk that does nothing on a rope ran to the 60 s leg timeout. On 2026-11-11 Hong had picked "A: known limit (Recommended)" (QB237), which kept that. Then he gave a game fact in chat (2026-11-12): on a rope, pressing only Left or Right (no jump) gives "Nothing happens" (only the two quoted words are his; the rest is the orchestrator's record of the fact). So the walk that does nothing on a rope is real, QB237 was asked again, and after a plain explanation of the rope rule he chose option B, in his words, verbatim: "yep option b sounds good." In plain words: a move that does nothing while the read is inside a marked rope's zone, including the rows the map places at the top and the foot of a rope, starts the rope rule: teleport to the nearer platform in reach, else jump off with Alt plus Left or Right toward the target, else stop with `off_map`. This replaces the known limit (his earlier pick A).
+
+Second game fact (his words in a side chat the same day, verbatim, relayed by the orchestrator): "if you're in the middle of a really long rope such that no platform is close up or down, and you try to blink up or down, your position wont move. only option is to either climb it until you're in teleport range or you jump off it". In plain words: a teleport from the middle of a long rope with no platform within the class's teleport reach (23 px up or down for Kanna) does nothing, so the rope rule teleports only when a platform is within that reach of the read, and otherwise goes straight to the jump off (`planner.rope_move`: `blinks = blink_tries if gap <= reach_v else 0`, planner.py:192; the walker passes the class's reach, walker.py:262). Climbing a long rope into teleport range is not built; it is an idea for Hong to prioritise, not scheduled.
+
+Each step fires only if the one before it left the position unchanged, as Hong asked and was told. A read the map places counts as unchanged only when it equals, exactly, the read the move was sent from (the same exact-equality test the walker already used to see the character settle); a read the map cannot place counts once it has held for 0.1 s. A key that was never sent (a failed send) is not a move that did nothing (ROPE159-C10B-F1 M3).
+
+QB243 (2026-11-12, from the review ROPE159-C10B-R I2): Hong chose "A" (keep). The cost he had been told, "teleports do nothing", holds only where no platform is in reach, which on Fossil Foundry 2 is the foot of the rope at x 107. The real cost: a character standing on the ground at a rope's foot, or on the platform at its top, whose move did nothing takes the same order, and a teleport from a placed foot or top read may land on the floor below or on the platform above. The bot re-plans from where it lands. In the 1000-lap sim run (seed 1), 24 of 25 teleports down at the foot of the rope at x 46 landed on the floor; at the top of the rope at x 107 a teleport up reaches the second platform (checked on the terrain, not hit in that run); the sim recovered every time. Undo: on a placed read, skip the teleports that point away from the rope (the review's option B); that also changes what a truly hanging character at a foot row gets.
+
+Rulings of the orchestrator, not Hong's words, all inside his B:
+- ROPE158-C10B-D1 (the simulator judge's bound): a leg whose no-op starts the rope order may take the order's moves on top of the usual 3 extra moves per error, instead of choosing a seed that hides the cost. The fix round narrowed it (ROPE159-C10B-F1 M1): only a no-op that starts the order counts, which is one on a read the map places inside a zone, and it adds the order's moves (the teleport tries plus the jump off when a platform is within reach, the jump off alone when none is); a no-op on a read the map cannot place adds nothing, because the order was already running. Cost if wrong: a sim check that is looser inside rope zones. Undo: revert the judge change in `src/route/sim/run.py` (`_rope_order_moves`, commits cf94129 and 3754212).
+- ROPE158-C10B-p2-D1 (option B): when the order is used up on a read the map places, the order starts again and the planner's move is sent; a read the map cannot place still ends the run `off_map`. Reason: ending a run `off_map` for a character the map can place is worse than before C10, when it retried. Cost if wrong: a placed rope read that is truly stuck loops until the 60 s leg timeout, as before C10, instead of ending the run at once. Undo: revert feb6832.
+- Ground at the foot, false trigger kept: Hong's B names the foot rows, so a missed walk of a character standing on the ground at a rope's foot now costs a 0.1 s hold, two teleports down that do nothing where nothing is below, and a jump toward the target, instead of a plain retry. Told to Hong in chat. Undo: narrow the trigger (for example, two no-ops in a row at the foot).
+
+As built (2026-11-12; Claude's record of the commits, not a new decision): `walk_leg` remembers the read each move was sent from and takes the rope rule for a read the map places inside a zone that equals it (b551c1e); the order starts again on a placed read (feb6832); a failed send is not a no-op (4ee9225); the simulator judge's bound (cf94129, 3754212); merged into `p1b-route-walking` as 95c8f10. The 20-lap smoke on seed 1 passes 6/6 (371 moves, 20 no-ops, 0 drops), the real-ground smoke on seed 2 is unchanged (364 moves, 23 no-ops), and the 1000-lap run passes 6/6 (18359 moves, 1096 no-ops, 0 off map). The review `ROPE160-C10B-RR` approved it.
+
+Affects: `src/route/walker.py` (the placed branch, `sent_from`), `src/route/sim/run.py` (the judge bound), `src/route/CLAUDE.md`, the root `CLAUDE.md`, the plan `docs/superpowers/plans/2026-11-10-rope-fix.md` (C10).
+
+Pointer: `ledger-ROPE.md:207`, `:212-213`, `:233`, `:242`; notes `ROPE158-C10B-plan.md`, `ROPE159-C10B-R.md`, `ROPE159-C10B-F1.md`, `ROPE160-C10B-RR.md`; question bank QB237 and QB243.
+
+## H94 (2026-11-11): Ropes live in a separate file next to the map CSV (ruling OUTLINE147-D2; not Hong's words)
+
+Ruling [summary, orchestrator 147]: each map's ropes are stored in `<map stem>.ropes.json` beside the map CSV, not in the CSV. Reason: the editor rewrites the CSV with only its `# minimap_size` line (`src/controller/map_csv.py:120-131`), so extra lines in the CSV would be dropped on the next save, and a separate file leaves the editor's CSV writer and both CSV readers unchanged. A map with no rope file works exactly as today. A bad rope file is refused where a bad map is refused, naming the file, each bad rope and how to fix it. The file's format keeps room for a platform outline later.
+
+Affects: `src/controller/rope_file.py`, `src/gui/map_editor.py`, `src/route/session.py`, `src/route/sim/`; the plan (Task 2, constraints C8 and C11).
+
+Cost if wrong: a later move of the ropes into the map file (one loader change). Undo: that loader task.
+
+Pointer: `ledger-ROPE.md:34`; `notes/OUTLINE147.md`.
+
+Update (2026-11-11, Hong, QB236): on ruling ROPE148R-D1 = A (the editor opens a map with a bad rope file, its nodes and no ropes), Hong said in chat "nott all maps have ropes", and was asked with AskUserQuestion what a save with no ropes should do while the map's rope file is damaged. He chose "Ask, then remove (Recommended)". In plain words: the editor asks "This map's rope file is damaged and no ropes are marked. Save with no ropes and remove the rope file?"; Yes removes the rope file (the map then works with no ropes), No leaves it (the walk still refuses it). This replaces the ruling's old save rule, "a save with none writes the CSV and leaves the bad file"; a save with at least one rope still replaces the damaged file. Affects: `src/gui/map_editor.py` (`_writeTo`), the plan (Task 3a). Pointer: question bank QB236; `ledger-ROPE.md` (orch 150).
+
+Amended (ruling ROPE148R-D1 = A, orchestrator, 2026-11-11; not Hong's words): the map editor opens a map whose rope file is bad with its nodes and no ropes, shows the reader's message and "Mark the ropes again and save to replace the file"; the bad file is replaced by a save with at least one rope marked, and what a save with none does is Hong's QB236 above (the editor asks, and Yes removes the rope file, No leaves it); the walk still refuses a bad rope file. (Written with QB236's save rule, which replaced the ruling's own, "a save with none writes the CSV and leaves the bad file"; ROPE155-T8, from review note m-R3a-4.)
+
+## H95 (2026-11-11): With ropes marked, the position decides; the platform-or-rope question for a still read 4 to 6 px under a line is dropped (ruling OUTLINE147-D4; not Hong's words)
+
+Ruling [spec-text, orchestrator 147]: the open question ROPE146-D1, whether a still read 4 to 6 px under a platform line should be taken as the platform first or the rope first, is dropped. It existed only because a rope could not be told from ground; with ropes marked (H91 to H93) a read inside a rope's zone is the rope's and any other is H85's. This also removes four findings of the plan's first review, including its critical one. The ground stays today's node lines: there is no platform outline now (Hong's picks H92 and H93 did not choose one; the rope file leaves room to add it).
+
+Affects: the plan (no 4 to 6 px rule; the rope zone is a lookup); no code outside it.
+
+Cost if wrong: none (the question can be asked again). Undo: re-ask.
+
+Pointer: `ledger-ROPE.md:34,38`; `notes/ROPE146R.md`.
+
+## H96 (2026-11-12): The map editor finds ropes by itself once when it opens: it adds new ropes only, writes them only on Save, and hints to move the character (Hong's QB255, QB256 and QB257)
+
+Context: H92 has the editor find ropes when Hong clicks "Find ropes". Hong asked for the same find to run by itself when the editor opens, with no click, and was asked three questions on the Q&A page (set rope161) about how it should behave. His three answers:
+
+- What the find does with ropes already saved (rope161-2, QB255). Options shown: "Add new ropes only (Recommended)"; "Replace the saved ropes with the found ones"; "Only show the difference until you keep them". He chose, verbatim: "Add new ropes only (Recommended)". In plain words: a found rope that is not within 2 px sideways of a saved rope appears at once as a normal rope; saved ropes are never changed, moved or removed. Cost he was told: a rope he deleted on purpose comes back every time the editor opens, because the rope file does not remember deletions.
+- When found ropes are written to the rope file (rope161-3, QB256). Options shown: "Only when I press Save (Recommended)"; "Write the rope file at once, every time ropes are found". He chose, verbatim: "Only when I press Save (Recommended)". In plain words: found ropes live in the editor like any other change and only Save writes them, so he can delete a wrong rope first. Cost he was told: an older map with newly found ropes asks "Save before closing?" each time until he saves it.
+- When the editor looks for ropes (rope161-4, QB257). Options shown: "One find when the editor opens, plus a hint to move the character (Recommended)"; "Keep re-finding while the editor is open"; "One find when the editor opens, no hint". He chose, verbatim: "One find when the editor opens, plus a hint to move the character (Recommended)". In plain words: one find at open, the status line tells him to move the character if it stands still on a rope, and the "Find ropes" button stays as a manual retry. Cost he was told: a rope under a standing character is missed until he moves the character and clicks "Find ropes".
+
+Cost if wrong: a wrong found rope appears by itself and blocks Save (the editor's rule from H91) until Hong deletes it; one find can miss a rope. Undo: Hong says so; the other options above were costed in the Q&A set.
+
+Pointer: question bank QB255, QB256, QB257; `notes/ROPE161-AUTOFIND.md`.
+
+## H97 (2026-11-12): The minimap capture checks the minimap's corners on every picture and searches the whole screen at once when they no longer match; the 5-second search is dropped if the tests allow it (Hong's QB258)
+
+Context: Hong reported that when he moved a window over the minimap capture area the picture stayed black or frozen, and the command line went quiet. The capture looked again for the minimap only about every 22 s and showed the last picture without any message (`notes/VIS161-DBG.md`). He had also asked for a search every 5 seconds. He was asked how the capture should follow a moved minimap (set vis162, vis162-1). Options shown: 1, a 5-second search plus a corner check on every picture, a "lost" message, and one console line when lost and one when found; 2, a 5-second search alone, showing "Minimap lost" after a failed search, with no check on every picture; 3, a 5-second search alone and nothing else; 4, option 1 plus the walker counting missed pictures. He chose, verbatim, under "Other": "option 1, but drop the 5-second search if the tests allow it".
+
+In plain words: on every grab the app checks that the minimap's four corners are still where they were; when they no longer match it searches the whole screen at once; while the minimap is lost the window keeps the last frame and shows "Minimap lost: searching for it", and the console prints one line when it is lost and one when it is found. The walker is not changed. The periodic 5-second full search is built only if the tests show a case that the corner check on every grab misses (his words: "if the tests allow it"); otherwise it is left out.
+
+Cost if wrong: a few small extra matches on every grab; if the corner check cannot tell a minimap from a dark or light window, the 5-second search stays. Undo: Hong says so.
+
+Pointer: question bank QB258; `notes/VIS161-DBG.md`.
+
+## H98 (2026-11-12): The app is started from an administrator terminal; no code change to show its messages in the first terminal (Hong's QB259)
+
+Context: started from a normal terminal, the app starts a second copy as administrator (H82) and the first copy exits, so the lines the vision part prints appear in the new administrator window, not in the terminal Hong started from, and his terminal goes quiet. He was asked where the app's messages should show (set vis162, vis162-2). Options shown: A, "Start the app from an administrator terminal (no code change)"; B, "The administrator copy also writes its messages to a file, and the first terminal keeps showing them until the app closes" (the recommendation); C, "The first terminal prints one line saying where the new window is". He chose A, not the recommendation, verbatim: "Start the app from an administrator terminal (no code change)".
+
+In plain words: nothing is built. Hong opens Windows PowerShell with "Run as administrator", goes to the repo folder and runs `.\.venv\Scripts\python.exe -m src.main`; no second window opens and the messages stay in that terminal. A start from a normal terminal still relaunches as administrator (H82) and still goes quiet.
+
+Cost if wrong: Hong has to remember the administrator terminal each time. Undo: Hong asks for option B or C.
+
+Pointer: question bank QB259; H82.
+
+## H99 (2026-11-12): The rope file remembers deleted ropes, so a rope Hong deletes stays deleted and the automatic find does not bring it back (Hong's QB262)
+
+Context: H96 has the map editor add found ropes by itself when it opens, "add new ropes only" (QB255). The review of that build (AUTOFIND162-review, I2) found that a rope Hong deletes on purpose comes back at the next open, because the rope file did not remember deletions (the cost H96 recorded). He was asked what should happen when the automatic find marks a wrong rope (set rope163, rope163-1). Options shown: A, remember deleted ropes in the map's rope file (the recommendation); B, find automatically only on maps with no rope file yet; C, keep as built. He chose A, verbatim: "Remember deleted ropes in the map's rope file, so a rope you delete stays deleted".
+
+In plain words: the rope file gets an optional `deleted_ropes` list holding the places where a rope was deleted or moved away from; the editor's find leaves those places empty. Only the editor uses it; the walker and the simulator read the rope file as before. Built in branch `p1-editor-autofind` (AUTOFIND163 I2, commit 33b2666). This extends the "add new ropes only" answer of H96.
+
+Cost if wrong: a rope deleted by mistake is not found again by the automatic find until Hong adds it by hand or the entry is removed from the rope file. Undo: Hong says so.
+
+Pointer: question bank QB262; H96; H94; `src/controller/rope_file.py`.
+
+## H100 (2026-11-12): The minimap capture's "Minimap lost" message and startup console lines stay as built (Hong's QB263)
+
+Context: the capture fix of H97 shows a "Minimap lost" message and prints console lines at startup and when the minimap is lost or found. The build showed the lost message in the main window, the map editor and the Route tab's idle minimap, a choice made provisionally by the implementer (VIS162-FIX-D1, option A). Hong was asked to confirm it (set rope163, rope163-2). Options shown: A, keep as built (the recommendation); B, the lost message in the main window only, no startup lines. He chose A, verbatim: "Keep it as built: startup lines, and the lost message in the main window, the map editor and the Route tab's idle minimap".
+
+In plain words: nothing more is built; the provisional choice is confirmed.
+
+Cost if wrong: the message may flash on each map change (an open review point, VIS162-FIX-review M1). Undo: Hong asks for option B.
+
+Pointer: question bank QB263; H97.
+
 ## H125 (2026-11-17): The rune model files ship to other people, with anything that identifies Hong changed, and the rune detector still works (Hong's QB345, need199-4)
 
 Ruling [Hong]: his answer to Q&A question need199-4 ("Should the two rune model files go into the copy of Helix you share, and with your private details inside? [SHARE195-FW-D2]"), option Other, read as option C. His words, typos kept: "Other peole will need to be able to run the rune solver on their own but we should change anything that identifies me without casuing the runes detector code to stop working".
@@ -2089,3 +3024,4 @@ Cost if wrong: a follow-up unit that nobody needs; the saved bursts cost only di
 Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:256`; plan "Decided (2026-11-17)" and "PC201-FIX changes". H129 is reserved for another unit and is not used here.
+

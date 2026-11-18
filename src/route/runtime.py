@@ -10,9 +10,18 @@ Bluetooth (Windows drops a low-level hook that is slow to return). `close()` und
 Windows-only names (`ctypes.wintypes`, `ctypes.WinDLL`, `ctypes.WINFUNCTYPE`) and `src.vision` are imported inside
 functions only, so this module imports on Linux (plan hard rule 9).
 
+Elevation (RT-FIX-1, H82; RT-FIX-1b): MapleStory runs as administrator, and Windows (UIPI) does not show a program
+running without administrator rights the keys typed into an elevated window, so the F12 hook of a normal Helix never
+hears F12 with the game in front (proved by `F12CHK`). `ensure_elevated` is what `python -m src.main` calls first: an
+elevated process carries on; otherwise it starts the same command again with ShellExecute's "runas" verb (one Windows
+prompt) and the caller exits. If that is declined, or `HELIX_NO_ELEVATE` is set, the app keeps running only for what
+sends no key; `NOT_ELEVATED_TEXT` is what it says. The two live command-line tools (`walk.py` and
+`harness/measure_moves.py`) never relaunch (RT-FIX-1-R-D1): after their usage checks they test `is_elevated` and, if it is
+false, exit 11 with `NOT_ELEVATED_CLI_TEXT`.
+
 Where the plan is silent:
-- `close()` joins the worker and the hook thread for at most `_JOIN_S` each and prints a line to stderr if one is
-  still alive, as Feature A's listener does (`src/input/harness/listener.py:384-387`); it never waits for ever.
+- `close()` joins the worker and the hook thread for at most `_JOIN_S` each and writes a line through `log` if one
+  is still alive, as Feature A's listener does (`src/input/harness/listener.py:384-387`); it never waits for ever.
 - The hook swallows both the key-down and the key-up of the hotkey (PB-D2); only a key-down triggers.
 - A `trigger()` before `start()` is kept: the worker that `start()` launches then calls `on_stop` at once.
 - The lock is an `RLock` so a Ctrl+C on the main thread while it holds the lock cannot deadlock. If that Ctrl+C lands
@@ -20,7 +29,10 @@ Where the plan is silent:
   are the ones kept; either way the stop happens once.
 """
 
+import enum
+import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -41,12 +53,38 @@ _JOIN_S = 5.0          # how long close() waits for the worker and the hook thre
 _HOOK_READY_S = 5.0    # how long _install_hook waits for the hook thread to install the hook
 _FRAME_POLL_S = 0.05   # wait_first_frame's polling period
 _NOT_INSTALLED = object()  # "start() did not install a SIGINT handler", kept apart from a previous handler of None
+ELEVATE_OPT_OUT_ENV = "HELIX_NO_ELEVATE"  # set (not empty, not "0") by tests and agent runs that send no key: no relaunch
+NOT_ELEVATED_TEXT = ("F12 cannot stop a walk while MapleStory is in front, because Helix is not running as "
+                     "administrator. Close Helix and start it again and answer Yes if Windows asks, or start it from "
+                     "an administrator terminal.")
+NOT_ELEVATED_CLI_TEXT = ("Helix must run as administrator so F12 can stop the walk with MapleStory in front; start it "
+                         "from an administrator terminal.")
+_SHELL_EXECUTE_OK = 32     # ShellExecuteW returns a value above this on success, an error code up to it otherwise
+_SE_ERR_ACCESSDENIED = 5   # ... and this one when the Windows prompt is declined
+_SW_SHOWNORMAL = 1
+# What the elevated copy runs instead of `-m <module>` (RT-FIX-1b, I1). Windows starts a "runas" child through the AppInfo
+# service, and whether it gets the folder ShellExecute was given (or the parent's environment) is not documented, so the
+# child must not depend on either to find `src`. argv: <repo root> <module> <the module's arguments>. It changes to the
+# repo root, puts it first on sys.path, and runs the module as `__main__` as `-m` would; an uncaught exception prints its
+# traceback and waits for Enter, so the new console window does not vanish with it.
+_ELEVATED_BOOTSTRAP = (
+    "import os,runpy,sys;"
+    "sys.excepthook=lambda*a:(sys.__excepthook__(*a),input('Press Enter to close this window.'));"
+    "r,m=sys.argv[1:3];os.chdir(r);sys.path.insert(0,r);sys.argv=['']+sys.argv[3:];"
+    "runpy.run_module(m,run_name='__main__',alter_sys=True)")
+
+
+def _print_error(text: str) -> None:
+    """The `log` default of `run_cleanup`, `StopControl` and the hook: the line on stderr, as the CLI prints it."""
+    print(text, file=sys.stderr)
 
 
 class StopControl:
-    def __init__(self, on_stop: Callable[[], None], hotkey_vk: int = 0x7B) -> None:  # 0x7B = F12 (PB-D2)
+    def __init__(self, on_stop: Callable[[], None], hotkey_vk: int = 0x7B, *,  # 0x7B = F12 (PB-D2)
+                 log: Callable[[str], None] = _print_error) -> None:
         self._on_stop = on_stop
         self._hotkey_vk = hotkey_vk
+        self._log = log  # the app run's log goes to the console box (route tab H71); the CLI's prints on stderr
         # Makes the first trigger() and the first close() one step each. Reentrant because Python runs the SIGINT
         # handler on the main thread between bytecodes, also while the main thread holds this lock (in trigger() from
         # walk's lost-leg sink, or in close()): a plain Lock would deadlock there (B19-R M1).
@@ -61,19 +99,21 @@ class StopControl:
         self.trigger_ns: int | None = None
         self.trigger_source: str | None = None
 
-    def start(self) -> Result[None, str]:
-        """Install the hotkey hook, then the SIGINT handler, then start the worker. Never raises."""
+    def start(self, sigint: bool = True) -> Result[None, str]:
+        """Install the hotkey hook, then the SIGINT handler (only with `sigint`; the app has no console and
+        `signal.signal` fails off the main thread), then start the worker. Never raises."""
         try:
             self._remove = self._install_hook()
         except OSError as exc:
             return Failure(f"hook: {exc}")
-        handler = self._on_sigint  # stored: close() compares the installed handler with this very object
-        try:
-            previous = signal.signal(signal.SIGINT, handler)
-        except ValueError as exc:  # signal.signal works only on the main thread
-            return Failure(f"sigint: {exc}")
-        self._sigint_handler = handler
-        self._prev_sigint = previous
+        if sigint:
+            handler = self._on_sigint  # stored: close() compares the installed handler with this very object
+            try:
+                previous = signal.signal(signal.SIGINT, handler)
+            except ValueError as exc:  # signal.signal works only on the main thread
+                return Failure(f"sigint: {exc}")
+            self._sigint_handler = handler
+            self._prev_sigint = previous
         self._worker = threading.Thread(target=self._work, name="stop-control", daemon=True)
         self._worker.start()
         return Success(None)
@@ -100,7 +140,7 @@ class StopControl:
 
     def _install_hook(self) -> Callable[[], None]:
         """The seam tests replace. Installs the hotkey hook on its own thread; returns remove()."""
-        return _install_keyboard_hook(self._hotkey_vk, self.trigger)
+        return _install_keyboard_hook(self._hotkey_vk, self.trigger, log=self._log)
 
     def _on_sigint(self, signum: int, frame: object) -> None:
         self.trigger("sigint")
@@ -119,7 +159,7 @@ class StopControl:
         self._wake.set()  # with no trigger the worker returns without calling on_stop
         worker.join(_JOIN_S)
         if worker.is_alive():
-            print("stop control: the worker thread did not end (on_stop is still running)", file=sys.stderr)
+            self._log("stop control: the worker thread did not end (on_stop is still running)")
 
     def _remove_hook(self) -> None:
         remove, self._remove = self._remove, None
@@ -134,15 +174,15 @@ class StopControl:
             signal.signal(signal.SIGINT, signal.default_int_handler if previous is None else previous)  # pyright: ignore[reportArgumentType]
         self._prev_sigint = _NOT_INSTALLED
 
-    @staticmethod
-    def _step(name: str, step: Callable[[], None]) -> None:
+    def _step(self, name: str, step: Callable[[], None]) -> None:
         try:
             step()
         except Exception as exc:
-            print(f"stop control: close {name} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            self._log(f"stop control: close {name} failed: {type(exc).__name__}: {exc}")
 
 
-def _install_keyboard_hook(vk: int, on_key: Callable[[], None]) -> Callable[[], None]:
+def _install_keyboard_hook(vk: int, on_key: Callable[[], None], *,
+                           log: Callable[[str], None] = _print_error) -> Callable[[], None]:
     """A WH_KEYBOARD_LL hook on a daemon thread that calls `on_key()` on each key-down of `vk` and swallows that key.
 
     The pattern of Feature A's listener (`src/input/harness/listener.py:255-285`, `:368-388`). Raises `OSError`, after
@@ -215,17 +255,100 @@ def _install_keyboard_hook(vk: int, on_key: Callable[[], None]) -> Callable[[], 
     def remove() -> None:
         tid = state["tid"]
         if thread.is_alive() and tid is not None and not user32.PostThreadMessageW(tid, wm_quit, 0, 0):
-            print("stop control: could not post WM_QUIT to the hook thread", file=sys.stderr)
+            log("stop control: could not post WM_QUIT to the hook thread")
         thread.join(_JOIN_S)
         if thread.is_alive():
-            print("stop control: the hook thread did not exit; F12 may stay swallowed until the process ends",
-                  file=sys.stderr)
+            log("stop control: the hook thread did not exit; F12 may stay swallowed until the process ends")
 
     if not ready.wait(_HOOK_READY_S) or state["error"] is not None:
         error = state["error"] or "hook thread did not start"
         remove()
         raise OSError(error)
     return remove
+
+
+# ---- elevation (RT-FIX-1, H82) ----------------------------------------------------------------------------------------
+
+class Elevation(enum.Enum):
+    """How `ensure_elevated` left the process."""
+    ELEVATED = "elevated"      # already running as administrator: carry on
+    RELAUNCHED = "relaunched"  # an elevated copy of this command was started: this process must exit
+    OPTED_OUT = "opted_out"    # not elevated, and `HELIX_NO_ELEVATE` says not to relaunch (tests, runs that send no key)
+    DECLINED = "declined"      # not elevated and the relaunch was declined or failed
+
+
+def is_elevated() -> bool:
+    """True when this process runs elevated (as administrator). `IsUserAnAdmin` (shell32) reads the process's own token;
+    it returns false for a normal process of an administrator account and true for the same account elevated, as
+    the F12 check saw on this PC (H82). Microsoft marks the function "may be
+    altered or unavailable in subsequent versions" and recommends `CheckTokenMembership`, which needs a SID built by
+    hand; a failed call reads as not elevated."""
+    import ctypes
+
+    try:
+        return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def _shell_execute_runas(file: str, params: str, directory: str) -> int:
+    """`ShellExecuteW(NULL, "runas", file, params, directory, SW_SHOWNORMAL)`: Windows asks the user for consent and
+    starts `file` elevated. Returns ShellExecuteW's value: above 32 on success, else an error code (5 when the prompt
+    is declined). The only line that raises a real Windows prompt; tests replace it."""
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                      wintypes.LPCWSTR, ctypes.c_int]
+    shell32.ShellExecuteW.restype = ctypes.c_void_p  # an HINSTANCE that is really a small code; never a pointer
+    return int(shell32.ShellExecuteW(None, "runas", file, params, directory, _SW_SHOWNORMAL) or 0)
+
+
+def _split_module_command() -> tuple[list[str], str, list[str]] | None:
+    """`sys.orig_argv[1:]` as (interpreter options, module, the module's arguments) when this process was started as
+    `python [options] -m module [args]`, else None (a script, `-c`, the elevated copy's own bootstrap, or no argv)."""
+    argv = sys.orig_argv[1:]
+    if "-m" not in argv:
+        return None
+    at = argv.index("-m")
+    if at + 1 >= len(argv):
+        return None
+    return argv[:at], argv[at + 1], argv[at + 2:]
+
+
+def relaunch_elevated() -> Result[None, str]:
+    """Start this same command again elevated: the same interpreter (`sys.executable`), the same options and module
+    arguments (from `sys.orig_argv`, so a `-u` or `-X` flag survives), run through `_ELEVATED_BOOTSTRAP` from the repo
+    root instead of `-m`, so it finds `src` whatever folder Windows gives the elevated child (RT-FIX-1b, I1). Success
+    means Windows started it (the caller then exits); a Failure says why not. The elevated copy's own command line is
+    the bootstrap's (no `-m`), so a copy that somehow is not elevated gets a Failure here and cannot start another."""
+    command = _split_module_command() if sys.executable else None
+    if command is None:
+        return Failure("the command that started this process is not known (it was not started as python -m <module>)")
+    options, module, args = command
+    # list2cmdline is undocumented but is the quoting subprocess itself uses on Windows
+    params = subprocess.list2cmdline([*options, "-c", _ELEVATED_BOOTSTRAP, str(_REPO), module, *args])
+    code = _shell_execute_runas(sys.executable, params, str(_REPO))
+    if code > _SHELL_EXECUTE_OK:
+        return Success(None)
+    if code == _SE_ERR_ACCESSDENIED:
+        return Failure("the Windows prompt was declined (ShellExecuteW returned 5)")
+    return Failure(f"Windows did not start it (ShellExecuteW returned {code})")
+
+
+def ensure_elevated(*, log: Callable[[str], None] = _print_error) -> Elevation:
+    """The start-up check of the app: elevated → `ELEVATED`; `HELIX_NO_ELEVATE` set → `OPTED_OUT`
+    (nothing is launched); else `relaunch_elevated`, giving `RELAUNCHED` or, with its reason through `log`, `DECLINED`."""
+    if is_elevated():
+        return Elevation.ELEVATED
+    if os.environ.get(ELEVATE_OPT_OUT_ENV, "") not in ("", "0"):
+        return Elevation.OPTED_OUT
+    relaunched = relaunch_elevated()
+    if is_successful(relaunched):
+        return Elevation.RELAUNCHED
+    log(f"could not start Helix as administrator: {relaunched.failure()}")
+    return Elevation.DECLINED
 
 
 def check_out(out: Path, names: Iterable[str]) -> Result[None, str]:
@@ -258,16 +381,17 @@ def make_positions(shared) -> PositionSource | Failure[str]:
     return MinimapPositionSource(shared, located.unwrap())
 
 
-def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]]) -> None:
-    """Run every cleanup step in order (plan B19). A step that raises prints `cleanup failed: <name>: ...` and the
-    next step still runs; a `BaseException` (KeyboardInterrupt, SystemExit) is held and the first one re-raised after
-    every step ran."""
+def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]], *,
+                log: Callable[[str], None] = _print_error) -> None:
+    """Run every cleanup step in order (plan B19). A step that raises writes `cleanup failed: <name>: ...` through
+    `log` (by default on stderr) and the next step still runs; a `BaseException` (KeyboardInterrupt, SystemExit) is
+    held and the first one re-raised after every step ran."""
     held: BaseException | None = None
     for name, step in steps:
         try:
             step()
         except Exception as exc:
-            print(f"cleanup failed: {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            log(f"cleanup failed: {name}: {type(exc).__name__}: {exc}")
         except BaseException as exc:  # KeyboardInterrupt, SystemExit: hold it, keep going
             if held is None:
                 held = exc
