@@ -371,14 +371,14 @@ SPIN = Arrow.SPINNING
 
 
 def _write_clip(data: Path, clip_id: str, clip_no: int, *, fps: float, stage_b: Sequence[Arrow], window_cut: bool,
-                window: Sequence[int] = (1, 2, 3, 4), frames: int = 6) -> None:
+                window: Sequence[int] = (1, 2, 3, 4), frames: int = 6, batch: str = "20261118T120000Z") -> None:
     """One clip under data/spin_truth/clips; crop k of arrow i holds the value 100 * clip_no + 20 * i + k."""
     spinning = [i for i, cls in enumerate(stage_b) if cls is SPIN]
     boxes = [[100.0 + 40 * i, 20.0, 130.0 + 40 * i, 50.5] for i in range(len(stage_b))]
     clip = {"video": f"{clip_id}.mp4", "video_sha256": "0" * 64, "time_s": 0, "fps": fps, "frame_wh": [1366, 768],
             "panel_xyxy": [90, 10, 260, 60], "boxes": boxes, "stage_b": [int(cls) for cls in stage_b],
             "spinning": spinning, "window_ms": [300, 1300], "span_ms": [0, 2000], "window_cut": window_cut,
-            "solved": None, "map": "Map A", "batch": "20261118T120000Z"}
+            "solved": None, "map": "Map A", "batch": batch}
     folder = data / "spin_truth" / "clips" / clip_id
     folder.mkdir(parents=True)
     (folder / "clip.json").write_text(json.dumps(clip), encoding="utf-8")
@@ -391,11 +391,12 @@ def _write_clip(data: Path, clip_id: str, clip_no: int, *, fps: float, stage_b: 
             assert cv2.imwrite(str(arrow / f"{k:04d}.png"), np.full((9, 9, 3), 100 * clip_no + 20 * i + k, np.uint8))
 
 
-def _layout(tmp_path: Path) -> Path:
-    """data/runes with clip a_1 (60 fps, arrows 1 and 3, full window) and b_1 (120 fps, 4 arrows, window cut short)."""
+def _layout(tmp_path: Path, batches: tuple[str, str] = ("20261118T120000Z", "20261118T120000Z")) -> Path:
+    """data/runes with clip a_1 (60 fps, arrows 1 and 3, full window) and b_1 (120 fps, 4 arrows, window cut short);
+    `batches` are the batch of a_1 and of b_1 (one batch for both unless a test says otherwise)."""
     data = tmp_path / "data" / "runes"
-    _write_clip(data, "a_1", 0, fps=60.0, stage_b=(UP, SPIN, LEFT, SPIN), window_cut=False)
-    _write_clip(data, "b_1", 1, fps=120.0, stage_b=(SPIN, SPIN, SPIN, SPIN), window_cut=True)
+    _write_clip(data, "a_1", 0, fps=60.0, stage_b=(UP, SPIN, LEFT, SPIN), window_cut=False, batch=batches[0])
+    _write_clip(data, "b_1", 1, fps=120.0, stage_b=(SPIN, SPIN, SPIN, SPIN), window_cut=True, batch=batches[1])
     return data
 
 
@@ -737,6 +738,17 @@ def test_judge_scores_every_clip_on_its_span_writes_report_and_summary_and_one_l
     assert "report: " + str(out / "report.json") in capsys.readouterr().out
 
 
+def test_every_log_line_records_the_batches_of_the_clips_in_its_round_the_ship_line_too(tmp_path: Path) -> None:
+    """Piece B review, m2: a_1 is in one batch and b_1 in another; every round holds both clips (one tunes, one is
+    scored; the ship round tunes on both), so each line lists both batches, sorted, each once."""
+    first, second = "20261117T090000Z", "20261118T120000Z"
+    data = _layout(tmp_path, batches=(second, first))  # not in sorted order: the line must sort them
+    assert _judge(tmp_path, data, _answers_csv(tmp_path, *_GOOD_ROWS))[0] == 0
+    looks = _looks(data)
+    assert [look["round"] for look in looks] == ["leave-out a_1", "leave-out b_1", "ship"]
+    assert [look["batches"] for look in looks] == [[first, second]] * 3
+
+
 def test_every_round_line_of_one_run_shares_one_time_stamp_and_the_summary_counts_the_runs(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ticks = [0]
@@ -784,8 +796,10 @@ def test_judge_refuses_an_answers_row_with_no_clip_before_scoring_or_writing_and
     """C208-JUDGE-UNM-D1 = C: exit 2, check-answers' message (both fixes in it), nothing scored or written."""
     data = _layout(tmp_path)
     answers = _answers_csv(tmp_path, *_GOOD_ROWS, "c_1.mp4,0:00,U U U U")  # line 4: a rune that was never ingested
-    code, out = _judge(tmp_path, data, answers)
+    scorer = _Counting()
+    code, out = _judge(tmp_path, data, answers, candidates=(scorer, _B))
     err = capsys.readouterr().err
+    assert scorer.calls == 0  # refused before scoring: no candidate read a single series (piece B review, m1)
     assert code == 2 and "line 4," in err and "Traceback" not in err
     assert "if this rune is new, run spin_truth ingest --add first" in err
     assert "to leave this row out, start it with #" in err
