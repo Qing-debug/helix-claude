@@ -47,7 +47,7 @@ from src.rune_solver.spinning import SpinSolver, all_candidates
 
 DEFAULT_RUNTIME_FPS: Final = 60.0  # C7's T6 figure is not recorded yet; the report says when this default is used
 LOOKS_FILE: Final = "looks.jsonl"  # data/runes/spin_truth/looks.jsonl: one JSON line per judge round
-# the files whose change starts a new look pool; the last two are C10b's and may not exist yet
+# the files whose hash each run-log line records (nothing is gated on it); the last two are C10b's and may not exist yet
 CODE_FILES: Final = ("src/rune_solver/spinning.py", "src/rune_solver/spin_pose.py", "assets/models/spin_pose.pt")
 AGAINST_HONG: Final = "against Hong's reading, not game-confirmed"  # H127: the label every scored result carries
 
