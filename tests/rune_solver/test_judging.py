@@ -2,15 +2,16 @@
 tallies. No real data and no answers.csv of Hong's. A Tally is built from `RuneResult`s by `tally_of`, so its arrow
 totals are the sums of its runes' and the plan's "12/14" and "24/28" cases have the totals they name."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
+from returns.result import Failure, Result, Success
 
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
-from src.rune_solver.harness.eval_spin import RuneResult, Tally
-from src.rune_solver.judging import Round, pool, rounds, ship_round
-from src.rune_solver.spin_cases import SpinCase
+from src.rune_solver.harness.eval_spin import AGAINST_HONG, RuneResult, Tally, choose_by_answers, score
+from src.rune_solver.judging import Check, Round, check, pool, rank_candidates, rounds, ship_round
+from src.rune_solver.spin_cases import Answers, SpinCase
 
 
 def _case(clip: str, arrow: int) -> SpinCase:
@@ -71,3 +72,120 @@ def test_pool_sums_the_counts_joins_the_rune_results_and_keeps_unmatched_lines_o
     assert pool([first]) == first
     empty = pool([])
     assert (empty.total, empty.runes, empty.unmatched_lines, empty.rune_results) == (0, 0, (), ())
+
+
+# --- ranking: the order of choose_by_answers, ties included ---------------------------------------------------------
+
+class Fixed:
+    """A candidate that gives the same direction on every series, or a Failure when `answer` is None."""
+
+    def __init__(self, name: str, answer: Arrow | None) -> None:
+        self.name = name
+        self.answer = answer
+
+    def solve(self, series: ArrowSeries) -> Result[Arrow, str]:
+        return Failure(f"{self.name}: no answer") if self.answer is None else Success(self.answer)
+
+
+def test_the_ranking_follows_choose_by_answers_order_ties_included() -> None:
+    cases = (_case("a", 0), _case("a", 1), _case("b", 0), _case("c", 0))
+    answers = Answers(by_arrow={("a", 0): Arrow.UP, ("a", 1): Arrow.DOWN, ("b", 0): Arrow.UP, ("c", 0): Arrow.DOWN},
+                      flagged={}, unmatched_lines=())
+    up, up_twin, down = Fixed("up", Arrow.UP), Fixed("up_twin", Arrow.UP), Fixed("down", Arrow.DOWN)
+    fails = Fixed("fails", None)  # up, up_twin and down each get 1 rune and 2 of 4 arrows right: three ties; fails gets none
+    for order, expected in (([up, down, up_twin, fails], ("up", "down", "up_twin", "fails")),
+                            ([fails, up_twin, down, up], ("up_twin", "down", "up", "fails"))):
+        by_candidate = {c.name: score(c, cases, answers) for c in order}  # each candidate's pooled leave-one-rune-out tally
+        assert rank_candidates(by_candidate) == expected
+        chosen = choose_by_answers(order, cases, answers)
+        assert isinstance(chosen, Success) and chosen.unwrap().name == expected[0]
+    assert rank_candidates({}) == ()
+
+
+def test_the_ranking_puts_runes_right_before_arrow_accuracy() -> None:
+    by_candidate = {"many_arrows": tally_of([rune("a", 4, 3), rune("b", 2, 1), rune("c", 2, 1)]),  # 5/8 arrows, 0 runes
+                    "many_runes": tally_of([rune("a", 4, 0), rune("b", 2, 2), rune("c", 2, 2)])}  # 4/8 arrows, 2 runes
+    assert rank_candidates(by_candidate) == ("many_runes", "many_arrows")
+    tied = {"low_accuracy": tally_of([rune("a", 4, 2), rune("b", 2, 2)]),  # 1 rune each: 4/6 arrows
+            "high_accuracy_one_failure": tally_of([rune("a", 4, 3), rune("b", 2, 2)], failures_runtime=1),  # 5/6
+            "high_accuracy": tally_of([rune("a", 4, 3), rune("b", 2, 2)])}  # 5/6, no Failure
+    assert rank_candidates(tied) == ("high_accuracy", "high_accuracy_one_failure", "low_accuracy")
+
+
+# --- the check ---------------------------------------------------------------------------------------------------
+
+def _out_of_fold(runes: Sequence[RuneResult]) -> list[tuple[Round, Tally]]:
+    """One round per rune, each holding that rune's tally, as `judge` pools them."""
+    return [(Round(f"leave-out {r.clip_id}", (), (r.clip_id,)), tally_of([r])) for r in runes]
+
+
+def _with_a_perfect_rival(runes: Sequence[RuneResult]) -> dict[str, Tally]:
+    """by_candidate for the chosen candidate plus one that gets every rune right, so no rune is wrong on every candidate."""
+    return {"chosen": tally_of(runes), "rival": tally_of([rune(r.clip_id, r.arrows, r.arrows) for r in runes])}
+
+
+def _check(runes: Sequence[RuneResult], by_candidate: Mapping[str, Tally] | None = None) -> Check:
+    return check(_out_of_fold(runes), ("chosen", "rival"), _with_a_perfect_rival(runes) if by_candidate is None
+                 else by_candidate)
+
+
+def test_12_of_14_passes_and_11_of_14_warns() -> None:
+    twelve = _check([rune("r1", 4, 4), rune("r2", 4, 3), rune("r3", 2, 1), rune("r4", 2, 2), rune("r5", 2, 2)])
+    assert (twelve.correct, twelve.total, twelve.runes_right, twelve.runes) == (12, 14, 3, 5)
+    assert not twelve.warn and "2 of 14" in twelve.reason  # 7 * 2 > 14 is false
+    eleven = _check([rune("r1", 4, 4), rune("r2", 4, 3), rune("r3", 2, 0), rune("r4", 2, 2), rune("r5", 2, 2)])
+    assert (eleven.correct, eleven.total, eleven.runes_right) == (11, 14, 3)
+    assert eleven.warn and "3 of 14" in eleven.reason  # 7 * 3 > 14
+
+
+def test_24_of_28_passes_and_23_of_28_warns_because_the_limit_is_a_share_not_a_count() -> None:
+    passes = _check([rune("r1", 8, 8), rune("r2", 8, 6), rune("r3", 4, 4), rune("r4", 4, 3), rune("r5", 4, 3)])
+    assert (passes.correct, passes.total) == (24, 28) and not passes.warn  # 4 wrong: 7 * 4 > 28 is false
+    warns = _check([rune("r1", 8, 8), rune("r2", 8, 6), rune("r3", 4, 4), rune("r4", 4, 3), rune("r5", 4, 2)])
+    assert (warns.correct, warns.total) == (23, 28) and warns.warn  # 5 wrong: 7 * 5 > 28
+
+
+def test_the_check_reads_the_runtime_rate_not_the_video_rate() -> None:
+    runes = [rune("r1", 4, 4, 4), rune("r2", 4, 4, 1), rune("r3", 2, 2, 1), rune("r4", 2, 2, 2), rune("r5", 2, 2, 2)]
+    result = _check(runes)  # right on 14/14 at the video rate, 10/14 at the runtime rate
+    assert (result.correct, result.total, result.runes_right, result.runes) == (10, 14, 3, 5) and result.warn
+    assert abs(result.first_try[2] - (10 / 14) ** 2) < 1e-12  # p is the runtime-rate accuracy too
+
+
+def test_a_rune_wrong_on_every_candidate_warns_even_when_the_arrow_share_is_fine() -> None:
+    runes = [rune("r1", 4, 4), rune("r2", 4, 4), rune("r3", 2, 1), rune("r4", 2, 2), rune("r5", 2, 2)]  # 13/14
+    both_wrong = {"chosen": tally_of(runes),
+                  "rival": tally_of([rune("r1", 4, 4), rune("r2", 4, 4), rune("r3", 2, 0), rune("r4", 2, 2),
+                                     rune("r5", 2, 2)])}
+    result = _check(runes, both_wrong)
+    assert result.warn and "r3" in result.reason and "every candidate" in result.reason
+    assert (result.correct, result.total) == (13, 14)  # 7 * 1 > 14 is false: only the rune rule warns
+    assert not _check(runes).warn  # the perfect rival gets r3 right: not wrong on every candidate
+    video_only = {"chosen": tally_of(runes),
+                  "rival": tally_of([rune("r1", 4, 4), rune("r2", 4, 4), rune("r3", 2, 2, 0), rune("r4", 2, 2),
+                                     rune("r5", 2, 2)])}  # right at the video rate, wrong at the runtime rate
+    assert _check(runes, video_only).warn
+    same_runes = [rune("r1", 4, 4), rune("r2", 4, 4), rune("r3", 2, 2, 0), rune("r4", 2, 2), rune("r5", 2, 2)]
+    assert _check(same_runes, {"chosen": tally_of(same_runes), "rival": tally_of(same_runes)}).warn  # r3 at runtime
+    three = {"chosen": tally_of(runes), "rival": both_wrong["rival"],
+             "third": tally_of([rune(r.clip_id, r.arrows, r.arrows) for r in runes])}  # only the third gets r3 right
+    assert not _check(runes, three).warn  # wrong on two of three candidates is not wrong on every candidate
+
+
+def test_the_check_states_the_first_try_and_within_4_chances_for_2_and_4_spinning_arrows() -> None:
+    result = _check([rune("r1", 10, 9)])  # p = 9/10
+    assert set(result.first_try) == set(result.within4) == {2, 4}
+    assert round(result.first_try[2], 3) == 0.81 and round(result.first_try[4], 3) == 0.656
+    assert round(result.within4[2], 3) == 0.999 and round(result.within4[4], 3) == 0.986
+
+
+def test_the_check_names_the_method_the_ranking_and_the_label() -> None:
+    result = check(_out_of_fold([rune("r1", 2, 2)]), ["shipped", "second", "third"], {})
+    assert (result.method, result.ranking) == ("shipped", ("shipped", "second", "third"))
+    assert not result.warn and AGAINST_HONG in result.reason and "runtime rate" in result.reason
+
+
+def test_a_check_with_no_out_of_fold_arrows_warns_instead_of_passing() -> None:
+    result = check([], ["shipped"], {})
+    assert result.warn and (result.correct, result.total, result.runes) == (0, 0, 0)
+    assert "no out-of-fold arrow" in result.reason

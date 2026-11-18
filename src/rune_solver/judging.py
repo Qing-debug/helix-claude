@@ -1,14 +1,16 @@
 """The four-tries check (plan task C11 step J; Hong's bar, H126; the method is ours, PC201).
 
 One rule, with no sealing and no held-back half: every arrow is used to choose and to check. `rounds` leaves one rune
-(clip) out at a time and `ship_round` tunes on all of them; `pool` adds the out-of-fold tallies of the rounds. Everything
-here is on scripted or scored `Tally`s: this module reads no file and no answers.csv.
+(clip) out at a time and `ship_round` tunes on all of them; `pool` adds the out-of-fold tallies of the rounds,
+`rank_candidates` orders the candidates as `choose_by_answers` does, and `check` is the four-tries check. Everything here
+is on scripted or scored `Tally`s: this module reads no file and no answers.csv.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Final
 
-from src.rune_solver.harness.eval_spin import Tally
+from src.rune_solver.harness.eval_spin import AGAINST_HONG, Tally, rank_by_tally
 from src.rune_solver.spin_cases import SpinCase
 
 
@@ -46,3 +48,74 @@ def pool(tallies: Sequence[Tally]) -> Tally:
         unanswered=sum(t.unanswered for t in tallies),
         unmatched_lines=tuple(dict.fromkeys(line for t in tallies for line in t.unmatched_lines)),
         rune_results=tuple(rune for t in tallies for rune in t.rune_results))
+
+
+@dataclass(frozen=True)
+class Check:
+    """What the four-tries check found, on the pooled out-of-fold tally at the runtime rate (the rate `choose_by_answers`
+    ranks on). `correct`, `total`, `runes_right` and `runes` are the counts every figure rests on; `first_try[k]` is p**k
+    and `within4[k]` is 1 - (1 - p**k)**4 for k spinning arrows (DC9: it assumes fresh panels, Not verified 18)."""
+
+    method: str
+    ranking: tuple[str, ...]
+    correct: int
+    total: int
+    runes_right: int
+    runes: int
+    first_try: Mapping[int, float]
+    within4: Mapping[int, float]
+    warn: bool
+    reason: str
+
+
+SPINNING_COUNTS: Final = (2, 4)  # the runes have 2 or 4 spinning arrows (DC9)
+TRIES: Final = 4  # Hong's bar: solved within 4 tries (H126)
+WARN_ONE_IN: Final = 7  # warn when more than 1/7 of the out-of-fold arrows are wrong: our threshold under his bar (DC9)
+
+
+def rank_candidates(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
+    """Every candidate name, best first, by its own pooled leave-one-rune-out tally, in the order of
+    `choose_by_answers` (`rank_by_tally`), ties included: a tie keeps the mapping's order (build it in `all_candidates()`
+    order). A fixed candidate's leave-one-rune-out tally is `score(candidate, all span cases, answers)`: scoring does not
+    depend on the tune set, so one call per candidate gives it."""
+    names = list(by_candidate)
+    return tuple(names[position] for position in rank_by_tally(list(by_candidate.values())))
+
+
+def _wrong_on_every_candidate(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
+    """The clips whose rune is wrong at the runtime rate in every candidate's tally, in the first candidate's order."""
+    tallies = list(by_candidate.values())
+    if not tallies:
+        return ()
+    wrong_elsewhere = [{r.clip_id for r in t.rune_results if not r.right_runtime} for t in tallies[1:]]
+    return tuple(r.clip_id for r in tallies[0].rune_results
+                 if not r.right_runtime and all(r.clip_id in wrong for wrong in wrong_elsewhere))
+
+
+def check(tallies: Sequence[tuple[Round, Tally]], ranking: Sequence[str], by_candidate: Mapping[str, Tally]) -> Check:
+    """The four-tries check. `tallies` are the rounds' out-of-fold (Round, Tally) pairs; `ranking` is the shipped method
+    first (`Check.method` is its first name, so it must not be empty); `by_candidate` holds every candidate's
+    `score(candidate, all span cases, answers)`. p is the pooled out-of-fold arrow accuracy at the runtime rate.
+    Warn when more than 1/7 of those arrows are wrong (`7 * wrong > total`), or a rune is wrong on every candidate, or
+    nothing was scored. It never sets or clears `ACCURACY_UNVERIFIED` (H126)."""
+    pooled = pool([tally for _, tally in tallies])
+    total = pooled.total_runtime
+    wrong = total - pooled.correct_runtime
+    p = pooled.correct_runtime / total if total else 0.0
+    everywhere = _wrong_on_every_candidate(by_candidate)
+    reasons: list[str] = []
+    if total == 0:
+        reasons.append("no out-of-fold arrow was scored, so nothing can be checked")
+    elif WARN_ONE_IN * wrong > total:
+        reasons.append(f"{wrong} of {total} out-of-fold arrows are wrong, more than 1/{WARN_ONE_IN}")
+    if everywhere:
+        reasons.append(f"rune(s) {', '.join(everywhere)} wrong on every candidate")
+    warn = bool(reasons)
+    if not warn:
+        reasons.append(f"{wrong} of {total} out-of-fold arrows are wrong, not more than 1/{WARN_ONE_IN}, and no rune is "
+                       f"wrong on every candidate")
+    return Check(method=ranking[0], ranking=tuple(ranking), correct=pooled.correct_runtime, total=total,
+                 runes_right=pooled.runes_right_runtime, runes=pooled.runes_runtime,
+                 first_try={k: p ** k for k in SPINNING_COUNTS},
+                 within4={k: 1 - (1 - p ** k) ** TRIES for k in SPINNING_COUNTS},
+                 warn=warn, reason=f"{'; '.join(reasons)} (at the runtime rate; {AGAINST_HONG})")
