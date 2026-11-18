@@ -19,7 +19,9 @@ Angles are degrees with 0 = right and 90 = up (image y negated), as HX `keypoint
 returns a `returns.result` `Success`/`Failure`; the one `except` is in `ComposedSolver.solve`. The pose candidate
 (C10b) adds itself to `all_candidates()` later; this module imports no model library.
 
-`METHOD_NAME`, `ACCURACY_UNVERIFIED` and `ACCURACY_EVIDENCE` are provisional: C11 sets them after its judging step.
+`METHOD_NAME` is provisional: C11 step F sets it, and `RETRY_ORDER` (C16 adds it), from its judging step.
+`ACCURACY_UNVERIFIED` stays `True` and `ACCURACY_EVIDENCE` stays `""`: no score clears the label (H126). It comes off
+only when Hong says so after trying the bot in game or on other spinning runes (see the constants below).
 """
 
 import math
@@ -265,8 +267,8 @@ CANDIDATES: tuple[SpinSolver, ...] = tuple(
     ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in (_REVERSAL, _DWELL))
 
 METHOD_NAME: str = "keypoints+reversal"  # provisional (C10): C11 sets the judged choice
-ACCURACY_UNVERIFIED: bool = True  # stays True until the judging rule passes (C11 step J)
-ACCURACY_EVIDENCE: str = ""  # "" while unverified; else the report, the count and the rule's name
+ACCURACY_UNVERIFIED: bool = True  # stays True: no judging score clears it (C11 step F, H126); only Hong's word does
+ACCURACY_EVIDENCE: str = ""  # "" while unverified; once Hong says so: "<decision id>, <date>: <his words>"
 
 
 def all_candidates() -> tuple[SpinSolver, ...]:
