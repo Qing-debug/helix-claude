@@ -316,6 +316,18 @@ def test_add_writes_again_a_clip_folder_left_without_clip_json(tmp_path: Path,
     assert "nothing to add" in capsys.readouterr().out
 
 
+def test_an_empty_picture_stops_the_run_with_a_plain_message(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    real = spin_truth._write_png
+    monkeypatch.setattr(spin_truth, "_write_png", lambda path, image: real(path, image[:0]))  # opencv refuses it
+    assert ingest(tmp_path, videos, data, out, TWO) == 2
+    err = capsys.readouterr().err
+    assert "a_5 (clips.csv line 2)" in err and "empty" in err and "take this row out of clips.csv" in err
+    assert "OpenCV" not in err and "--add" in err
+    assert not (out / "clips" / "a_5").exists()  # the half-written folder is removed
+
+
 # --- 4. no panel, not 4 boxes, no spinning arrow -----------------------------------------------------------------
 
 def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(

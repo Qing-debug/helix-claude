@@ -617,8 +617,13 @@ def _write_clip(out: Path, clip: _Clip) -> Result[None, str]:
         if sheet is not None:
             (out / SHEETS_DIR).mkdir(exist_ok=True)
             _write_png(out / SHEETS_DIR / f"{clip.clip_id}.png", sheet)
-    except OSError as error:
+    except (OSError, cv2.error) as error:  # cv2.error: opencv cannot save or resize an empty picture
         shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(error, cv2.error):
+            return Failure(f"cannot write {folder}: one of this clip's pictures is empty (the panel or an arrow box "
+                           f"found in the video has no size), so it cannot be saved as a file; the folder is removed "
+                           f"again. The clips before it are written: take this row out of clips.csv for now and run "
+                           f"again with --add")
         return Failure(f"cannot write {folder}: {error}")
     return Success(None)
 
@@ -690,7 +695,7 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
                          f"part-way; it is written again")
         written = _write_clip(out, clip.unwrap())
         if not is_successful(written):
-            return Failure(written.failure())
+            return Failure(f"{row.clip_id} (clips.csv line {row.line}): {written.failure()}")
         lines.append(_report_line(clip.unwrap()))
         spinning += len(clip.unwrap().info["spinning"])
         cut += bool(clip.unwrap().info["window_cut"])
