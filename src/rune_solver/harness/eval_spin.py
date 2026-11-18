@@ -83,11 +83,34 @@ def read_case(solver: SpinSolver, case: SpinCase, runtime_fps: float | None) -> 
 
 
 @dataclass(frozen=True)
+class RuneResult:
+    """One rune (one clip): its spinning arrows that have an answer row, and how many were right at each rate.
+
+    A rune is right when all of its trials are right, so a Failure makes it wrong; a first-try solve needs every
+    spinning arrow right (plan C11 step 2, DC9). An arrow with no answer row is not a trial and is not in `arrows`."""
+
+    clip_id: str
+    arrows: int
+    correct: int
+    correct_runtime: int
+
+    @property
+    def right(self) -> bool:
+        return self.correct == self.arrows
+
+    @property
+    def right_runtime(self) -> bool:
+        return self.correct_runtime == self.arrows
+
+
+@dataclass(frozen=True)
 class Tally:
     """A candidate's score at both rates. Each spinning arrow with an answer row is one trial; a Failure is wrong.
 
-    `unanswered` arrows have no answer row and are not trials. `unmatched_lines` are the answers.csv lines that matched
-    no clip (`Answers.unmatched_lines`): carried here so that no scored run can drop them (review C205-U4P1-R fyi)."""
+    `rune_results` has one entry per clip with at least one trial, in the order the clips first appear in the cases;
+    `runes` and `runes_right` count them (a rune is right when all its trials are, `RuneResult`). `unanswered` arrows
+    have no answer row and are not trials. `unmatched_lines` are the answers.csv lines that matched no clip
+    (`Answers.unmatched_lines`): carried here so that no scored run can drop them (review C205-U4P1-R fyi)."""
 
     correct: int
     total: int
@@ -97,6 +120,23 @@ class Tally:
     failures_runtime: int
     unanswered: int
     unmatched_lines: tuple[int, ...]
+    rune_results: tuple[RuneResult, ...]
+
+    @property
+    def runes(self) -> int:
+        return len(self.rune_results)
+
+    @property
+    def runes_runtime(self) -> int:
+        return len(self.rune_results)
+
+    @property
+    def runes_right(self) -> int:
+        return sum(rune.right for rune in self.rune_results)
+
+    @property
+    def runes_right_runtime(self) -> int:
+        return sum(rune.right_runtime for rune in self.rune_results)
 
 
 def score(solver: SpinSolver, cases: Sequence[SpinCase], answers: Answers,
@@ -107,6 +147,7 @@ def score(solver: SpinSolver, cases: Sequence[SpinCase], answers: Answers,
     whether or not the clip is flagged (`solved` is information only; a flagged clip is for Hong to recheck, not removed).
     """
     correct = correct_runtime = total = failures = failures_runtime = unanswered = 0
+    runes: dict[str, tuple[int, int, int]] = {}  # clip -> (trials, correct, correct at the runtime rate)
     for case in cases:
         expected = answers.by_arrow.get((case.clip_id, case.arrow_index))
         if expected is None:
@@ -119,15 +160,21 @@ def score(solver: SpinSolver, cases: Sequence[SpinCase], answers: Answers,
         correct_runtime += runtime.answer == expected
         failures += video.failure is not None
         failures_runtime += runtime.failure is not None
+        trials, right, right_runtime = runes.get(case.clip_id, (0, 0, 0))
+        runes[case.clip_id] = (trials + 1, right + (video.answer == expected),
+                               right_runtime + (runtime.answer == expected))
     return Tally(correct=correct, total=total, correct_runtime=correct_runtime, total_runtime=total,
                  failures=failures, failures_runtime=failures_runtime, unanswered=unanswered,
-                 unmatched_lines=tuple(answers.unmatched_lines))
+                 unmatched_lines=tuple(answers.unmatched_lines),
+                 rune_results=tuple(RuneResult(clip, *counts) for clip, counts in runes.items()))
 
 
 def describe_tally(tally: Tally) -> str:
     """One line for a summary: both rates, the Failures, the unanswered arrows and any answers.csv lines with no clip."""
     parts = [f"{tally.correct}/{tally.total} at the video rate, {tally.correct_runtime}/{tally.total_runtime} at the "
              f"runtime rate ({AGAINST_HONG})",
+             f"runes right (all their spinning arrows right) {tally.runes_right}/{tally.runes} at the video rate, "
+             f"{tally.runes_right_runtime}/{tally.runes_runtime} at the runtime rate",
              f"Failures {tally.failures} and {tally.failures_runtime}, each counted wrong",
              f"{tally.unanswered} arrow(s) with no answer row, not trials"]
     if tally.unmatched_lines:
@@ -148,16 +195,17 @@ def agreement(first: Sequence[Reading], second: Sequence[Reading]) -> tuple[int,
 
 def choose_by_answers(candidates: Sequence[SpinSolver], tune_cases: Sequence[SpinCase], answers: Answers,
                       runtime_fps: float = DEFAULT_RUNTIME_FPS) -> Result[SpinSolver, str]:
-    """The candidate with the highest runtime-rate accuracy on `tune_cases`; ties by fewer runtime-rate Failures, then
-    by the order of `candidates` (pass `all_candidates()`). Fixed here, before any scoring (plan C11 step 2)."""
+    """The candidate with the most runes right at the runtime rate on `tune_cases`; ties by the highest runtime-rate
+    arrow accuracy, then fewer runtime-rate Failures, then the order of `candidates` (pass `all_candidates()`). Fixed
+    here, before any scoring (plan C11 step 2)."""
     if not candidates:
         return Failure("no candidates to choose from")
-    best: tuple[float, int, int] | None = None
+    best: tuple[int, float, int, int] | None = None
     chosen = candidates[0]
     for order, candidate in enumerate(candidates):
         tally = score(candidate, tune_cases, answers, runtime_fps)
         accuracy = tally.correct_runtime / tally.total_runtime if tally.total_runtime else 0.0
-        key = (-accuracy, tally.failures_runtime, order)
+        key = (-tally.runes_right_runtime, -accuracy, tally.failures_runtime, order)
         if best is None or key < best:
             best, chosen = key, candidate
     return Success(chosen)

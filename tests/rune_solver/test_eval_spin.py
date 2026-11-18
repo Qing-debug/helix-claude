@@ -21,6 +21,7 @@ from src.rune_solver.burst import ArrowSeries
 from src.rune_solver.harness import eval_spin
 from src.rune_solver.harness.eval_spin import (
     BoxReader,
+    RuneResult,
     Tally,
     append_look,
     choose_by_answers,
@@ -94,6 +95,8 @@ def test_a_failure_is_wrong_each_arrow_is_a_trial_and_unanswered_arrows_are_coun
     assert (tally.total, tally.correct, tally.failures, tally.unanswered) == (4, 2, 1, 1)
     assert (tally.total_runtime, tally.correct_runtime, tally.failures_runtime) == (4, 2, 1)
     assert tally.unmatched_lines == ()
+    # a rune is a clip with answered spinning arrows: c1 (one arrow wrong), c2 (a Failure) and c3 (right) are runes
+    assert (tally.runes, tally.runes_right, tally.runes_runtime, tally.runes_right_runtime) == (3, 1, 3, 1)
 
 
 def test_a_candidate_that_cannot_read_a_short_series_fails_the_arrow_and_it_stays_a_trial() -> None:
@@ -102,6 +105,28 @@ def test_a_candidate_that_cannot_read_a_short_series_fails_the_arrow_and_it_stay
     solver = Scripted("needs8", {10: UP, 20: DOWN}, min_frames=8)
     tally = score(solver, cases, answers)
     assert (tally.total, tally.correct, tally.failures) == (2, 0, 2)  # counted wrong, not skipped
+
+
+def test_a_rune_is_right_only_when_all_its_spinning_arrows_are_right_at_that_rate() -> None:
+    cases = (_case("r1", 0, 10), _case("r1", 1, 20),  # both right: a rune right
+             _case("r2", 0, 30), _case("r2", 1, 40),  # one wrong: not right
+             _case("r3", 0, 50), _case("r3", 1, 60),  # one Failure: not right
+             _case("r4", 0, 70), _case("r4", 1, 80),  # arrow 1 has no answer row: not a trial, the rune rests on arrow 0
+             _case("r5", 0, 90),  # no answer row at all: not a rune
+             _case("r6", 0, 100, frames=6, fps=120.0))  # right on 6 frames, a Failure on the runtime rate's 3
+    answers = _answers({("r1", 0): UP, ("r1", 1): UP, ("r2", 0): UP, ("r2", 1): UP, ("r3", 0): UP, ("r3", 1): UP,
+                        ("r4", 0): UP, ("r6", 0): UP})
+    solver = Scripted("s", {10: UP, 20: UP, 30: UP, 40: DOWN, 50: UP, 60: None, 70: UP, 80: DOWN, 90: UP, 100: UP},
+                      min_frames=4)
+    tally = score(solver, cases, answers, runtime_fps=60.0)
+    assert (tally.total, tally.correct, tally.unanswered) == (8, 6, 2)  # r1 2, r2 1 of 2, r3 1 of 2, r4 1, r6 1
+    assert (tally.runes, tally.runes_right) == (5, 3)  # r1, r4, r6 at the video rate
+    assert (tally.runes_runtime, tally.runes_right_runtime) == (5, 2)  # r6's Failure at the runtime rate
+    assert [(rune.clip_id, rune.arrows, rune.correct, rune.correct_runtime) for rune in tally.rune_results] == [
+        ("r1", 2, 2, 2), ("r2", 2, 1, 1), ("r3", 2, 1, 1), ("r4", 1, 1, 1), ("r6", 1, 1, 0)]  # first-seen order
+    assert [(rune.right, rune.right_runtime) for rune in tally.rune_results] == [
+        (True, True), (False, False), (False, False), (True, True), (True, False)]
+    assert score(solver, (), answers).runes == 0 and score(solver, (), answers).rune_results == ()
 
 
 def test_the_runtime_rate_scores_the_subsampled_frames_and_the_video_rate_scores_all_of_them() -> None:
@@ -128,8 +153,9 @@ def test_answer_rows_with_no_clip_are_reported_and_counted_not_dropped() -> None
 
 def test_tally_holds_what_the_run_log_line_needs() -> None:
     tally = Tally(correct=5, total=6, correct_runtime=4, total_runtime=6, failures=1, failures_runtime=2, unanswered=0,
-                  unmatched_lines=())
+                  unmatched_lines=(), rune_results=(RuneResult("c1", 6, 5, 4),))
     assert (tally.correct, tally.total, tally.correct_runtime, tally.total_runtime) == (5, 6, 4, 6)
+    assert (tally.runes, tally.runes_right, tally.runes_runtime, tally.runes_right_runtime) == (1, 0, 1, 0)
 
 
 # --- 2. choosing -------------------------------------------------------------------------------------------------
@@ -144,7 +170,36 @@ def _by_answers(candidates: Sequence[Scripted]) -> str:
     return chosen.unwrap().name
 
 
-def test_choose_by_answers_ranks_runtime_accuracy_then_fewer_failures_then_order() -> None:
+def _three_clips() -> tuple[tuple[SpinCase, ...], Answers]:
+    """Clips A, B and C of 2 spinning arrows each (tags 10-60); Hong reads UP on all six."""
+    cases = tuple(_case(clip, i, 10 + 20 * (2 * n + i)) for n, clip in enumerate("ABC") for i in range(2))
+    return cases, _answers({(clip, i): UP for clip in "ABC" for i in range(2)})
+
+
+def _pick(candidates: Sequence[Scripted], cases: Sequence[SpinCase], answers: Answers) -> str:
+    chosen = choose_by_answers(candidates, cases, answers)
+    assert isinstance(chosen, Success)
+    return chosen.unwrap().name
+
+
+def test_choose_by_answers_ranks_runes_right_before_arrow_accuracy_and_before_failures() -> None:
+    cases, answers = _three_clips()
+    # X: right on A0, B0, C0, C1 (4/6 arrows, 1/3 runes, no Failure); Y: right on A0, A1, B0, B1, fails C0 (4/6, 2/3, one)
+    x = Scripted("x", {10: UP, 30: DOWN, 50: UP, 70: DOWN, 90: UP, 110: UP})
+    y = Scripted("y", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: DOWN})
+    assert _pick([x, y], cases, answers) == "y" and _pick([y, x], cases, answers) == "y"
+    tallies = {name: score(solver, cases, answers) for name, solver in (("x", x), ("y", y))}
+    assert [(t.correct_runtime, t.total_runtime, t.runes_right_runtime, t.runes_runtime, t.failures_runtime)
+            for t in tallies.values()] == [(4, 6, 1, 3, 0), (4, 6, 2, 3, 1)]
+    # more runes right outranks a higher arrow accuracy: p is right on 3 of 5 arrows but on 1 of 3 runes
+    solo = (_case("A", 0, 10), _case("A", 1, 30), _case("A", 2, 50), _case("B", 0, 70), _case("C", 0, 90))
+    solo_answers = _answers({("A", 0): UP, ("A", 1): UP, ("A", 2): UP, ("B", 0): UP, ("C", 0): UP})
+    p = Scripted("p", {10: UP, 30: UP, 50: UP, 70: DOWN, 90: DOWN})
+    q = Scripted("q", {10: DOWN, 30: DOWN, 50: DOWN, 70: UP, 90: UP})  # right on 2 of 5 arrows, 2 of 3 runes
+    assert _pick([p, q], solo, solo_answers) == "q"
+
+
+def test_choose_by_answers_ranks_arrow_accuracy_then_fewer_failures_then_order_when_runes_right_tie() -> None:
     two_right_clean = Scripted("a", {10: UP, 20: UP, 30: DOWN, 40: DOWN})  # 2/4, no Failure
     two_right_one_failure = Scripted("b", {10: UP, 20: UP, 30: DOWN, 40: None})  # 2/4, one Failure
     same_as_a = Scripted("c", {10: UP, 20: UP, 30: DOWN, 40: DOWN})
@@ -208,7 +263,7 @@ def test_subsample_keeps_every_kth_frame_and_its_stamp_and_changes_nothing_else(
 # --- 3. the run log (looks.jsonl, written by judge in piece 2) -----------------------------------------------------
 
 _TALLY = Tally(correct=5, total=6, correct_runtime=4, total_runtime=6, failures=1, failures_runtime=2, unanswered=0,
-               unmatched_lines=())
+               unmatched_lines=(), rune_results=())
 
 
 def _look(round_name: str = "r1", rule: str = "A") -> dict[str, object]:
