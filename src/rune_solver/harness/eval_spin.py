@@ -1,6 +1,7 @@
-"""Spinning-arrow evaluation (plan task C11): consistency, the scoring engine and the run log (piece 1 of 2).
+"""Spinning-arrow evaluation (plan task C11): consistency, the scoring engine, the run log and `judge`.
 
     python -m src.rune_solver.harness.eval_spin consistency --data data/runes [--runtime-fps N] [--out DIR]
+    python -m src.rune_solver.harness.eval_spin judge --data data/runes --answers PATH [--runtime-fps N] [--out DIR]
 
 `consistency` (step 1) reads no answers and has no `--answers` argument; it never calls `load_answers` and prints no
 accuracy. It runs every candidate of `all_candidates()` on three sets of spinning arrows (every clip's arrows on their
@@ -19,8 +20,16 @@ runes (a rune is right when all its spinning arrows are); `choose_by_answers` is
 every spinning arrow with an answer row is a trial (`solved` is information only; a flagged clip is still scored, and is
 marked in its `RuneResult` and in `describe_tally`), and each result is labelled `AGAINST_HONG`. `Tally` carries
 `Answers.unmatched_lines`, so a scored run cannot drop answers.csv lines that matched no clip. The run log (step 3) is
-`looks.jsonl` under the truth folder: `look_record`, `append_look`, `read_looks`, `code_sha256`; `judge` (piece 2)
-writes it, and nothing is gated on it (no sealing, H126).
+`looks.jsonl` under the truth folder: `look_record`, `append_look`, `read_looks`, `code_sha256`; `judge` writes it,
+and nothing is gated on it (no sealing, H126).
+
+`judge` (step J) reads Hong's answers.csv (`load_answers`) and runs `judging`'s rounds on every clip's spinning arrows
+on their whole span (H127: all of them are trials): each round chooses the method on the other runes' answers and scores
+it on the rune left out, the ship round chooses on all of them, and `judging.check` is the four-tries check. It writes
+`report.json` and `summary.txt` and appends one run-log line per round, all of one run with one time stamp. It refuses
+(exit 2, before it scores or writes anything) an existing `--out`, a missing `--data` or `spin_truth/`, a missing or bad
+answers file, and an answers.csv row that matches no clip (check-answers' message, C208-JUDGE-UNM-D1). It sets no
+constant: step F does that from the result.
 """
 
 import argparse
@@ -32,7 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import cv2
 import numpy as np
@@ -42,8 +51,11 @@ from returns.result import Failure, Result, Success
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries, load_burst_frames, series_for
 from src.rune_solver.detector import ArrowDetector, read_crop
-from src.rune_solver.spin_cases import Answers, SpinCase, load_spin_cases
+from src.rune_solver.spin_cases import Answers, SpinCase, load_answers, load_spin_cases, no_clip_message
 from src.rune_solver.spinning import SpinSolver, all_candidates
+
+if TYPE_CHECKING:  # judging imports this module at module level, so at run time `judge` imports it itself
+    from src.rune_solver.judging import JudgeRun
 
 DEFAULT_RUNTIME_FPS: Final = 60.0  # C7's T6 figure is not recorded yet; the report says when this default is used
 LOOKS_FILE: Final = "looks.jsonl"  # data/runes/spin_truth/looks.jsonl: one JSON line per judge round
@@ -497,6 +509,202 @@ def _write_outputs(out: Path, report: Mapping[str, Any], summary: str) -> Result
     return Success(None)
 
 
+# --- step J: judge -------------------------------------------------------------------------------------------------
+
+def _cases_in(cases: Sequence[SpinCase], clip_ids: Sequence[str]) -> list[SpinCase]:
+    return [case for case in cases if case.clip_id in clip_ids]
+
+
+def judge(candidates: Sequence[SpinSolver], cases: Sequence[SpinCase], answers: Answers,
+          runtime_fps: float = DEFAULT_RUNTIME_FPS) -> Result[JudgeRun, str]:
+    """Step J (plan C11): one round per rune (clip) chooses the method with `choose_by_answers` on the other clips'
+    answers and scores the choice on the clip left out; the ship round chooses on every clip and scores none; every
+    candidate also gets its own tally over all of `cases` (`by_candidate`), which gives the ranking; then `check`.
+
+    `cases` are the span cases (`load_spin_cases(..., span=True)`): the window cases leave out a clip whose window was
+    cut short, which would take its arrows out of the check (H127). Each round's choice is given only its tune clips'
+    cases, so it reads only their answers. The ship round's choice and the first name of the ranking are the same
+    candidate (both rank the same tallies with `rank_by_tally`); the shipped name is still taken from the ship round."""
+    from src.rune_solver import judging  # judging imports this module at module level, so the cycle is broken here
+
+    if not candidates:
+        return Failure("no candidates to run")
+    clip_rounds = judging.rounds(cases)
+    if not clip_rounds:
+        return Failure("no spinning arrows to judge")
+    folds: list[tuple[judging.Round, Tally]] = []
+    choices: dict[str, str] = {}
+    for round_ in clip_rounds:
+        chosen = choose_by_answers(candidates, _cases_in(cases, round_.tune_clip_ids), answers, runtime_fps)
+        if not is_successful(chosen):
+            return Failure(chosen.failure())
+        choices[round_.name] = chosen.unwrap().name
+        folds.append((round_, score(chosen.unwrap(), _cases_in(cases, round_.score_clip_ids), answers, runtime_fps)))
+    ship = judging.ship_round(cases)
+    shipping = choose_by_answers(candidates, _cases_in(cases, ship.tune_clip_ids), answers, runtime_fps)
+    if not is_successful(shipping):
+        return Failure(shipping.failure())
+    shipped = shipping.unwrap().name
+    choices[ship.name] = shipped
+    by_candidate = {candidate.name: score(candidate, cases, answers, runtime_fps) for candidate in candidates}
+    ranking = judging.rank_candidates(by_candidate)
+    retry_order = (shipped, *(name for name in ranking if name != shipped))
+    return Success(judging.JudgeRun(
+        rounds=tuple(folds), ship=ship, choices=choices, by_candidate=by_candidate, ranking=ranking, shipped=shipped,
+        retry_order=retry_order, check=judging.check(folds, retry_order, by_candidate)))
+
+
+def _counts(tally: Tally) -> dict[str, int]:
+    return {"correct": tally.correct, "total": tally.total, "correct_runtime": tally.correct_runtime,
+            "total_runtime": tally.total_runtime, "failures": tally.failures, "failures_runtime": tally.failures_runtime,
+            "unanswered": tally.unanswered, "runes": tally.runes, "runes_right": tally.runes_right,
+            "runes_right_runtime": tally.runes_right_runtime}
+
+
+def judge_report(found: JudgeRun, candidates: Sequence[SpinSolver], cases: Sequence[SpinCase], answers: Answers,
+                 runtime_fps: float, runtime_fps_given: bool, judge_runs: int) -> dict[str, Any]:
+    """report.json of a judge run: the rounds, every candidate's tally, the ranking, the check, and per case the clip,
+    the arrow, the round that scored it, Hong's direction and each candidate's answer or failure text at both rates."""
+    scored_in = {clip: round_.name for round_, _ in found.rounds for clip in round_.score_clip_ids}
+    check = found.check
+    rounds: list[dict[str, Any]] = [
+        {"round": round_.name, "tune_clip_ids": list(round_.tune_clip_ids), "score_clip_ids": list(round_.score_clip_ids),
+         "method": found.choices[round_.name], **_counts(tally)} for round_, tally in found.rounds]
+    rounds.append({"round": found.ship.name, "tune_clip_ids": list(found.ship.tune_clip_ids), "score_clip_ids": [],
+                   "method": found.choices[found.ship.name]})
+
+    def reading(candidate: SpinSolver, case: SpinCase, rate: str) -> dict[str, Any]:
+        read = read_case(candidate, case, None if rate == "video" else runtime_fps)
+        return {"answer": _answer_name(read), "failure": read.failure, "frames": read.frames}
+
+    def expected(case: SpinCase) -> str | None:
+        direction = answers.by_arrow.get((case.clip_id, case.arrow_index))
+        return None if direction is None else direction.name
+
+    return {
+        "tool": "eval_spin judge", "reads_answers": True, "label": AGAINST_HONG, "runtime_fps": runtime_fps,
+        "runtime_fps_given": runtime_fps_given, "candidates": [candidate.name for candidate in candidates],
+        "judge_runs": judge_runs, "rounds": rounds,
+        "by_candidate": {name: _counts(tally) for name, tally in found.by_candidate.items()},
+        "ranking": list(found.ranking), "shipped": found.shipped, "retry_order": list(found.retry_order),
+        "check": {"method": check.method, "ranking": list(check.ranking), "correct": check.correct, "total": check.total,
+                  "runes_right": check.runes_right, "runes": check.runes,
+                  "first_try": {str(k): v for k, v in check.first_try.items()},
+                  "within4": {str(k): v for k, v in check.within4.items()}, "warn": check.warn, "reason": check.reason},
+        "flagged": dict(answers.flagged),
+        "cases": [{"clip": case.clip_id, "arrow": case.arrow_index, "round": scored_in[case.clip_id],
+                   "expected": expected(case),
+                   "reads": {rate: {candidate.name: reading(candidate, case, rate) for candidate in candidates}
+                             for rate in RATES}} for case in cases]}
+
+
+def summarise_judge(found: JudgeRun, answers: Answers, data: Path, answers_csv: Path, candidates: Sequence[SpinSolver],
+                    runtime_fps: float, runtime_fps_given: bool, judge_runs: int) -> str:
+    """The text of summary.txt for a judge run: the check, the ranking, what the check can show, the chances with the
+    counts they rest on, the rounds, the run count and the flagged clips (plan C11 step J and step 3)."""
+    check = found.check
+    where = "--runtime-fps" if runtime_fps_given else "the default; C7's T6 figure was not passed with --runtime-fps"
+    accuracy = f"{check.correct}/{check.total}" + (f" = {check.correct / check.total:.1%}" if check.total else "")
+    lines = [
+        f"Spinning-arrow judging: the four-tries check (plan C11 step J). Every figure is {AGAINST_HONG}.",
+        f"data: {data}",
+        f"answers: {answers_csv}",
+        f"candidates: {', '.join(candidate.name for candidate in candidates)}",
+        f"runtime rate: {runtime_fps:g} fps ({where})",
+        "",
+        ("WARNING: " if check.warn else "No warning: ") + check.reason,
+        "A warning sends C10 and C10b back for another reader or rule before Hong's in-game session; it never sets or "
+        "clears ACCURACY_UNVERIFIED and blocks no merge.",
+        f"Shipped method (step F's METHOD_NAME; this run sets no constant): {found.shipped}",
+        f"Retry order (step F's RETRY_ORDER): {', '.join(found.retry_order)}",
+        "",
+        f"What this check can show: {check.total} spinning arrow(s) on {check.runes} rune(s), against Hong's by-eye "
+        f"reading, and every figure is optimistic: the arrows of a rune share a clip, and the choice is tuned on the same "
+        f"{check.runes} rune(s). The real test is Hong's own in game (H126).",
+        f"Out-of-fold accuracy at the runtime rate: p = {accuracy}; {check.runes_right}/{check.runes} rune(s) had every "
+        f"spinning arrow right.",
+        "The chances below assume every try sees a fresh panel, which is not verified (plan DC9, Not verified 18):"]
+    for k in sorted(check.first_try):
+        lines.append(f"  {k} spinning arrows: first try p^{k} = {check.first_try[k]:.1%}, within 4 tries "
+                     f"{check.within4[k]:.1%}; each rests on the {check.total} out-of-fold arrows "
+                     f"(p = {check.correct}/{check.total})")
+    lines += ["", "Rounds: each rune is left out in turn; the method is chosen on the other runes' answers and scored on "
+                  "the rune left out. The ship round chooses on every rune and scores none."]
+    for round_, tally in found.rounds:
+        lines.append(f"  {round_.name}: chose {found.choices[round_.name]}; {describe_tally(tally)}")
+    lines.append(f"  {found.ship.name}: chose {found.choices[found.ship.name]} on {len(found.ship.tune_clip_ids)} clip(s); "
+                 f"scores none")
+    lines += ["", "Candidates, best first (each scored on every arrow: its own leave-one-rune-out tally):"]
+    lines += [f"  {place}. {name}: {describe_tally(found.by_candidate[name])}"
+              for place, name in enumerate(found.ranking, start=1)]
+    flagged = [f"{clip} ({reason})" for clip, reason in sorted(answers.flagged.items())]
+    lines += ["",
+              f"Number of judge runs logged: {judge_runs}, this one included ({LOOKS_FILE}); every rerun after a change "
+              f"makes the out-of-fold figure drift optimistic (nothing is gated on it, H126).",
+              f"Flagged clips, still scored (H127), for Hong to recheck: {', '.join(flagged) or 'none'}",
+              "answers.csv lines with no clip: none (a judge run refuses a file that has one)",
+              f"Arrows with no answer row, not trials: {found.by_candidate[found.shipped].unanswered}"]
+    return "\n".join(lines) + "\n"
+
+
+def _stop(message: str) -> int:
+    print(message, file=sys.stderr)
+    return 2
+
+
+def _run_judge(args: argparse.Namespace, root: Path, data: Path, truth: Path, out: Path,
+               candidates: Sequence[SpinSolver]) -> int:
+    """The `judge` command after the refusals `run` shares with `consistency`. Everything that can refuse comes before
+    the scoring, and the scoring before the first file is written; the run-log lines are appended last."""
+    loaded_cases = load_spin_cases(truth, span=True)
+    if not is_successful(loaded_cases):
+        return _stop(loaded_cases.failure())
+    cases = loaded_cases.unwrap()
+    if not cases:
+        return _stop(f"no spinning arrows in {truth}")
+    answers_csv = root / args.answers
+    loaded = load_answers(answers_csv, truth)
+    if not is_successful(loaded):
+        return _stop(loaded.failure())
+    answers = loaded.unwrap()
+    if answers.unmatched_lines:  # check-answers refuses the same rows with the same text (C208-JUDGE-UNM-D1)
+        return _stop(no_clip_message(answers_csv, answers.unmatched_lines))
+    sha = code_sha256()
+    if not is_successful(sha):
+        return _stop(sha.failure())
+    earlier = read_looks(truth)
+    if not is_successful(earlier):
+        return _stop(earlier.failure())
+    runtime_fps = DEFAULT_RUNTIME_FPS if args.runtime_fps is None else args.runtime_fps
+    judged = judge(candidates, cases, answers, runtime_fps)
+    if not is_successful(judged):
+        return _stop(judged.failure())
+    found = judged.unwrap()
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # one stamp for every round line, which counts the runs
+    judge_runs = len({look.get("utc") for look in earlier.unwrap()} | {stamp})
+    given = args.runtime_fps is not None
+    report = judge_report(found, candidates, cases, answers, runtime_fps, given, judge_runs)
+    summary = summarise_judge(found, answers, data, answers_csv, candidates, runtime_fps, given, judge_runs)
+    written = _write_outputs(out, report, summary)
+    if not is_successful(written):
+        return _stop(written.failure())
+    nothing = Tally(correct=0, total=0, correct_runtime=0, total_runtime=0, failures=0, failures_runtime=0, unanswered=0,
+                    unmatched_lines=(), rune_results=())  # the ship round scores no clip
+    tallies = {round_.name: tally for round_, tally in found.rounds}
+    for round_ in (*(round_ for round_, _ in found.rounds), found.ship):
+        clips = (*round_.tune_clip_ids, *round_.score_clip_ids)
+        record = look_record(round_name=round_.name, method=found.choices[round_.name], code_sha256=sha.unwrap(),
+                             batches=[case.batch for case in _cases_in(cases, clips)],
+                             tune_clip_ids=round_.tune_clip_ids, score_clip_ids=round_.score_clip_ids,
+                             tally=tallies.get(round_.name, nothing), utc=stamp)
+        appended = append_look(truth, record)
+        if not is_successful(appended):
+            return _stop(appended.failure())
+    print(summary, end="")
+    print(f"report: {out / 'report.json'}")
+    return 0
+
+
 def _positive_rate(text: str) -> float:
     try:
         value = float(text)
@@ -509,45 +717,47 @@ def _positive_rate(text: str) -> float:
 
 def run(argv: Sequence[str], repo_root: Path | None = None, candidates: Sequence[SpinSolver] | None = None,
         box_reader: BoxReader | None = None) -> int:
-    """CLI entry. Exit 0, or 2 when the tool could not run (a message on stderr, never a traceback). `candidates` and
-    `box_reader` are test seams: the real run uses `all_candidates()` and Stage B."""
+    """CLI entry (`consistency` or `judge`). Exit 0, or 2 when the tool could not run (a message on stderr, never a
+    traceback). `candidates` and `box_reader` are test seams: the real run uses `all_candidates()` and Stage B."""
     parser = argparse.ArgumentParser(prog="python -m src.rune_solver.harness.eval_spin",
                                      description="Spinning-arrow evaluation (plan C11).")
     commands = parser.add_subparsers(dest="command", required=True)
     consistency = commands.add_parser("consistency", help="Failures and agreement of every candidate; reads no answers")
-    consistency.add_argument("--data", required=True, type=Path, help="the staged data/runes folder; only read")
-    consistency.add_argument("--runtime-fps", type=_positive_rate, default=None,
+    judge_parser = commands.add_parser(
+        "judge", help="the four-tries check: choose leave-one-rune-out and score against Hong's answers")
+    for command in (consistency, judge_parser):
+        command.add_argument("--data", required=True, type=Path, help="the staged data/runes folder; only read")
+        command.add_argument("--runtime-fps", type=_positive_rate, default=None,
                              help=f"the distinct-frame rate C7's T6 measured (default {DEFAULT_RUNTIME_FPS:g})")
-    consistency.add_argument("--out", type=Path, help="new report folder (default: <data>/eval_spin/<UTC stamp>)")
+        command.add_argument("--out", type=Path, help="new report folder (default: <data>/eval_spin/<UTC stamp>)")
+    judge_parser.add_argument("--answers", required=True, type=Path, help="Hong's answers.csv; only read")
     args = parser.parse_args(list(argv))
     root = _repo_root() if repo_root is None else Path(repo_root)
     data = root / args.data
     out = root / args.out if args.out is not None else data / "eval_spin" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     chosen = tuple(all_candidates() if candidates is None else candidates)
 
-    def stop(message: str) -> int:
-        print(message, file=sys.stderr)
-        return 2
-
     if not data.is_dir():
-        return stop(f"--data folder not found: {data}")
+        return _stop(f"--data folder not found: {data}")
     truth = data / TRUTH_DIR
     if not truth.is_dir():
-        return stop(f"no {TRUTH_DIR} folder in {data}: {truth}")
+        return _stop(f"no {TRUTH_DIR} folder in {data}: {truth}")
     if out.exists():
-        return stop(f"--out {out} already exists; choose a new folder")
+        return _stop(f"--out {out} already exists; choose a new folder")
     if not chosen:
-        return stop("no candidates to run")
+        return _stop("no candidates to run")
+    if args.command == "judge":
+        return _run_judge(args, root, data, truth, out, chosen)
     span = load_spin_cases(truth, span=True)
     window = load_spin_cases(truth, span=False)
     for loaded in (span, window):
         if not is_successful(loaded):
-            return stop(loaded.failure())
+            return _stop(loaded.failure())
     if not span.unwrap():
-        return stop(f"no spinning arrows in {truth}")
+        return _stop(f"no spinning arrows in {truth}")
     burst = _burst_set(data, box_reader)
     if not is_successful(burst):
-        return stop(burst.failure())
+        return _stop(burst.failure())
     burst_set, infos = burst.unwrap()
     sets = (
         CaseSet("span", "Every clip's spinning arrows, whole span (each arrow is a trial)", span.unwrap()),
@@ -561,7 +771,7 @@ def run(argv: Sequence[str], repo_root: Path | None = None, candidates: Sequence
     summary = summarise(report, data)
     written = _write_outputs(out, report, summary)
     if not is_successful(written):
-        return stop(written.failure())
+        return _stop(written.failure())
     print(summary, end="")
     print(f"report: {out / 'report.json'}")
     return 0

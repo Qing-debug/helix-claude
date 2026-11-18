@@ -6,19 +6,21 @@ still scored (the plan's "solved = y, non-quarantined" text in step 2 and test 1
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 import pytest
+from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.rune_solver import spin_cases
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
-from src.rune_solver.harness import eval_spin
+from src.rune_solver.harness import eval_spin, spin_truth
 from src.rune_solver.harness.eval_spin import (
     BoxReader,
     RuneResult,
@@ -28,6 +30,7 @@ from src.rune_solver.harness.eval_spin import (
     code_sha256,
     codec_of,
     describe_tally,
+    judge,
     look_record,
     rank_by_tally,
     read_looks,
@@ -36,6 +39,7 @@ from src.rune_solver.harness.eval_spin import (
     stride,
     subsample,
 )
+from src.rune_solver.judging import Round, rank_candidates
 from src.rune_solver.spin_cases import Answers, SpinCase
 
 UP, DOWN, LEFT, RIGHT = Arrow.UP, Arrow.DOWN, Arrow.LEFT, Arrow.RIGHT
@@ -568,3 +572,229 @@ def test_load_answers_is_named_only_in_spin_cases_eval_spin_and_spin_truth() -> 
              if "load_answers" in path.read_text(encoding="utf-8")}
     assert named <= {"spin_cases.py", "harness/eval_spin.py", "harness/spin_truth.py"}
     assert {"spin_cases.py", "harness/spin_truth.py"} <= named  # the pin reads real files
+
+
+# --- J. judge (piece B of C11 piece 2): the rounds, the ship round, test 3 ------------------------------------------
+
+class SpyArrows(Mapping[tuple[str, int], Arrow]):
+    """A by_arrow map that records every key read (`Mapping.get` reads through `__getitem__`)."""
+
+    def __init__(self, data: Mapping[tuple[str, int], Arrow]) -> None:
+        self._data = dict(data)
+        self.read: list[tuple[str, int]] = []
+
+    def __getitem__(self, key: tuple[str, int]) -> Arrow:
+        self.read.append(key)
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[tuple[str, int]]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+
+_TAGS = {("a", 0): 10, ("a", 1): 20, ("b", 0): 30, ("b", 1): 40, ("c", 0): 50, ("c", 1): 60}
+_JUDGED_CASES = tuple(_case(clip, arrow, tag) for (clip, arrow), tag in _TAGS.items())
+_S1_ANSWERS: Mapping[int, Arrow | None] = {10: UP, 20: UP, 30: UP, 40: UP, 50: DOWN, 60: DOWN}  # right on a and b, wrong on c
+_S2_ANSWERS: Mapping[int, Arrow | None] = {10: DOWN, 20: DOWN, 30: DOWN, 40: DOWN, 50: UP, 60: UP}  # right on c only
+
+
+def _spy_answers() -> tuple[SpyArrows, Answers]:
+    spy = SpyArrows({key: UP for key in _TAGS})  # Hong reads UP on every spinning arrow
+    return spy, _answers(spy)
+
+
+@pytest.mark.parametrize("order", [("s1", "s2"), ("s2", "s1"), ("s1_twin", "s1", "s2"), ("s2", "s1", "s1_twin")])
+def test_each_rounds_choice_reads_only_its_tune_clips_answers_and_the_ship_choice_tops_the_ranking(
+        order: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    named = {c.name: c for c in (Scripted("s1", _S1_ANSWERS), Scripted("s2", _S2_ANSWERS),
+                                 Scripted("s1_twin", _S1_ANSWERS))}
+    candidates = [named[name] for name in order]
+    spy, answers = _spy_answers()
+    real = eval_spin.choose_by_answers
+    choices: list[tuple[set[str], set[tuple[str, int]]]] = []  # (the tune clips given, the answer keys the choice read)
+
+    def spying(cands: Sequence[Scripted], tune_cases: Sequence[SpinCase], answered: Answers,
+               runtime_fps: float = eval_spin.DEFAULT_RUNTIME_FPS) -> Result[Scripted, str]:
+        spy.read.clear()
+        result = real(cands, tune_cases, answered, runtime_fps)
+        choices.append(({case.clip_id for case in tune_cases}, set(spy.read)))
+        return result
+
+    monkeypatch.setattr(eval_spin, "choose_by_answers", spying)
+    judged = judge(candidates, _JUDGED_CASES, answers)
+    assert is_successful(judged)
+    found = judged.unwrap()
+    # three leave-one-rune-out rounds, then the ship round: each choice read only the answers of its tune clips
+    assert [tune for tune, _ in choices] == [{"b", "c"}, {"a", "c"}, {"a", "b"}, {"a", "b", "c"}]
+    for tune, read in choices:
+        assert read == {key for key in _TAGS if key[0] in tune}
+    assert [round_.name for round_, _ in found.rounds] == ["leave-out a", "leave-out b", "leave-out c"]
+    assert found.ship == Round("ship", ("a", "b", "c"), ()) and found.choices.keys() == {r.name for r, _ in found.rounds} | {"ship"}
+    # the shipped method is the ship round's choice, and it is the first name of the ranking (plan C11 step J, pinned)
+    assert found.shipped == found.choices["ship"] == found.ranking[0] == rank_candidates(found.by_candidate)[0]
+    chosen_on_all = real(candidates, _JUDGED_CASES, answers)
+    assert is_successful(chosen_on_all) and chosen_on_all.unwrap().name == found.shipped
+    assert found.retry_order == (found.shipped, *(name for name in found.ranking if name != found.shipped))
+    assert sorted(found.ranking) == sorted(order) == sorted(found.by_candidate)
+
+
+def test_judge_chooses_without_the_runes_answers_so_a_rune_is_not_scored_by_a_choice_that_saw_them() -> None:
+    s1, s2 = Scripted("s1", _S1_ANSWERS), Scripted("s2", _S2_ANSWERS)
+    _, answers = _spy_answers()
+    judged = judge([s1, s2], _JUDGED_CASES, answers)
+    assert is_successful(judged)
+    found = judged.unwrap()
+    assert [found.choices[name] for name in ("leave-out a", "leave-out b", "leave-out c", "ship")] == ["s1"] * 4
+    folds = {round_.name: (tally.correct_runtime, tally.total_runtime) for round_, tally in found.rounds}
+    assert folds == {"leave-out a": (2, 2), "leave-out b": (2, 2), "leave-out c": (0, 2)}  # s2 gets c right, but a choice that saw c is not allowed
+    assert (found.check.correct, found.check.total, found.check.warn) == (4, 6, True)
+    assert (found.by_candidate["s1"].correct_runtime, found.by_candidate["s2"].correct_runtime) == (4, 2)
+    assert found.ranking == ("s1", "s2") and found.shipped == "s1" and found.retry_order == ("s1", "s2")
+    assert found.check.method == "s1" and found.check.ranking == found.retry_order
+
+
+def test_judge_with_no_candidates_or_no_cases_is_a_failure() -> None:
+    _, answers = _spy_answers()
+    assert isinstance(judge([], _JUDGED_CASES, answers), Failure)
+    assert isinstance(judge([Scripted("s1", _S1_ANSWERS)], (), answers), Failure)
+
+
+# --- J. the `judge` command: refusals, outputs, the run log ------------------------------------------------------------
+
+_GOOD_ROWS = ("a_1.mp4,0:00,U U L U", "b_1.mp4,0:00,U U U U")  # a_1's static letters 1 and 3 match Stage B (UP, LEFT)
+
+
+def _answers_csv(tmp_path: Path, *rows: str) -> Path:
+    path = tmp_path / "answers.csv"
+    path.write_text(chr(10).join(("video,time,directions", *rows)) + chr(10), encoding="utf-8")
+    return path
+
+
+def _judge(tmp_path: Path, data: Path, answers: Path, *extra: str, out_name: str = "out") -> tuple[int, Path]:
+    out = tmp_path / out_name
+    code = run(["judge", "--data", str(data), "--answers", str(answers), "--out", str(out), *extra], repo_root=tmp_path,
+               candidates=[_A, _B])
+    return code, out
+
+
+def _looks(data: Path) -> list[dict[str, Any]]:
+    text = (data / "spin_truth" / "looks.jsonl").read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def test_judge_scores_every_clip_on_its_span_writes_report_and_summary_and_one_log_line_per_round(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    data = _layout(tmp_path)
+    code, out = _judge(tmp_path, data, _answers_csv(tmp_path, *_GOOD_ROWS))
+    assert code == 0
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert report["tool"] == "eval_spin judge" and report["label"] == eval_spin.AGAINST_HONG
+    assert [(r["round"], r["method"]) for r in report["rounds"]] == [("leave-out a_1", "b"), ("leave-out b_1", "a"), ("ship", "b")]
+    assert (report["shipped"], report["ranking"], report["retry_order"]) == ("b", ["b", "a"], ["b", "a"])
+    cases = {(c["clip"], c["arrow"]): c for c in report["cases"]}
+    # the window-cut clip b_1 is judged too: its 4 arrows are in a round (H127), so 6 arrows and not 2
+    assert sorted(cases) == [("a_1", 1), ("a_1", 3), ("b_1", 0), ("b_1", 1), ("b_1", 2), ("b_1", 3)]
+    assert cases[("b_1", 3)]["round"] == "leave-out b_1" and cases[("b_1", 3)]["expected"] == "UP"
+    assert cases[("b_1", 3)]["reads"]["runtime"]["a"] == {"answer": None, "failure": "a: no answer", "frames": 3}
+    assert cases[("a_1", 1)]["reads"]["video"]["b"]["answer"] == "DOWN" and cases[("a_1", 1)]["round"] == "leave-out a_1"
+    assert (report["check"]["correct"], report["check"]["total"], report["check"]["warn"]) == (4, 6, True)
+    looks = _looks(data)
+    assert [(look["round"], look["method"], look["tune_clip_ids"], look["score_clip_ids"]) for look in looks] == [
+        ("leave-out a_1", "b", ["b_1"], ["a_1"]), ("leave-out b_1", "a", ["a_1"], ["b_1"]), ("ship", "b", ["a_1", "b_1"], [])]
+    assert [(look["correct_runtime"], look["total_runtime"]) for look in looks] == [(1, 2), (3, 4), (0, 0)]
+    assert len({look["utc"] for look in looks}) == 1 and looks[0]["batches"] == ["20261118T120000Z"]
+    assert all(len(look["code_sha256"]) == 64 for look in looks)
+    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    p = 4 / 6
+    for text in ("WARNING", "2 of 6", eval_spin.AGAINST_HONG, "optimistic", "H126", "judge runs logged: 1", "b, a",
+                 "leave-out a_1: chose b", "6 spinning arrow(s) on 2 rune(s)", "p = 4/6",
+                 "fresh panel", "each rests on the 6 out-of-fold arrows",
+                 f"2 spinning arrows: first try p^2 = {p ** 2:.1%}, within 4 tries {1 - (1 - p ** 2) ** 4:.1%}",
+                 f"4 spinning arrows: first try p^4 = {p ** 4:.1%}, within 4 tries {1 - (1 - p ** 4) ** 4:.1%}"):
+        assert text in summary, text
+    assert "report: " + str(out / "report.json") in capsys.readouterr().out
+
+
+def test_every_round_line_of_one_run_shares_one_time_stamp_and_the_summary_counts_the_runs(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = [0]
+
+    class Clock(datetime):  # every call to now() is a different second
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> "Clock":
+            ticks[0] += 1
+            return cls(2026, 11, 18, 12, 0, ticks[0], tzinfo=tz)
+
+    monkeypatch.setattr(eval_spin, "datetime", Clock)
+    data = _layout(tmp_path)
+    answers = _answers_csv(tmp_path, *_GOOD_ROWS)
+    assert _judge(tmp_path, data, answers)[0] == 0
+    first = _looks(data)
+    assert len(first) == 3 and len({look["utc"] for look in first}) == 1
+    code, out = _judge(tmp_path, data, answers, out_name="out2")
+    assert code == 0 and len({look["utc"] for look in _looks(data)}) == 2  # two runs, two stamps, six lines
+    assert "judge runs logged: 2" in (out / "summary.txt").read_text(encoding="utf-8")
+
+
+def test_the_run_count_is_the_earlier_runs_in_the_log_plus_this_one_and_a_broken_log_is_refused(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    data = _layout(tmp_path)
+    truth = data / "spin_truth"
+    for stamp in ("2026-11-17T09:00:00Z", "2026-11-17T09:00:00Z", "2026-11-17T10:00:00Z"):  # two earlier runs
+        assert is_successful(append_look(truth, look_record(
+            round_name="r", method="a", code_sha256="0" * 64, batches=[], tune_clip_ids=[], score_clip_ids=[],
+            tally=_TALLY, utc=stamp)))
+    answers = _answers_csv(tmp_path, *_GOOD_ROWS)
+    code, out = _judge(tmp_path, data, answers)
+    assert code == 0 and "judge runs logged: 3" in (out / "summary.txt").read_text(encoding="utf-8")
+    assert len(_looks(data)) == 6
+    (truth / "looks.jsonl").write_text("not json" + chr(10), encoding="utf-8")
+    capsys.readouterr()
+    code, again = _judge(tmp_path, data, answers, out_name="out3")
+    err = capsys.readouterr().err
+    assert code == 2 and "looks.jsonl" in err and "Traceback" not in err and not again.exists()
+    assert (truth / "looks.jsonl").read_text(encoding="utf-8") == "not json" + chr(10)  # nothing appended
+
+
+def test_judge_refuses_an_answers_row_with_no_clip_before_scoring_or_writing_and_says_what_check_answers_says(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """C208-JUDGE-UNM-D1 = C: exit 2, check-answers' message (both fixes in it), nothing scored or written."""
+    data = _layout(tmp_path)
+    answers = _answers_csv(tmp_path, *_GOOD_ROWS, "c_1.mp4,0:00,U U U U")  # line 4: a rune that was never ingested
+    code, out = _judge(tmp_path, data, answers)
+    err = capsys.readouterr().err
+    assert code == 2 and "line 4," in err and "Traceback" not in err
+    assert "if this rune is new, run spin_truth ingest --add first" in err
+    assert "to leave this row out, start it with #" in err
+    assert not out.exists() and not (data / "spin_truth" / "looks.jsonl").exists() and not (data / "eval_spin").exists()
+    assert spin_truth.run(["check-answers", "--answers", str(answers), "--truth", str(data / "spin_truth")],
+                          repo_root=tmp_path) == 2
+    assert capsys.readouterr().err == err  # the same text, word for word
+
+
+def test_judge_refuses_missing_data_spin_truth_answers_and_an_existing_out_naming_the_path(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    answers = _answers_csv(tmp_path, *_GOOD_ROWS)
+    missing = tmp_path / "nowhere"
+    assert _judge(tmp_path, missing, answers)[0] == 2
+    assert str(missing) in capsys.readouterr().err
+    no_truth = tmp_path / "no_truth"
+    no_truth.mkdir()
+    assert _judge(tmp_path, no_truth, answers)[0] == 2
+    assert str(no_truth / "spin_truth") in capsys.readouterr().err
+    data = _layout(tmp_path)
+    taken = tmp_path / "taken"
+    taken.mkdir()
+    assert _judge(tmp_path, data, answers, out_name="taken")[0] == 2
+    err = capsys.readouterr().err
+    assert str(taken) in err and "already exists" in err and list(taken.iterdir()) == []
+    gone = tmp_path / "no_such_answers.csv"
+    code, out = _judge(tmp_path, data, gone)
+    err = capsys.readouterr().err
+    assert code == 2 and str(gone) in err and "Traceback" not in err and not out.exists()
+    assert not (data / "spin_truth" / "looks.jsonl").exists()
+    with pytest.raises(SystemExit) as exit_info:  # --answers is required
+        run(["judge", "--data", str(data)], repo_root=tmp_path, candidates=[_A])
+    assert exit_info.value.code == 2

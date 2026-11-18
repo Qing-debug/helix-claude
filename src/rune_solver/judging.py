@@ -68,6 +68,24 @@ class Check:
     reason: str
 
 
+@dataclass(frozen=True)
+class JudgeRun:
+    """What one `judge` run found, for step F and for the report. `rounds` are the leave-one-rune-out rounds, each with the
+    tally of its choice on its own rune (the out-of-fold pairs `check` pools); `ship` is the round that tunes on every
+    clip. `choices` maps each round's name (the ship round's too) to the candidate it chose. `by_candidate` holds every
+    candidate's `score(candidate, all span cases, answers)`; `ranking` is `rank_candidates(by_candidate)`; `shipped` is
+    the ship round's choice (step F's METHOD_NAME) and `retry_order` is `ranking` with it first (RETRY_ORDER)."""
+
+    rounds: tuple[tuple[Round, Tally], ...]
+    ship: Round
+    choices: Mapping[str, str]
+    by_candidate: Mapping[str, Tally]
+    ranking: tuple[str, ...]
+    shipped: str
+    retry_order: tuple[str, ...]
+    check: Check
+
+
 SPINNING_COUNTS: Final = (2, 4)  # the runes have 2 or 4 spinning arrows (DC9)
 TRIES: Final = 4  # Hong's bar: solved within 4 tries (H126)
 WARN_ONE_IN: Final = 7  # warn when more than 1/7 of the out-of-fold arrows are wrong: our threshold under his bar (DC9)
