@@ -896,12 +896,18 @@ def test_judge_refuses_an_answers_row_with_no_clip_before_scoring_or_writing_and
 @pytest.mark.parametrize("rows", [(), ("# a_1.mp4,0:00,U U L U", "# b_1.mp4,0:00,U U U U")],
                          ids=["header only", "every row starts with #"])
 def test_judge_refuses_an_answers_file_where_no_spinning_arrow_has_an_answer_row(
-        rows: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        rows: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """C208-C11P2B-D1 = B2: exit 2 before scoring or writing, naming answers.csv and how to fill it."""
+    def judge_must_not_run(*args: object, **kwargs: object) -> None:
+        # `score` skips an arrow with no answer before it calls any candidate, so a candidate's call count cannot see
+        # whether the refusal came before `judge`; the call to `judge` itself can (C209-C11P2C-R m1)
+        pytest.fail("judge ran: the refusal must come before it")
+
+    monkeypatch.setattr(eval_spin, "judge", judge_must_not_run)
     data = _layout(tmp_path)
     answers = _answers_csv(tmp_path, *rows)
-    scorer = _Counting()
-    code, out = _judge(tmp_path, data, answers, candidates=(scorer, _B))
+    code, out = _judge(tmp_path, data, answers)
     captured = capsys.readouterr()
     err = captured.err
     assert code == 2 and "Traceback" not in err and captured.out == ""
@@ -910,7 +916,6 @@ def test_judge_refuses_an_answers_file_where_no_spinning_arrow_has_an_answer_row
     for how_to_fill in ("video,time,directions", "one row for each rune", "starts with # is ignored", "check-answers"):
         assert how_to_fill in err, how_to_fill
     assert "C10" not in err  # not the no-arrow warning's remedy line, which sends the reader to C10 and C10b
-    assert scorer.calls == 0  # refused before scoring
     assert not out.exists() and not (data / "spin_truth" / "looks.jsonl").exists() and not (data / "eval_spin").exists()
 
 
