@@ -360,6 +360,28 @@ def test_a_clip_folder_another_run_finishes_meanwhile_is_not_deleted(tmp_path: P
     assert (folder / "clip.json").read_bytes() == finished
 
 
+def test_a_clip_folder_that_a_link_puts_outside_data_is_not_deleted(tmp_path: Path,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    winapi = pytest.importorskip("_winapi")  # a junction: a folder link any Windows user can make
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (out / "clips").rename(outside / "clips")
+    winapi.CreateJunction(str(outside / "clips"), str(out / "clips"))  # <out>/clips now leads outside --data
+    try:
+        real = outside / "clips" / "a_5"
+        (real / "clip.json").unlink()  # a stopped run, and only the tool's own files are left
+        before = snapshot(real)
+        capsys.readouterr()
+        assert ingest(tmp_path, videos, data, out, TWO, "--add") == 2
+        err = capsys.readouterr().err
+        assert str(real.resolve()) in err and str(data) in err and "outside the data folder" in err and "--add" in err
+        assert snapshot(real) == before
+    finally:
+        (out / "clips").rmdir()  # removes the junction only, not what it leads to
+
+
 # --- 4. no panel, not 4 boxes, no spinning arrow -----------------------------------------------------------------
 
 def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(

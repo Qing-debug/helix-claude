@@ -665,10 +665,17 @@ def _not_the_tools(folder: Path) -> str | None:
     return None
 
 
-def _why_keep(folder: Path, out: Path) -> str | None:
+def _why_keep(folder: Path, out: Path, data: Path) -> str | None:
     """Why a clip folder that had no clip.json when the run started must not be deleted now, or None to delete it.
-    Checked just before the delete, so a folder another run finished meanwhile, or one holding anything the tool did
-    not write, is left alone (review C205-U4P2-RR, ruling C)."""
+    Checked just before the delete, so a folder that a link (symlink or junction) takes outside --data, one another run
+    finished meanwhile, or one holding anything the tool did not write, is left alone (review C205-U4P2-RR, ruling C)."""
+    if not _inside(folder, data):  # both resolved: every link on the way is followed
+        return (f"its folder {folder} has no clip.json, so an earlier run stopped while writing it, and this run would "
+                f"delete that folder and write it again. But that folder is really {folder.resolve()} (a folder link "
+                f"leads there), which is outside the data folder {data}, and this tool never deletes anything outside "
+                f"the data folder, so it is left as it is. The clips before it are written. Move the folder "
+                f"{folder.resolve()} somewhere else yourself (or delete it if you do not need it), then run again "
+                f"with --add")
     if (folder / CLIP_FILE).is_file():
         return (f"its folder {folder} had no clip.json when this run started, but it has one now, so another run of "
                 f"this tool is probably writing the same clips at the same time; the folder is left as it is. The "
@@ -692,8 +699,8 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
     """Scan every clips.csv row not yet in `out` as one new batch; the report text, or a Failure naming the problem.
     A model error stops the run; the clips written before it stay, and a run with --add does the rest. A clip folder
     without clip.json (a run stopped part-way; clip.json is written last) is not done: --add replaces it and says so,
-    but only when, just before the delete, it still has no clip.json and holds nothing the tool did not write
-    (`_why_keep`); otherwise the run stops and says which folder to move."""
+    but only when, just before the delete, it lies inside --data with links followed, still has no clip.json and holds
+    nothing the tool did not write (`_why_keep`); otherwise the run stops and says which folder to move."""
     if not videos.is_dir():
         return Failure(f"--videos folder not found: {videos}")
     if not data.is_dir():
@@ -728,7 +735,7 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
                            f"written: fix the problem and run again with --add")
         folder = out / CLIPS_DIR / row.clip_id
         if folder.exists():  # no clip.json: a run stopped part-way through this clip; start the folder again
-            kept = _why_keep(folder, out)
+            kept = _why_keep(folder, out, data)
             if kept is not None:
                 return Failure(f"{row.clip_id} (clips.csv line {row.line}): {kept}")
             try:
