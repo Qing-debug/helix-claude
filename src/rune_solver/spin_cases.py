@@ -172,6 +172,9 @@ def _read_clip(folder: Path) -> Result[_Clip, str]:
         problem = "video must be the clips.csv video name"
     elif not _is_number(time_s) or time_s < 0:
         problem = "time_s must be a number of seconds, 0 or more"
+    # the exact-time join of answers.csv rows needs parse_time's whole seconds (review C205-U4P1-RR n2)
+    elif time_s != int(time_s):
+        problem = "time_s must be whole seconds, as parse_time gives"
     elif not _is_number(fps) or fps <= 0:
         problem = "fps must be a number above 0"
     # answers.csv letter i is joined to box i, so a panel is all PANEL_ARROWS boxes or none (review C205-U4P1-R I3)

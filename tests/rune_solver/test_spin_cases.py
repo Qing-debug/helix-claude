@@ -385,3 +385,18 @@ def test_missing_answers_file_or_truth_is_a_failure_naming_it(tmp_path: Path) ->
     assert str(missing_csv) in load_answers(missing_csv, truth).failure()
     missing_truth = tmp_path / "no_truth"
     assert str(missing_truth) in load_answers(_answers(tmp_path, "a.mp4,1:23,U R L D"), missing_truth).failure()
+
+
+def test_clip_json_time_s_that_is_not_whole_seconds_is_a_failure(tmp_path: Path) -> None:
+    # ingest writes parse_time's whole seconds; the exact-time join of answers.csv rows relies on it (C205-U4P1-RR n2)
+    clip_dir = _write_clip(tmp_path, "a_83", time_s=83)
+    path = clip_dir / "clip.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["time_s"] = 83.0
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert is_successful(load_spin_cases(tmp_path))  # 83.0 is whole
+    data["time_s"] = 83.5
+    path.write_text(json.dumps(data), encoding="utf-8")
+    for result in (load_spin_cases(tmp_path), load_answers(_answers(tmp_path, "a.mp4,1:23,U R L D"), tmp_path)):
+        message = result.failure()
+        assert str(path) in message and "time_s must be whole seconds" in message
