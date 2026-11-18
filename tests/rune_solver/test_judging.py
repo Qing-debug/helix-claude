@@ -5,6 +5,7 @@ totals are the sums of its runes' and the plan's "12/14" and "24/28" cases have 
 from collections.abc import Mapping, Sequence
 
 import numpy as np
+import pytest
 from returns.result import Failure, Result, Success
 
 from src.rune_solver.arrows import Arrow
@@ -152,6 +153,15 @@ def test_the_check_reads_the_runtime_rate_not_the_video_rate() -> None:
     assert abs(result.first_try[2] - (10 / 14) ** 2) < 1e-12  # p is the runtime-rate accuracy too
 
 
+def test_the_limit_is_one_seventh_not_one_sixth() -> None:
+    # 11 of 13 right: 2 wrong, 7 * 2 = 14 > 13 warns (6 * 2 = 12 would not); 17 of 20: 7 * 3 = 21 > 20 warns (6 * 3 = 18 would not)
+    eleven = _check([rune("r1", 4, 4), rune("r2", 4, 3), rune("r3", 3, 2), rune("r4", 2, 2)])
+    assert (eleven.correct, eleven.total) == (11, 13) and eleven.warn and "2 of 13" in eleven.reason
+    seventeen = _check([rune("r1", 8, 7), rune("r2", 6, 5), rune("r3", 6, 5)])
+    assert (seventeen.correct, seventeen.total) == (17, 20) and seventeen.warn
+    assert not _check([rune("r1", 4, 4), rune("r2", 4, 3), rune("r3", 3, 3), rune("r4", 2, 2)]).warn  # 12 of 13: 7 * 1 > 13 is false
+
+
 def test_a_rune_wrong_on_every_candidate_warns_even_when_the_arrow_share_is_fine() -> None:
     runes = [rune("r1", 4, 4), rune("r2", 4, 4), rune("r3", 2, 1), rune("r4", 2, 2), rune("r5", 2, 2)]  # 13/14
     both_wrong = {"chosen": tally_of(runes),
@@ -180,12 +190,18 @@ def test_the_check_states_the_first_try_and_within_4_chances_for_2_and_4_spinnin
 
 
 def test_the_check_names_the_method_the_ranking_and_the_label() -> None:
-    result = check(_out_of_fold([rune("r1", 2, 2)]), ["shipped", "second", "third"], {})
+    runes = [rune("r1", 2, 2)]
+    result = check(_out_of_fold(runes), ["shipped", "second", "third"], {"shipped": tally_of(runes)})
     assert (result.method, result.ranking) == ("shipped", ("shipped", "second", "third"))
     assert not result.warn and AGAINST_HONG in result.reason and "runtime rate" in result.reason
 
 
 def test_a_check_with_no_out_of_fold_arrows_warns_instead_of_passing() -> None:
-    result = check([], ["shipped"], {})
+    result = check([], ["shipped"], {"shipped": tally_of([])})
     assert result.warn and (result.correct, result.total, result.runes) == (0, 0, 0)
     assert "no out-of-fold arrow" in result.reason
+
+
+def test_an_empty_by_candidate_is_refused_as_a_programming_error_not_read_as_no_rune_wrong_everywhere() -> None:
+    with pytest.raises(ValueError, match="by_candidate"):
+        check(_out_of_fold([rune("r1", 2, 2)]), ["shipped"], {})

@@ -85,8 +85,6 @@ def rank_candidates(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
 def _wrong_on_every_candidate(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
     """The clips whose rune is wrong at the runtime rate in every candidate's tally, in the first candidate's order."""
     tallies = list(by_candidate.values())
-    if not tallies:
-        return ()
     wrong_elsewhere = [{r.clip_id for r in t.rune_results if not r.right_runtime} for t in tallies[1:]]
     return tuple(r.clip_id for r in tallies[0].rune_results
                  if not r.right_runtime and all(r.clip_id in wrong for wrong in wrong_elsewhere))
@@ -97,7 +95,11 @@ def check(tallies: Sequence[tuple[Round, Tally]], ranking: Sequence[str], by_can
     first (`Check.method` is its first name, so it must not be empty); `by_candidate` holds every candidate's
     `score(candidate, all span cases, answers)`. p is the pooled out-of-fold arrow accuracy at the runtime rate.
     Warn when more than 1/7 of those arrows are wrong (`7 * wrong > total`), or a rune is wrong on every candidate, or
-    nothing was scored. It never sets or clears `ACCURACY_UNVERIFIED` (H126)."""
+    nothing was scored. It never sets or clears `ACCURACY_UNVERIFIED` (H126). An empty `by_candidate` is a programming
+    error (ValueError): read as "no candidate", it would silently switch the wrong-on-every-candidate rule off."""
+    if not by_candidate:
+        raise ValueError("check needs every candidate's tally in by_candidate; an empty mapping would switch off the "
+                         "rule that warns when a rune is wrong on every candidate")
     pooled = pool([tally for _, tally in tallies])
     total = pooled.total_runtime
     wrong = total - pooled.correct_runtime
