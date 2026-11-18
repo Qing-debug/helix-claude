@@ -92,7 +92,7 @@ CLIPS_TEMPLATE = "\n".join((
     "# A video with several runes gets one row for each rune, but two rows of the same video must be",
     "# at least 9 seconds apart: the tool looks from 3 seconds before to 6 seconds after each time you give,",
     "# so two rows closer than that would find the same rune twice.",
-    "# To use an example row, copy it without its start (the # and EXAMPLE ROW and the number):",
+    "# To use an example row, copy only what comes after the colon that follows EXAMPLE ROW and its number:",
     "# EXAMPLE ROW 1: spin1.mp4,1:23,y,Arcana,the panel is near the top of the screen",
     '# EXAMPLE ROW 2: "Screen recording, part 2.mp4",0:01:05,-,Lachelein,"the video ends, so no result shows"',
 )) + "\n"
@@ -234,41 +234,41 @@ def _video_seconds(path: Path) -> Result[float, str]:
 
 def _clip_row(lineno: int, cells: list[str], videos: Path, lengths: dict[str, Result[float, str]]
               ) -> Result[ClipRow, str]:
-    """One data row; the Failure text is 'column <name>: problem; fix'."""
+    """One data row; the Failure text is 'the <name> part: problem; fix' (clips.csv calls a cell a part)."""
     if len(cells) > len(CLIP_COLUMNS):  # the likeliest slip: a comma inside the map or the notes
-        return Failure(f"{len(cells)} columns, not {len(CLIP_COLUMNS)}: a comma inside the video name, the map or the "
+        return Failure(f"{len(cells)} parts, not {len(CLIP_COLUMNS)}: a comma inside the video name, the map or the "
                        f"notes cuts that part in two; put the part that has the comma in double quotes, for example "
                        f"\"near the top, small\", or leave the comma out; an extra comma at the end of the row also "
-                       f"adds a column")
+                       f"adds a part")
     if len(cells) < len(CLIP_COLUMNS):
-        return Failure(f"{len(cells)} columns, not {len(CLIP_COLUMNS)}; write {','.join(CLIP_COLUMNS)} (notes may be "
+        return Failure(f"{len(cells)} parts, not {len(CLIP_COLUMNS)}; write {','.join(CLIP_COLUMNS)} (notes may be "
                        f"empty: end the row with a comma)")
     video, time_text, solved, map_name, notes = (cell.strip() for cell in cells)
     if not video or Path(video).name != video:
-        return Failure("column video: write the file name of a video in the videos folder, e.g. spin1.mp4")
+        return Failure("the video part: write the file name of a video in the videos folder, e.g. spin1.mp4")
     if not (videos / video).is_file():
-        return Failure(f"column video: {video!r} is not in {videos}; write the file name of a video in that folder")
+        return Failure(f"the video part: {video!r} is not in {videos}; write the file name of a video in that folder")
     seconds = parse_time(time_text)
     if not is_successful(seconds):
-        return Failure(f"column time: {seconds.failure()}")
+        return Failure(f"the time part: {seconds.failure()}")
     if solved.lower() not in SOLVED:
-        return Failure(f"column solved: {solved!r} is not y, n or -; write y if the clip shows the game accepting the "
+        return Failure(f"the solved part: {solved!r} is not y, n or -; write y if the clip shows the game accepting the "
                        f"player's answer, n if it shows the game not accepting it, - if the clip does not show")
     if video not in lengths:
         lengths[video] = _video_seconds(videos / video)
     length = lengths[video]
     if not is_successful(length):
-        return Failure(f"column video: {video!r} {length.failure()}; check that the file plays in a video player, or "
+        return Failure(f"the video part: {video!r} {length.failure()}; check that the file plays in a video player, or "
                        f"remove its row")
     if seconds.unwrap() > length.unwrap():
-        return Failure(f"column time: {time_text} is past the video's end ({_clock(length.unwrap())}); write the time "
+        return Failure(f"the time part: {time_text} is past the video's end ({_clock(length.unwrap())}); write the time "
                        f"the panel appears")
     return Success(ClipRow(line=lineno, video=video, time_s=seconds.unwrap(), solved=SOLVED[solved.lower()],
                            map=map_name, notes=notes))
 
 
 def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]:
-    """Check the whole clips.csv first: every bad line is named in one Failure with its line number, column and how to
+    """Check the whole clips.csv first: every bad line is named in one Failure with its line number, part and how to
     fix it (H16's style). Blank and # lines are skipped; the header is the first other line (any case); a BOM is
     accepted. A time past the video's length (frame count / fps) is a bad line, and so is a row whose time is under
     SCAN_BEFORE_S + SCAN_AFTER_S (9 s) from an earlier row of the same video (the two scan windows overlap)."""
@@ -311,14 +311,14 @@ def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]
     for row in rows:  # two videos with one name before the dot, at one time, would share a clip folder
         first = seen.setdefault(row.clip_id, row)
         if first is not row and first.video.casefold() != row.video.casefold():
-            bad.append((row.line, f"line {row.line}, column video: gives clip id {row.clip_id}, as line {first.line} "
+            bad.append((row.line, f"line {row.line}, the video part: gives clip id {row.clip_id}, as line {first.line} "
                                   f"does; rename one of the two videos"))
     scan_s = SCAN_BEFORE_S + SCAN_AFTER_S
     for index, row in enumerate(rows):  # two scans of one video that overlap would find the same rune twice
         near = next((e for e in rows[:index] if e.video.casefold() == row.video.casefold()
                      and abs(e.time_s - row.time_s) < scan_s), None)
         if near is not None:
-            bad.append((row.line, f"line {row.line}, column time: {_clock(row.time_s)} is under {scan_s} s from line "
+            bad.append((row.line, f"line {row.line}, the time part: {_clock(row.time_s)} is under {scan_s} s from line "
                                   f"{near.line} (same video, at {_clock(near.time_s)}): the panel is looked for from "
                                   f"{SCAN_BEFORE_S} s before to {SCAN_AFTER_S} s after each time, so both rows would "
                                   f"find the same rune and count its arrows twice; keep one row per rune"))

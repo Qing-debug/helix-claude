@@ -161,18 +161,19 @@ def test_clips_csv_bad_lines_are_each_named_in_one_run_and_exit_2(tmp_path: Path
     (videos / "junk.mp4").write_bytes(b"this is not a video")
     assert ingest(tmp_path, videos, data, out, scene()) == 2
     err = capsys.readouterr().err
-    for line, column in ((2, "time"), (3, "solved"), (4, "video"), (5, "time")):
-        assert f"line {line}, column {column}:" in err
+    for line, part in ((2, "time"), (3, "solved"), (4, "video"), (5, "time")):
+        assert f"line {line}, the {part} part:" in err
+    assert "column" not in err  # clips.csv speaks of a row's five parts, so the messages do too
     assert "line 6" not in err
     junk = err_line(err, 10)
-    assert "column video: 'junk.mp4' cannot be opened as a video" in junk
+    assert "the video part: 'junk.mp4' cannot be opened as a video" in junk
     assert "plays in a video player" in junk and "remove its row" in junk
     assert "8 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
     for line in (7, 8):  # a comma inside map or notes: the way out is quotes, not another comma
         text = err_line(err, line)
-        assert "6 columns, not 5" in text and "double quotes" in text and "leave the comma out" in text
+        assert "6 parts, not 5" in text and "double quotes" in text and "leave the comma out" in text
         assert "end the row with a comma" not in text
-    assert "4 columns, not 5" in err_line(err, 9) and "end the row with a comma" in err_line(err, 9)
+    assert "4 parts, not 5" in err_line(err, 9) and "end the row with a comma" in err_line(err, 9)
     assert not out.exists()
 
 
@@ -200,13 +201,13 @@ def test_two_rows_of_one_video_under_9_s_apart_are_refused(tmp_path: Path) -> No
     write_video(videos / "b.avi", 20, scene())
     path = clips_csv(videos, "a.avi,0:05,y,Map A,", "b.avi,0:06,y,Map A,", "a.avi,0:13,n,Map A,")
     failure = spin_truth.read_clips_csv(path, videos).failure()
-    assert "line 4, column time:" in failure and "line 2" in failure and "keep one row per rune" in failure
+    assert "line 4, the time part:" in failure and "line 2" in failure and "keep one row per rune" in failure
     assert "line 3" not in failure
     clips_csv(videos, "a.avi,0:05,y,Map A,", "a.avi,0:14,n,Map A,")  # exactly 9 s apart: the scans just touch
     assert is_successful(spin_truth.read_clips_csv(path, videos))
     clips_csv(videos, "a.avi,0:05,y,Map A,", "A.avi,0:12,y,Map A,")  # the same video written in another case
     failure = spin_truth.read_clips_csv(path, videos).failure()
-    assert "line 3, column time:" in failure and "line 2" in failure
+    assert "line 3, the time part:" in failure and "line 2" in failure
 
 
 # --- 2. ingest of a 2-clip video ---------------------------------------------------------------------------------
@@ -377,6 +378,7 @@ def test_init_writes_clips_csv_and_tells_md_and_never_overwrites(tmp_path: Path,
     for example in examples:  # each example, without its start, is a row of five parts
         assert len(next(csv.reader([example.split(": ", 1)[1]]))) == 5
     assert any("double quotes" in line and "notes" in line for line in clips)  # a comma inside map or notes
+    assert any("copy only what comes after the colon" in line for line in clips)  # the copy hint names the colon
     assert [line for line in tells if line.startswith("## ")]
     assert not re.search(r"\b(left|right|up|down)\b", "\n".join(tells), re.IGNORECASE)  # no direction, even as an example
     assert "video,time,directions" in printed
