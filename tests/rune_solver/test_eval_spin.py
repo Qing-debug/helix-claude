@@ -323,12 +323,19 @@ def test_looks_are_appended_one_json_line_each_and_read_back_in_order(tmp_path: 
     assert read_looks(tmp_path).unwrap() == (first, second)
 
 
-def test_a_bad_looks_log_is_a_failure_naming_the_file_and_line(tmp_path: Path) -> None:
+LOOKS_FIX = "fix or delete that line; it only counts runs, nothing is gated on it"  # C208-C11P2B-D1 = A2
+
+
+def test_a_bad_looks_log_is_a_failure_naming_the_file_and_line_and_how_to_fix_it(tmp_path: Path) -> None:
     (tmp_path / "looks.jsonl").write_text(json.dumps(_look()) + "\nnot json\n", encoding="utf-8")
     failure = read_looks(tmp_path).failure()
-    assert str(tmp_path / "looks.jsonl") in failure and "line 2" in failure
+    assert str(tmp_path / "looks.jsonl") in failure and "line 2" in failure and LOOKS_FIX in failure
     (tmp_path / "looks.jsonl").write_text("[1, 2]\n", encoding="utf-8")
-    assert "line 1" in read_looks(tmp_path).failure()  # a line that is not a JSON object
+    failure = read_looks(tmp_path).failure()  # a line that is not a JSON object
+    assert "line 1" in failure and LOOKS_FIX in failure
+    (tmp_path / "looks.jsonl").write_bytes("{}\n".encode("utf-16"))  # Notepad's "Unicode": no line to fix, the file is the problem
+    failure = read_looks(tmp_path).failure()
+    assert "cannot read" in failure and "fix or delete the file; it only counts runs, nothing is gated on it" in failure
 
 
 def test_appending_a_look_to_a_missing_truth_folder_is_a_failure_naming_it_and_creates_nothing(tmp_path: Path) -> None:
@@ -672,10 +679,23 @@ def _answers_csv(tmp_path: Path, *rows: str) -> Path:
     return path
 
 
-def _judge(tmp_path: Path, data: Path, answers: Path, *extra: str, out_name: str = "out") -> tuple[int, Path]:
+class _Counting(ByArrow):
+    """Candidate `a` that counts its solve calls: any scoring or choosing runs every candidate, so 0 calls = none ran."""
+
+    def __init__(self) -> None:
+        super().__init__("a", _A.answers)
+        self.calls = 0
+
+    def solve(self, series: ArrowSeries) -> Result[Arrow, str]:
+        self.calls += 1
+        return super().solve(series)
+
+
+def _judge(tmp_path: Path, data: Path, answers: Path, *extra: str, out_name: str = "out",
+           candidates: Sequence[ByArrow] = (_A, _B)) -> tuple[int, Path]:
     out = tmp_path / out_name
     code = run(["judge", "--data", str(data), "--answers", str(answers), "--out", str(out), *extra], repo_root=tmp_path,
-               candidates=[_A, _B])
+               candidates=list(candidates))
     return code, out
 
 
@@ -755,6 +775,7 @@ def test_the_run_count_is_the_earlier_runs_in_the_log_plus_this_one_and_a_broken
     code, again = _judge(tmp_path, data, answers, out_name="out3")
     err = capsys.readouterr().err
     assert code == 2 and "looks.jsonl" in err and "Traceback" not in err and not again.exists()
+    assert LOOKS_FIX in err  # C208-C11P2B-D1 = A2: the message says how to fix it
     assert (truth / "looks.jsonl").read_text(encoding="utf-8") == "not json" + chr(10)  # nothing appended
 
 
@@ -772,6 +793,34 @@ def test_judge_refuses_an_answers_row_with_no_clip_before_scoring_or_writing_and
     assert spin_truth.run(["check-answers", "--answers", str(answers), "--truth", str(data / "spin_truth")],
                           repo_root=tmp_path) == 2
     assert capsys.readouterr().err == err  # the same text, word for word
+
+
+@pytest.mark.parametrize("rows", [(), ("# a_1.mp4,0:00,U U L U", "# b_1.mp4,0:00,U U U U")],
+                         ids=["header only", "every row starts with #"])
+def test_judge_refuses_an_answers_file_where_no_spinning_arrow_has_an_answer_row(
+        rows: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """C208-C11P2B-D1 = B2: exit 2 before scoring or writing, naming answers.csv and how to fill it."""
+    data = _layout(tmp_path)
+    answers = _answers_csv(tmp_path, *rows)
+    scorer = _Counting()
+    code, out = _judge(tmp_path, data, answers, candidates=(scorer, _B))
+    captured = capsys.readouterr()
+    err = captured.err
+    assert code == 2 and "Traceback" not in err and captured.out == ""
+    assert str(answers) in err and "no spinning arrow has an answer row" in err
+    assert "6 spinning arrow(s) on 2 clip(s)" in err  # what judge would have scored
+    for how_to_fill in ("video,time,directions", "one row for each rune", "starts with # is ignored", "check-answers"):
+        assert how_to_fill in err, how_to_fill
+    assert "C10" not in err  # not the no-arrow warning's remedy line, which sends the reader to C10 and C10b
+    assert scorer.calls == 0  # refused before scoring
+    assert not out.exists() and not (data / "spin_truth" / "looks.jsonl").exists() and not (data / "eval_spin").exists()
+
+
+def test_judge_still_runs_when_only_some_runes_have_an_answer_row(tmp_path: Path) -> None:
+    """The refusal is for a file with no usable row at all; plan C11 says unanswered runes are not an error."""
+    data = _layout(tmp_path)
+    code, out = _judge(tmp_path, data, _answers_csv(tmp_path, "a_1.mp4,0:00,U U L U"))  # b_1 unanswered
+    assert code == 0 and (out / "summary.txt").is_file()
 
 
 def test_judge_refuses_missing_data_spin_truth_answers_and_an_existing_out_naming_the_path(

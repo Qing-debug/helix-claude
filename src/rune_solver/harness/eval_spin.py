@@ -28,7 +28,8 @@ on their whole span (H127: all of them are trials): each round chooses the metho
 it on the rune left out, the ship round chooses on all of them, and `judging.check` is the four-tries check. It writes
 `report.json` and `summary.txt` and appends one run-log line per round, all of one run with one time stamp. It refuses
 (exit 2, before it scores or writes anything) an existing `--out`, a missing `--data` or `spin_truth/`, a missing or bad
-answers file, and an answers.csv row that matches no clip (check-answers' message, C208-JUDGE-UNM-D1). It sets no
+answers file, an answers.csv row that matches no clip (check-answers' message, C208-JUDGE-UNM-D1), an answers.csv where
+no spinning arrow has an answer row, and a looks.jsonl line that is not a JSON object (C208-C11P2B-D1). It sets no
 constant: step F does that from the result.
 """
 
@@ -287,16 +288,19 @@ def append_look(truth_root: Path, record: Mapping[str, object]) -> Result[None, 
     return Success(None)
 
 
+_LOOKS_FIX: Final = "fix or delete {}; it only counts runs, nothing is gated on it"  # C208-C11P2B-D1 = A2
+
+
 def read_looks(truth_root: Path) -> Result[tuple[dict[str, object], ...], str]:
     """Every look in `<truth_root>/looks.jsonl`, oldest first; no file means no looks yet. A line that is not a JSON
-    object is a Failure naming the file and line."""
+    object is a Failure naming the file and line, and how to fix it (C208-C11P2B-D1 = A2)."""
     path = Path(truth_root) / LOOKS_FILE
     if not path.is_file():
         return Success(())
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        return Failure(f"cannot read {path}: {error}")
+        return Failure(f"cannot read {path}: {error}; {_LOOKS_FIX.format('the file')}")
     looks: list[dict[str, object]] = []
     for number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
@@ -304,9 +308,9 @@ def read_looks(truth_root: Path) -> Result[tuple[dict[str, object], ...], str]:
         try:
             record = json.loads(line)
         except ValueError:
-            return Failure(f"{path}: line {number} is not JSON")
+            return Failure(f"{path}: line {number} is not JSON; {_LOOKS_FIX.format('that line')}")
         if not isinstance(record, dict):
-            return Failure(f"{path}: line {number} is not a JSON object")
+            return Failure(f"{path}: line {number} is not a JSON object; {_LOOKS_FIX.format('that line')}")
         looks.append({str(key): value for key, value in record.items()})
     return Success(tuple(looks))
 
@@ -652,6 +656,18 @@ def _stop(message: str) -> int:
     return 2
 
 
+def _no_answers_message(answers_csv: Path, cases: Sequence[SpinCase]) -> str:
+    """The refusal of a judge run whose answers.csv gives no spinning arrow an answer (C208-C11P2B-D1 = B2): the file,
+    what judge would have scored, and how to fill it (spin_truth's ANSWERS_EXAMPLE says the same in more words)."""
+    clips = len({case.clip_id for case in cases})
+    return (f"{answers_csv}: no spinning arrow has an answer row ({len(cases)} spinning arrow(s) on {clips} clip(s)), so "
+            f"judge has nothing to score. Fill answers.csv: below its first line, video,time,directions, write one row "
+            f"for each rune, e.g. spin1.mp4,1:23,U L D R (the video as in clips.csv, the time of that rune's clips.csv "
+            f"row, and the real direction of its four arrows left to right, each U, D, L or R); a row that starts with # "
+            f"is ignored, so an example row must not be the only one. Then run spin_truth check-answers on it and run "
+            f"judge again.")
+
+
 def _run_judge(args: argparse.Namespace, root: Path, data: Path, truth: Path, out: Path,
                candidates: Sequence[SpinSolver]) -> int:
     """The `judge` command after the refusals `run` shares with `consistency`. Everything that can refuse comes before
@@ -669,6 +685,8 @@ def _run_judge(args: argparse.Namespace, root: Path, data: Path, truth: Path, ou
     answers = loaded.unwrap()
     if answers.unmatched_lines:  # check-answers refuses the same rows with the same text (C208-JUDGE-UNM-D1)
         return _stop(no_clip_message(answers_csv, answers.unmatched_lines))
+    if not any((case.clip_id, case.arrow_index) in answers.by_arrow for case in cases):  # C208-C11P2B-D1 = B2
+        return _stop(_no_answers_message(answers_csv, cases))
     sha = code_sha256()
     if not is_successful(sha):
         return _stop(sha.failure())
