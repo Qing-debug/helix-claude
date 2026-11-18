@@ -303,15 +303,20 @@ def test_add_writes_again_a_clip_folder_left_without_clip_json(tmp_path: Path,
     (folder / "clip.json").unlink()  # a run that stopped part-way: clip.json is written last
     capsys.readouterr()
 
-    for stray in (folder / "my notes.txt", folder / "arrow0" / "0000 copy.png"):  # not the tool's: nothing is deleted
+    strays = ((folder / "my notes.txt", "my notes.txt"), (folder / "arrow0" / "0000 copy.png", "0000 copy.png"),
+              (folder / "backup" / "0000.png", "backup"))  # a folder that is not an arrow folder, holding a frame name
+    for stray, shown in strays:  # not the tool's: nothing is deleted
+        stray.parent.mkdir(exist_ok=True)
         stray.write_text("mine", encoding="utf-8")
         before = snapshot(folder)
         assert ingest(tmp_path, videos, data, out, TWO, "--add") == 2
         err = capsys.readouterr().err
-        assert "a_5 (clips.csv line 2)" in err and str(folder) in err and stray.name in err
+        assert "a_5 (clips.csv line 2)" in err and str(folder) in err and shown in err
         assert "never writes" in err and f"Move the folder {folder} somewhere outside {out}" in err and "--add" in err
         assert snapshot(folder) == before
         stray.unlink()
+        if stray.parent.name == "backup":
+            stray.parent.rmdir()
 
     assert ingest(tmp_path, videos, data, out, TWO, "--add") == 0  # only the tool's own files left: written again
     report = capsys.readouterr().out
