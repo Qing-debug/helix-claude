@@ -17,8 +17,9 @@ lines (stderr names each with its line number and how to fix it), never a traceb
   Then each row not yet in --out is scanned (`_scan`) and written as `<out>/clips/<clip_id>/` (the layout
   `spin_cases.load_spin_cases` reads) plus a contact sheet `<out>/sheets/<clip_id>.png`, and a report is printed: per
   clip its size, rate, spinning arrows, window, span and checks (reported, never fixed). Without --add an existing
-  --out is refused; with --add the new rows are a new batch and no existing clip file is rewritten. --out must lie
-  inside --data, so the clips stay in the gitignored data folder.
+  --out is refused; with --add the new rows are a new batch and no finished clip (one with clip.json) is rewritten; a
+  clip folder an earlier run left without clip.json is deleted and written again only when it holds nothing but the
+  tool's own files. --out must lie inside --data, so the clips stay in the gitignored data folder.
 - `check-answers` checks Hong's answers.csv with `spin_cases.load_answers` (its only parser) and prints counts; a row
   with no clip is a bad line here. It prints no direction.
 
@@ -648,10 +649,51 @@ def _inside(path: Path, folder: Path) -> bool:
     return path != folder and path.is_relative_to(folder)
 
 
+def _not_the_tools(folder: Path) -> str | None:
+    """The first thing in a clip folder that `_write_clip` never writes (its path inside the folder), or None. Besides
+    clip.json the tool writes only arrow<i> folders holding frame PNGs (0000.png, ...) and frames.json; a link or a
+    junction is never its own."""
+    arrows = {arrow_dir(i) for i in range(PANEL_ARROWS)}
+    for entry in sorted(folder.iterdir()):
+        if entry.is_symlink() or entry.is_junction() or entry.name not in arrows or not entry.is_dir():
+            return entry.name
+        for item in sorted(entry.iterdir()):
+            stem = item.name.removesuffix(".png")
+            frame = stem.isascii() and stem.isdigit() and frame_png(int(stem)) == item.name
+            if item.is_symlink() or item.is_junction() or not (frame or item.name == FRAMES_FILE) or not item.is_file():
+                return str(Path(entry.name) / item.name)
+    return None
+
+
+def _why_keep(folder: Path, out: Path) -> str | None:
+    """Why a clip folder that had no clip.json when the run started must not be deleted now, or None to delete it.
+    Checked just before the delete, so a folder another run finished meanwhile, or one holding anything the tool did
+    not write, is left alone (review C205-U4P2-RR, ruling C)."""
+    if (folder / CLIP_FILE).is_file():
+        return (f"its folder {folder} had no clip.json when this run started, but it has one now, so another run of "
+                f"this tool is probably writing the same clips at the same time; the folder is left as it is. The "
+                f"clips before it are written: wait until the other run has finished, then run again with --add")
+    try:
+        stray = _not_the_tools(folder)
+    except OSError as error:
+        return (f"its folder {folder} has no clip.json, so an earlier run stopped while writing it, but the folder "
+                f"cannot be looked into ({error}), so it is left as it is. The clips before it are written. Move the "
+                f"folder {folder} somewhere outside {out} yourself, then run again with --add")
+    if stray is not None:
+        return (f"its folder {folder} has no clip.json, so an earlier run stopped while writing it, and this run would "
+                f"delete that folder and write it again. But the folder also holds {stray}, which this tool never "
+                f"writes, so it is left as it is in case that is yours. The clips before it are written. Move the "
+                f"folder {folder} somewhere outside {out} (keep what you need from it), then run again with --add, "
+                f"which writes this clip again from the start")
+    return None
+
+
 def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors | None) -> Result[str, str]:
     """Scan every clips.csv row not yet in `out` as one new batch; the report text, or a Failure naming the problem.
     A model error stops the run; the clips written before it stay, and a run with --add does the rest. A clip folder
-    without clip.json (a run stopped part-way; clip.json is written last) is not done: --add replaces it and says so."""
+    without clip.json (a run stopped part-way; clip.json is written last) is not done: --add replaces it and says so,
+    but only when, just before the delete, it still has no clip.json and holds nothing the tool did not write
+    (`_why_keep`); otherwise the run stops and says which folder to move."""
     if not videos.is_dir():
         return Failure(f"--videos folder not found: {videos}")
     if not data.is_dir():
@@ -686,6 +728,9 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
                            f"written: fix the problem and run again with --add")
         folder = out / CLIPS_DIR / row.clip_id
         if folder.exists():  # no clip.json: a run stopped part-way through this clip; start the folder again
+            kept = _why_keep(folder, out)
+            if kept is not None:
+                return Failure(f"{row.clip_id} (clips.csv line {row.line}): {kept}")
             try:
                 shutil.rmtree(folder)
             except OSError as error:

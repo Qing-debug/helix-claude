@@ -301,14 +301,23 @@ def test_add_writes_again_a_clip_folder_left_without_clip_json(tmp_path: Path,
     assert ingest(tmp_path, videos, data, out, TWO) == 0
     folder = out / "clips" / "a_5"
     (folder / "clip.json").unlink()  # a run that stopped part-way: clip.json is written last
-    (folder / "stray.txt").write_text("left over", encoding="utf-8")
     capsys.readouterr()
 
-    assert ingest(tmp_path, videos, data, out, TWO, "--add") == 0
+    for stray in (folder / "my notes.txt", folder / "arrow0" / "0000 copy.png"):  # not the tool's: nothing is deleted
+        stray.write_text("mine", encoding="utf-8")
+        before = snapshot(folder)
+        assert ingest(tmp_path, videos, data, out, TWO, "--add") == 2
+        err = capsys.readouterr().err
+        assert "a_5 (clips.csv line 2)" in err and str(folder) in err and stray.name in err
+        assert "never writes" in err and f"Move the folder {folder} somewhere outside {out}" in err and "--add" in err
+        assert snapshot(folder) == before
+        stray.unlink()
+
+    assert ingest(tmp_path, videos, data, out, TWO, "--add") == 0  # only the tool's own files left: written again
     report = capsys.readouterr().out
     assert "nothing to add" not in report
     assert "a_5" in report and "stopped part-way" in report and "no clip.json" in report
-    assert clip_json(out, "a_5")["time_s"] == 5 and not (folder / "stray.txt").exists()
+    assert clip_json(out, "a_5")["time_s"] == 5
     cases = load_spin_cases(out)
     assert is_successful(cases), cases.failure()
     assert [(c.clip_id, c.arrow_index) for c in cases.unwrap()] == [("a_5", 0), ("a_5", 2)]
@@ -326,6 +335,29 @@ def test_an_empty_picture_stops_the_run_with_a_plain_message(tmp_path: Path, cap
     assert "a_5 (clips.csv line 2)" in err and "empty" in err and "take this row out of clips.csv" in err
     assert "OpenCV" not in err and "--add" in err
     assert not (out / "clips" / "a_5").exists()  # the half-written folder is removed
+
+
+def test_a_clip_folder_another_run_finishes_meanwhile_is_not_deleted(tmp_path: Path,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    folder = out / "clips" / "a_5"
+    finished = (folder / "clip.json").read_bytes()
+    (folder / "clip.json").unlink()
+    capsys.readouterr()
+
+    class OtherRun(FakePanel):  # a second run of the tool writes a_5's clip.json while this run scans a_5
+        def find(self, frame_bgr: np.ndarray) -> Result[tuple[int, int, int, int] | None, str]:
+            if not (folder / "clip.json").exists():
+                (folder / "clip.json").write_bytes(finished)
+            return super().find(frame_bgr)
+
+    panel = OtherRun(TWO)
+    argv = ["ingest", "--videos", str(videos), "--data", str(data), "--out", str(out), "--add"]
+    assert spin_truth.run(argv, repo_root=tmp_path, detectors=(panel, FakeArrows(panel))) == 2
+    err = capsys.readouterr().err
+    assert str(folder) in err and "has one now" in err and "another run" in err
+    assert (folder / "clip.json").read_bytes() == finished
 
 
 # --- 4. no panel, not 4 boxes, no spinning arrow -----------------------------------------------------------------
