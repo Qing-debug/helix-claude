@@ -6,8 +6,8 @@ the last moves), shows the model's side panel and "why" log, and has the replay 
 the run folder and nothing else; it holds no lock and no thread.
 
 Hosting (route tab plan C3): it packs its widgets into the `parent` it is given (the Route tab's container Frame, or the
-standalone replay's root) and owns nothing above them: the title text is `title_label`, the first widget in the view,
-and the window's own title is never written here. It is built for one folder; `destroy()` stops playback and removes
+standalone replay's root) and owns nothing above them: the title text is `title_label`, on the view's first line (the
+`head` frame, with the zoom row at its right end), and the window's own title is never written here. It is built for one folder; `destroy()` stops playback and removes
 the widgets it packed, leaving `parent` as it was.
 
 Focus (spec 5.7) and no style change during a run (spec 5.13): the window never calls `focus_force`, `focus_set`,
@@ -108,8 +108,17 @@ class RouteViewWindow:
 
     def _build(self) -> None:
         parent = self._parent
-        self.title_label = tk.Label(parent, text="", anchor="w", justify="left")
-        self.title_label.pack(side="top", fill="x")
+        # The title line (Hong's zoom205-2 = A): the title text on the left and " zoom 2x 3x 4x" at its right end. The
+        # zoom row is packed first so a long title never squeezes it out; it shows only while not live, or after
+        # `set_zoom_shown(True)` (zoom205-1 = B: hidden while the bot walks).
+        self.head = tk.Frame(parent)
+        self.head.pack(side="top", fill="x")
+        self.zoom_row = tk.Frame(self.head)
+        tk.Label(self.zoom_row, text=" zoom").pack(side="left")
+        self.scale_buttons = {s: self._scale_button(s) for s in SCALES}
+        self.title_label = tk.Label(self.head, text="", anchor="w", justify="left")
+        self.title_label.pack(side="left", fill="x", expand=True)
+        self.set_zoom_shown(not self.live)
         self._status = tk.StringVar(master=parent, value="")
         self.status_label = tk.Label(parent, textvariable=self._status, anchor="w", justify="left")
         self.status_label.pack(side="bottom", fill="x")
@@ -173,8 +182,6 @@ class RouteViewWindow:
         self.leg_entry.pack(side="left")
         for entry in (self.lap_entry, self.leg_entry):
             entry.bind("<Return>", self.go_to_leg)
-        tk.Label(bar, text=" zoom").pack(side="left")
-        self.scale_buttons = {s: self._scale_button(s) for s in SCALES}
 
     def _play_button(self, speed: int) -> tk.Button:
         made = tk.Button(self.bar, text=f"{speed}x", padx=4, pady=0, command=lambda: self.toggle_play(float(speed)))
@@ -182,7 +189,7 @@ class RouteViewWindow:
         return made
 
     def _scale_button(self, s: int) -> tk.Button:
-        made = tk.Button(self.bar, text=f"{s}x", padx=4, pady=0, command=lambda: self.set_scale(s))
+        made = tk.Button(self.zoom_row, text=f"{s}x", padx=4, pady=0, command=lambda: self.set_scale(s))
         made.pack(side="left")
         return made
 
@@ -197,7 +204,7 @@ class RouteViewWindow:
             return
         self._destroyed = True
         self._stop_play()
-        for widget in (self.title_label, self.warn_label, self.main, self.why_frame, self.bar, self.status_label):
+        for widget in (self.head, self.warn_label, self.main, self.why_frame, self.bar, self.status_label):
             widget.destroy()
 
     def set_model(self, model: RunModel) -> None:
@@ -264,11 +271,22 @@ class RouteViewWindow:
         self.scale = s
         self._redraw_here()
 
+    def set_zoom_shown(self, shown: bool) -> None:
+        """Show or hide the zoom row at the right end of the title line (Hong's zoom205-1 = B, 2026-11-18): hidden
+        while the bot walks, shown after the run (the Route tab calls this on its kept view, which stays live) and in
+        replays. Only packs or unpacks the row: no window call."""
+        if not shown:
+            self.zoom_row.pack_forget()
+        elif self.zoom_row.winfo_manager() != "pack":
+            self.zoom_row.pack(side="right", before=self.title_label)
+
     def set_live(self, live: bool) -> None:
-        """Live: the replay bar is hidden (spec 5.4 "Replay only"). Puts the title's default mode back."""
+        """Live: the replay bar and the zoom row are hidden (spec 5.4 "Replay only"; zoom205-1 = B). Puts the title's
+        default mode back."""
         self.live = live
         self._stop_play()
         self._mode_override = None
+        self.set_zoom_shown(not live)
         if live:
             self.bar.pack_forget()
         elif self.bar.winfo_manager() != "pack":

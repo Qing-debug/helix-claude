@@ -1890,7 +1890,7 @@ def _one_view(tab):
     """`view_frame` holds exactly the widgets of one view, `tab.view`'s, and the idle minimap's canvas, hidden."""
     v = tab.view
     return v is not None and tab.live_minimap.canvas not in _packed(tab) and set(tab.view_frame.winfo_children()) == {
-        v.title_label, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.canvas}
+        v.head, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.canvas}
 
 
 class FakeMinimap:

@@ -168,6 +168,66 @@ def test_3_scale_buttons_resize_the_canvas_and_the_nodes(tmp_path, make_window):
         window.set_scale(5)
 
 
+def _zoom_shown(window) -> bool:
+    return window.zoom_row.winfo_manager() == "pack"
+
+
+def test_3_the_zoom_buttons_sit_at_the_right_end_of_the_title_line(tmp_path, make_window):
+    """Hong's zoom205-2 = A (2026-11-18): " zoom 2x 3x 4x" at the right end of the view's title line, not in the
+    replay bar. The title and the zoom row share one `head` frame, the view's first widget."""
+    window = make_window(make_folder(tmp_path))
+    head, row = window.head, window.zoom_row
+    assert head.master is window._parent and window._parent.pack_slaves()[0] is head
+    assert window.title_label.master is head and row.master is head and _zoom_shown(window)
+    assert head.pack_slaves() == [row, window.title_label]  # the row first, so the title never squeezes it out
+    assert row.pack_info()["side"] == "right" and window.title_label.pack_info()["side"] == "left"
+    assert [w.cget("text") for w in row.winfo_children()] == [" zoom", "2x", "3x", "4x"]
+    assert list(window.scale_buttons.values()) == row.winfo_children()[1:]
+    assert not set(window.bar.winfo_children()) & set(row.winfo_children())  # the replay bar has no zoom now
+    assert window.title_label.pack_info()["expand"] and window.title_label.pack_info()["fill"] == "x"
+
+
+def test_3_zoom_is_hidden_on_a_live_window_until_shown(tmp_path, make_window):
+    """Hong's zoom205-1 = B (2026-11-18): no zoom while the bot walks; the Route tab shows it on the kept view after
+    the run with `set_zoom_shown(True)`. `set_live` hides it with the replay bar and gives it back with the bar."""
+    window = make_window(make_folder(tmp_path), live=True)
+    assert not _zoom_shown(window) and window.bar.winfo_manager() == ""
+    for _ in range(2):  # a second call changes nothing
+        window.set_zoom_shown(True)
+        assert _zoom_shown(window) and window.head.pack_slaves() == [window.zoom_row, window.title_label]
+        assert window.zoom_row.pack_info()["side"] == "right" and window.bar.winfo_manager() == "" and window.live
+    for _ in range(2):
+        window.set_zoom_shown(False)
+        assert not _zoom_shown(window) and window.head.pack_slaves() == [window.title_label]
+    window.set_live(False)
+    assert _zoom_shown(window) and window.head.pack_slaves() == [window.zoom_row, window.title_label]
+    window.set_live(True)
+    assert not _zoom_shown(window)
+    replay = make_window(make_folder(_sub(tmp_path, "replay")))
+    replay.set_zoom_shown(False)
+    assert not _zoom_shown(replay)
+    replay.set_zoom_shown(True)
+    assert _zoom_shown(replay)
+
+
+def test_3_zoom_on_a_live_window_rescales_its_kept_live_picture(tmp_path, make_window):
+    """The kept view after a run is still live (H69): a zoom click redraws its kept live picture at the new scale, and
+    a later `show` without a picture draws it at that scale too."""
+    folder = make_folder(tmp_path)
+    window = make_window(folder, live=True)
+    picture = Image.new("RGB", (162, 82), (10, 20, 30))
+    window.show(3, picture=picture)
+    assert window.shown_background == "live" and _canvas_size(window) == (648, 328)
+    window.set_zoom_shown(True)
+    window.scale_buttons[2].invoke()
+    assert window.scale == 2 and _canvas_size(window) == (324, 164) and window.shown_background == "live"
+    assert window.shown_image is picture and window.shown_photo is not None and window.shown_photo.width() == 324
+    window.show(5)
+    assert window.index == 5 and window.shown_background == "live" and _canvas_size(window) == (324, 164)
+    window.scale_buttons[3].invoke()
+    assert _canvas_size(window) == (486, 246) and window.shown_image is picture
+
+
 # 4 ---------------------------------------------------------------------------------------------------------------
 
 
@@ -564,7 +624,7 @@ def test_8_a_live_window_never_packs_the_bar_and_a_model_can_arrive_later(tmp_pa
 
 def _bar_controls(window) -> list:
     return [window.btn_first, window.btn_prev, window.btn_next, window.btn_last, window.unit_menu, window.slider,
-            *window.play_buttons.values(), window.lap_entry, window.leg_entry, *window.scale_buttons.values()]
+            *window.play_buttons.values(), window.lap_entry, window.leg_entry]
 
 
 def test_8_the_bar_is_never_greyed_out_and_enter_jumps_to_the_leg(tmp_path, make_window):
@@ -572,8 +632,8 @@ def test_8_the_bar_is_never_greyed_out_and_enter_jumps_to_the_leg(tmp_path, make
     (`set_bar_enabled` is gone) and Enter in a lap or leg entry always jumps."""
     window = make_window(make_folder(tmp_path))
     controls = _bar_controls(window)
-    assert len(controls) == 4 + 1 + 1 + 2 + 2 + len(window.scale_buttons)
-    assert all(str(c.cget("state")) == "normal" for c in controls)
+    assert len(controls) == 4 + 1 + 1 + 2 + 2 and set(controls) <= set(window.bar.winfo_children())
+    assert all(str(c.cget("state")) == "normal" for c in [*controls, *window.scale_buttons.values()])
     assert not hasattr(window, "set_bar_enabled") and not hasattr(window, "_bar_enabled")
     window.btn_first.invoke()
     window.lap_var.set("0")
@@ -847,10 +907,10 @@ def test_the_ring_hop_numbers_aim_and_recent_moves_are_drawn_where_the_step_puts
 
 def test_9_the_warning_label_is_above_the_canvas_and_the_bar_stays_under_the_log(tmp_path, make_window):
     warned = make_window(make_folder(_sub(tmp_path, "a"), None, default_header(map_sha256="f" * 64)))
-    order = [warned.title_label, warned.warn_label, warned.main, warned.why_frame, warned.bar, warned.status_label]
+    order = [warned.head, warned.warn_label, warned.main, warned.why_frame, warned.bar, warned.status_label]
     assert _top_to_bottom(warned) == order  # title, warning, canvas and panel, why log, replay bar, status line
     packed = warned._parent.pack_slaves()  # the packing order too: it decides who is squeezed when the window is small
-    assert packed == [warned.title_label, warned.status_label, warned.bar, warned.warn_label, warned.main,
+    assert packed == [warned.head, warned.status_label, warned.bar, warned.warn_label, warned.main,
                       warned.why_frame]
     warned.set_live(True)
     assert _top_to_bottom(warned) == [w for w in order if w is not warned.bar]
@@ -858,12 +918,12 @@ def test_9_the_warning_label_is_above_the_canvas_and_the_bar_stays_under_the_log
     assert _top_to_bottom(warned) == order  # the bar comes back where it was
     assert warned._parent.pack_slaves() == packed  # ... right after the status line in the packing order
     clean = make_window(make_folder(_sub(tmp_path, "b")))
-    assert _top_to_bottom(clean) == [clean.title_label, clean.main, clean.why_frame, clean.bar, clean.status_label]
+    assert _top_to_bottom(clean) == [clean.head, clean.main, clean.why_frame, clean.bar, clean.status_label]
     clean.add_warning("clicking here takes focus from the game")
-    assert _top_to_bottom(clean) == [clean.title_label, clean.warn_label, clean.main, clean.why_frame, clean.bar,
+    assert _top_to_bottom(clean) == [clean.head, clean.warn_label, clean.main, clean.why_frame, clean.bar,
                                      clean.status_label]
     clean.add_warning("second")
-    assert _top_to_bottom(clean) == [clean.title_label, clean.warn_label, clean.main, clean.why_frame, clean.bar,
+    assert _top_to_bottom(clean) == [clean.head, clean.warn_label, clean.main, clean.why_frame, clean.bar,
                                      clean.status_label]
 
 
@@ -995,7 +1055,8 @@ def test_view_packs_into_a_given_frame(tmp_path, roots):
     assert all(str(w).startswith(str(frame) + ".") for w in widgets), [str(w) for w in widgets]
     assert root.title() == "host"  # the view never writes the window's title
     assert window.title_label.cget("text").startswith("Route view")
-    assert window.title_label.master is frame and window.title_label.pack_info()["side"] == "top"
+    assert window.head.master is frame and window.head.pack_info()["side"] == "top"
+    assert window.title_label.master is window.head
 
 
 def test_the_picture_is_made_in_the_hosts_tcl_interpreter(tmp_path, roots):

@@ -130,6 +130,7 @@ def test_cli_always_replays(tmp_path, capsys, monkeypatch, no_git, windows):
             window = windows[-1]
             assert window.live is False and window.model is not None and not window.model.ended
             assert window.bar.winfo_manager() == "pack"  # the replay bar is there
+            assert window.zoom_row.winfo_manager() == "pack"  # and the zoom on the title line (zoom205-1 = B)
         legs = make_legs_folder(tmp_path / "legs")
         root = open_root()
         roots.append(root)
