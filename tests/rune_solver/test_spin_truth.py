@@ -594,7 +594,8 @@ def test_span_and_window_end_before_the_panel_changes(tmp_path: Path, after: tup
     (((4.0, 4.2, (2, 4, 4, 4)), (4.6, 8.0, (4, 4, 4, 4))), 4.6),  # spinninng.mp4: one misread, then no panel twice
     (((4.0, 4.2, (2, 4, 4, 4)), (4.2, 8.0, (4, 4, 4, 4))), 4.2),
     (((4.0, 4.2, (4, 4, 4, 4)), (4.2, 4.4, (4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4),
-], ids=["then_no_panel", "then_other_classes", "then_three_boxes"])
+    (((4.0, 4.2, (4, 4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4),  # a read with no panel clears the waiting candidate
+], ids=["then_no_panel", "then_other_classes", "then_three_boxes", "same_classes_after_a_read_with_no_panel"])
 def test_a_single_4_box_read_followed_by_a_different_read_is_not_ready(
         tmp_path: Path, parts: tuple[tuple[float, float, tuple[int, ...]], ...], ready_s: float) -> None:
     at = scene(*parts)  # reads every 0.2 s from 0 s: the first 4-box read is at 4.0 s, and the next read differs
