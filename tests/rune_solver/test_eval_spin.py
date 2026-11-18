@@ -8,22 +8,29 @@ still scored (the plan's "solved = y, non-quarantined" text in step 2 and test 1
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 from returns.result import Failure, Result, Success
 
+from src.rune_solver import spin_cases
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
+from src.rune_solver.harness import eval_spin
 from src.rune_solver.harness.eval_spin import (
+    BoxReader,
     Tally,
     append_look,
     choose_by_answers,
     choose_label_free,
     code_sha256,
+    codec_of,
     describe_tally,
     look_record,
     read_looks,
+    run,
     score,
     stride,
     subsample,
@@ -269,3 +276,219 @@ def test_the_code_hash_follows_every_code_file_and_marks_an_absent_one(tmp_path:
 
 def test_the_code_hash_needs_spinning_py(tmp_path: Path) -> None:
     assert "spinning.py" in code_sha256(tmp_path).failure()
+
+
+# --- 1. consistency (the CLI), 6, 7 and 8 -------------------------------------------------------------------------
+
+SPIN = Arrow.SPINNING
+
+
+def _write_clip(data: Path, clip_id: str, clip_no: int, *, fps: float, stage_b: Sequence[Arrow], window_cut: bool,
+                window: Sequence[int] = (1, 2, 3, 4), frames: int = 6) -> None:
+    """One clip under data/spin_truth/clips; crop k of arrow i holds the value 100 * clip_no + 20 * i + k."""
+    spinning = [i for i, cls in enumerate(stage_b) if cls is SPIN]
+    boxes = [[100.0 + 40 * i, 20.0, 130.0 + 40 * i, 50.5] for i in range(len(stage_b))]
+    clip = {"video": f"{clip_id}.mp4", "video_sha256": "0" * 64, "time_s": 0, "fps": fps, "frame_wh": [1366, 768],
+            "panel_xyxy": [90, 10, 260, 60], "boxes": boxes, "stage_b": [int(cls) for cls in stage_b],
+            "spinning": spinning, "window_ms": [300, 1300], "span_ms": [0, 2000], "window_cut": window_cut,
+            "solved": None, "map": "Map A", "batch": "20261118T120000Z"}
+    folder = data / "spin_truth" / "clips" / clip_id
+    folder.mkdir(parents=True)
+    (folder / "clip.json").write_text(json.dumps(clip), encoding="utf-8")
+    for i in spinning:
+        arrow = folder / f"arrow{i}"
+        arrow.mkdir()
+        entries = [{"t_ns": 1_000_000_000 + k * 16_666_667, "window": k in window} for k in range(frames)]
+        (arrow / "frames.json").write_text(json.dumps({"padded": False, "frames": entries}), encoding="utf-8")
+        for k in range(frames):
+            assert cv2.imwrite(str(arrow / f"{k:04d}.png"), np.full((9, 9, 3), 100 * clip_no + 20 * i + k, np.uint8))
+
+
+def _layout(tmp_path: Path) -> Path:
+    """data/runes with clip a_1 (60 fps, arrows 1 and 3, full window) and b_1 (120 fps, 4 arrows, window cut short)."""
+    data = tmp_path / "data" / "runes"
+    _write_clip(data, "a_1", 0, fps=60.0, stage_b=(UP, SPIN, LEFT, SPIN), window_cut=False)
+    _write_clip(data, "b_1", 1, fps=120.0, stage_b=(SPIN, SPIN, SPIN, SPIN), window_cut=True)
+    return data
+
+
+class ByArrow:
+    """Answers from 5 * clip number + arrow index, read off the first crop; a None answer is a Failure."""
+
+    def __init__(self, name: str, answers: Mapping[int, Arrow | None]) -> None:
+        self.name = name
+        self.answers = answers
+
+    def solve(self, series: ArrowSeries) -> Result[Arrow, str]:
+        answer = self.answers.get(_tag(series) // 20)
+        return Success(answer) if answer is not None else Failure(f"{self.name}: no answer")
+
+
+_A = ByArrow("a", {1: UP, 3: UP, 5: UP, 6: UP, 7: UP, 8: None})  # fails on clip b arrow 3
+_B = ByArrow("b", {1: DOWN, 3: UP, 5: UP, 6: UP, 7: UP, 8: UP})  # differs from a on clip a arrow 1
+
+
+def _consistency(tmp_path: Path, data: Path, *extra: str, box_reader: BoxReader | None = None) -> tuple[int, Path]:
+    out = tmp_path / "out"
+    code = run(["consistency", "--data", str(data), "--out", str(out), *extra], repo_root=tmp_path, candidates=[_A, _B],
+               box_reader=box_reader)
+    return code, out
+
+
+def _sets(out: Path) -> dict[str, dict[str, Any]]:
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    return {entry["key"]: entry for entry in report["sets"]}
+
+
+def test_consistency_scores_every_clips_arrows_on_their_span_and_the_full_window_clips_beside_them(
+        tmp_path: Path) -> None:
+    code, out = _consistency(tmp_path, _layout(tmp_path), "--runtime-fps", "60")
+    assert code == 0
+    sets = _sets(out)
+    assert list(sets) == ["span", "window", "burst"]
+    span, window = sets["span"], sets["window"]
+    assert (span["arrows"], [clip["clip"] for clip in span["clips"]]) == (6, ["a_1", "b_1"])  # the window-cut clip too
+    assert (window["arrows"], [clip["clip"] for clip in window["clips"]]) == (2, ["a_1"])  # window only: a_1
+    assert "window only" in window["label"].lower() and "whole span" in span["label"].lower()
+    assert span["failures"]["video"] == {"a": 1, "b": 0} and window["failures"]["video"] == {"a": 0, "b": 0}
+    assert span["agreement"]["video"] == [{"a": "a", "b": "b", "same": 4, "of": 6}]
+    assert window["agreement"]["video"] == [{"a": "a", "b": "b", "same": 1, "of": 2}]
+    # b_1 is 120 fps: at 60 fps it keeps every 2nd frame (3 of 6); a_1 keeps all of its window frames (4)
+    clips = {clip["clip"]: clip for clip in span["clips"]}
+    assert (clips["b_1"]["k"], clips["b_1"]["frames"]) == (2, {"video": [6, 6], "runtime": [3, 3]})
+    assert (clips["a_1"]["k"], clips["a_1"]["frames"]["runtime"]) == (1, [6, 6])
+    assert clips["a_1"]["failures"]["video"] == {"a": 0, "b": 0}
+    assert clips["b_1"]["failures"]["video"] == {"a": 1, "b": 0}
+    # scale and codec beside each clip: the size is clip.json's frame_wh; no video file exists in this layout
+    assert clips["a_1"]["size"] == "1366x768" and clips["a_1"]["codec"].startswith("unknown")
+    cases = {(case["clip"], case["arrow"]): case for case in span["cases"]}
+    assert cases[("b_1", 3)]["reads"]["video"]["a"] == {"answer": None, "failure": "a: no answer", "frames": 6}
+    assert cases[("a_1", 1)]["reads"]["runtime"]["b"] == {"answer": "DOWN", "failure": None, "frames": 6}
+    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    assert "Window only" in summary and "1366x768" in summary and "k = 2" in summary
+
+
+def test_consistency_never_calls_load_answers_takes_no_answers_argument_and_prints_no_accuracy(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("consistency called load_answers")
+
+    monkeypatch.setattr(spin_cases, "load_answers", boom)
+    monkeypatch.setattr(eval_spin, "load_answers", boom, raising=False)
+    data = _layout(tmp_path)
+    code, out = _consistency(tmp_path, data)
+    assert code == 0
+    printed = capsys.readouterr().out
+    for text in (printed, (out / "summary.txt").read_text(encoding="utf-8"), (out / "report.json").read_text("utf-8")):
+        assert "accuracy" not in text.lower() and "correct" not in text.lower() and "Hong" not in text
+    assert str(out / "report.json") in printed
+    with pytest.raises(SystemExit) as exit_info:  # no --answers argument at all
+        run(["consistency", "--data", str(data), "--answers", str(tmp_path / "answers.csv")], repo_root=tmp_path)
+    assert exit_info.value.code == 2
+    assert not (tmp_path / "answers.csv").exists()
+
+
+def test_the_runtime_rate_is_the_default_or_the_given_one_and_the_summary_says_which(tmp_path: Path) -> None:
+    data = _layout(tmp_path)
+    code, out = _consistency(tmp_path, data)
+    assert code == 0 and "60 fps (the default" in (out / "summary.txt").read_text(encoding="utf-8")
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["runtime_fps_given"] is False
+    other = tmp_path / "again"
+    other.mkdir()
+    code, out = _consistency(other, data, "--runtime-fps", "30")
+    assert code == 0 and "30 fps (--runtime-fps)" in (out / "summary.txt").read_text(encoding="utf-8")
+    assert _sets(out)["span"]["clips"][1]["k"] == 4  # b_1: round(120 / 30)
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "fast"])
+def test_a_runtime_rate_that_is_not_a_positive_number_is_refused(tmp_path: Path, value: str) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        run(["consistency", "--data", str(_layout(tmp_path)), "--runtime-fps", value], repo_root=tmp_path)
+    assert exit_info.value.code == 2
+
+
+def test_the_staged_burst_is_read_with_the_box_reader_and_its_boxes_become_arrows(tmp_path: Path) -> None:
+    data = _layout(tmp_path)
+    burst = data / "bursts" / "b1"
+    burst.mkdir(parents=True)
+    for k in range(8):  # every frame differs, so none is dropped as a repeat: 8 frames at 0 .. 875 ms
+        assert cv2.imwrite(str(burst / f"{k:04d}.png"), np.full((20, 40, 3), 10 * k, np.uint8))
+    boxes = ((2.0, 2.0, 8.0, 8.0), (10.0, 2.0, 16.0, 8.0), (18.0, 2.0, 24.0, 8.0), (26.0, 2.0, 32.0, 8.0))
+    code, out = _consistency(tmp_path, data, box_reader=lambda frame: Success(boxes))
+    assert code == 0
+    staged = _sets(out)["burst"]
+    assert (staged["arrows"], [clip["clip"] for clip in staged["clips"]]) == (4, ["burst/b1"])
+    assert (staged["clips"][0]["fps"], staged["clips"][0]["size"]) == (8.0, "40x20")
+    assert staged["clips"][0]["frames"]["video"] == [8, 8]
+
+
+def test_no_burst_folder_gives_an_empty_burst_set_that_says_so(tmp_path: Path) -> None:
+    code, out = _consistency(tmp_path, _layout(tmp_path))
+    staged = _sets(out)["burst"]
+    assert code == 0 and staged["arrows"] == 0 and "no staged burst folder" in staged["note"]
+
+
+def test_a_burst_whose_boxes_cannot_be_read_stops_the_tool_naming_the_burst(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    data = _layout(tmp_path)
+    burst = data / "bursts" / "b1"
+    burst.mkdir(parents=True)
+    for k in range(3):
+        assert cv2.imwrite(str(burst / f"{k:04d}.png"), np.full((20, 40, 3), 10 * k, np.uint8))
+    code, out = _consistency(tmp_path, data, box_reader=lambda frame: Failure("no arrows found"))
+    err = capsys.readouterr().err
+    assert code == 2 and "b1" in err and "no arrows found" in err and "Traceback" not in err
+    assert not out.exists()
+
+
+def test_codec_is_read_from_the_video_file_and_unknown_when_there_is_none(tmp_path: Path) -> None:
+    video = tmp_path / "v.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter.fourcc(*"MJPG"), 20.0, (16, 16))
+    for _ in range(3):
+        writer.write(np.zeros((16, 16, 3), np.uint8))
+    writer.release()
+    assert codec_of(video) == "MJPG"
+    assert codec_of(tmp_path / "missing.mp4").startswith("unknown")
+
+
+# --- 7. missing data and an existing --out are refused -------------------------------------------------------------
+
+def test_missing_data_or_spin_truth_exits_2_naming_the_path_and_an_existing_out_is_refused(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    missing = tmp_path / "nowhere"
+    assert run(["consistency", "--data", str(missing)], repo_root=tmp_path, candidates=[_A]) == 2
+    err = capsys.readouterr().err
+    assert str(missing) in err and "Traceback" not in err
+
+    no_truth = tmp_path / "no_truth"
+    no_truth.mkdir()
+    assert run(["consistency", "--data", str(no_truth)], repo_root=tmp_path, candidates=[_A]) == 2
+    err = capsys.readouterr().err
+    assert str(no_truth / "spin_truth") in err and "Traceback" not in err
+
+    data = _layout(tmp_path)
+    taken = tmp_path / "taken"
+    taken.mkdir()
+    (taken / "keep.txt").write_text("mine", encoding="utf-8")
+    code = run(["consistency", "--data", str(data), "--out", str(taken)], repo_root=tmp_path, candidates=[_A])
+    err = capsys.readouterr().err
+    assert code == 2 and str(taken) in err and "already exists" in err and "Traceback" not in err
+    assert [p.name for p in taken.iterdir()] == ["keep.txt"]  # nothing written there
+
+
+def test_the_default_out_is_a_new_utc_stamped_folder_under_the_data_folder(tmp_path: Path) -> None:
+    data = _layout(tmp_path)
+    assert run(["consistency", "--data", str(data)], repo_root=tmp_path, candidates=[_A, _B]) == 0
+    made = list((data / "eval_spin").iterdir())
+    assert len(made) == 1 and len(made[0].name) == 16 and made[0].name.endswith("Z")
+    assert (made[0] / "summary.txt").is_file() and (made[0] / "report.json").is_file()
+
+
+# --- 8. pin: load_answers is named in three files only --------------------------------------------------------------
+
+def test_load_answers_is_named_only_in_spin_cases_eval_spin_and_spin_truth() -> None:
+    root = Path(__file__).resolve().parents[2] / "src" / "rune_solver"
+    named = {path.relative_to(root).as_posix() for path in root.rglob("*.py")
+             if "load_answers" in path.read_text(encoding="utf-8")}
+    assert named <= {"spin_cases.py", "harness/eval_spin.py", "harness/spin_truth.py"}
+    assert {"spin_cases.py", "harness/spin_truth.py"} <= named  # the pin reads real files
