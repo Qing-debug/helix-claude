@@ -16,10 +16,11 @@ tool could not run (a message naming the path or the problem goes to stderr, nev
 
 `score` (step 2) runs one candidate on cases against Hong's answers and gives a `Tally` at both rates, in arrows and in
 runes (a rune is right when all its spinning arrows are); `choose_by_answers` is the one choice function. Decision H127:
-every spinning arrow with an answer row is a trial (`solved` is information only; a flagged clip is still scored), and
-each result is labelled `AGAINST_HONG`. `Tally` carries `Answers.unmatched_lines`, so a scored run cannot drop
-answers.csv lines that matched no clip. The run log (step 3) is `looks.jsonl` under the truth folder: `look_record`,
-`append_look`, `read_looks`, `code_sha256`; `judge` (piece 2) writes it, and nothing is gated on it (no sealing, H126).
+every spinning arrow with an answer row is a trial (`solved` is information only; a flagged clip is still scored, and is
+marked in its `RuneResult` and in `describe_tally`), and each result is labelled `AGAINST_HONG`. `Tally` carries
+`Answers.unmatched_lines`, so a scored run cannot drop answers.csv lines that matched no clip. The run log (step 3) is
+`looks.jsonl` under the truth folder: `look_record`, `append_look`, `read_looks`, `code_sha256`; `judge` (piece 2)
+writes it, and nothing is gated on it (no sealing, H126).
 """
 
 import argparse
@@ -87,12 +88,15 @@ class RuneResult:
     """One rune (one clip): its spinning arrows that have an answer row, and how many were right at each rate.
 
     A rune is right when all of its trials are right, so a Failure makes it wrong; a first-try solve needs every
-    spinning arrow right (plan C11 step 2, DC9). An arrow with no answer row is not a trial and is not in `arrows`."""
+    spinning arrow right (plan C11 step 2, DC9). An arrow with no answer row is not a trial and is not in `arrows`.
+    `flagged` is the reason when the clip is flagged in answers.csv (`Answers.flagged`): the clip is scored all the
+    same (H127) and is marked so that Hong can recheck his reading."""
 
     clip_id: str
     arrows: int
     correct: int
     correct_runtime: int
+    flagged: str | None = None
 
     @property
     def right(self) -> bool:
@@ -166,7 +170,8 @@ def score(solver: SpinSolver, cases: Sequence[SpinCase], answers: Answers,
     return Tally(correct=correct, total=total, correct_runtime=correct_runtime, total_runtime=total,
                  failures=failures, failures_runtime=failures_runtime, unanswered=unanswered,
                  unmatched_lines=tuple(answers.unmatched_lines),
-                 rune_results=tuple(RuneResult(clip, *counts) for clip, counts in runes.items()))
+                 rune_results=tuple(RuneResult(clip, *counts, flagged=answers.flagged.get(clip))
+                                       for clip, counts in runes.items()))
 
 
 def describe_tally(tally: Tally) -> str:
@@ -177,6 +182,9 @@ def describe_tally(tally: Tally) -> str:
              f"{tally.runes_right_runtime}/{tally.runes_runtime} at the runtime rate",
              f"Failures {tally.failures} and {tally.failures_runtime}, each counted wrong",
              f"{tally.unanswered} arrow(s) with no answer row, not trials"]
+    flagged = [f"{rune.clip_id} ({rune.flagged})" for rune in tally.rune_results if rune.flagged is not None]
+    if flagged:
+        parts.append(f"{len(flagged)} flagged clip(s), still scored (H127), for Hong to recheck: {', '.join(flagged)}")
     if tally.unmatched_lines:
         lines = ", ".join(str(line) for line in tally.unmatched_lines)
         parts.append(f"{len(tally.unmatched_lines)} answers.csv line(s) with no clip (lines {lines}), not scored")

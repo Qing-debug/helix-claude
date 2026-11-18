@@ -98,6 +98,19 @@ def test_a_failure_is_wrong_each_arrow_is_a_trial_and_unanswered_arrows_are_coun
     assert (tally.runes, tally.runes_right, tally.runes_runtime, tally.runes_right_runtime) == (3, 1, 3, 1)
 
 
+def test_a_flagged_clip_is_scored_and_marked_in_its_rune_result_and_in_the_summary_line() -> None:
+    cases = (_case("c1", 0, 10), _case("c2", 0, 20), _case("c3", 0, 30))
+    answers = _answers({("c1", 0): UP, ("c2", 0): UP}, flagged={"c1": "answers.csv line 2: a static letter differs",
+                                                              "c3": "never scored: no answer row"})
+    tally = score(Scripted("s", {10: UP, 20: UP, 30: UP}), cases, answers)
+    assert (tally.total, tally.correct, tally.runes, tally.runes_right) == (2, 2, 2, 2)  # H127: the flagged clip counts
+    assert [(rune.clip_id, rune.flagged) for rune in tally.rune_results] == [
+        ("c1", "answers.csv line 2: a static letter differs"), ("c2", None)]  # c3 has no trial, so no result to mark
+    line = describe_tally(tally)
+    assert "flagged" in line and "c1 (answers.csv line 2: a static letter differs)" in line and "still scored" in line
+    assert "c2" not in line and "c3" not in line
+
+
 def test_a_candidate_that_cannot_read_a_short_series_fails_the_arrow_and_it_stays_a_trial() -> None:
     cases = (_case("spinninng", 0, 10, frames=6), _case("spinninng", 1, 20, frames=6))
     answers = _answers({("spinninng", 0): UP, ("spinninng", 1): DOWN})
@@ -147,7 +160,7 @@ def test_answer_rows_with_no_clip_are_reported_and_counted_not_dropped() -> None
     # with no arrow at all the rows are still in the tally
     assert score(Scripted("s", {}), (), answers).unmatched_lines == (3, 5)
     clean = score(Scripted("s", {10: UP}), (_case("c1", 0, 10),), _answers({("c1", 0): UP}))
-    assert "no clip" not in describe_tally(clean)
+    assert "no clip" not in describe_tally(clean) and "flagged" not in describe_tally(clean)
 
 
 def test_tally_holds_what_the_run_log_line_needs() -> None:
