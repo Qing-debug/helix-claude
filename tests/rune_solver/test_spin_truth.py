@@ -365,26 +365,54 @@ def test_a_clip_folder_another_run_finishes_meanwhile_is_not_deleted(tmp_path: P
     assert (folder / "clip.json").read_bytes() == finished
 
 
-def test_a_clip_folder_that_a_link_puts_outside_data_is_not_deleted(tmp_path: Path,
-                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("linked", ["clips", "sheets"])
+def test_a_clips_or_sheets_folder_link_that_leads_outside_data_is_refused(tmp_path: Path,
+                                                                          capsys: pytest.CaptureFixture[str],
+                                                                          linked: str) -> None:
     winapi = pytest.importorskip("_winapi")  # a junction: a folder link any Windows user can make
     videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
     assert ingest(tmp_path, videos, data, out, TWO) == 0
     outside = tmp_path / "outside"
     outside.mkdir()
-    (out / "clips").rename(outside / "clips")
-    winapi.CreateJunction(str(outside / "clips"), str(out / "clips"))  # <out>/clips now leads outside --data
+    (out / linked).rename(outside / linked)
+    link = out / linked
+    winapi.CreateJunction(str(outside / linked), str(link))  # <out>/<linked> now leads outside --data
     try:
-        real = outside / "clips" / "a_5"
-        (real / "clip.json").unlink()  # a stopped run, and only the tool's own files are left
-        before = snapshot(real)
+        clips_csv(videos, "a.avi,0:05,y,Map A,", "a.avi,0:16,y,Map A,")  # a new row, whose files would go there
+        before = snapshot(outside)
         capsys.readouterr()
         assert ingest(tmp_path, videos, data, out, TWO, "--add") == 2
         err = capsys.readouterr().err
-        assert str(real.resolve()) in err and str(data) in err and "outside the data folder" in err and "--add" in err
-        assert snapshot(real) == before
+        assert str(link) in err and str((outside / linked).resolve()) in err and str(data) in err
+        assert f"Delete the folder link {link}" in err and "does not delete" in err and "Move the folder" not in err
+        assert snapshot(outside) == before  # nothing written outside --data
+        assert not (out / "clips" / "a_16").exists()
     finally:
-        (out / "clips").rmdir()  # removes the junction only, not what it leads to
+        link.rmdir()  # removes the junction only, not what it leads to
+
+
+def test_a_clip_folder_that_is_a_link_outside_data_is_not_deleted(tmp_path: Path,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    winapi = pytest.importorskip("_winapi")
+    videos, data, out = setup(tmp_path, ["a.avi,0:05,y,Map A,"], seconds=22, at=TWO)
+    assert ingest(tmp_path, videos, data, out, TWO) == 0
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = out / "clips" / "a_5"
+    folder.rename(outside / "a_5")
+    winapi.CreateJunction(str(outside / "a_5"), str(folder))  # the clip folder itself now leads outside --data
+    try:
+        (outside / "a_5" / "clip.json").unlink()  # a stopped run, and only the tool's own files are left
+        before = snapshot(outside)
+        capsys.readouterr()
+        assert ingest(tmp_path, videos, data, out, TWO, "--add") == 2
+        err = capsys.readouterr().err
+        assert str(folder) in err and str((outside / "a_5").resolve()) in err and str(data) in err
+        assert "outside the data folder" in err and "--add" in err
+        assert f"Delete the folder link {folder}" in err and "does not delete" in err and "Move the folder" not in err
+        assert snapshot(outside) == before
+    finally:
+        folder.rmdir()  # removes the junction only, not what it leads to
 
 
 # --- 4. no panel, not 4 boxes, no spinning arrow -----------------------------------------------------------------

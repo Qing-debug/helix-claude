@@ -19,7 +19,8 @@ lines (stderr names each with its line number and how to fix it), never a traceb
   clip its size, rate, spinning arrows, window, span and checks (reported, never fixed). Without --add an existing
   --out is refused; with --add the new rows are a new batch and no finished clip (one with clip.json) is rewritten; a
   clip folder an earlier run left without clip.json is deleted and written again only when it holds nothing but the
-  tool's own files. --out must lie inside --data, so the clips stay in the gitignored data folder.
+  tool's own files. --out must lie inside --data, and its clips and sheets folders must not be folder links that lead
+  outside it, so the clips stay in the gitignored data folder.
 - `check-answers` checks Hong's answers.csv with `spin_cases.load_answers` (its only parser) and prints counts; a row
   with no clip is a bad line here. It prints no direction.
 
@@ -669,13 +670,12 @@ def _why_keep(folder: Path, out: Path, data: Path) -> str | None:
     """Why a clip folder that had no clip.json when the run started must not be deleted now, or None to delete it.
     Checked just before the delete, so a folder that a link (symlink or junction) takes outside --data, one another run
     finished meanwhile, or one holding anything the tool did not write, is left alone (review C205-U4P2-RR, ruling C)."""
-    if not _inside(folder, data):  # both resolved: every link on the way is followed
+    if not _inside(folder, data):  # both resolved; ingest's first check leaves only the clip folder itself a link
         return (f"its folder {folder} has no clip.json, so an earlier run stopped while writing it, and this run would "
-                f"delete that folder and write it again. But that folder is really {folder.resolve()} (a folder link "
-                f"leads there), which is outside the data folder {data}, and this tool never deletes anything outside "
-                f"the data folder, so it is left as it is. The clips before it are written. Move the folder "
-                f"{folder.resolve()} somewhere else yourself (or delete it if you do not need it), then run again "
-                f"with --add")
+                f"delete that folder and write it again. But {folder} is a folder link to {folder.resolve()}, which is "
+                f"outside the data folder {data}, and this tool never deletes anything outside the data folder, so it "
+                f"is left as it is. The clips before it are written. Delete the folder link {folder} yourself (that "
+                f"does not delete the folder it leads to or anything in it), then run again with --add")
     if (folder / CLIP_FILE).is_file():
         return (f"its folder {folder} had no clip.json when this run started, but it has one now, so another run of "
                 f"this tool is probably writing the same clips at the same time; the folder is left as it is. The "
@@ -700,13 +700,20 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
     A model error stops the run; the clips written before it stay, and a run with --add does the rest. A clip folder
     without clip.json (a run stopped part-way; clip.json is written last) is not done: --add replaces it and says so,
     but only when, just before the delete, it lies inside --data with links followed, still has no clip.json and holds
-    nothing the tool did not write (`_why_keep`); otherwise the run stops and says which folder to move."""
+    nothing the tool did not write (`_why_keep`); otherwise the run stops and says which folder to move or which folder
+    link to delete."""
     if not videos.is_dir():
         return Failure(f"--videos folder not found: {videos}")
     if not data.is_dir():
         return Failure(f"--data folder not found: {data}")
     if not _inside(out, data):
         return Failure(f"--out {out} is not inside --data {data}; the clips go under the data folder")
+    for name in (CLIPS_DIR, SHEETS_DIR):  # a folder link there would put new clips or sheets outside --data
+        if not _inside(out / name, data):
+            return Failure(f"{out / name} is a folder link to {(out / name).resolve()}, which is outside --data "
+                           f"{data}, and the clips and sheets must stay under the data folder. Delete the folder link "
+                           f"{out / name} yourself (that does not delete the folder it leads to or anything in it), "
+                           f"then run again")
     if out.exists() and not add:
         return Failure(f"--out {out} already exists; to add the clips.csv rows that are not in it yet, as a new "
                        f"batch, run again with --add")
