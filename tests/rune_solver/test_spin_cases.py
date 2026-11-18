@@ -147,6 +147,8 @@ def test_clip_folder_without_clip_json_is_a_failure_naming_it(tmp_path: Path) ->
     ("fps", "60"),
     ("boxes", [[1, 2, 3]]),
     ("spinning", [7]),
+    ("spinning", [1]),  # leaves out box 3, whose stage_b class is 4 (spinning)
+    ("spinning", [0, 1, 3]),  # names box 0, a static UP
     ("stage_b", [0, 9, 2, 4]),
     ("window_cut", "no"),
     ("solved", "y"),
@@ -163,6 +165,16 @@ def test_bad_clip_json_field_is_a_failure_naming_file_and_key(tmp_path: Path, ke
     result = load_spin_cases(tmp_path)
     assert not is_successful(result)
     assert str(path) in result.failure() and key in result.failure()
+
+
+@pytest.mark.parametrize("stage_b", [(SPIN, LEFT, SPIN), (UP, SPIN, LEFT, SPIN, DOWN)])
+def test_clip_whose_box_count_is_not_0_or_4_is_a_failure(tmp_path: Path, stage_b: tuple[Arrow, ...]) -> None:
+    """answers.csv letter i is joined to box i, so 3 or 5 boxes would score Hong's letters against the wrong arrows."""
+    root = tmp_path / "spin_truth"
+    clip_dir = _write_clip(root, "a_83", stage_b=stage_b)
+    for result in (load_spin_cases(root), load_answers(_answers(tmp_path, "a.mp4,1:23,U R L D"), root)):
+        assert not is_successful(result)
+        assert str(clip_dir / "clip.json") in result.failure() and "boxes" in result.failure()
 
 
 def test_clip_json_missing_a_key_or_not_json_is_a_failure(tmp_path: Path) -> None:

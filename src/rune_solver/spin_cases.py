@@ -9,7 +9,8 @@ real one is `data/runes/spin_truth`, hard rule 9). One case per spinning arrow; 
                                            entry k is NNNN.png with k = NNNN; t_ns strictly increases
 
 clip.json keys read here: `video` (the clips.csv cell), `time_s`, `fps`, `boxes` (frame px, one per Stage B box, left
-to right), `stage_b` (Stage B class id per box, `Arrow` values), `spinning` (box indices), `window_cut`, `solved`
+to right; [] when no panel, else exactly 4), `stage_b` (Stage B class id per box, `Arrow` values), `spinning` (exactly
+the indices of the class-4 boxes), `window_cut`, `solved`
 (true, false or null), `map` and `batch`. The others ingest writes (`video_sha256`, `frame_wh`, `panel_xyxy`,
 `window_ms`, `span_ms`) are not read. A clip whose window was cut under 1.0 s (`window_cut`) is left out of the window
 cases and kept with `span=True`.
@@ -155,15 +156,16 @@ def _read_clip(folder: Path) -> Result[_Clip, str]:
         problem = "time_s must be a number of seconds, 0 or more"
     elif not _is_number(fps) or fps <= 0:
         problem = "fps must be a number above 0"
-    elif not isinstance(boxes, list) or not all(
+    # answers.csv letter i is joined to box i, so a panel is all PANEL_ARROWS boxes or none (review C205-U4P1-R I3)
+    elif not isinstance(boxes, list) or len(boxes) not in (0, PANEL_ARROWS) or not all(
             isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box) for box in boxes):
-        problem = "boxes must be a list of [x1, y1, x2, y2] boxes"
+        problem = f"boxes must be [] (no panel) or {PANEL_ARROWS} boxes [x1, y1, x2, y2], left to right"
     elif not isinstance(stage_b, list) or len(stage_b) != len(boxes) or not all(
             _is_int(cls) and Arrow.UP <= cls <= Arrow.SPINNING for cls in stage_b):
         problem = "stage_b must hold one Stage B class id (0-4) per box"
-    elif not isinstance(spinning, list) or len(set(spinning)) != len(spinning) or not all(
-            _is_int(i) and 0 <= i < len(boxes) for i in spinning):
-        problem = "spinning must list distinct box indices"
+    elif not isinstance(spinning, list) or not all(_is_int(i) for i in spinning) or sorted(spinning) != [
+            i for i, cls in enumerate(stage_b) if cls == Arrow.SPINNING]:
+        problem = "spinning must list exactly the box indices whose stage_b class is 4 (spinning)"
     elif not isinstance(data["window_cut"], bool):
         problem = "window_cut must be true or false"
     elif data["solved"] is not None and not isinstance(data["solved"], bool):
