@@ -290,7 +290,7 @@ def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         try:
-            cells = next(csv.reader([line]))
+            cells = next(csv.reader([line], skipinitialspace=True))  # `Map A, "x, y"`: the quotes still hold
         except csv.Error as error:
             bad.append((lineno, f"line {lineno}, not CSV: {error}"))
             continue

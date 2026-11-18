@@ -180,18 +180,20 @@ def test_clips_csv_bad_lines_are_each_named_in_one_run_and_exit_2(tmp_path: Path
 def test_good_clips_csv_parses(tmp_path: Path) -> None:
     videos = tmp_path / "v"
     videos.mkdir()
-    write_video(videos / "a.avi", 20, scene())
+    write_video(videos / "a.avi", 30, scene())
     (videos / "clips.csv").write_text(
         "﻿# No direction anywhere in this file: directions go only in answers.csv.\n"
         "Video,Time,Solved,Map,Notes\n\n"
         'a.avi,0:03,Y,Map A,"panel near the top, small"\n'
         "# a comment\n"
-        "a.avi,0:00:15,-,Map B,\n", encoding="utf-8")
+        "a.avi,0:00:15,-,Map B,\n"
+        'a.avi, 0:25, n, Map C, "near the top, small"\n', encoding="utf-8")  # a space after each comma
     rows = spin_truth.read_clips_csv(videos / "clips.csv", videos)
     assert is_successful(rows), rows.failure()
     assert [(r.line, r.video, r.time_s, r.solved, r.map, r.notes, r.clip_id) for r in rows.unwrap()] == [
         (4, "a.avi", 3, True, "Map A", "panel near the top, small", "a_3"),
-        (6, "a.avi", 15, None, "Map B", "", "a_15")]
+        (6, "a.avi", 15, None, "Map B", "", "a_15"),
+        (7, "a.avi", 25, False, "Map C", "near the top, small", "a_25")]
 
 
 def test_two_rows_of_one_video_under_9_s_apart_are_refused(tmp_path: Path) -> None:
