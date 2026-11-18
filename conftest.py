@@ -10,7 +10,7 @@ With System32's copy (the installed VC++ redistributable, the one torch loads on
 share it. pytest loads this file before collecting (the root is pytest.ini's folder, so it is the default
 --confcutdir). It costs about 1 ms and does nothing off Windows or without that file. tests/test_dll_order.py checks
 it, and that a missing SystemRoot variable falls back to C:/Windows instead of raising KeyError (which would abort the
-session before any test ran). Why it is the one conftest: tests/CLAUDE.md.
+session before any test ran). Why it is at the repo root: tests/CLAUDE.md.
 
 2. Point YOLO_CONFIG_DIR at a temp folder, removed when the run ends. ultralytics reads it once, at its first import, and
 otherwise writes settings.json and a font cache into the user profile (%APPDATA%/Ultralytics); the detector tests load

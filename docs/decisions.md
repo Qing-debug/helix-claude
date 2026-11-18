@@ -3024,4 +3024,3 @@ Cost if wrong: a follow-up unit that nobody needs; the saved bursts cost only di
 Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:256`; plan "Decided (2026-11-17)" and "PC201-FIX changes". H129 is reserved for another unit and is not used here.
-
