@@ -6,9 +6,13 @@ are the two choice functions of step 2. Pure: no file is read here. Candidates a
 spinning.py); a candidate that cannot read a series is a Failure and counts as wrong.
 """
 
+import hashlib
+import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Final
 
 from returns.pipeline import is_successful
@@ -20,6 +24,9 @@ from src.rune_solver.spin_cases import Answers, SpinCase
 from src.rune_solver.spinning import SpinSolver
 
 DEFAULT_RUNTIME_FPS: Final = 60.0  # C7's T6 figure is not recorded yet; the report says when this default is used
+LOOKS_FILE: Final = "looks.jsonl"  # data/runes/spin_truth/looks.jsonl: one JSON line per judge round
+# the files whose change starts a new look pool; the last two are C10b's and may not exist yet
+CODE_FILES: Final = ("src/rune_solver/spinning.py", "src/rune_solver/spin_pose.py", "assets/models/spin_pose.pt")
 AGAINST_HONG: Final = "against Hong's reading, not game-confirmed"  # H127: the label every scored result carries
 
 
@@ -152,3 +159,82 @@ def choose_label_free(candidates: Sequence[SpinSolver], cases: Sequence[SpinCase
         if best is None or key < best:
             best, chosen = key, candidates[order]
     return Success(chosen)
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+# --- step 3: the run log -------------------------------------------------------------------------------------------
+
+def code_sha256(repo_root: Path | None = None) -> Result[str, str]:
+    """One hash of the code a look scored: the sha256 of each of `CODE_FILES` under the repo root, with the file name
+    mixed in and a fixed mark for a file that is absent (C10b adds two), so adding or changing any of them gives a new
+    value. `spinning.py` must exist."""
+    root = _repo_root() if repo_root is None else Path(repo_root)
+    digest = hashlib.sha256()
+    for relative in CODE_FILES:
+        path = root / relative
+        digest.update(f"{relative}\0".encode())
+        if path.is_file():
+            try:
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+            except OSError as error:
+                return Failure(f"cannot read {path}: {error}")
+        elif relative == CODE_FILES[0]:
+            return Failure(f"code file not found: {path}")
+        else:
+            digest.update(b"absent")
+        digest.update(b"\n")
+    return Success(digest.hexdigest())
+
+
+def look_record(*, rule: str, round_name: str, method: str, code_sha256: str, batches: Sequence[str],
+                tune_clip_ids: Sequence[str], score_clip_ids: Sequence[str], tally: Tally,
+                utc: str | None = None) -> dict[str, object]:
+    """One looks.jsonl line (plan C11 step 3): `{utc, rule, round, method, code_sha256, batches, tune_clip_ids,
+    score_clip_ids, correct, total, correct_runtime, total_runtime}`. `batches` is each batch once, sorted."""
+    return {
+        "utc": utc if utc is not None else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rule": rule, "round": round_name, "method": method, "code_sha256": code_sha256,
+        "batches": sorted(set(batches)), "tune_clip_ids": list(tune_clip_ids), "score_clip_ids": list(score_clip_ids),
+        "correct": tally.correct, "total": tally.total,
+        "correct_runtime": tally.correct_runtime, "total_runtime": tally.total_runtime}
+
+
+def append_look(truth_root: Path, record: Mapping[str, object]) -> Result[None, str]:
+    """Append `record` as one line to `<truth_root>/looks.jsonl`. The folder must exist; it is not created."""
+    folder = Path(truth_root)
+    if not folder.is_dir():
+        return Failure(f"spin_truth folder not found: {folder}")
+    path = folder / LOOKS_FILE
+    try:
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(record) + "\n")
+    except OSError as error:
+        return Failure(f"cannot append to {path}: {error}")
+    return Success(None)
+
+
+def read_looks(truth_root: Path) -> Result[tuple[dict[str, object], ...], str]:
+    """Every look in `<truth_root>/looks.jsonl`, oldest first; no file means no looks yet. A rule reads this before
+    `load_answers` is called (`may_score`). A line that is not a JSON object is a Failure naming the file and line."""
+    path = Path(truth_root) / LOOKS_FILE
+    if not path.is_file():
+        return Success(())
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return Failure(f"cannot read {path}: {error}")
+    looks: list[dict[str, object]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return Failure(f"{path}: line {number} is not JSON")
+        if not isinstance(record, dict):
+            return Failure(f"{path}: line {number} is not a JSON object")
+        looks.append({str(key): value for key, value in record.items()})
+    return Success(tuple(looks))

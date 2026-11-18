@@ -5,7 +5,9 @@ Decision H127: every spinning arrow of every clip is a trial, `solved` is inform
 still scored (the plan's "solved = y, non-quarantined" text in step 2 and test 1 is superseded).
 """
 
+import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,9 +17,13 @@ from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
 from src.rune_solver.harness.eval_spin import (
     Tally,
+    append_look,
     choose_by_answers,
     choose_label_free,
+    code_sha256,
     describe_tally,
+    look_record,
+    read_looks,
     score,
     stride,
     subsample,
@@ -190,3 +196,76 @@ def test_subsample_keeps_every_kth_frame_and_its_stamp_and_changes_nothing_else(
     assert len(series.crops) == 8  # the input is not changed
     assert subsample(series, 1).crops == series.crops
     assert subsample(series, 0).crops == series.crops  # a k below 1 is never applied
+
+
+# --- 3. the run log (looks.jsonl, written by judge in piece 2) -----------------------------------------------------
+
+_TALLY = Tally(correct=5, total=6, correct_runtime=4, total_runtime=6, failures=1, failures_runtime=2, unanswered=0,
+               unmatched_lines=())
+
+
+def _look(round_name: str = "r1", rule: str = "A") -> dict[str, object]:
+    return look_record(rule=rule, round_name=round_name, method="keypoints+reversal", code_sha256="ab" * 32,
+                       batches=["b2", "b1", "b1"], tune_clip_ids=["t"], score_clip_ids=["s2", "s1"], tally=_TALLY,
+                       utc="2026-11-18T10:00:00Z")
+
+
+def test_a_look_line_has_the_planned_fields_in_the_planned_order() -> None:
+    record = _look()
+    assert list(record) == ["utc", "rule", "round", "method", "code_sha256", "batches", "tune_clip_ids",
+                            "score_clip_ids", "correct", "total", "correct_runtime", "total_runtime"]
+    assert record["round"] == "r1" and record["utc"] == "2026-11-18T10:00:00Z"
+    assert record["batches"] == ["b1", "b2"]  # each batch once, sorted
+    assert (record["tune_clip_ids"], record["score_clip_ids"]) == (["t"], ["s2", "s1"])  # as given
+    assert (record["correct"], record["total"], record["correct_runtime"], record["total_runtime"]) == (5, 6, 4, 6)
+
+
+def test_a_look_line_without_a_stamp_gets_the_current_utc_time() -> None:
+    record = look_record(rule="A", round_name="r", method="m", code_sha256="x", batches=[], tune_clip_ids=[],
+                         score_clip_ids=[], tally=_TALLY)
+    utc = record["utc"]
+    assert isinstance(utc, str) and len(utc) == 20 and utc.endswith("Z") and utc[10] == "T"
+
+
+def test_looks_are_appended_one_json_line_each_and_read_back_in_order(tmp_path: Path) -> None:
+    assert read_looks(tmp_path).unwrap() == ()  # no log yet: no looks
+    first, second = _look("r1"), _look("r2", rule="B")
+    assert append_look(tmp_path, first).unwrap() is None and append_look(tmp_path, second).unwrap() is None
+    lines = (tmp_path / "looks.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [first, second]
+    assert read_looks(tmp_path).unwrap() == (first, second)
+
+
+def test_a_bad_looks_log_is_a_failure_naming_the_file_and_line(tmp_path: Path) -> None:
+    (tmp_path / "looks.jsonl").write_text(json.dumps(_look()) + "\nnot json\n", encoding="utf-8")
+    failure = read_looks(tmp_path).failure()
+    assert str(tmp_path / "looks.jsonl") in failure and "line 2" in failure
+    (tmp_path / "looks.jsonl").write_text("[1, 2]\n", encoding="utf-8")
+    assert "line 1" in read_looks(tmp_path).failure()  # a line that is not a JSON object
+
+
+def test_appending_a_look_to_a_missing_truth_folder_is_a_failure_naming_it_and_creates_nothing(tmp_path: Path) -> None:
+    missing = tmp_path / "spin_truth"
+    assert str(missing) in append_look(missing, _look()).failure()
+    assert not missing.exists()
+
+
+def test_the_code_hash_follows_every_code_file_and_marks_an_absent_one(tmp_path: Path) -> None:
+    spinning = tmp_path / "src" / "rune_solver" / "spinning.py"
+    spinning.parent.mkdir(parents=True)
+    spinning.write_text("a = 1\n", encoding="utf-8")
+    base = code_sha256(tmp_path).unwrap()
+    assert len(base) == 64 and code_sha256(tmp_path).unwrap() == base
+    spinning.write_text("a = 2\n", encoding="utf-8")
+    changed = code_sha256(tmp_path).unwrap()
+    assert changed != base
+    (spinning.parent / "spin_pose.py").write_text("b = 1\n", encoding="utf-8")  # C10b adds a file: a new hash
+    with_pose = code_sha256(tmp_path).unwrap()
+    assert with_pose not in (base, changed)
+    (tmp_path / "assets" / "models").mkdir(parents=True)
+    (tmp_path / "assets" / "models" / "spin_pose.pt").write_bytes(b"weights")
+    assert code_sha256(tmp_path).unwrap() != with_pose
+
+
+def test_the_code_hash_needs_spinning_py(tmp_path: Path) -> None:
+    assert "spinning.py" in code_sha256(tmp_path).failure()
