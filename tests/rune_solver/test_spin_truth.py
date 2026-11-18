@@ -167,6 +167,19 @@ def test_good_clips_csv_parses(tmp_path: Path) -> None:
         (6, "a.avi", 15, None, "Map B", "", "a_15")]
 
 
+def test_two_rows_of_one_video_under_9_s_apart_are_refused(tmp_path: Path) -> None:
+    videos = tmp_path / "v"
+    videos.mkdir()
+    write_video(videos / "a.avi", 20, scene())
+    write_video(videos / "b.avi", 20, scene())
+    path = clips_csv(videos, "a.avi,0:05,y,Map A,", "b.avi,0:06,y,Map A,", "a.avi,0:13,n,Map A,")
+    failure = spin_truth.read_clips_csv(path, videos).failure()
+    assert "line 4, column time:" in failure and "line 2" in failure and "keep one row per rune" in failure
+    assert "line 3" not in failure
+    clips_csv(videos, "a.avi,0:05,y,Map A,", "a.avi,0:14,n,Map A,")  # exactly 9 s apart: the scans just touch
+    assert is_successful(spin_truth.read_clips_csv(path, videos))
+
+
 # --- 2. ingest of a 2-clip video ---------------------------------------------------------------------------------
 
 def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

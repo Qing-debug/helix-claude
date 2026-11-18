@@ -12,7 +12,8 @@ lines (stderr names each with its line number and how to fix it), never a traceb
 - `init` writes `clips.csv` (header and two `#` example rows) and `TELLS.md` (empty headings) into --videos when they
   are absent, each starting with NO_DIRECTION_LINE, and prints the answers.csv header with an example row. It never
   overwrites a file.
-- `ingest` reads `<videos>/clips.csv` only, never answers.csv. The whole file is checked first (`read_clips_csv`).
+- `ingest` reads `<videos>/clips.csv` only, never answers.csv. The whole file is checked first (`read_clips_csv`; two
+  rows of one video under 9 s apart are refused, because their scans would overlap and count one rune twice).
   Then each row not yet in --out is scanned (`_scan`) and written as `<out>/clips/<clip_id>/` (the layout
   `spin_cases.load_spin_cases` reads) plus a contact sheet `<out>/sheets/<clip_id>.png`, and a report is printed: per
   clip its size, rate, spinning arrows, window, span and checks (reported, never fixed). Without --add an existing
@@ -229,7 +230,8 @@ def _clip_row(lineno: int, cells: list[str], videos: Path, lengths: dict[str, Re
 def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]:
     """Check the whole clips.csv first: every bad line is named in one Failure with its line number, column and how to
     fix it (H16's style). Blank and # lines are skipped; the header is the first other line (any case); a BOM is
-    accepted. A time past the video's length (frame count / fps) is a bad line."""
+    accepted. A time past the video's length (frame count / fps) is a bad line, and so is a row whose time is under
+    SCAN_BEFORE_S + SCAN_AFTER_S (9 s) from an earlier row of the same video (the two scan windows overlap)."""
     if not path.is_file():
         return Failure(f"clips file not found: {path}; run init, then write one row per rune")
     try:
@@ -271,6 +273,15 @@ def read_clips_csv(path: Path, videos: Path) -> Result[tuple[ClipRow, ...], str]
         if first is not row and first.video.casefold() != row.video.casefold():
             bad.append((row.line, f"line {row.line}, column video: gives clip id {row.clip_id}, as line {first.line} "
                                   f"does; rename one of the two videos"))
+    scan_s = SCAN_BEFORE_S + SCAN_AFTER_S
+    for index, row in enumerate(rows):  # two scans of one video that overlap would find the same rune twice
+        near = next((e for e in rows[:index] if e.video.casefold() == row.video.casefold()
+                     and abs(e.time_s - row.time_s) < scan_s), None)
+        if near is not None:
+            bad.append((row.line, f"line {row.line}, column time: {_clock(row.time_s)} is under {scan_s} s from line "
+                                  f"{near.line} (same video, at {_clock(near.time_s)}): the panel is looked for from "
+                                  f"{SCAN_BEFORE_S} s before to {SCAN_AFTER_S} s after each time, so both rows would "
+                                  f"find the same rune and count its arrows twice; keep one row per rune"))
     if bad:
         return Failure(_bad_lines(path, bad))
     return Success(tuple(rows))
