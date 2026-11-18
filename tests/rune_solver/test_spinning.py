@@ -134,8 +134,9 @@ def test_1_keypoints_reads_each_of_24_angles_within_3_degrees_on_both_background
     assert not is_successful(reader.read(one_hue))  # no green-to-red gradient: head and tail can't be told apart
 
 
-def test_1b_keypoints_refuses_a_blob_under_30_pixels():
-    """A vivid blob that passes every colour gate but is smaller than `MIN_MASK_PIXELS` is not an arrow (C10 step A)."""
+def test_1b_keypoints_refuses_a_blob_under_30_pixels_and_reads_one_of_exactly_30():
+    """A vivid blob that passes every colour gate but is smaller than `MIN_MASK_PIXELS` is not an arrow (C10 step A);
+    one of exactly `MIN_MASK_PIXELS` is (C205-R12 U2-m1: without that side `<` and `<=` read the same)."""
     reader = KeypointsReader()
     assert spinning.MIN_MASK_PIXELS == 30
     for background in BACKGROUNDS.values():
@@ -146,6 +147,15 @@ def test_1b_keypoints_refuses_a_blob_under_30_pixels():
         read = reader.read(tiny)
         assert not is_successful(read)
         assert "only 25" in read.failure() and "need 30" in read.failure(), read.failure()
+
+        exact = np.empty((SIDE, SIDE, 3), np.uint8)
+        exact[:] = background
+        exact[centre - 2:centre + 3, centre - 3:centre] = (0, 255, 0)  # BGR green: 3 columns of 5 pixels ...
+        exact[centre - 2:centre + 3, centre:centre + 3] = (0, 0, 255)  # ... beside 3 red ones: 30 pixels, one blob
+        assert np.any(exact != background, axis=2).sum() == spinning.MIN_MASK_PIXELS
+        read = reader.read(exact)
+        assert is_successful(read), read
+        assert angle_error(read.unwrap(), 0.0) <= 3.0  # red on the right is the tip: it points right
 
 
 def test_2_reversal_finds_the_direction_where_the_spin_steps_back():
