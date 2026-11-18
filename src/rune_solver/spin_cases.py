@@ -337,7 +337,7 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         try:
-            cells = next(csv.reader([line]))
+            cells = next(csv.reader([line], skipinitialspace=True))  # `a.mp4, "U R L D"`: the quotes still hold
         except csv.Error as error:
             bad.append((lineno, f"line {lineno}, not CSV: {error}"))
             continue
