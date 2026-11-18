@@ -383,7 +383,10 @@ refusal.
 ```
 
 Minimap panel: the newest frame (live) or the frame nearest before the step (replay), enlarged with nearest-neighbour
-scaling so pixels stay sharp, as the editor does (`map_editor.py:1073-1077`); the scale is 4x by default with 2x, 3x and 4x buttons (decision RV1-D8 B, Hong's). Blue nodes
+scaling so pixels stay sharp, as the editor does (`map_editor.py:1073-1077`); the scale is 4x by default with 2x, 3x and
+4x buttons (decision RV1-D8 B, Hong's). The buttons are not in the replay bar: they sit at the right end of the title
+line as ` zoom 2x 3x 4x` and show only after a run has ended and in replays, never while the bot walks (zoom205-1 = B,
+zoom205-2 = A, H132; route-tab spec sections 5.2 and 10; `window.py:114-121`, `window.py:274-281`). Blue nodes
 use the editor's colours (`map_editor.py:1029-1030`) and are numbered 1..n in rotation order, which is the blue nodes'
 file order (root `CLAUDE.md`, "Map CSVs"; `controller.py:94`). Orange nodes are small dots without numbers, labelled
 `o<k>` in the side panel only.
@@ -1051,8 +1054,9 @@ The plan is `73b7559`. RV-11 (the docs) is `1a2be63`, `a3cb445`, `21040ce` and t
    walk's length (`route_changed`, `model.py:218`), and the line names the move as well as the node: "route changed:
    expected next <move> toward <node>, now <move> toward <node>" with the bracket from section 5.4 (`model.py:528`). Both
    differ from section 5.4's table row ("expected next <node>, now <node>", spec line 402).
-6. **The scale buttons are in the replay bar, so they are hidden while live (RV80-ADJ-D1).** This is open with Hong
-   and may change on his answer.
+6. **The scale buttons are hidden while live (RV80-ADJ-D1), answered by Hong (zoom205, 2026-11-18, H132).** They were
+   in the replay bar; they now sit at the right end of the title line and show after a run has ended and in replays
+   (route-tab spec sections 5.2 and 10).
 7. **A folder with no `end` follows live unless opened with `--replay` (RV4-D1 A).** A silent live view says so in its
    status line and names `--replay` (`REPLAY_HINT`, `follow.py:39`, set at `follow.py:195`); `--replay` with `--ready`
    is refused with exit 2 (`__main__.py:62-64`). Option B (the walk passes its process id) is not built.
@@ -1104,7 +1108,7 @@ The plan is `73b7559`. RV-11 (the docs) is `1a2be63`, `a3cb445`, `21040ce` and t
 - **"Route changed" compares kind and direction (RV3-D8 B).** Item 5 above.
 - **`--replay` is refused with `--ready`, and a silent live view names `--replay` (RV4-D1 A).** Item 7 above.
 - **The header carries `wall_ns` and `perf_ns` (RV4-D2 A).** Item 8 above.
-- **The scale buttons hidden while live (RV80-ADJ-D1) is open with Hong.** Item 6 above.
+- **The scale buttons hidden while live (RV80-ADJ-D1) was answered by Hong (zoom205, H132).** Item 6 above.
 
 ### 12.4 Measured values
 
