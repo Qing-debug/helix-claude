@@ -148,13 +148,18 @@ def test_clips_csv_bad_lines_are_each_named_in_one_run_and_exit_2(tmp_path: Path
         "a.avi,0:08,y,Map A,panel near the top, small",  # line 7: a comma in the notes
         "a.avi,0:08,y,Arcana, Cave of Life,",  # line 8: a comma in the map
         "a.avi,0:08,y,Map A",  # line 9: a part missing
+        "junk.mp4,0:03,y,Map A,",  # line 10: a file that is not a video
     ], seconds=10, at=scene())
+    (videos / "junk.mp4").write_bytes(b"this is not a video")
     assert ingest(tmp_path, videos, data, out, scene()) == 2
     err = capsys.readouterr().err
     for line, column in ((2, "time"), (3, "solved"), (4, "video"), (5, "time")):
         assert f"line {line}, column {column}:" in err
     assert "line 6" not in err
-    assert "7 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
+    junk = err_line(err, 10)
+    assert "column video: 'junk.mp4' cannot be opened as a video" in junk
+    assert "plays in a video player" in junk and "remove its row" in junk
+    assert "8 bad line(s)" in err and "write the time as m:ss or h:mm:ss" in err and "y, n or -" in err
     for line in (7, 8):  # a comma inside map or notes: the way out is quotes, not another comma
         text = err_line(err, line)
         assert "6 columns, not 5" in text and "double quotes" in text and "leave the comma out" in text

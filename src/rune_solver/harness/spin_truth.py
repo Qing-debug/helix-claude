@@ -225,7 +225,7 @@ def _video_seconds(path: Path) -> Result[float, str]:
     finally:
         capture.release()
     if not (fps > 0 and count > 0):
-        return Failure("has no frame rate or frame count that opencv can read")
+        return Failure("has no frame rate or length that can be read")
     return Success(count / fps)
 
 
@@ -255,7 +255,8 @@ def _clip_row(lineno: int, cells: list[str], videos: Path, lengths: dict[str, Re
         lengths[video] = _video_seconds(videos / video)
     length = lengths[video]
     if not is_successful(length):
-        return Failure(f"column video: {video!r} {length.failure()}")
+        return Failure(f"column video: {video!r} {length.failure()}; check that the file plays in a video player, or "
+                       f"remove its row")
     if seconds.unwrap() > length.unwrap():
         return Failure(f"column time: {time_text} is past the video's end ({_clock(length.unwrap())}); write the time "
                        f"the panel appears")
