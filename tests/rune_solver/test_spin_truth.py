@@ -10,6 +10,7 @@ A spinning arrow is drawn as a line that turns once a second, so its crops chang
 import csv
 import json
 import math
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -320,6 +321,7 @@ def test_init_writes_clips_csv_and_tells_md_and_never_overwrites(tmp_path: Path,
         assert len(next(csv.reader([example.split(": ", 1)[1]]))) == 5
     assert any("double quotes" in line and "notes" in line for line in clips)  # a comma inside map or notes
     assert [line for line in tells if line.startswith("## ")]
+    assert not re.search(r"\b(left|right|up|down)\b", "\n".join(tells), re.IGNORECASE)  # no direction, even as an example
     assert "video,time,directions" in printed
     parsed = spin_truth.read_clips_csv(videos / "clips.csv", videos)
     assert is_successful(parsed) and parsed.unwrap() == ()  # the template is a valid, empty clip list
