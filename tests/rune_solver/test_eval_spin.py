@@ -245,7 +245,8 @@ def test_there_is_one_choice_function_and_no_rule_gates_the_run_log() -> None:
 # --- 5. subsampling ----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("fps, rate, k", [(60.0, 60.0, 1), (20.0, 60.0, 1), (60.0, 20.0, 3), (60.0, 25.0, 2),
-                                          (59.94, 60.0, 1), (10.0, 1000.0, 1)])
+                                          (59.94, 60.0, 1), (10.0, 1000.0, 1),
+                                          (90.0, 60.0, 2)])  # 1.5 rounds to 2: `int(fps / rate)` would give 1
 def test_k_is_round_fps_over_rate_and_never_below_one(fps: float, rate: float, k: int) -> None:
     assert stride(fps, rate) == k
 
