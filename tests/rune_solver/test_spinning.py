@@ -134,6 +134,20 @@ def test_1_keypoints_reads_each_of_24_angles_within_3_degrees_on_both_background
     assert not is_successful(reader.read(one_hue))  # no green-to-red gradient: head and tail can't be told apart
 
 
+def test_1b_keypoints_refuses_a_blob_under_30_pixels():
+    """A vivid blob that passes every colour gate but is smaller than `MIN_MASK_PIXELS` is not an arrow (C10 step A)."""
+    reader = KeypointsReader()
+    assert spinning.MIN_MASK_PIXELS == 30
+    for background in BACKGROUNDS.values():
+        tiny = np.empty((SIDE, SIDE, 3), np.uint8)
+        tiny[:] = background
+        centre = SIDE // 2
+        tiny[centre - 2:centre + 3, centre - 2:centre + 3] = (0, 0, 255)  # a 25-pixel red square inside the disc
+        read = reader.read(tiny)
+        assert not is_successful(read)
+        assert "only 25" in read.failure() and "need 30" in read.failure(), read.failure()
+
+
 def test_2_reversal_finds_the_direction_where_the_spin_steps_back():
     rule = ReversalRule()
     assert rule.name == "reversal"
