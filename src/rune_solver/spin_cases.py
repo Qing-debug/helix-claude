@@ -108,6 +108,12 @@ def _time_seconds(text: str) -> Result[int, str]:
     return Success(seconds)
 
 
+def _clock(seconds: float) -> str:
+    """Seconds as `m:ss`, the form `parse_time` reads back."""
+    whole = round(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
 def parse_time(text: str) -> Result[int, str]:
     """`m:ss` or `h:mm:ss` (whole seconds) to seconds: `1:23` and `0:01:23` are both 83. Anything else is a Failure
     that quotes `text` (fine for clips.csv, which holds no direction; `load_answers` never quotes a cell)."""
@@ -298,8 +304,10 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
     """Join Hong's answers.csv to the clips under `truth_root` (same video, time within JOIN_TOLERANCE_S).
 
     The whole file is checked first: every bad line (format, a row matching two clips, a second row for one clip) is
-    named in one Failure with its line number, column and how to fix it. A row with no clip is not a bad line: it is
-    listed in `unmatched_lines`. A clip with no row is not an error (unanswered)."""
+    named in one Failure with its line number, column and how to fix it. When two clips of one video are within
+    JOIN_TOLERANCE_S of a row, the one at exactly the row's time wins; only with none at exactly that time is the row
+    a bad line. A row with no clip is not a bad line: it is listed in `unmatched_lines`. A clip with no row is not an
+    error (unanswered)."""
     answers_csv = Path(answers_csv)
     if not answers_csv.is_file():
         return Failure(f"answers file not found: {answers_csv}")
@@ -340,12 +348,14 @@ def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:
             continue
         video, seconds, letters = row.unwrap()
         matches = [clip for clip in clips if clip.video == video and abs(clip.time_s - seconds) <= JOIN_TOLERANCE_S]
+        if len(matches) > 1:  # clips under 2 s apart: the one at exactly this time wins (review C205-U4P1-R m1)
+            matches = [clip for clip in matches if clip.time_s == seconds] or matches
         if not matches:
             unmatched.append(lineno)
         elif len(matches) > 1:
-            names = ", ".join(clip.clip_id for clip in matches)
+            names = ", ".join(f"{clip.clip_id} at {_clock(clip.time_s)}" for clip in matches)
             bad.append(f"line {lineno}, column time: matches more than one clip ({names}); "
-                       f"write the time of the one you read")
+                       f"write the time of the one you read exactly as listed here")
         elif matches[0].clip_id in rows:
             first = rows[matches[0].clip_id][0]
             bad.append(f"line {lineno}, column time: a second row for clip {matches[0].clip_id} (first at line "

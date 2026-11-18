@@ -300,10 +300,10 @@ def test_rows_with_no_clip_are_listed_by_line(tmp_path: Path) -> None:
     assert set(answers.by_arrow) == {("a_83", 1), ("a_83", 3)}
 
 
-def test_comments_blank_lines_lower_case_letters_and_a_bom_are_accepted(tmp_path: Path) -> None:
+def test_comments_blank_lines_lower_case_letters_a_bom_and_any_case_header_are_accepted(tmp_path: Path) -> None:
     truth = _truth(tmp_path)
     path = tmp_path / "answers.csv"
-    path.write_text("# my readings\nvideo,time,directions\n\n# a.mp4,1:23,U D L R\na.mp4,1:23,u r l d\n",
+    path.write_text("# my readings\nVideo,TIME,Directions\n\n# a.mp4,1:23,U D L R\na.mp4,1:23,u r l d\n",
                     encoding="utf-8-sig")
     answers = _loaded(path, truth)
     assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN}
@@ -348,13 +348,27 @@ def test_second_row_for_the_same_clip_is_a_bad_line(tmp_path: Path) -> None:
     assert "line 3," in result.failure() and "a_83" in result.failure() and "line 2" in result.failure()
 
 
-def test_row_that_matches_two_clips_is_a_bad_line(tmp_path: Path) -> None:
+def test_row_at_one_of_two_clips_1_s_apart_joins_that_clip(tmp_path: Path) -> None:
+    """Both clips are within 1 s of each row; the one at exactly the row's time wins (review C205-U4P1-R m1)."""
     root = tmp_path / "spin_truth"
     _write_clip(root, "a_83")
-    _write_clip(root, "a_84", time_s=84)
-    result = load_answers(_answers(tmp_path, "a.mp4,1:23,U R L D"), root)
+    _write_clip(root, "a_84", time_s=84, stage_b=(SPIN, DOWN, RIGHT, UP))
+    answers = _loaded(_answers(tmp_path, "a.mp4,1:23,U R L D", "a.mp4,1:24,L D R U"), root)
+    assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN, ("a_84", 0): LEFT}
+
+
+def test_row_between_two_close_clips_is_a_bad_line_whose_fix_works(tmp_path: Path) -> None:
+    """A row 1 s from each of two clips is a bad line that names both clips' times; writing one of those times, as
+    the fix text says, joins that clip."""
+    root = tmp_path / "spin_truth"
+    _write_clip(root, "a_83")
+    _write_clip(root, "a_85", time_s=85, stage_b=(SPIN, DOWN, RIGHT, UP))
+    result = load_answers(_answers(tmp_path, "a.mp4,1:24,L D R U"), root)
     assert not is_successful(result)
-    assert "line 2," in result.failure() and "a_83" in result.failure() and "a_84" in result.failure()
+    message = result.failure()
+    assert "line 2," in message and "a_83 at 1:23" in message and "a_85 at 1:25" in message
+    answers = _loaded(_answers(tmp_path, "a.mp4,1:25,L D R U"), root)
+    assert dict(answers.by_arrow) == {("a_85", 0): LEFT}
 
 
 @pytest.mark.parametrize("header", ["video,time", "clip,time,directions", "a.mp4,1:23,U R L D"])
