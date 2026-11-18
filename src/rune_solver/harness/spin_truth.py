@@ -642,7 +642,8 @@ def _inside(path: Path, folder: Path) -> bool:
 
 def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors | None) -> Result[str, str]:
     """Scan every clips.csv row not yet in `out` as one new batch; the report text, or a Failure naming the problem.
-    A model error stops the run; the clips written before it stay, and a run with --add does the rest."""
+    A model error stops the run; the clips written before it stay, and a run with --add does the rest. A clip folder
+    without clip.json (a run stopped part-way; clip.json is written last) is not done: --add replaces it and says so."""
     if not videos.is_dir():
         return Failure(f"--videos folder not found: {videos}")
     if not data.is_dir():
@@ -658,7 +659,7 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
     rows = checked.unwrap()
     if not rows:
         return Failure(f"{videos / CLIPS_CSV} has no rows; write one row per rune under the header")
-    todo = [row for row in rows if not (out / CLIPS_DIR / row.clip_id).exists()]
+    todo = [row for row in rows if not (out / CLIPS_DIR / row.clip_id / CLIP_FILE).is_file()]  # clip.json is written last
     if not todo:
         return Success(f"nothing to add: every clips.csv row is in {out} already\n")
     if detectors is None:
@@ -675,6 +676,15 @@ def ingest(videos: Path, data: Path, out: Path, add: bool, detectors: Detectors 
         if not is_successful(clip):
             return Failure(f"{row.clip_id} (clips.csv line {row.line}): {clip.failure()}; the clips before it are "
                            f"written: fix the problem and run again with --add")
+        folder = out / CLIPS_DIR / row.clip_id
+        if folder.exists():  # no clip.json: a run stopped part-way through this clip; start the folder again
+            try:
+                shutil.rmtree(folder)
+            except OSError as error:
+                return Failure(f"cannot remove {folder}, which an earlier run left part-way written: {error}; delete "
+                               f"that folder by hand and run again with --add")
+            lines.append(f"{row.clip_id}: its folder {folder} had no clip.json, because an earlier run stopped "
+                         f"part-way; it is written again")
         written = _write_clip(out, clip.unwrap())
         if not is_successful(written):
             return Failure(written.failure())
