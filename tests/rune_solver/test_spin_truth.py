@@ -586,3 +586,39 @@ def test_span_and_window_end_before_the_panel_changes(tmp_path: Path, after: tup
     span_cases = load_spin_cases(out, span=True)
     assert is_successful(span_cases)
     assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [5_050_000_000]
+
+
+# --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
+
+@pytest.mark.parametrize("parts, ready_s", [
+    (((4.0, 4.2, (2, 4, 4, 4)), (4.6, 8.0, (4, 4, 4, 4))), 4.6),  # spinninng.mp4: one misread, then no panel twice
+    (((4.0, 4.2, (2, 4, 4, 4)), (4.2, 8.0, (4, 4, 4, 4))), 4.2),
+    (((4.0, 4.2, (4, 4, 4, 4)), (4.2, 4.4, (4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4),
+], ids=["then_no_panel", "then_other_classes", "then_three_boxes"])
+def test_a_single_4_box_read_followed_by_a_different_read_is_not_ready(
+        tmp_path: Path, parts: tuple[tuple[float, float, tuple[int, ...]], ...], ready_s: float) -> None:
+    at = scene(*parts)  # reads every 0.2 s from 0 s: the first 4-box read is at 4.0 s, and the next read differs
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    clip = clip_json(out, "a_3")
+    ready_ms = round(ready_s * 1000)
+    assert (clip["stage_b"], clip["spinning"]) == ([4, 4, 4, 4], [0, 1, 2, 3])
+    assert clip["span_ms"] == [ready_ms, 8000 - 300] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1300]
+    assert clip["window_cut"] is False
+    entries = frames_json(out, "a_3", 0)["frames"]
+    assert isinstance(entries, list)
+    stamps = [e["t_ns"] for e in entries]  # every frame from ready on, those before the read that confirmed it too
+    assert stamps == [ready_ms * 1_000_000 + k * 50_000_000 for k in range(len(stamps))] and stamps[-1] == 7_650_000_000
+
+
+def test_4_boxes_never_twice_in_a_row_with_the_same_classes_gives_no_ready(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    at = scene((4.0, 4.2, (4, 4, 4, 4)), (4.4, 4.6, (2, 4, 4, 4)), (4.6, 4.8, (4, 4, 4)), (5.0, 5.2, (4, 4, 4, 4)))
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    line = report_line(capsys.readouterr().out, "a_3")
+    assert "Stage B found 4 boxes on the panel between 0:00 and 0:09, but never in two reads in a row with the same " \
+           "classes" in line
+    clip = clip_json(out, "a_3")
+    assert (clip["boxes"], clip["stage_b"], clip["spinning"], clip["span_ms"]) == ([], [], [], None)
+    assert not list((out / "clips" / "a_3").glob("arrow*")) and not (out / "sheets" / "a_3.png").exists()

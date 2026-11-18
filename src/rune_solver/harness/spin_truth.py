@@ -43,6 +43,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -126,7 +127,8 @@ ANSWERS_EXAMPLE = ("\nThe two files above are for you to read and fill in. You m
                    "# example: spin1.mp4,1:23,U L D R\n")
 _UTF8_HELP = "it is not saved as UTF-8; save it as UTF-8 (in Excel: Save As \"CSV UTF-8\")"
 _SETTINGS = (f"settings: the panel is looked for from {SCAN_BEFORE_S} s before to {SCAN_AFTER_S} s after the clips.csv "
-             f"time, {READS_PER_S} reads a second; ready = the first panel with {PANEL_ARROWS} boxes; still = IoU >= "
+             f"time, {READS_PER_S} reads a second; ready = the first of two reads in a row that both give "
+             f"{PANEL_ARROWS} boxes with the same classes; still = IoU >= "
              f"{STILL_IOU} between ready and ready + {STILL_AFTER_S:g} s; window = ready + {WINDOW_DELAY_S:g} s for "
              f"{WINDOW_S:g} s; span = ready until {CHANGE_MARGIN_S:g} s before the panel first changes (at most "
              f"{SPAN_MAX_S:g} s)")
@@ -402,35 +404,52 @@ def _video_checks(fps: float, frame_wh: tuple[int, int]) -> list[str]:
 
 
 def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detectors: Detectors) -> Result[_Clip, str]:
-    """Find ready, follow the span and cut the spinning arrows' C8 squares (plan C9 `ingest`)."""
+    """Find ready, follow the span and cut the spinning arrows' C8 squares (plan C9 `ingest`). Ready is the first of
+    two reads in a row that both give 4 boxes with the same classes, so one misread at the first panel cannot turn a
+    spinning arrow into a static one for good (review C205-U4P3-R I1)."""
     step = _NS // READS_PER_S
     start = max(0, row.time_s - SCAN_BEFORE_S) * _NS
     end = (row.time_s + SCAN_AFTER_S) * _NS
     checks: list[str] = []
     frames = _frames(capture, start)
     ready: tuple[np.ndarray, int, _Box, tuple[ArrowBox, ...]] | None = None
+    candidate: tuple[np.ndarray, int, _Box, tuple[ArrowBox, ...]] | None = None  # the read before, if it gave 4 boxes
+    since: list[tuple[np.ndarray, int]] = []  # the frames after `candidate`: the span's if the next read agrees
     most = -1  # the most boxes Stage B found on a panel; -1: no panel
+    four = False  # some read gave 4 boxes
     next_ns = start
     for frame, t_ns in frames:
         if t_ns > end:
             break
         if t_ns < next_ns:
+            if candidate is not None:
+                since.append((frame, t_ns))
             continue
         next_ns = _next_read(next_ns, t_ns, step)
         look = _look(frame, detectors)
         if not is_successful(look):
             return Failure(look.failure())
         panel, boxes = look.unwrap()
-        if panel is None:
+        if panel is not None:
+            most = max(most, len(boxes))
+        if panel is None or len(boxes) != PANEL_ARROWS:
+            candidate, since = None, []
             continue
-        most = max(most, len(boxes))
-        if len(boxes) == PANEL_ARROWS:
-            ready = (frame, t_ns, panel, boxes)
+        four = True
+        if candidate is not None and tuple(box.cls for box in boxes) == tuple(box.cls for box in candidate[3]):
+            ready = candidate
+            since.append((frame, t_ns))
             break
+        candidate, since = (frame, t_ns, panel, boxes), []
     if ready is None:
         where = f"between {_clock(start / _NS)} and {_clock(end / _NS)}"
-        checks.append(f"no panel found {where}" if most < 0 else
-                      f"not {PANEL_ARROWS} boxes: Stage B found at most {most} on the panel {where}")
+        if most < 0:
+            checks.append(f"no panel found {where}")
+        elif four:
+            checks.append(f"not {PANEL_ARROWS} boxes twice in a row: Stage B found {PANEL_ARROWS} boxes on the panel "
+                          f"{where}, but never in two reads in a row with the same classes")
+        else:
+            checks.append(f"not {PANEL_ARROWS} boxes: Stage B found at most {most} on the panel {where}")
         info["checks"] = checks + info["checks"]
         return Success(_Clip(row.clip_id, info, (), None, ()))
 
@@ -461,7 +480,7 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
     still_read = False
     still: float | None = None  # IoU at ready + 1 s; None: no panel there
     last = ready_ns
-    for frame, t_ns in frames:
+    for frame, t_ns in chain(since, frames):  # `since`: read after ready, while the scan waited for its match
         if t_ns > limit:
             break
         last = t_ns
@@ -566,7 +585,8 @@ def _tile(crop: np.ndarray) -> np.ndarray:
 def _sheet(clip: _Clip) -> np.ndarray | None:
     """The panel at ready with Stage B's class id per box (4 = spinning; ids only, never a direction letter), then per
     spinning arrow 8 evenly spaced window crops and, after a gap, its last 3 span frames (H43). None with no ready panel
-    (no panel found, or one that never gave 4 boxes: there is no ready frame to draw)."""
+    (no panel found, or none that gave 4 boxes with the same classes in two reads in a row: there is no ready frame
+    to draw)."""
     if clip.panel_bgr is None:
         return None
     gap = SHEET_TILE // 2
