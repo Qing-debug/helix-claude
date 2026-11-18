@@ -86,6 +86,23 @@ class JudgeRun:
     check: Check
 
 
+@dataclass(frozen=True)
+class ShippedConstants:
+    """The two values plan C11 step F sets in `spinning.py`: `method_name` is `METHOD_NAME` (the ship round's choice) and
+    `retry_order` is `RETRY_ORDER` (step J's ranking, `method_name` first)."""
+
+    method_name: str
+    retry_order: tuple[str, ...]
+
+
+def shipped_constants(found: JudgeRun) -> ShippedConstants:
+    """Step F's code path: what `METHOD_NAME` and `RETRY_ORDER` are to become after `found`. It returns the two values
+    and sets nothing (no module constant, no file, and `spinning` is not imported here): the real constants wait for a
+    judge run on Hong's answers.csv. `ACCURACY_UNVERIFIED` and `ACCURACY_EVIDENCE` are not here at all: no score clears
+    the label, only Hong does (H126), by a separate one-line change."""
+    return ShippedConstants(method_name=found.shipped, retry_order=found.retry_order)
+
+
 SPINNING_COUNTS: Final = (2, 4)  # the runes have 2 or 4 spinning arrows (DC9)
 TRIES: Final = 4  # Hong's bar: solved within 4 tries (H126)
 WARN_ONE_IN: Final = 7  # warn when more than 1/7 of the out-of-fold arrows are wrong: our threshold under his bar (DC9)

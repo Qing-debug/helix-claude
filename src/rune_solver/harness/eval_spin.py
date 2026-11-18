@@ -606,7 +606,10 @@ def summarise_judge(found: JudgeRun, answers: Answers, data: Path, answers_csv: 
                     runtime_fps: float, runtime_fps_given: bool, judge_runs: int) -> str:
     """The text of summary.txt for a judge run: the check, the ranking, what the check can show, the chances with the
     counts they rest on, the rounds, the run count and the flagged clips (plan C11 step J and step 3)."""
+    from src.rune_solver import judging  # judging imports this module at module level, so the cycle is broken here
+
     check = found.check
+    constants = judging.shipped_constants(found)  # step F's one path to the two values
     where = "--runtime-fps" if runtime_fps_given else "the default; C7's T6 figure was not passed with --runtime-fps"
     accuracy = f"{check.correct}/{check.total}" + (f" = {check.correct / check.total:.1%}" if check.total else "")
     lines = [
@@ -619,8 +622,8 @@ def summarise_judge(found: JudgeRun, answers: Answers, data: Path, answers_csv: 
         ("WARNING: " if check.warn else "No warning: ") + check.reason,
         "A warning sends C10 and C10b back for another reader or rule before Hong's in-game session; it never sets or "
         "clears ACCURACY_UNVERIFIED and blocks no merge.",
-        f"Shipped method (step F's METHOD_NAME; this run sets no constant): {found.shipped}",
-        f"Retry order (step F's RETRY_ORDER): {', '.join(found.retry_order)}",
+        f"Shipped method (step F's METHOD_NAME; this run sets no constant): {constants.method_name}",
+        f"Retry order (step F's RETRY_ORDER): {', '.join(constants.retry_order)}",
         "",
         f"What this check can show: {check.total} spinning arrow(s) on {check.runes} rune(s), against Hong's by-eye "
         f"reading, and every figure is optimistic: the arrows of a rune share a clip, and the choice is tuned on the same "

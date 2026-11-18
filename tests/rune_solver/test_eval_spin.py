@@ -17,7 +17,7 @@ import pytest
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.rune_solver import spin_cases
+from src.rune_solver import judging, spin_cases, spinning
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
 from src.rune_solver.harness import eval_spin, spin_truth
@@ -39,7 +39,7 @@ from src.rune_solver.harness.eval_spin import (
     stride,
     subsample,
 )
-from src.rune_solver.judging import Round, rank_candidates
+from src.rune_solver.judging import Round, ShippedConstants, rank_candidates, shipped_constants
 from src.rune_solver.spin_cases import Answers, SpinCase
 
 UP, DOWN, LEFT, RIGHT = Arrow.UP, Arrow.DOWN, Arrow.LEFT, Arrow.RIGHT
@@ -669,6 +669,45 @@ def test_judge_with_no_candidates_or_no_cases_is_a_failure() -> None:
     assert isinstance(judge([Scripted("s1", _S1_ANSWERS)], (), answers), Failure)
 
 
+# --- F. step F's code path (piece C of C11 piece 2): test 4 ---------------------------------------------------------
+
+def _spinning_constants() -> tuple[str, bool, str]:
+    return spinning.METHOD_NAME, spinning.ACCURACY_UNVERIFIED, spinning.ACCURACY_EVIDENCE
+
+
+@pytest.mark.parametrize("order", [("s1", "s2"), ("s2", "s1"), ("s1_twin", "s1", "s2"), ("s2", "s1", "s1_twin")])
+def test_4_step_f_the_shipped_constants_follow_step_j_and_nothing_is_set_and_the_flag_stays_up(
+        order: tuple[str, ...]) -> None:
+    """Plan C11 test 4: METHOD_NAME = the ship round's choice, RETRY_ORDER = step J's ranking with it first; `judge` and
+    `shipped_constants` set neither, and no score clears ACCURACY_UNVERIFIED (H126). The orders put the winner first
+    ("s1", "s1_twin": a tie, which keeps the first), second ("s2", "s1") and last."""
+    named = {c.name: c for c in (Scripted("s1", _S1_ANSWERS), Scripted("s2", _S2_ANSWERS),
+                                 Scripted("s1_twin", _S1_ANSWERS))}
+    _, answers = _spy_answers()
+    before = _spinning_constants()
+    assert before[1] is True and before[2] == ""  # the state before: unverified, no evidence
+    judged = judge([named[name] for name in order], _JUDGED_CASES, answers)
+    assert is_successful(judged)
+    found = judged.unwrap()
+    constants = shipped_constants(found)
+    assert isinstance(constants, ShippedConstants)
+    assert constants.method_name == found.choices["ship"] == found.ranking[0]
+    assert constants.retry_order == (constants.method_name, *found.ranking[1:])
+    assert sorted(constants.retry_order) == sorted(order)  # every candidate once: a retry never meets an unknown name
+    assert _spinning_constants() == before  # nothing was set, by `judge` or by `shipped_constants`
+    assert spinning.ACCURACY_UNVERIFIED is True and spinning.ACCURACY_EVIDENCE == ""
+    assert spinning.ACCURACY_UNVERIFIED == (spinning.ACCURACY_EVIDENCE == "")  # C10 test 5's pin, test_spinning.py:317
+    assert found.check.warn is True  # a warning is only a warning: the flag is the same (scripted: 4 of 6 arrows right)
+
+
+def test_step_f_picks_the_ship_choice_not_the_first_candidate_and_the_ranking_is_a_tuple_of_names() -> None:
+    _, answers = _spy_answers()
+    found = judge([Scripted("s2", _S2_ANSWERS), Scripted("s1", _S1_ANSWERS)], _JUDGED_CASES, answers).unwrap()
+    constants = shipped_constants(found)
+    assert constants.method_name == "s1" and constants.retry_order == ("s1", "s2")  # s2 is the first candidate
+    assert isinstance(constants.retry_order, tuple) and all(isinstance(name, str) for name in constants.retry_order)
+
+
 # --- J. the `judge` command: refusals, outputs, the run log ------------------------------------------------------------
 
 _GOOD_ROWS = ("a_1.mp4,0:00,U U L U", "b_1.mp4,0:00,U U U U")  # a_1's static letters 1 and 3 match Stage B (UP, LEFT)
@@ -736,6 +775,23 @@ def test_judge_scores_every_clip_on_its_span_writes_report_and_summary_and_one_l
                  f"4 spinning arrows: first try p^4 = {p ** 4:.1%}, within 4 tries {1 - (1 - p ** 4) ** 4:.1%}"):
         assert text in summary, text
     assert "report: " + str(out / "report.json") in capsys.readouterr().out
+
+
+def test_a_judge_run_sets_no_constant_and_the_summary_prints_step_fs_two_values_from_shipped_constants(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan C11 test 4 through the command: the constants of spinning.py are the same after `judge`, and summary.txt's
+    method and retry order come from the one step F path (`judging.shipped_constants`), not from a second copy."""
+    before = _spinning_constants()
+    data = _layout(tmp_path)
+    code, out = _judge(tmp_path, data, _answers_csv(tmp_path, *_GOOD_ROWS))
+    assert code == 0 and _spinning_constants() == before == (spinning.METHOD_NAME, True, "")
+    monkeypatch.setattr(judging, "shipped_constants",
+                        lambda found: ShippedConstants(method_name="zz_method", retry_order=("zz_method", "yy_method")))
+    code, out = _judge(tmp_path, data, _answers_csv(tmp_path, *_GOOD_ROWS), out_name="out2")
+    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    assert code == 0 and _spinning_constants() == before
+    assert "METHOD_NAME; this run sets no constant): zz_method" in summary
+    assert "RETRY_ORDER): zz_method, yy_method" in summary
 
 
 def test_every_log_line_records_the_batches_of_the_clips_in_its_round_the_ship_line_too(tmp_path: Path) -> None:
