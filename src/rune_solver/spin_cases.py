@@ -24,7 +24,7 @@ They count letters from 1, left to right, as Hong reads them.
 import csv
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,7 +48,8 @@ _DIRECTIONS_HELP = (f"write {PANEL_ARROWS} letters U, D, L or R, left to right, 
 _UTF8_HELP = ("it is not saved as UTF-8 (Notepad's \"Unicode\" and Excel's \"Unicode text\" are UTF-16); save it as "
               "UTF-8: in Notepad, Save As with Encoding UTF-8; in Excel, Save As \"CSV UTF-8\"")
 NO_CLIP_HELP = (f"the video and time parts: no clip of this video within {JOIN_TOLERANCE_S} s of this time; check the "
-                f"video name (as in clips.csv) and that the time is m:ss or h:mm:ss, e.g. 1:23")
+                f"video name (as in clips.csv) and that the time is m:ss or h:mm:ss, e.g. 1:23; if this rune is new, run "
+                f"spin_truth ingest --add first; to leave this row out, start it with #")
 _CLIP_KEYS = ("video", "time_s", "fps", "boxes", "stage_b", "spinning", "window_cut", "solved", "map", "batch")
 
 
@@ -304,6 +305,13 @@ def _parse_answer_row(cells: list[str]) -> Result[tuple[str, int, tuple[Arrow, .
         if letter not in LETTERS:
             return Failure(f"the directions part: letter {n} is not U, D, L or R; {_DIRECTIONS_HELP}")
     return Success((video, seconds.unwrap(), tuple(LETTERS[letter] for letter in letters)))
+
+
+def no_clip_message(answers_csv: Path, lines: Sequence[int]) -> str:
+    """What `spin_truth check-answers` and `eval_spin judge` print when answers.csv rows match no clip: each line
+    number with `NO_CLIP_HELP`, one text for both (decision C208-JUDGE-UNM-D1)."""
+    return (f"{answers_csv}: {len(lines)} bad line(s); fix each and run again:\n"
+            + "\n".join(f"line {number}, {NO_CLIP_HELP}" for number in sorted(lines)))
 
 
 def load_answers(answers_csv: Path, truth_root: Path) -> Result[Answers, str]:

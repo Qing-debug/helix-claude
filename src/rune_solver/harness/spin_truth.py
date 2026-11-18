@@ -54,8 +54,8 @@ from returns.result import Failure, Result, Success
 
 from src.rune_solver.arrows import PANEL_ARROWS, Arrow, ArrowBox
 from src.rune_solver.burst import series_for, to_frame_xyxy
-from src.rune_solver.spin_cases import (CLIP_FILE, CLIPS_DIR, FRAMES_FILE, NO_CLIP_HELP, arrow_dir, frame_png,
-                                        load_answers, parse_time)
+from src.rune_solver.spin_cases import (CLIP_FILE, CLIPS_DIR, FRAMES_FILE, arrow_dir, frame_png, load_answers,
+                                        no_clip_message, parse_time)
 
 CLIPS_CSV = "clips.csv"
 TELLS_MD = "TELLS.md"
@@ -792,7 +792,7 @@ def check_answers(answers: Path, truth: Path) -> Result[str, str]:
         return Failure(loaded.failure())
     result = loaded.unwrap()
     if result.unmatched_lines:
-        return Failure(_bad_lines(answers, [(n, f"line {n}, {NO_CLIP_HELP}") for n in result.unmatched_lines]))
+        return Failure(no_clip_message(answers, result.unmatched_lines))
     spinning: dict[str, list[int]] = {}
     for folder in sorted(p for p in (truth / CLIPS_DIR).iterdir() if p.is_dir()):  # load_answers checked each
         spinning[folder.name] = json.loads((folder / CLIP_FILE).read_text(encoding="utf-8"))["spinning"]

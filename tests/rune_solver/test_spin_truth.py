@@ -553,6 +553,21 @@ def test_check_answers_names_each_bad_line_and_exits_2(tmp_path: Path, capsys: p
     assert "line 2, the video and time parts: no clip" in err and "U D L R" not in err
 
 
+def test_a_row_with_no_clip_says_how_to_fix_it_for_a_new_rune_and_for_a_row_to_leave_out(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """C208-JUDGE-UNM-D1 = C: the help text of a row with no clip (check-answers and `eval_spin judge` both print it)."""
+    truth = tmp_path / "truth"
+    truth_clip(truth, "a_83", "a.avi", 83, [4, 2, 4, 3])
+    answers = tmp_path / "answers.csv"
+    answers.write_text("video,time,directions\nb.avi,0:10,U D L R\n", encoding="utf-8")
+    assert spin_truth.run(["check-answers", "--answers", str(answers), "--truth", str(truth)], repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "check the video name (as in clips.csv)" in err  # the older fixes stay
+    assert "if this rune is new, run spin_truth ingest --add first" in err
+    assert "to leave this row out, start it with #" in err
+    assert "U D L R" not in err
+
+
 def test_check_answers_good_file_prints_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     truth = tmp_path / "truth"
     truth_clip(truth, "a_83", "a.avi", 83, [4, 2, 4, 3])  # static LEFT at letter 2, RIGHT at letter 4
