@@ -6,9 +6,13 @@ One rule, with no sealing and no held-back half: every arrow is used to choose a
 is on scripted or scored `Tally`s: this module reads no file and no answers.csv.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import Final
+
+from returns.result import Failure, Result, Success
 
 from src.rune_solver.harness.eval_spin import AGAINST_HONG, Tally, rank_by_tally
 from src.rune_solver.spin_cases import SpinCase
@@ -106,6 +110,7 @@ def shipped_constants(found: JudgeRun) -> ShippedConstants:
 SPINNING_COUNTS: Final = (2, 4)  # the runes have 2 or 4 spinning arrows (DC9)
 TRIES: Final = 4  # Hong's bar: solved within 4 tries (H126)
 WARN_ONE_IN: Final = 7  # warn when more than 1/7 of the out-of-fold arrows are wrong: our threshold under his bar (DC9)
+WILSON_CONFIDENCE: Final = 0.95  # the level of the interval printed for information (plan C11 step F; Ruling [local])
 
 
 def rank_candidates(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
@@ -115,6 +120,24 @@ def rank_candidates(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
     depend on the tune set, so one call per candidate gives it."""
     names = list(by_candidate)
     return tuple(names[position] for position in rank_by_tally(list(by_candidate.values())))
+
+
+def wilson_interval(correct: int, total: int, confidence: float = WILSON_CONFIDENCE) -> Result[tuple[float, float], str]:
+    """The Wilson score interval (Wilson 1927, without continuity correction) for the share `correct / total`, 0 <= correct
+    <= total, at `confidence`; the ends are in [0, 1]. Plan C11 step F prints it with the count for information: it
+    sets and clears nothing (H126). No arrow (`total == 0`) is a `Failure`: there is no share to put an interval on."""
+    if total == 0:
+        return Failure("no out-of-fold arrow was scored")
+    z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+    share = correct / total
+    scale = 1 + z * z / total
+    centre = (share + z * z / (2 * total)) / scale
+    half = z * math.sqrt(share * (1 - share) / total + z * z / (4 * total * total)) / scale
+    # at correct == 0 the lower end is exactly 0 and at correct == total the upper end exactly 1; the float sum leaves
+    # about 1e-17 on the wrong side of the observed share there (found by the 0 of 20 case against scipy)
+    low = 0.0 if correct == 0 else max(0.0, centre - half)
+    high = 1.0 if correct == total else min(1.0, centre + half)
+    return Success((low, high))
 
 
 def _wrong_on_every_candidate(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:

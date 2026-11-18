@@ -7,6 +7,7 @@ still scored (the plan's "solved = y, non-quarantined" text in step 2 and test 1
 
 import json
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
+from scipy import stats
 
 from src.rune_solver import judging, spin_cases, spinning
 from src.rune_solver.arrows import Arrow
@@ -792,6 +794,32 @@ def test_a_judge_run_sets_no_constant_and_the_summary_prints_step_fs_two_values_
     assert code == 0 and _spinning_constants() == before
     assert "METHOD_NAME; this run sets no constant): zz_method" in summary
     assert "RETRY_ORDER): zz_method, yy_method" in summary
+
+
+def test_the_summary_prints_the_95_percent_wilson_interval_with_its_count_for_information_only(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Plan C11 step F: "Print the Wilson interval with the count for information" (Ruling [local]: 95%). The scripted
+    run has 4 of 6 out-of-fold arrows right; the figures are scipy's (`binomtest(4, 6).proportion_ci(method="wilson")`)."""
+    before = _spinning_constants()
+    data = _layout(tmp_path)
+    code, out = _judge(tmp_path, data, _answers_csv(tmp_path, *_GOOD_ROWS))
+    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    interval = stats.binomtest(4, 6).proportion_ci(confidence_level=0.95, method="wilson")
+    line = (f"95% Wilson interval for p: {interval.low:.1%} to {interval.high:.1%} (4 of 6 out-of-fold arrows), for "
+            f"information; it does not clear ACCURACY_UNVERIFIED")
+    assert code == 0 and line in summary and "30.0% to 90.3%" in line  # the literal pins the oracle's own digits
+    assert line in capsys.readouterr().out  # printed as well as written
+    assert _spinning_constants() == before  # an interval is only a figure: the flag is not touched
+
+
+def test_the_summary_says_no_interval_is_available_when_no_out_of_fold_arrow_was_scored(tmp_path: Path) -> None:
+    _, answers = _spy_answers()
+    candidates = [Scripted("s1", _S1_ANSWERS), Scripted("s2", _S2_ANSWERS)]
+    found = judge(candidates, _JUDGED_CASES, answers).unwrap()
+    empty = replace(found, check=replace(found.check, correct=0, total=0, runes_right=0, runes=0))
+    summary = eval_spin.summarise_judge(empty, answers, tmp_path, tmp_path / "answers.csv", candidates, 60.0, True, 1)
+    assert "95% Wilson interval for p: not available: no out-of-fold arrow was scored" in summary
+    assert "for information; it does not clear ACCURACY_UNVERIFIED" in summary
 
 
 def test_every_log_line_records_the_batches_of_the_clips_in_its_round_the_ship_line_too(tmp_path: Path) -> None:

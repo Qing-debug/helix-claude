@@ -612,6 +612,12 @@ def summarise_judge(found: JudgeRun, answers: Answers, data: Path, answers_csv: 
     constants = judging.shipped_constants(found)  # step F's one path to the two values
     where = "--runtime-fps" if runtime_fps_given else "the default; C7's T6 figure was not passed with --runtime-fps"
     accuracy = f"{check.correct}/{check.total}" + (f" = {check.correct / check.total:.1%}" if check.total else "")
+    wilson = judging.wilson_interval(check.correct, check.total)  # for information only: it clears nothing (H126)
+    if is_successful(wilson):
+        low, high = wilson.unwrap()
+        interval = f"{low:.1%} to {high:.1%} ({check.correct} of {check.total} out-of-fold arrows)"
+    else:
+        interval = f"not available: {wilson.failure()}"
     lines = [
         f"Spinning-arrow judging: the four-tries check (plan C11 step J). Every figure is {AGAINST_HONG}.",
         f"data: {data}",
@@ -630,6 +636,8 @@ def summarise_judge(found: JudgeRun, answers: Answers, data: Path, answers_csv: 
         f"{check.runes} rune(s). The real test is Hong's own in game (H126).",
         f"Out-of-fold accuracy at the runtime rate: p = {accuracy}; {check.runes_right}/{check.runes} rune(s) had every "
         f"spinning arrow right.",
+        f"{judging.WILSON_CONFIDENCE:.0%} Wilson interval for p: {interval}, for information; it does not clear "
+        f"ACCURACY_UNVERIFIED",
         "The chances below assume every try sees a fresh panel, which is not verified (plan DC9, Not verified 18):"]
     for k in sorted(check.first_try):
         lines.append(f"  {k} spinning arrows: first try p^{k} = {check.first_try[k]:.1%}, within 4 tries "

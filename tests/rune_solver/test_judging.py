@@ -6,12 +6,24 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pytest
+from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
+from scipy import stats
 
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries
 from src.rune_solver.harness.eval_spin import AGAINST_HONG, RuneResult, Tally, choose_by_answers, score
-from src.rune_solver.judging import Check, Round, check, pool, rank_candidates, rounds, ship_round
+from src.rune_solver.judging import (
+    WILSON_CONFIDENCE,
+    Check,
+    Round,
+    check,
+    pool,
+    rank_candidates,
+    rounds,
+    ship_round,
+    wilson_interval,
+)
 from src.rune_solver.spin_cases import Answers, SpinCase
 
 
@@ -205,3 +217,58 @@ def test_a_check_with_no_out_of_fold_arrows_warns_instead_of_passing() -> None:
 def test_an_empty_by_candidate_is_refused_as_a_programming_error_not_read_as_no_rune_wrong_everywhere() -> None:
     with pytest.raises(ValueError, match="by_candidate"):
         check(_out_of_fold([rune("r1", 2, 2)]), ["shipped"], {})
+
+
+# --- the Wilson interval, printed for information (plan C11 step F; Ruling [local]: 95%) -------------------------------
+
+def _scipy_wilson(correct: int, total: int, confidence: float) -> tuple[float, float]:
+    """The oracle: `scipy.stats.binomtest(k, n).proportion_ci(confidence_level=..., method="wilson")` is "Wilson's method,
+    without continuity correction" and returns a ConfidenceInterval with `low` and `high`
+    (https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats._result_classes.BinomTestResult.proportion_ci.html;
+    run on scipy 1.18.0, the pin in requirements-dev.txt). scipy is a dev dependency, so only this test file imports it."""
+    interval = stats.binomtest(correct, total).proportion_ci(confidence_level=confidence, method="wilson")
+    return float(interval.low), float(interval.high)
+
+
+def test_the_interval_level_is_95_percent() -> None:
+    assert WILSON_CONFIDENCE == 0.95
+
+
+@pytest.mark.parametrize(("correct", "total", "low", "high"), [
+    (12, 14, 0.60059, 0.95991),  # the plan's 14-arrow case that passes
+    (11, 14, 0.52411, 0.92429),  # the one that warns
+    (4, 6, 0.29999, 0.90323),
+    (0, 6, 0.0, 0.39033),  # c = 0: the lower end is 0, not a rounding error below it
+    (6, 6, 0.60967, 1.0),  # c = t: the upper end is 1
+])
+def test_the_wilson_interval_has_the_numbers_scipy_gave(correct: int, total: int, low: float, high: float) -> None:
+    result = wilson_interval(correct, total)
+    assert is_successful(result)
+    assert result.unwrap() == (pytest.approx(low, abs=1e-5), pytest.approx(high, abs=1e-5))
+
+
+@pytest.mark.parametrize("confidence", [0.95, 0.99])
+@pytest.mark.parametrize(("correct", "total"), [(12, 14), (11, 14), (24, 28), (4, 6), (7, 13), (0, 6), (6, 6), (0, 1),
+                                                (1, 1), (0, 20), (20, 20)])
+def test_the_wilson_interval_agrees_with_scipys_binomtest_proportion_ci(correct: int, total: int,
+                                                                         confidence: float) -> None:
+    result = wilson_interval(correct, total, confidence)
+    assert is_successful(result)
+    low, high = result.unwrap()
+    expected_low, expected_high = _scipy_wilson(correct, total, confidence)
+    assert low == pytest.approx(expected_low, abs=1e-12) and high == pytest.approx(expected_high, abs=1e-12)
+    assert 0.0 <= low <= correct / total <= high <= 1.0  # inside [0, 1] and around the observed share
+    assert wilson_interval(correct, total).unwrap() == wilson_interval(correct, total, WILSON_CONFIDENCE).unwrap()
+
+
+def test_the_wilson_interval_narrows_as_the_count_grows_at_the_same_share() -> None:
+    widths = []
+    for correct, total in ((6, 7), (12, 14), (24, 28)):  # the same share, 6/7
+        low, high = wilson_interval(correct, total).unwrap()
+        widths.append(high - low)
+    assert widths[0] > widths[1] > widths[2]
+
+
+def test_the_wilson_interval_with_no_arrow_is_no_interval_not_a_division_by_zero() -> None:
+    result = wilson_interval(0, 0)
+    assert isinstance(result, Failure) and "no out-of-fold arrow" in result.failure()
