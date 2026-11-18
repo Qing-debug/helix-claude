@@ -309,7 +309,6 @@ def test_comments_blank_lines_lower_case_letters_a_bom_and_any_case_header_are_a
     assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN}
 
 
-
 def test_a_space_after_a_comma_before_a_quoted_part_keeps_the_quotes_working(tmp_path: Path) -> None:
     """Hong types the file by hand: `a.mp4, "1:23", "U R L D"` reads as `a.mp4,1:23,U R L D` (csv's
     skipinitialspace, as clips.csv's reader does; review C205-U4P3-R fyi)."""
@@ -317,6 +316,7 @@ def test_a_space_after_a_comma_before_a_quoted_part_keeps_the_quotes_working(tmp
     answers = _loaded(_answers(tmp_path, 'a.mp4, "1:23", "U R L D"', '"b.mp4", 3:20, L D R U'), truth)
     assert dict(answers.by_arrow) == {("a_83", 1): RIGHT, ("a_83", 3): DOWN, ("b_200", 0): LEFT}
     assert dict(answers.flagged) == {} and answers.unmatched_lines == ()
+
 
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])  # with and without a byte-order mark
 def test_answers_file_not_saved_as_utf8_says_to_save_it_as_utf8(tmp_path: Path, encoding: str) -> None:
