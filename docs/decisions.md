@@ -2878,3 +2878,17 @@ In plain words: nothing more is built; the provisional choice is confirmed.
 Cost if wrong: the message may flash on each map change (an open review point, VIS162-FIX-review M1). Undo: Hong asks for option B.
 
 Pointer: question bank QB263; H97.
+
+## H132 (2026-11-18): The zoom buttons show only after a walk ends and in replays, at the right end of the route view's title line (Hong's zoom205-1 and zoom205-2)
+
+Context: Hong answered morning204-3 = B, "Show them both live and in replay", for the 2x/3x/4x buttons (RV80-ADJ-D1, which had them hidden while live). A design check (`notes/ZOOM205.md`) found that a click on the Helix window during a walk stops the walk (H64), so a zoom click while the bot walks would end the run. He was asked again in the Q&A set zoom205. This number is H132 and not H124 because H124 is already taken on branch `p1d-detect` (party members count as other players); H129 is reserved for another unit.
+
+Decision (Hong, Q&A set zoom205, 2026-11-18, his words word for word):
+- zoom205-1 = B: "Zoom buttons only after the walk ends and in replays; hidden while the bot is walking."
+- zoom205-2 = A: "At the right end of the view's title line, as ' zoom 2x 3x 4x'."
+
+In plain words: no zoom button is drawn while the bot walks or stops; they appear on the run's kept view when the run has ended and in every replay, on the title line above the view, not in the replay bar. This narrows his morning204-3 = B (which asked for them live too, and is not built) and answers RV80-ADJ-D1 (the placement and the live rule). Built in branch `p1-route-zoom` (C205-ZOOM-B, commits 8f1e532 and bef74be).
+
+Cost if wrong: Hong cannot zoom during a walk. Undo: Hong says so; showing the row live also needs a rule for clicks during a walk (H64).
+
+Pointer: Q&A set zoom205; `docs/superpowers/specs/2026-10-31-route-tab-design.md` sections 5.2 and 10; `docs/superpowers/specs/2026-10-27-route-view-design.md` section 5.4 and item 6; `src/route_view/window.py` (`set_zoom_shown`).
