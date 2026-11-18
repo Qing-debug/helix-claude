@@ -720,9 +720,9 @@ class RouteTab:
         its last live picture, panel and why lines; its title's mode reads `ended: <reason>` once its `end` line was
         read (`follow.py`), else `ended`. Its zoom buttons show now, at the right end of its title line: hidden while
         the bot walked, shown after the run (Hong's zoom205-1 = B and zoom205-2 = A, 2026-11-18). Then "Back to live
-        minimap" shows. A run that ended before `running` has no
-        run view, so the idle minimap Start showed stays, with no button (H78: Hong's answer A to
-        RDO110-D1). While the window waits to close nothing changes: the close takes the view down (RT-8a fix round)."""
+        minimap" shows. A run that ended before `running` has no run view, so the idle minimap Start showed stays, with
+        no button (H78: Hong's answer A to RDO110-D1). While the window waits to close nothing changes: the close takes
+        the view down (RT-8a fix round)."""
         live, view = self.live, self.view
         if self._closing is not None or live is None or view is None:
             return

@@ -7,8 +7,8 @@ the run folder and nothing else; it holds no lock and no thread.
 
 Hosting (route tab plan C3): it packs its widgets into the `parent` it is given (the Route tab's container Frame, or the
 standalone replay's root) and owns nothing above them: the title text is `title_label`, on the view's first line (the
-`head` frame, with the zoom row at its right end), and the window's own title is never written here. It is built for one folder; `destroy()` stops playback and removes
-the widgets it packed, leaving `parent` as it was.
+`head` frame, with the zoom row at its right end), and the window's own title is never written here. It is built for
+one folder; `destroy()` stops playback and removes the widgets it packed, leaving `parent` as it was.
 
 Focus (spec 5.7) and no style change during a run (spec 5.13): the window never calls `focus_force`, `focus_set`,
 `lift`, `tkraise`, `grab_set` or `-topmost`, opens no message box or dialog, and calls none of `resizable`,
