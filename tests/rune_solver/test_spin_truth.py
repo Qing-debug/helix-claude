@@ -27,6 +27,7 @@ from src.rune_solver.spin_cases import load_spin_cases
 FPS = 20
 W, H = 160, 96
 PANEL = (40, 40, 124, 72)  # frame px
+MOVED = (60, 40, 144, 72)  # the same panel 20 px to the right: IoU with PANEL is 2048 / 3328 = 0.62
 BOXES = ((2.0, 4.0, 18.0, 28.0), (22.0, 4.0, 38.0, 28.0), (42.0, 4.0, 58.0, 28.0), (62.0, 4.0, 78.0, 28.0))  # crop px
 BITS = 12
 ANGLE = {0: 90.0, 1: 270.0, 2: 180.0, 3: 0.0}  # a static arrow's drawn angle by Stage B class
@@ -70,13 +71,17 @@ def write_video(path: Path, seconds: float, at: Scene) -> Path:
 
 
 class FakePanel:
-    def __init__(self, at: Scene) -> None:
+    def __init__(self, at: Scene, moved_from: int | None = None) -> None:
         self.at = at
+        self.moved_from = moved_from  # from this frame on the panel box is MOVED, not PANEL
         self.shown: tuple[int, ...] | None = None
 
     def find(self, frame_bgr: np.ndarray) -> Result[tuple[int, int, int, int] | None, str]:
-        self.shown = self.at(frame_number(frame_bgr))
-        return Success(None if self.shown is None else PANEL)
+        k = frame_number(frame_bgr)
+        self.shown = self.at(k)
+        if self.shown is None:
+            return Success(None)
+        return Success(MOVED if self.moved_from is not None and k >= self.moved_from else PANEL)
 
 
 class FakeArrows:
@@ -105,8 +110,9 @@ def setup(tmp_path: Path, rows: Sequence[str], seconds: float, at: Scene) -> tup
     return videos, data, data / "spin_truth"
 
 
-def ingest(tmp_path: Path, videos: Path, data: Path, out: Path, at: Scene, *extra: str) -> int:
-    panel = FakePanel(at)
+def ingest(tmp_path: Path, videos: Path, data: Path, out: Path, at: Scene, *extra: str,
+           moved_from: int | None = None) -> int:
+    panel = FakePanel(at, moved_from)
     argv = ["ingest", "--videos", str(videos), "--data", str(data), "--out", str(out), *extra]
     return spin_truth.run(argv, repo_root=tmp_path, detectors=(panel, FakeArrows(panel)))
 
@@ -198,6 +204,9 @@ def test_two_rows_of_one_video_under_9_s_apart_are_refused(tmp_path: Path) -> No
     assert "line 3" not in failure
     clips_csv(videos, "a.avi,0:05,y,Map A,", "a.avi,0:14,n,Map A,")  # exactly 9 s apart: the scans just touch
     assert is_successful(spin_truth.read_clips_csv(path, videos))
+    clips_csv(videos, "a.avi,0:05,y,Map A,", "A.avi,0:12,y,Map A,")  # the same video written in another case
+    failure = spin_truth.read_clips_csv(path, videos).failure()
+    assert "line 3, column time:" in failure and "line 2" in failure
 
 
 # --- 2. ingest of a 2-clip video ---------------------------------------------------------------------------------
@@ -243,7 +252,10 @@ def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pyt
     for clip_id in ("a_5", "a_15"):
         sheet = cv2.imdecode(np.fromfile(out / "sheets" / f"{clip_id}.png", dtype=np.uint8), cv2.IMREAD_COLOR)
         assert sheet is not None and sheet.shape[0] > 64
-        assert "160x96" in report_line(report, clip_id) and "20 fps" in report_line(report, clip_id)
+        line = report_line(report, clip_id)
+        assert "160x96" in line and "20 fps" in line
+        assert "fps 20 is under 30" in line and "frame size 160x96 is not the game's 1366x768" in line
+        assert clip_json(out, clip_id)["checks"] == ["fps 20 is under 30", "frame size 160x96 is not the game's 1366x768"]
     assert "6 spinning arrow(s)" in report
 
 
@@ -309,6 +321,20 @@ def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(
     assert is_successful(cases) and cases.unwrap() == ()
 
 
+def test_a_panel_that_moves_after_ready_is_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    at = scene((4.0, 8.0, (4, 2, 3, 1)))  # ready at 4 s (frame 80); the boxes never change
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    assert "the panel moved" not in report_line(capsys.readouterr().out, "a_3")
+
+    moved = data / "spin_truth_moved"
+    assert ingest(tmp_path, videos, data, moved, at, moved_from=90) == 0  # the box shifts 20 px at 4.5 s
+    assert "the panel moved: IoU 0.62 between ready and ready + 1 s (under 0.9)" in report_line(
+        capsys.readouterr().out, "a_3")
+    checks = clip_json(moved, "a_3")["checks"]
+    assert isinstance(checks, list) and any(str(c).startswith("the panel moved") for c in checks)
+
+
 # --- 5. missing folders; init ------------------------------------------------------------------------------------
 
 def test_missing_videos_or_data_folder_exits_2_naming_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -321,6 +347,14 @@ def test_missing_videos_or_data_folder_exits_2_naming_it(tmp_path: Path, capsys:
     assert spin_truth.run(["init", "--videos", str(missing)], repo_root=tmp_path) == 2
     assert str(missing) in capsys.readouterr().err
     assert not out.exists()
+
+    elsewhere = tmp_path / "elsewhere" / "spin_truth"  # --out must lie inside --data
+    assert ingest(tmp_path, videos, data, elsewhere, scene()) == 2
+    err = capsys.readouterr().err
+    assert str(elsewhere) in err and str(data) in err and "not inside --data" in err
+    assert ingest(tmp_path, videos, data, data, scene()) == 2  # --data itself is not inside --data
+    assert "not inside --data" in capsys.readouterr().err
+    assert not elsewhere.exists() and not out.exists()
 
 
 def test_init_writes_clips_csv_and_tells_md_and_never_overwrites(tmp_path: Path,
