@@ -68,8 +68,10 @@ SCAN_AFTER_S = 6  # ... until this long after it
 READS_PER_S = 5  # Stage A + B reads per second, while scanning for the panel and while following the span
 STILL_AFTER_S = 1.0  # the panel at ready and at ready + this must overlap by at least STILL_IOU
 STILL_IOU = 0.9
-WINDOW_DELAY_S = 0.3  # the runtime's order: read the panel first, then a 1 s burst (RuneParams.burst_s) ...
-WINDOW_S = 1.0  # ... so the window is [ready + 0.3 s, ready + 1.3 s); cut shorter than WINDOW_S: window_cut
+WINDOW_DELAY_S = 0.3  # the runtime's order: read the panel first, then a 1.2 s burst (RuneParams.burst_s) ...
+WINDOW_S = 1.2  # ... so the window is [ready + 0.3 s, ready + 1.5 s); cut shorter than WINDOW_S: window_cut
+# 1.2 s (H133): the slowest turn measured on the clips (0.89 s) + one jerk (0.13 s) + spare, so a burst started at any
+# moment shows every spinning arrow's full turn and its jerk (Hong: "the bar can be adjust as needed")
 CHANGE_MARGIN_S = 0.3  # a spinning arrow's span ends this long before its own box goes (it was answered, H43)
 SPAN_MAX_S = 10.0  # an arrow still there stops this long after ready, or at the video's end
 MIN_FPS = 30

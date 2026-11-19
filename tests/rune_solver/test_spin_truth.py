@@ -143,8 +143,8 @@ def err_line(text: str, lineno: int) -> str:
 
 
 # a 22 s video with two runes: the first answered from 7.8 s (its leftmost arrow, spinning, disappears; its other
-# spinning arrow stays until the panel closes at 10 s), the second closes at 17.8 s; every span ends after
-# ready + 1.3 s, so no window is cut
+# spinning arrow stays until the panel closes at 10 s), the second closes at 17.8 s; every span ends at or after
+# ready + 1.5 s (the end of the 1.2 s window, H133), so no window is cut
 TWO = scene((6.0, 7.8, (4, 2, 4, 3)), (7.8, 10.0, (2, 4, 3)), (16.0, 17.8, (4, 4, 4, 4)))
 
 
@@ -249,7 +249,8 @@ def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pyt
     # ready at 6 s; arrow 0 disappears at 7.8 s, arrow 2 at 10 s: each span ends 0.3 s before its own arrow goes
     assert clip["span_ms_by_arrow"] == {"0": [6000, 7500], "2": [6000, 9700]}
     assert clip["span_ms"] == [6000, 9700]
-    assert clip["window_ms"] == [6300, 7300]
+    assert spin_truth.WINDOW_S == 1.2  # the capture length, H133
+    assert clip["window_ms"] == [6300, 7500]  # arrow 0's span ends just as the window does: not cut
     later = clip_json(out, "a_15")
     assert later["solved"] is None and later["span_ms"] == [16000, 17500]
     assert later["span_ms_by_arrow"] == {str(i): [16000, 17500] for i in range(4)}
@@ -261,7 +262,7 @@ def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pyt
     assert all(b > a for a, b in zip(stamps, stamps[1:]))
     assert stamps[0] == 6_000_000_000 and stamps[-1] == 7_450_000_000  # span frame 0 is ready
     window = [e["t_ns"] for e in entries if e["window"]]
-    assert abs(len(window) - FPS * 1.0) <= 1
+    assert abs(len(window) - FPS * 1.2) <= 1
     assert window[0] - stamps[0] == 300_000_000
     pngs = sorted(p.name for p in (out / "clips" / "a_5" / "arrow0").glob("*.png"))
     assert pngs == [f"{k:04d}.png" for k in range(len(stamps))]
@@ -636,14 +637,14 @@ def test_each_spinning_arrow_ends_before_its_own_box_goes_in_two_reads_in_a_row(
     # and 6.8 s ends it at 6.3 s; arrow 3 goes with the panel at 8 s and ends at 7.7 s
     assert clip["span_ms_by_arrow"] == {"1": [4000, 4700], "2": [4000, 6300], "3": [4000, 7700]}
     assert clip["span_ms"] == [4000, 7700]
-    assert clip["window_ms"] == [4300, 4700] and clip["window_cut"] is True  # arrow 1's window: 0.4 s, under 1.0 s
+    assert clip["window_ms"] == [4300, 4700] and clip["window_cut"] is True  # arrow 1's window: 0.4 s, under 1.2 s
     last = {}
     for index in (1, 2, 3):
         entries = frames_json(out, "a_3", index)["frames"]
         assert isinstance(entries, list)
         last[index] = (entries[-1]["t_ns"], max(e["t_ns"] for e in entries if e["window"]))
-    assert last == {1: (4_650_000_000, 4_650_000_000), 2: (6_250_000_000, 5_250_000_000),
-                    3: (7_650_000_000, 5_250_000_000)}
+    assert last == {1: (4_650_000_000, 4_650_000_000), 2: (6_250_000_000, 5_450_000_000),
+                    3: (7_650_000_000, 5_450_000_000)}  # windows 2 and 3 run to ready + 1.5 s
     window_cases = load_spin_cases(out)
     assert is_successful(window_cases) and window_cases.unwrap() == ()
     span_cases = load_spin_cases(out, span=True)
@@ -667,7 +668,7 @@ def test_a_single_4_box_read_followed_by_a_different_read_is_not_ready(
     clip = clip_json(out, "a_3")
     ready_ms = round(ready_s * 1000)
     assert (clip["stage_b"], clip["spinning"]) == ([4, 4, 4, 4], [0, 1, 2, 3])
-    assert clip["span_ms"] == [ready_ms, 8000 - 300] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1300]
+    assert clip["span_ms"] == [ready_ms, 8000 - 300] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1500]
     assert clip["window_cut"] is False
     entries = frames_json(out, "a_3", 0)["frames"]
     assert isinstance(entries, list)
