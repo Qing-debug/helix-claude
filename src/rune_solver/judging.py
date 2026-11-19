@@ -94,8 +94,8 @@ class JudgeRun:
 class ShippedConstants:
     """The two values plan C11 step F sets in `spinning.py`: `method_name` is `METHOD_NAME` (the ship round's choice) and
     `retry_order` is `RETRY_ORDER` (step J's ranking, `method_name` first). Both come from `rank_by_tally`'s pick rule
-    (ruling C213-D1-BYSCORE): most right with 0 wrong; a tie goes to fewer no-answers, then to the combined try, and
-    only then to list order."""
+    (rulings C213-D1-BYSCORE and C214-SPINBUILD-R-D1 = B): most right with 0 wrong, and none with no arrow right
+    above one with any; a tie goes to fewer wrong, then to the combined try, and only then to list order."""
 
     method_name: str
     retry_order: tuple[str, ...]

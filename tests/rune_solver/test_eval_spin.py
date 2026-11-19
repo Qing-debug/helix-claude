@@ -221,7 +221,7 @@ def test_choose_by_answers_puts_no_wrong_direction_first_then_the_most_arrows_ri
 
 
 def test_a_tie_goes_to_the_combined_try_not_to_the_order_given() -> None:
-    """Ruling C213-D1-BYSCORE: a tie in right and no-answers goes to the combined try (`spinning.is_combined`)."""
+    """Ruling C213-D1-BYSCORE: a tie in right and wrong goes to the combined try (`spinning.is_combined`)."""
     cases, answers = _three_clips()
     plain = Scripted("keypoints+reversal", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: None})
     combined = Scripted("keypoints+tell-then-reversal", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: None})
@@ -234,15 +234,40 @@ def test_a_tie_goes_to_the_combined_try_not_to_the_order_given() -> None:
     assert rank_by_tally(tallies) == (0, 1)  # without names nothing is known to be combined: the order given
 
 
-def test_choose_by_answers_ranks_fewer_failures_then_order_when_right_ties() -> None:
-    two_right_clean = Scripted("a", {10: UP, 20: UP, 30: DOWN, 40: DOWN})  # 2/4, no Failure
-    two_right_one_failure = Scripted("b", {10: UP, 20: UP, 30: DOWN, 40: None})  # 2/4, one Failure
-    same_as_a = Scripted("c", {10: UP, 20: UP, 30: DOWN, 40: DOWN})
-    three_right_one_failure = Scripted("d", {10: UP, 20: UP, 30: UP, 40: None})  # 3/4 beats fewer Failures
-    assert _by_answers([two_right_one_failure, two_right_clean]) == "a"  # accuracy ties: fewer Failures
-    assert _by_answers([same_as_a, two_right_clean]) == "c"  # still tied: the order given
-    assert _by_answers([two_right_clean, same_as_a]) == "a"
-    assert _by_answers([two_right_clean, three_right_one_failure]) == "d"
+def test_choose_by_answers_ranks_fewer_wrong_then_order_when_every_candidate_has_a_wrong_and_right_ties() -> None:
+    """Ruling C214-SPINBUILD-R-D1 = B: the third key is fewer wrong directions, not fewer Failures (every candidate
+    scores the same arrows, so fewer Failures there would mean more wrong)."""
+    two_right_two_wrong = Scripted("a", {10: UP, 20: UP, 30: DOWN, 40: DOWN})  # 2/4, 2 wrong, no Failure
+    two_right_one_wrong = Scripted("b", {10: UP, 20: UP, 30: DOWN, 40: None})  # 2/4, 1 wrong, one Failure
+    same_as_b = Scripted("c", {10: UP, 20: UP, 30: None, 40: DOWN})
+    three_right_one_wrong = Scripted("d", {10: UP, 20: UP, 30: UP, 40: DOWN})  # 3/4 beats fewer wrong
+    assert _by_answers([two_right_two_wrong, two_right_one_wrong]) == "b"  # right ties: fewer wrong
+    assert _by_answers([two_right_one_wrong, two_right_two_wrong]) == "b"
+    assert _by_answers([same_as_b, two_right_one_wrong]) == "c"  # still tied: the order given
+    assert _by_answers([two_right_one_wrong, same_as_b]) == "b"
+    assert _by_answers([two_right_one_wrong, three_right_one_wrong]) == "d"
+
+
+def test_a_candidate_with_no_arrow_right_never_ranks_above_one_with_any_right() -> None:
+    """Ruling C214-SPINBUILD-R-D1 = B: a silent candidate (every arrow a Failure: no right, no wrong) ranks below one
+    with an arrow right, even one with wrongs; among candidates with no arrow right, fewer wrong still goes first."""
+    cases, answers = _three_clips()
+    silent = Scripted("silent", {})
+    one_right_five_wrong = Scripted("w", {10: UP, 30: DOWN, 50: DOWN, 70: DOWN, 90: DOWN, 110: DOWN})
+    no_right_one_wrong = Scripted("n", {10: DOWN})
+    assert _pick([silent, one_right_five_wrong], cases, answers) == "w"
+    assert _pick([one_right_five_wrong, silent], cases, answers) == "w"
+    order = [no_right_one_wrong, silent, one_right_five_wrong]
+    tallies = [score(candidate, cases, answers) for candidate in order]
+    assert [order[i].name for i in rank_by_tally(tallies)] == ["w", "silent", "n"]
+    # with no wrong anywhere the order is as before: the most right, then the combined try, then the order given
+    four = Scripted("keypoints+reversal", {10: UP, 30: UP, 50: UP, 70: UP})
+    four_combined = Scripted("keypoints+tell-then-reversal", {10: UP, 30: UP, 50: UP, 70: UP})
+    five = Scripted("keypoints+dwell", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP})
+    clean = [four, silent, four_combined, five]
+    tallies = [score(candidate, cases, answers) for candidate in clean]
+    assert [clean[i].name for i in rank_by_tally(tallies, [c.name for c in clean])] == [
+        "keypoints+dwell", "keypoints+tell-then-reversal", "keypoints+reversal", "silent"]
 
 
 def test_choose_by_answers_ranks_on_the_runtime_rate_not_the_video_rate() -> None:
@@ -262,11 +287,11 @@ def test_rank_by_tally_gives_the_whole_order_ties_in_input_order_and_choose_take
     z = Scripted("z", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP, 110: UP})  # 6/6, 3/3
     candidates = [x, y, y_twin, z]
     tallies = [score(candidate, cases, answers) for candidate in candidates]
-    # z has no wrong direction; x, y and y_twin each have 4 right and some wrong, and x has no Failure
-    assert rank_by_tally(tallies) == (3, 0, 1, 2)  # z, x, then y before its twin (input order)
-    assert [candidates[i].name for i in rank_by_tally(tallies)] == ["z", "x", "y", "y_twin"]
+    # z has no wrong direction; x, y and y_twin each have 4 right and some wrong: x 2 wrong, y and y_twin 1 wrong
+    assert rank_by_tally(tallies) == (3, 1, 2, 0)  # z, y before its twin (input order), then x
+    assert [candidates[i].name for i in rank_by_tally(tallies)] == ["z", "y", "y_twin", "x"]
     flipped = rank_by_tally(tallies[::-1])  # the same four in the other order: the twin now comes first
-    assert [candidates[::-1][i].name for i in flipped] == ["z", "x", "y_twin", "y"]
+    assert [candidates[::-1][i].name for i in flipped] == ["z", "y_twin", "y", "x"]
     assert rank_by_tally([]) == ()
     for order in (candidates, candidates[::-1], [y_twin, x, z, y]):
         ranked = rank_by_tally([score(candidate, cases, answers) for candidate in order])
