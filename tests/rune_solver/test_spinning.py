@@ -439,9 +439,7 @@ def test_7_tell_forward_back_forward_reads_the_middle_of_hongs_jerk():
     broken: list[float | None] = list(track_with_jerk(90.0, 12.0))
     broken[14] = None  # frames 12 .. 16 are the jerk: start, jump, back, back, jump
     assert "no forward jerk" in decided(rule, broken).failure()
-    # a step near +-180 can't be told forwards from backwards, so it breaks the track too
-    near_half_turn = track_of(0.0, [12.0] * 8 + [36.0, -12.0, -12.0, 190.0] + [12.0] * 8)
-    assert "no forward jerk" in decided(rule, near_half_turn).failure()
+    # a step near +-180 breaks the track too (test 7b); the pictures after it are a new track, read as usual
     after_half_turn = track_of(224.0, [12.0] * 8 + [190.0] + [12.0] * 8 + [36.0, -12.0, -12.0, 36.0] + [12.0] * 8)
     assert decided(rule, after_half_turn).unwrap() is Arrow.DOWN  # the jerk runs 246 .. 294 (224 + 382), middle 270
     # nothing to read: all None, no frames, one frame, no spin, angles that don't match the stamps, stamps backwards
@@ -461,6 +459,71 @@ def test_7_tell_forward_back_forward_reads_the_middle_of_hongs_jerk():
         result = solver.solve(series_of(crops))
         assert is_successful(result), (background_name, result)
         assert result.unwrap() is Arrow.DOWN
+
+
+def test_7b_a_step_near_half_a_turn_ends_the_track_so_it_is_never_the_step_back(monkeypatch: pytest.MonkeyPatch):
+    """Review C211-C10T-R minor 1: a step near +-180 can't be told forwards from backwards, so it ends the track."""
+    rule = ForwardBackForwardRule()
+    near_half_turn = track_of(0.0, [12.0] * 8 + [36.0, 190.0, 36.0] + [12.0] * 8)
+    assert "no forward jerk" in decided(rule, near_half_turn).failure()
+    # the break is what refuses it: with no break, the 190 (read as -170) is the step back between two jerks
+    monkeypatch.setattr(spinning, "MAX_STEP_DEG", 180.0)  # no folded step is bigger than 180
+    assert is_successful(decided(rule, near_half_turn))
+
+
+def test_7c_two_jerks_need_a_step_back_between_and_a_move_counts_in_one_pattern_at_most():
+    """Review C211-C10T-R minor 2: the two halves of the docstring's pattern rule that test 7 left open."""
+    rule = ForwardBackForwardRule()
+    two_jerks = track_of(0.0, [12.0] * 8 + [36.0, 36.0] + [12.0] * 8)
+    assert "no forward jerk" in decided(rule, two_jerks).failure()
+    # jerk, back, jerk, back, jerk: the middle jerk ends the first pattern and does not start a second. Alone it reads
+    # UP (60 .. 120, middle 90); with one LEFT jerk on another track it ties, where counting it twice would win UP
+    triple = track_of(324.0, [12.0] * 8 + [36.0, -12.0, 36.0, -12.0, 36.0] + [12.0] * 8)
+    assert decided(rule, triple).unwrap() is Arrow.UP
+    with_left = triple + [None] + track_with_jerk(180.0, 12.0)
+    assert "tie between UP, LEFT with 1 jerks each" in decided(rule, with_left).failure()
+
+
+def test_7d_a_slow_spin_is_measured_from_each_pictures_first_read():
+    """Review C211-C10T-R minor 3: a frame under SAME_PICTURE_DEG from the last picture repeats it, and the next frame
+    is still measured from that picture's first read, so a spin slower than SAME_PICTURE_DEG a frame still moves
+    (here every second frame); measuring from each repeat would see no move at all."""
+    rule = ForwardBackForwardRule()
+    assert "no forward jerk" in decided(rule, track_of(0.0, [4.0] * 30)).failure()  # moves, but no jerk
+    slow_pattern = track_of(0.0, [4.0] * 16 + [16.0, -8.0, 16.0] + [4.0] * 16)  # 64 .. 88, middle 76
+    assert decided(rule, slow_pattern).unwrap() is Arrow.UP
+
+
+def test_7e_uneven_picture_timing_is_a_documented_limit():
+    """Review C211-C10T-R minor 4, a limit documented in `ForwardBackForwardRule`, not fixed: a move's speed is its
+    step over the time between the two pictures' first frames, so a picture shown a frame longer or shorter than the
+    others changes the speed of the move after it. With each picture shown 2 frames, one frame of shift brings a 3x
+    jerk, or a steady step, to exactly JERK_PACE x the pace, which counts as a jerk; two frames take a jerk under it."""
+    rule = ForwardBackForwardRule()
+
+    def first_frames(shown: Sequence[int]) -> list[int]:
+        """Each picture's first-frame stamp, from how many 16 ms frames each picture is shown."""
+        stamps = [0]
+        for frames in shown[:-1]:
+            stamps.append(stamps[-1] + frames * 16_000_000)
+        return stamps
+
+    pattern = track_of(0.0, [15.0] * 8 + [45.0, -15.0, 45.0] + [15.0] * 8)  # 120 .. 195, middle 157.5
+    even = [2] * len(pattern)
+    assert decided(rule, pattern, first_frames(even)).unwrap() is Arrow.LEFT
+    late = list(even)
+    late[8] = late[10] = 3  # the picture before each jerk shown 3 frames: each jerk reads 2x the pace, still a jerk
+    assert decided(rule, pattern, first_frames(late)).unwrap() is Arrow.LEFT
+    later = list(even)
+    later[8] = 4  # shown 4 frames: the first jerk reads 1.5x the pace, not a jerk, so no pattern
+    assert "no forward jerk" in decided(rule, pattern, first_frames(later)).failure()
+    # the other way: a steady step after a picture shown 1 frame reads 2x, a jerk, so a step back and one real jerk
+    # after it read as his whole pattern
+    no_first_jerk = track_of(0.0, [15.0] * 8 + [15.0, -15.0, 45.0] + [15.0] * 8)
+    assert "no forward jerk" in decided(rule, no_first_jerk, first_frames(even)).failure()
+    early = list(even)
+    early[8] = 1
+    assert is_successful(decided(rule, no_first_jerk, first_frames(early)))
 
 
 def test_8_the_combined_try_reads_the_tell_first_then_the_turn_back_in_one_try():

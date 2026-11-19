@@ -271,6 +271,11 @@ class ForwardBackForwardRule:
     - The answer: the middle of the stretch of angles a pattern covers, from the picture before its first jerk to the
       picture after its last, goes to the nearest of the four directions. With several patterns the most common
       direction wins; a tie, no pattern, no move and no readable angle are Failures.
+    - Limit (review C211-C10T-R, not fixed): the speed comes from the pictures' first-frame stamps, so a picture shown
+      a frame longer or shorter than the others changes the speed of the move after it. With pictures shown 2 frames
+      each, a 3x jerk after a picture shown 3 frames, and a steady step after one shown 1 frame, both read exactly
+      `JERK_PACE` x the pace and count as jerks; a jerk after a picture shown 4 frames does not (test 7e). The 60 fps
+      clips show 30-34 pictures a second (C213-SPINFIT), so some pictures there are shown 1 frame.
     """
 
     name: str = "tell:forward-back-forward"
