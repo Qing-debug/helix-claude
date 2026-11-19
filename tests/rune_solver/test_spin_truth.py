@@ -31,12 +31,13 @@ MOVED = (60, 40, 144, 72)  # the same panel 20 px to the right: IoU with PANEL i
 BOXES = ((2.0, 4.0, 18.0, 28.0), (22.0, 4.0, 38.0, 28.0), (42.0, 4.0, 58.0, 28.0), (62.0, 4.0, 78.0, 28.0))  # crop px
 BITS = 12
 ANGLE = {0: 90.0, 1: 270.0, 2: 180.0, 3: 0.0}  # a static arrow's drawn angle by Stage B class
+GONE = -1  # in a scene's classes: no box at that place (that arrow was answered and disappeared, H43)
 Scene = Callable[[int], tuple[int, ...] | None]  # frame number -> Stage B class per box shown, or None (no panel)
 
 
 def scene(*parts: tuple[float, float, tuple[int, ...]]) -> Scene:
     """(start s, end s, classes) parts; a part with fewer than 4 classes shows the rightmost boxes (the leftmost
-    arrows were answered and disappeared, H43)."""
+    arrows were answered and disappeared, H43), and a GONE class shows no box at that place."""
     def at(k: int) -> tuple[int, ...] | None:
         for start, end, classes in parts:
             if round(start * FPS) <= k < round(end * FPS):
@@ -61,6 +62,8 @@ def write_video(path: Path, seconds: float, at: Scene) -> Path:
             x1, y1, x2, y2 = PANEL
             frame[y1:y2, x1:x2] = 90
             for (bx1, by1, bx2, by2), cls in zip(BOXES[len(BOXES) - len(classes):], classes, strict=True):
+                if cls == GONE:
+                    continue
                 cx, cy = x1 + (bx1 + bx2) / 2, y1 + (by1 + by2) / 2
                 angle = math.radians(360.0 * k / FPS if cls == Arrow.SPINNING else ANGLE[cls])
                 tip = (round(cx + 9 * math.cos(angle)), round(cy - 9 * math.sin(angle)))
@@ -92,7 +95,8 @@ class FakeArrows:
         assert crop_bgr.shape[:2] == (PANEL[3] - PANEL[1], PANEL[2] - PANEL[0])  # Stage B gets the panel crop
         shown = self.panel.shown or ()
         boxes = BOXES[len(BOXES) - len(shown):]
-        return Success(tuple(ArrowBox(cls=Arrow(c), conf=0.9, xyxy=b) for c, b in zip(shown, boxes, strict=True)))
+        return Success(tuple(ArrowBox(cls=Arrow(c), conf=0.9, xyxy=b) for c, b in zip(shown, boxes, strict=True)
+                             if c != GONE))
 
 
 def clips_csv(videos: Path, *rows: str) -> Path:
@@ -138,8 +142,9 @@ def err_line(text: str, lineno: int) -> str:
     return next(line for line in text.splitlines() if line.startswith(f"line {lineno}, "))
 
 
-# a 22 s video with two runes: the first answered from 7.8 s (its leftmost arrow disappears), the second closes at
-# 17.8 s; both spans end after ready + 1.3 s, so neither window is cut
+# a 22 s video with two runes: the first answered from 7.8 s (its leftmost arrow, spinning, disappears; its other
+# spinning arrow stays until the panel closes at 10 s), the second closes at 17.8 s; every span ends after
+# ready + 1.3 s, so no window is cut
 TWO = scene((6.0, 7.8, (4, 2, 4, 3)), (7.8, 10.0, (2, 4, 3)), (16.0, 17.8, (4, 4, 4, 4)))
 
 
@@ -241,9 +246,13 @@ def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pyt
     assert (clip["window_cut"], clip["solved"], clip["map"]) == (False, True, "Map A")
     assert isinstance(clip["batch"], str) and clip["batch"]
     assert len(str(clip["video_sha256"])) == 64
-    assert clip["span_ms"] == [6000, 7500]  # ready at 6 s; the box count drops at 7.8 s
+    # ready at 6 s; arrow 0 disappears at 7.8 s, arrow 2 at 10 s: each span ends 0.3 s before its own arrow goes
+    assert clip["span_ms_by_arrow"] == {"0": [6000, 7500], "2": [6000, 9700]}
+    assert clip["span_ms"] == [6000, 9700]
     assert clip["window_ms"] == [6300, 7300]
-    assert clip_json(out, "a_15")["solved"] is None and clip_json(out, "a_15")["span_ms"] == [16000, 17500]
+    later = clip_json(out, "a_15")
+    assert later["solved"] is None and later["span_ms"] == [16000, 17500]
+    assert later["span_ms_by_arrow"] == {str(i): [16000, 17500] for i in range(4)}
 
     frames = frames_json(out, "a_5", 0)
     entries = frames["frames"]
@@ -454,7 +463,7 @@ def test_clip_with_no_panel_or_no_spinning_arrow_is_reported_and_is_not_a_case(
     no_panel = clip_json(out, "a_3")
     assert (no_panel["boxes"], no_panel["stage_b"], no_panel["spinning"]) == ([], [], [])
     static = clip_json(out, "a_15")
-    assert (static["stage_b"], static["spinning"]) == ([0, 1, 2, 3], [])
+    assert (static["stage_b"], static["spinning"], static["span_ms_by_arrow"]) == ([0, 1, 2, 3], [], {})
     assert not list((out / "clips" / "a_15").glob("arrow*"))
     sheets = sorted(p.name for p in (out / "sheets").iterdir())
     assert sheets == ["a_15.png"]  # a sheet needs a ready panel: none for no panel (a_3) or never 4 boxes (a_30)
@@ -607,24 +616,39 @@ def test_check_answers_good_file_prints_counts(tmp_path: Path, capsys: pytest.Ca
     assert "U D D R" not in out
 
 
-# --- 8. span and window end --------------------------------------------------------------------------------------
+# --- 8. each spinning arrow's span ends 0.3 s before its own arrow goes (C213-D2) ------------------------------
 
-@pytest.mark.parametrize("after", [(2, 2, 3, 1), (2, 3, 1)], ids=["spinning_box_changes_class", "box_disappears"])
-def test_span_and_window_end_before_the_panel_changes(tmp_path: Path, after: tuple[int, ...]) -> None:
-    at = scene((4.0, 5.4, (4, 2, 3, 1)), (5.4, 8.0, after))  # ready at 4 s; the panel changes at 5.4 s
-    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
-    assert ingest(tmp_path, videos, data, out, at) == 0
+# ready at 4 s (reads every 0.2 s): arrow 0 (static) is answered at 4.4 s and disappears; spinning arrow 1 disappears
+# at 5.0 s; spinning arrow 2 reads static for one read at 5.4 s, then reads static for good from 6.6 s; the panel is
+# lost for one read at 5.8 s; spinning arrow 3 stays until the panel closes at 8 s
+OWN_ENDS = scene((4.0, 4.4, (2, 4, 4, 4)), (4.4, 5.0, (GONE, 4, 4, 4)), (5.0, 5.4, (GONE, GONE, 4, 4)),
+                 (5.4, 5.6, (GONE, GONE, 1, 4)), (5.6, 5.8, (GONE, GONE, 4, 4)), (6.0, 6.6, (GONE, GONE, 4, 4)),
+                 (6.6, 8.0, (GONE, GONE, 3, 4)))
+
+
+def test_each_spinning_arrow_ends_before_its_own_box_goes_in_two_reads_in_a_row(tmp_path: Path) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=OWN_ENDS)
+    assert ingest(tmp_path, videos, data, out, OWN_ENDS) == 0
     clip = clip_json(out, "a_3")
-    assert clip["span_ms"] == [4000, 5100] and clip["window_ms"] == [4300, 5100] and clip["window_cut"] is True
-    entries = frames_json(out, "a_3", 0)["frames"]
-    assert isinstance(entries, list)
-    assert entries[-1]["t_ns"] == 5_050_000_000
-    assert max(e["t_ns"] for e in entries if e["window"]) == 5_050_000_000
+    assert clip["spinning"] == [1, 2, 3]
+    # arrow 0's disappearance at 4.4 s ends no spinning arrow; arrow 1's box gone at 5.0 and 5.2 s ends it at 4.7 s;
+    # arrow 2's one static read at 5.4 s and the one read with no panel at 5.8 s end nothing; arrow 2 static at 6.6
+    # and 6.8 s ends it at 6.3 s; arrow 3 goes with the panel at 8 s and ends at 7.7 s
+    assert clip["span_ms_by_arrow"] == {"1": [4000, 4700], "2": [4000, 6300], "3": [4000, 7700]}
+    assert clip["span_ms"] == [4000, 7700]
+    assert clip["window_ms"] == [4300, 4700] and clip["window_cut"] is True  # arrow 1's window: 0.4 s, under 1.0 s
+    last = {}
+    for index in (1, 2, 3):
+        entries = frames_json(out, "a_3", index)["frames"]
+        assert isinstance(entries, list)
+        last[index] = (entries[-1]["t_ns"], max(e["t_ns"] for e in entries if e["window"]))
+    assert last == {1: (4_650_000_000, 4_650_000_000), 2: (6_250_000_000, 5_250_000_000),
+                    3: (7_650_000_000, 5_250_000_000)}
     window_cases = load_spin_cases(out)
     assert is_successful(window_cases) and window_cases.unwrap() == ()
     span_cases = load_spin_cases(out, span=True)
     assert is_successful(span_cases)
-    assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [5_050_000_000]
+    assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [4_650_000_000, 6_250_000_000, 7_650_000_000]
 
 
 # --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
@@ -660,5 +684,6 @@ def test_4_boxes_never_twice_in_a_row_with_the_same_classes_gives_no_ready(
     assert "Stage B found 4 boxes on the panel between 0:00 and 0:09, but never in two reads in a row with the same " \
            "classes" in line
     clip = clip_json(out, "a_3")
-    assert (clip["boxes"], clip["stage_b"], clip["spinning"], clip["span_ms"]) == ([], [], [], None)
+    assert (clip["boxes"], clip["stage_b"], clip["spinning"], clip["span_ms"], clip["span_ms_by_arrow"]) == (
+        [], [], [], None, None)
     assert not list((out / "clips" / "a_3").glob("arrow*")) and not (out / "sheets" / "a_3.png").exists()
