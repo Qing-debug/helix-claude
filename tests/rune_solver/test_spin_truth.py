@@ -672,6 +672,16 @@ def test_a_miss_pending_when_the_reading_stops_ends_that_arrow(tmp_path: Path, s
     assert entries[-1]["t_ns"] == (gone_ms - 350) * 1_000_000  # no frame of the 0.3 s before its box went, nor after
 
 
+def test_the_window_cut_check_names_each_cut_arrow_with_its_own_window(tmp_path: Path) -> None:
+    # ready at 4 s, all four spinning: arrow 0 gone from 4.8 s (span to 4.5 s), arrow 1 from 5.2 s (span to 4.9 s)
+    at = scene((4.0, 4.8, (4, 4, 4, 4)), (4.8, 5.2, (GONE, 4, 4, 4)), (5.2, 8.0, (GONE, GONE, 4, 4)))
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    clip = clip_json(out, "a_3")
+    assert clip["window_ms"] == [4300, 4500] and clip["window_cut"] is True
+    assert "window cut under 1.2 s for arrow(s) 0 (200 ms), 1 (600 ms): left out of the window cases" in clip["checks"]
+
+
 # --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
 
 @pytest.mark.parametrize("parts, ready_s", [

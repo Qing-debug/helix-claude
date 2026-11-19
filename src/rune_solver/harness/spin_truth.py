@@ -566,8 +566,8 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
         checks.append(f"the panel moved: IoU {still:.2f} between ready and ready + {STILL_AFTER_S:g} s (under "
                       f"{STILL_IOU})")
     if window_cut:
-        checks.append(f"window cut to {max(0, window_end - window_start) // 1_000_000} ms (under {WINDOW_S:g} s) for "
-                      f"arrow(s) {', '.join(map(str, cut_short))}: left out of the window cases")
+        each = ", ".join(f"{i} ({max(0, window_ends[i] - window_start) // 1_000_000} ms)" for i in cut_short)
+        checks.append(f"window cut under {WINDOW_S:g} s for arrow(s) {each}: left out of the window cases")
     info.update({
         "panel_xyxy": list(panel0), "boxes": [list(box) for box in boxes_frame],
         "stage_b": [int(cls) for cls in classes0], "spinning": list(spinning),
