@@ -14,6 +14,8 @@ crop -> an angle) and a `DirectionRule` (the angle track -> a direction):
   there is the real direction.
 - `DwellRule`: a baseline, the direction the arrow spends the most time near. If it beats `reversal`, the spin is not
   uniform, and that is a finding to report.
+- `ForwardBackForwardRule` (step T, `tell:forward-back-forward`): Hong's one tell in `data/runes/spin_videos/TELLS.md`,
+  read literally. The smooth spin jerks forwards, steps back and jerks forwards again where the arrow really points.
 
 Angles are degrees with 0 = right and 90 = up (image y negated), as HX `keypoints.py` :60-61. Every public function
 returns a `returns.result` `Success`/`Failure`; the one `except` is in `ComposedSolver.solve`. The pose candidate
@@ -49,6 +51,10 @@ TIP_SLICE_PX = 2  # the front 2 px centre the tip on the arrowhead's point
 
 # reversal
 MAX_STEP_DEG = 150.0  # a bigger folded step is not counted: at a fast spin a step near +-180 can read as backwards
+
+# tell:forward-back-forward (step T). Chosen from the words of Hong's tell, not fitted to his videos; C11 may change them.
+SAME_PICTURE_DEG = 6.0  # a smaller change from the last picture is that picture read again: 2 x keypoints' +-3 deg test
+JERK_PACE = 2.0  # a forward move at least this many times the spin's usual speed is a jerk
 
 
 class AngleReader(Protocol):
@@ -221,6 +227,97 @@ class DwellRule:
         return Success(ranked[0][0])
 
 
+def _picture_tracks(angles: Sequence[float | None], t_ns: Sequence[int]) -> list[list[tuple[float, int]]]:
+    """The pictures of an angle track as unbroken runs of (unwrapped angle, stamp of the picture's first frame).
+
+    A frame within `SAME_PICTURE_DEG` of the last picture's angle shows that picture again and adds nothing. An
+    unreadable frame, or a folded step bigger than `MAX_STEP_DEG`, ends the run; runs of one picture are dropped."""
+    tracks: list[list[tuple[float, int]]] = [[]]
+    last_read = 0.0  # the angle the reader gave for the current run's last picture
+    for angle, stamp in zip(angles, t_ns):
+        if angle is None:
+            tracks.append([])
+            continue
+        track = tracks[-1]
+        if not track:
+            track.append((angle, stamp))
+        else:
+            step = _fold(angle - last_read)
+            if abs(step) > MAX_STEP_DEG:
+                tracks.append([(angle, stamp)])
+            elif abs(step) < SAME_PICTURE_DEG:
+                continue  # the same picture: keep measuring from its first frame
+            else:
+                track.append((track[-1][0] + step, stamp))
+        last_read = angle
+    return [track for track in tracks if len(track) >= 2]
+
+
+class ForwardBackForwardRule:
+    """Step T, Hong's Tell 1 in `data/runes/spin_videos/TELLS.md`. His words, typos kept: "the arrow spins at a fairly
+    smooth and constant pace, but when it gets to the underlying direction its "actually" pointing it, that smoothness
+    is disrupted: it jerks forwards, jerks backwards and then jerks forwards. [...] the closest direction where this
+    occurs is the direction its pointing at (where the only acceptable directions are up, right, left and down)."
+
+    Read literally on the angle track:
+    - Pictures (`_picture_tracks`): a 60 fps video of a slower game shows each picture twice, and the reader's angle
+      wobbles between the copies, so a change under `SAME_PICTURE_DEG` is no move.
+    - Moves: each move between two pictures has a speed, its step over the time between the pictures' first frames.
+      The pace is the median speed; the spin sign is the sign of the median signed speed.
+    - His pattern: a forward jerk (a move with the spin at `JERK_PACE` times the pace or more), one or more moves
+      against the spin, and a forward jerk, with no other move between them. A move belongs to one pattern at most.
+    - The answer: the middle of the stretch of angles a pattern covers, from the picture before its first jerk to the
+      picture after its last, goes to the nearest of the four directions. With several patterns the most common
+      direction wins; a tie, no pattern, no move and no readable angle are Failures.
+    """
+
+    name: str = "tell:forward-back-forward"
+
+    def decide(self, series: ArrowSeries, angles: Sequence[float | None]) -> Result[Arrow, str]:
+        frames = len(angles)
+        if len(series.t_ns) != frames:
+            return Failure(f"need one stamp per angle, got {frames} angles and {len(series.t_ns)} stamps")
+        if not any(angle is not None for angle in angles):
+            return Failure(f"no readable angle in {frames} frames")
+        if any(later <= earlier for earlier, later in zip(series.t_ns, series.t_ns[1:])):
+            return Failure("the frame stamps do not advance")
+        tracks = _picture_tracks(angles, series.t_ns)
+        speeds = [[(after - before) / (t_after - t_before) for (before, t_before), (after, t_after)
+                   in zip(track, track[1:])] for track in tracks]  # degrees per ns, one per move
+        every = [speed for track_speeds in speeds for speed in track_speeds]
+        if not every:
+            return Failure(f"no move between two pictures in {frames} frames")
+        median = float(np.median(every))
+        if median == 0.0:
+            return Failure(f"the median move is 0 in {frames} frames: no spin direction")
+        sign = 1.0 if median > 0 else -1.0
+        jerk_speed = JERK_PACE * float(np.median(np.abs(every)))
+        votes: Counter[Arrow] = Counter()
+        for track, track_speeds in zip(tracks, speeds):
+            kinds = ["jerk" if speed * sign > 0 and abs(speed) >= jerk_speed else "back" if speed * sign < 0
+                     else "steady" for speed in track_speeds]
+            first = 0
+            while first < len(kinds):
+                if kinds[first] != "jerk":
+                    first += 1
+                    continue
+                last = first + 1
+                while last < len(kinds) and kinds[last] == "back":
+                    last += 1
+                if last > first + 1 and last < len(kinds) and kinds[last] == "jerk":
+                    stretch = [angle for angle, _ in track[first:last + 2]]  # move k runs from picture k to k + 1
+                    votes[_nearest_direction((min(stretch) + max(stretch)) / 2)] += 1
+                    last += 1
+                first = last
+        if not votes:
+            return Failure(f"no forward jerk, step back and forward jerk in {frames} frames")
+        ranked = votes.most_common()
+        if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+            tied = ", ".join(direction.name for direction, count in ranked if count == ranked[0][1])
+            return Failure(f"tie between {tied} with {ranked[0][1]} jerks each")
+        return Success(ranked[0][0])
+
+
 class ComposedSolver:
     """A `SpinSolver` from a reader and a rule; `name` is `f"{reader.name}+{rule.name}"`.
 
@@ -262,9 +359,12 @@ class ComposedSolver:
 _KEYPOINTS = KeypointsReader()
 _REVERSAL = ReversalRule()
 _DWELL = DwellRule()
+_TELL_FORWARD_BACK_FORWARD = ForwardBackForwardRule()
+# step T's tell rules after the two from step B, so a tie in C11's ranking still keeps the older candidates first
+_RULES: tuple[DirectionRule, ...] = (_REVERSAL, _DWELL, _TELL_FORWARD_BACK_FORWARD)
 
 CANDIDATES: tuple[SpinSolver, ...] = tuple(
-    ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in (_REVERSAL, _DWELL))
+    ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in _RULES)
 
 METHOD_NAME: str = "keypoints+reversal"  # provisional (C10): C11 sets the judged choice
 ACCURACY_UNVERIFIED: bool = True  # stays True: no judging score clears it (C11 step F, H126); only Hong's word does

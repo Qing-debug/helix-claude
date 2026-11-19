@@ -26,7 +26,9 @@ from src.rune_solver.spinning import (
     CANDIDATES,
     METHOD_NAME,
     ComposedSolver,
+    DirectionRule,
     DwellRule,
+    ForwardBackForwardRule,
     KeypointsReader,
     ReversalRule,
     all_candidates,
@@ -92,7 +94,7 @@ def track_with_turn(turn_deg: float, per_frame: float, before: int = 12, after: 
     return angles
 
 
-def decided(rule: ReversalRule | DwellRule, angles: Sequence[float | None],
+def decided(rule: DirectionRule, angles: Sequence[float | None],
             t_ns: Sequence[int] | None = None) -> Result[Arrow, str]:
     return rule.decide(blank_series(len(angles), t_ns), angles)
 
@@ -344,3 +346,116 @@ def test_6_importing_spinning_imports_no_ultralytics_torch_src_vision_or_src_rou
     done = subprocess.run([sys.executable, "-I", "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "False"
+
+
+def track_of(start_deg: float, steps: Sequence[float]) -> list[float]:
+    """The angles from `start_deg` after each of `steps` (deg per frame), kept in 0..360."""
+    angles = [start_deg % 360.0]
+    for step in steps:
+        angles.append((angles[-1] + step) % 360.0)
+    return angles
+
+
+def track_with_jerk(middle_deg: float, pace: float, before: int = 12, after: int = 12, back_steps: int = 2,
+                    jump: float = 3.0) -> list[float]:
+    """A spin of `pace` deg per frame with Hong's Tell 1 in it (TELLS.md): a forward jerk of `jump` x `pace`,
+    `back_steps` steps of one pace backwards, a forward jerk of the same size, then the steady pace again.
+
+    The jerk covers the angles from where it starts to where it ends; `middle_deg` is the middle of that stretch."""
+    jerk, back = jump * pace, back_steps * pace
+    start = middle_deg - (jerk - back / 2)  # the stretch runs from start to start + 2 * jerk - back
+    return track_of(start - pace * before,
+                    [pace] * before + [jerk] + [-pace] * back_steps + [jerk] + [pace] * after)
+
+
+def test_7_tell_forward_back_forward_reads_the_middle_of_hongs_jerk():
+    """Step T, Hong's Tell 1 (`data/runes/spin_videos/TELLS.md`): the arrow spins at a smooth, constant pace, and where
+    it really points it jerks forwards, jerks backwards and jerks forwards again; the nearest of the four directions to
+    where that happens is the answer. Built on synthetic tracks only (C10 Data rules)."""
+    rule = ForwardBackForwardRule()
+    assert rule.name == "tell:forward-back-forward"
+
+    # the jerk's middle at each of the four directions, both spin senses, wrapping through 0
+    assert decided(rule, track_with_jerk(90.0, 12.0)).unwrap() is Arrow.UP
+    assert decided(rule, track_with_jerk(180.0, 12.0)).unwrap() is Arrow.LEFT
+    assert decided(rule, track_with_jerk(270.0, -12.0)).unwrap() is Arrow.DOWN
+    assert decided(rule, track_with_jerk(0.0, 12.0)).unwrap() is Arrow.RIGHT
+    assert decided(rule, track_with_jerk(0.0, -12.0)).unwrap() is Arrow.RIGHT
+    # one step back, or three with bigger jerks, is still his pattern
+    assert decided(rule, track_with_jerk(90.0, 12.0, back_steps=1)).unwrap() is Arrow.UP
+    assert decided(rule, track_with_jerk(180.0, -12.0, back_steps=3, jump=4.0)).unwrap() is Arrow.LEFT
+
+    # the middle of the stretch decides, not where the jerk starts or how far it reaches: a jerk from 10 to 58 has its
+    # middle at 34 (RIGHT) and reaches 46 (UP) before stepping back; one from 30 to 78 starts at 30 (RIGHT) and has its
+    # middle at 54 (UP)
+    assert decided(rule, track_with_jerk(34.0, 12.0)).unwrap() is Arrow.RIGHT
+    assert decided(rule, track_with_jerk(54.0, 12.0)).unwrap() is Arrow.UP
+
+    # a 60 fps video of a 30-pictures-a-second spin shows each picture twice, read a little differently each time: the
+    # small wobble between the two copies is not a step back
+    doubled = [(angle + wobble) % 360.0 for angle in track_with_jerk(180.0, 12.0) for wobble in (0.0, -2.0)]
+    assert decided(rule, doubled).unwrap() is Arrow.LEFT
+    steady_doubled = [(12.0 * k + wobble) % 360.0 for k in range(30) for wobble in (0.0, -2.0)]
+    assert "no forward jerk" in decided(rule, steady_doubled).failure()
+
+    # his whole pattern is needed, not any one part of it
+    no_pattern = {
+        "a step back alone": track_with_turn(90.0, 12.0),
+        "a forward jump alone": track_of(0.0, [12.0] * 8 + [36.0] + [12.0] * 8),
+        "a jump and steps back with no second jump": track_of(0.0, [12.0] * 8 + [36.0, -12.0, -12.0] + [12.0] * 8),
+        "only the end, as at the start of a clip": track_of(0.0, [-12.0, -12.0, 36.0] + [12.0] * 12),
+        "a steady step between the steps back and the second jump":
+            track_of(0.0, [12.0] * 8 + [36.0, -12.0, 12.0, 36.0] + [12.0] * 8),
+    }
+    for what, track in no_pattern.items():
+        result = decided(rule, track)
+        assert not is_successful(result), what
+        assert "no forward jerk" in result.failure(), (what, result)
+
+    # the pace is per second, not per frame: the same jumps over three frames' time (frames the video dropped) are the
+    # steady pace, not jerks
+    track = track_of(0.0, [12.0] * 8 + [36.0, -12.0, -12.0, 36.0] + [12.0] * 8)
+    even = [12_000_000 * k for k in range(len(track))]
+    assert decided(rule, track, even).unwrap() is Arrow.UP  # 96 .. 144, middle 120
+    slow_jumps = [0]
+    for step in [12.0] * 8 + [36.0, -12.0, -12.0, 36.0] + [12.0] * 8:
+        slow_jumps.append(slow_jumps[-1] + (36_000_000 if step == 36.0 else 12_000_000))
+    assert "no forward jerk" in decided(rule, track, slow_jumps).failure()
+
+    # several jerks: the most common direction wins, a tie is a Failure
+    two_up = track_with_jerk(90.0, 12.0) + track_with_jerk(90.0, 12.0) + track_with_jerk(180.0, 12.0)
+    assert decided(rule, two_up).unwrap() is Arrow.UP
+    tied = decided(rule, track_with_jerk(90.0, 12.0) + track_with_jerk(180.0, 12.0))
+    assert not is_successful(tied)
+    assert "tie" in tied.failure()
+
+    # unreadable frames: a few away from the jerk change nothing; one inside it breaks that jerk
+    gappy: list[float | None] = list(track_with_jerk(90.0, 12.0))
+    gappy[3] = None
+    gappy[-3] = None
+    assert decided(rule, gappy).unwrap() is Arrow.UP
+    broken: list[float | None] = list(track_with_jerk(90.0, 12.0))
+    broken[14] = None  # frames 12 .. 16 are the jerk: start, jump, back, back, jump
+    assert "no forward jerk" in decided(rule, broken).failure()
+    # a step near +-180 can't be told forwards from backwards, so it breaks the track too
+    near_half_turn = track_of(0.0, [12.0] * 8 + [36.0, -12.0, -12.0, 190.0] + [12.0] * 8)
+    assert "no forward jerk" in decided(rule, near_half_turn).failure()
+    after_half_turn = track_of(224.0, [12.0] * 8 + [190.0] + [12.0] * 8 + [36.0, -12.0, -12.0, 36.0] + [12.0] * 8)
+    assert decided(rule, after_half_turn).unwrap() is Arrow.DOWN  # the jerk runs 246 .. 294 (224 + 382), middle 270
+    # nothing to read: all None, no frames, one frame, no spin, angles that don't match the stamps, stamps backwards
+    assert "no readable angle" in decided(rule, [None] * 20).failure()
+    assert not is_successful(decided(rule, []))
+    assert not is_successful(decided(rule, [10.0]))
+    assert not is_successful(decided(rule, [45.0] * 10))
+    assert not is_successful(rule.decide(blank_series(5), [1.0, 2.0, 3.0]))
+    assert not is_successful(decided(rule, track, list(reversed(even))))
+
+    # registered: every reader with this rule is a candidate (C10 step C), and the real reader decides a drawn series
+    solver = ComposedSolver(KeypointsReader(), rule)
+    assert solver.name == "keypoints+tell:forward-back-forward"
+    assert solver.name in {candidate.name for candidate in all_candidates()}
+    for background_name, background in BACKGROUNDS.items():
+        crops = [draw_arrow(angle, background) for angle in track_with_jerk(270.0, -15.0)]
+        result = solver.solve(series_of(crops))
+        assert is_successful(result), (background_name, result)
+        assert result.unwrap() is Arrow.DOWN
