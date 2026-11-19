@@ -652,6 +652,26 @@ def test_each_spinning_arrow_ends_before_its_own_box_goes_in_two_reads_in_a_row(
     assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [4_650_000_000, 6_250_000_000, 7_650_000_000]
 
 
+# ready at 4 s, all four spinning; arrow 0's box is gone from the last read before the reading stops (the video's end,
+# or ready + SPAN_MAX_S), so no second read can confirm the miss (review C214-SPINBUILD-R, Important)
+@pytest.mark.parametrize("seconds, gone_s, stop_ms", [
+    (8.1, 8.0, 8100),  # the last frame is at 8.05 s: the arrows still there end at the video's end, 8.1 s
+    (20.0, 14.0, 14000),  # ready + 10 s = 14 s is the last read: the arrows still there end at 14 s
+], ids=["video_end", "span_max"])
+def test_a_miss_pending_when_the_reading_stops_ends_that_arrow(tmp_path: Path, seconds: float, gone_s: float,
+                                                               stop_ms: int) -> None:
+    at = scene((4.0, gone_s, (4, 4, 4, 4)), (gone_s, seconds, (GONE, 4, 4, 4)))
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=seconds, at=at)
+    assert ingest(tmp_path, videos, data, out, at) == 0
+    clip = clip_json(out, "a_3")
+    gone_ms = round(gone_s * 1000)
+    assert clip["span_ms_by_arrow"] == {"0": [4000, gone_ms - 300], **{str(i): [4000, stop_ms] for i in (1, 2, 3)}}
+    assert clip["span_ms"] == [4000, stop_ms]
+    entries = frames_json(out, "a_3", 0)["frames"]
+    assert isinstance(entries, list)
+    assert entries[-1]["t_ns"] == (gone_ms - 350) * 1_000_000  # no frame of the 0.3 s before its box went, nor after
+
+
 # --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
 
 @pytest.mark.parametrize("parts, ready_s", [

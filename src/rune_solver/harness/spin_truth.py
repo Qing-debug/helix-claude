@@ -428,7 +428,9 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
     spinning arrow into a static one for good (review C205-U4P3-R I1). A spinning arrow ends at the first of two reads
     in a row with no spinning box at its place (its box gone, or read as a static class); one such read alone (Stage B
     misreads a spinning arrow as static now and then, Stage A loses the panel for a read) ends nothing, and another
-    arrow's going never does (ruling C213-D2: a pressed arrow disappears, H43, and the others look the same after it)."""
+    arrow's going never does (ruling C213-D2: a pressed arrow disappears, H43, and the others look the same after it).
+    The one exception is the last read before the reading stops (the video's end, or ready + SPAN_MAX_S): a miss there
+    has no next read, so it ends the arrow."""
     step = _NS // READS_PER_S
     start = max(0, row.time_s - SCAN_BEFORE_S) * _NS
     end = (row.time_s + SCAN_AFTER_S) * _NS
@@ -531,6 +533,10 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
                     missed[i] = t_ns
         if not following and still_read:
             break
+    # a miss still pending when the reading stops (the video's end, or ready + SPAN_MAX_S) has no next read to clear
+    # it: it ends that arrow, so an arrow whose box went at the last read keeps none of its frames from the 0.3 s
+    # before (review C214-SPINBUILD-R)
+    ends.update(missed)
 
     fps = float(info["fps"])
     period = round(_NS / fps) if fps > 0 else 0
