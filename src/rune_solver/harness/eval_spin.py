@@ -53,7 +53,7 @@ from src.rune_solver.arrows import Arrow
 from src.rune_solver.burst import ArrowSeries, load_burst_frames, series_for
 from src.rune_solver.detector import ArrowDetector, read_crop
 from src.rune_solver.spin_cases import Answers, SpinCase, load_answers, load_spin_cases, no_clip_message
-from src.rune_solver.spinning import SpinSolver, all_candidates
+from src.rune_solver.spinning import SpinSolver, all_candidates, is_combined
 
 if TYPE_CHECKING:  # judging imports this module at module level, so at run time `judge` imports it itself
     from src.rune_solver.judging import JudgeRun
@@ -210,27 +210,31 @@ def agreement(first: Sequence[Reading], second: Sequence[Reading]) -> tuple[int,
     return same, len(first)
 
 
-def rank_by_tally(tallies: Sequence[Tally]) -> tuple[int, ...]:
-    """The positions of `tallies`, best first: the most runes right at the runtime rate, then the highest runtime-rate
-    arrow accuracy, then fewer runtime-rate Failures; a tie keeps the order given (pass candidates in `all_candidates()`
-    order). The one ranking behind `choose_by_answers` and step J's ranking (plan C11 step 2 and J): the choice and
-    the order cannot drift apart."""
-    def key(position: int) -> tuple[int, float, int, int]:
+def rank_by_tally(tallies: Sequence[Tally], names: Sequence[str] = ()) -> tuple[int, ...]:
+    """The positions of `tallies`, best first, at the runtime rate (ruling C213-D1-BYSCORE: most right with 0 wrong;
+    tie: fewer no-answers, then the combined try): a tally with no wrong direction before any with one (a Failure is
+    no answer, not a wrong direction), then the most arrows right, then fewer Failures, then the combined try (the
+    position whose name in `names` is `spinning.is_combined`), then the order given (pass candidates in
+    `all_candidates()` order). The one ranking behind `choose_by_answers` and step J's ranking (plan C11 step 2 and J):
+    the choice and the order cannot drift apart."""
+    def key(position: int) -> tuple[bool, int, int, bool, int]:
         tally = tallies[position]
-        accuracy = tally.correct_runtime / tally.total_runtime if tally.total_runtime else 0.0
-        return -tally.runes_right_runtime, -accuracy, tally.failures_runtime, position
+        wrong = tally.total_runtime - tally.correct_runtime - tally.failures_runtime
+        combined = position < len(names) and is_combined(names[position])
+        return wrong > 0, -tally.correct_runtime, tally.failures_runtime, not combined, position
     return tuple(sorted(range(len(tallies)), key=key))
 
 
 def choose_by_answers(candidates: Sequence[SpinSolver], tune_cases: Sequence[SpinCase], answers: Answers,
                       runtime_fps: float = DEFAULT_RUNTIME_FPS) -> Result[SpinSolver, str]:
-    """The first candidate of `rank_by_tally` on `tune_cases`: the most runes right at the runtime rate; ties by the
-    highest runtime-rate arrow accuracy, then fewer runtime-rate Failures, then the order of `candidates` (pass
-    `all_candidates()`). Fixed here, before any scoring (plan C11 step 2)."""
+    """The first candidate of `rank_by_tally` on `tune_cases`, at the runtime rate: no wrong direction before any, then
+    the most arrows right, then fewer Failures, then the combined try, then the order of `candidates` (pass
+    `all_candidates()`). Plan C11 step 2 fixed the first rule before any scoring; ruling C213-D1-BYSCORE replaced it
+    after the first judge run (C212-JUDGE)."""
     if not candidates:
         return Failure("no candidates to choose from")
     tallies = [score(candidate, tune_cases, answers, runtime_fps) for candidate in candidates]
-    return Success(candidates[rank_by_tally(tallies)[0]])
+    return Success(candidates[rank_by_tally(tallies, [candidate.name for candidate in candidates])[0]])
 
 
 def _repo_root() -> Path:

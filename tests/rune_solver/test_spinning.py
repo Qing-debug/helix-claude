@@ -31,7 +31,9 @@ from src.rune_solver.spinning import (
     ForwardBackForwardRule,
     KeypointsReader,
     ReversalRule,
+    TellThenReversalRule,
     all_candidates,
+    is_combined,
     shipped_solver,
 )
 
@@ -459,3 +461,30 @@ def test_7_tell_forward_back_forward_reads_the_middle_of_hongs_jerk():
         result = solver.solve(series_of(crops))
         assert is_successful(result), (background_name, result)
         assert result.unwrap() is Arrow.DOWN
+
+
+def test_8_the_combined_try_reads_the_tell_first_then_the_turn_back_in_one_try():
+    """Ruling C213-D1-BYSCORE: Hong's tell first; only when it gives no answer, the turn-back reading on the same
+    track; both failing is one Failure naming both."""
+    rule = TellThenReversalRule()
+    # the tell and the turn-back disagree here: the jerk's stretch has its middle at 220 (LEFT), and the one step back
+    # starts from 227.5 (DOWN); the combined try answers the tell's LEFT
+    disagree = track_with_jerk(220.0, 15.0, back_steps=1)
+    assert decided(ForwardBackForwardRule(), disagree).unwrap() is Arrow.LEFT
+    assert decided(ReversalRule(), disagree).unwrap() is Arrow.DOWN
+    assert decided(rule, disagree).unwrap() is Arrow.LEFT
+    # no jerk, one half step back at 270: the tell has no answer, the turn-back reads DOWN
+    turn_only = track_with_turn(270.0, 15.0)
+    assert "no forward jerk" in decided(ForwardBackForwardRule(), turn_only).failure()
+    assert decided(rule, turn_only).unwrap() is Arrow.DOWN
+    # a smooth spin with no step back: both fail, and the Failure names both
+    smooth = track_of(0.0, [15.0] * 24)
+    failure = decided(rule, smooth).failure()
+    assert "tell:forward-back-forward: no forward jerk" in failure and "then reversal: no reversal" in failure
+
+    # registered after the other rules, and the only kind of name `is_combined` knows
+    solver = ComposedSolver(KeypointsReader(), rule)
+    assert solver.name == "keypoints+tell-then-reversal"
+    names = [candidate.name for candidate in all_candidates()]
+    assert names[-1] == solver.name
+    assert [name for name in names if is_combined(name)] == [solver.name]

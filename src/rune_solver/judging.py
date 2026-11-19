@@ -93,7 +93,9 @@ class JudgeRun:
 @dataclass(frozen=True)
 class ShippedConstants:
     """The two values plan C11 step F sets in `spinning.py`: `method_name` is `METHOD_NAME` (the ship round's choice) and
-    `retry_order` is `RETRY_ORDER` (step J's ranking, `method_name` first)."""
+    `retry_order` is `RETRY_ORDER` (step J's ranking, `method_name` first). Both come from `rank_by_tally`'s pick rule
+    (ruling C213-D1-BYSCORE): most right with 0 wrong; a tie goes to fewer no-answers, then to the combined try, and
+    only then to list order."""
 
     method_name: str
     retry_order: tuple[str, ...]
@@ -115,11 +117,12 @@ WILSON_CONFIDENCE: Final = 0.95  # the level of the interval printed for informa
 
 def rank_candidates(by_candidate: Mapping[str, Tally]) -> tuple[str, ...]:
     """Every candidate name, best first, by its own pooled leave-one-rune-out tally, in the order of
-    `choose_by_answers` (`rank_by_tally`), ties included: a tie keeps the mapping's order (build it in `all_candidates()`
-    order). A fixed candidate's leave-one-rune-out tally is `score(candidate, all span cases, answers)`: scoring does not
-    depend on the tune set, so one call per candidate gives it."""
+    `choose_by_answers` (`rank_by_tally`, given the names, so a tie goes to the combined try), ties included: a tie with
+    no combined try keeps the mapping's order (build it in `all_candidates()` order). A fixed candidate's
+    leave-one-rune-out tally is `score(candidate, all span cases, answers)`: scoring does not depend on the tune set, so
+    one call per candidate gives it."""
     names = list(by_candidate)
-    return tuple(names[position] for position in rank_by_tally(list(by_candidate.values())))
+    return tuple(names[position] for position in rank_by_tally(list(by_candidate.values()), names))
 
 
 def wilson_interval(correct: int, total: int, confidence: float = WILSON_CONFIDENCE) -> Result[tuple[float, float], str]:

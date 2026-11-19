@@ -201,24 +201,40 @@ def _pick(candidates: Sequence[Scripted], cases: Sequence[SpinCase], answers: An
     return chosen.unwrap().name
 
 
-def test_choose_by_answers_ranks_runes_right_before_arrow_accuracy_and_before_failures() -> None:
+def test_choose_by_answers_puts_no_wrong_direction_first_then_the_most_arrows_right() -> None:
+    """Ruling C213-D1-BYSCORE: most right with 0 wrong (a Failure is no answer, not a wrong direction)."""
     cases, answers = _three_clips()
-    # X: right on A0, B0, C0, C1 (4/6 arrows, 1/3 runes, no Failure); Y: right on A0, A1, B0, B1, fails C0 (4/6, 2/3, one)
-    x = Scripted("x", {10: UP, 30: DOWN, 50: UP, 70: DOWN, 90: UP, 110: UP})
-    y = Scripted("y", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: DOWN})
-    assert _pick([x, y], cases, answers) == "y" and _pick([y, x], cases, answers) == "y"
-    tallies = {name: score(solver, cases, answers) for name, solver in (("x", x), ("y", y))}
-    assert [(t.correct_runtime, t.total_runtime, t.runes_right_runtime, t.runes_runtime, t.failures_runtime)
-            for t in tallies.values()] == [(4, 6, 1, 3, 0), (4, 6, 2, 3, 1)]
-    # more runes right outranks a higher arrow accuracy: p is right on 3 of 5 arrows but on 1 of 3 runes
+    five_right_one_wrong = Scripted("m", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP, 110: DOWN})
+    three_right_no_wrong = Scripted("f", {10: UP, 30: UP, 50: UP, 70: None, 90: None, 110: None})
+    four_right_no_wrong = Scripted("g", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: None})
+    assert _pick([five_right_one_wrong, three_right_no_wrong], cases, answers) == "f"
+    assert _pick([three_right_no_wrong, five_right_one_wrong], cases, answers) == "f"
+    assert _pick([three_right_no_wrong, four_right_no_wrong], cases, answers) == "g"
+    assert _pick([four_right_no_wrong, three_right_no_wrong], cases, answers) == "g"
+    # runes right no longer comes first: p is right on 3 of 5 arrows and 1 of 3 runes, q on 2 of 5 and 2 of 3 runes;
+    # both answer some arrows wrong, so the most arrows right wins
     solo = (_case("A", 0, 10), _case("A", 1, 30), _case("A", 2, 50), _case("B", 0, 70), _case("C", 0, 90))
     solo_answers = _answers({("A", 0): UP, ("A", 1): UP, ("A", 2): UP, ("B", 0): UP, ("C", 0): UP})
     p = Scripted("p", {10: UP, 30: UP, 50: UP, 70: DOWN, 90: DOWN})
-    q = Scripted("q", {10: DOWN, 30: DOWN, 50: DOWN, 70: UP, 90: UP})  # right on 2 of 5 arrows, 2 of 3 runes
-    assert _pick([p, q], solo, solo_answers) == "q"
+    q = Scripted("q", {10: DOWN, 30: DOWN, 50: DOWN, 70: UP, 90: UP})
+    assert _pick([p, q], solo, solo_answers) == "p" and _pick([q, p], solo, solo_answers) == "p"
 
 
-def test_choose_by_answers_ranks_arrow_accuracy_then_fewer_failures_then_order_when_runes_right_tie() -> None:
+def test_a_tie_goes_to_the_combined_try_not_to_the_order_given() -> None:
+    """Ruling C213-D1-BYSCORE: a tie in right and no-answers goes to the combined try (`spinning.is_combined`)."""
+    cases, answers = _three_clips()
+    plain = Scripted("keypoints+reversal", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: None})
+    combined = Scripted("keypoints+tell-then-reversal", {10: UP, 30: UP, 50: UP, 70: UP, 90: None, 110: None})
+    assert _pick([plain, combined], cases, answers) == combined.name
+    assert _pick([combined, plain], cases, answers) == combined.name
+    better = Scripted("keypoints+tell:forward-back-forward", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP, 110: None})
+    assert _pick([combined, better], cases, answers) == better.name  # more right still beats the combined try
+    tallies = [score(candidate, cases, answers) for candidate in (plain, combined)]
+    assert rank_by_tally(tallies, [plain.name, combined.name]) == (1, 0)
+    assert rank_by_tally(tallies) == (0, 1)  # without names nothing is known to be combined: the order given
+
+
+def test_choose_by_answers_ranks_fewer_failures_then_order_when_right_ties() -> None:
     two_right_clean = Scripted("a", {10: UP, 20: UP, 30: DOWN, 40: DOWN})  # 2/4, no Failure
     two_right_one_failure = Scripted("b", {10: UP, 20: UP, 30: DOWN, 40: None})  # 2/4, one Failure
     same_as_a = Scripted("c", {10: UP, 20: UP, 30: DOWN, 40: DOWN})
@@ -233,7 +249,7 @@ def test_choose_by_answers_ranks_on_the_runtime_rate_not_the_video_rate() -> Non
     cases = tuple(_case("t", i, 10 * (i + 1), fps=120.0) for i in range(2))
     answers = _answers({("t", 0): UP, ("t", 1): UP})
     video_only = Scripted("video_only", {10: UP, 20: UP}, min_frames=6)  # right on all 6 frames, Failure on 3
-    runtime_ok = Scripted("runtime_ok", {10: UP, 20: DOWN}, min_frames=3)  # 1/2 at both rates
+    runtime_ok = Scripted("runtime_ok", {10: UP, 20: None}, min_frames=3)  # 1/2 at both rates, no wrong direction
     chosen = choose_by_answers([video_only, runtime_ok], cases, answers, runtime_fps=60.0)
     assert isinstance(chosen, Success) and chosen.unwrap().name == "runtime_ok"
 
@@ -246,10 +262,11 @@ def test_rank_by_tally_gives_the_whole_order_ties_in_input_order_and_choose_take
     z = Scripted("z", {10: UP, 30: UP, 50: UP, 70: UP, 90: UP, 110: UP})  # 6/6, 3/3
     candidates = [x, y, y_twin, z]
     tallies = [score(candidate, cases, answers) for candidate in candidates]
-    assert rank_by_tally(tallies) == (3, 1, 2, 0)  # z, then y before its twin (input order), then x
-    assert [candidates[i].name for i in rank_by_tally(tallies)] == ["z", "y", "y_twin", "x"]
+    # z has no wrong direction; x, y and y_twin each have 4 right and some wrong, and x has no Failure
+    assert rank_by_tally(tallies) == (3, 0, 1, 2)  # z, x, then y before its twin (input order)
+    assert [candidates[i].name for i in rank_by_tally(tallies)] == ["z", "x", "y", "y_twin"]
     flipped = rank_by_tally(tallies[::-1])  # the same four in the other order: the twin now comes first
-    assert [candidates[::-1][i].name for i in flipped] == ["z", "y_twin", "y", "x"]
+    assert [candidates[::-1][i].name for i in flipped] == ["z", "x", "y_twin", "y"]
     assert rank_by_tally([]) == ()
     for order in (candidates, candidates[::-1], [y_twin, x, z, y]):
         ranked = rank_by_tally([score(candidate, cases, answers) for candidate in order])
@@ -753,8 +770,9 @@ def test_judge_scores_every_clip_on_its_span_writes_report_and_summary_and_one_l
     assert code == 0
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert report["tool"] == "eval_spin judge" and report["label"] == eval_spin.AGAINST_HONG
-    assert [(r["round"], r["method"]) for r in report["rounds"]] == [("leave-out a_1", "b"), ("leave-out b_1", "a"), ("ship", "b")]
-    assert (report["shipped"], report["ranking"], report["retry_order"]) == ("b", ["b", "a"], ["b", "a"])
+    # on all 6 arrows a and b are each right on 5; a gives no answer on the 6th, b a wrong one: a ships (C213-D1-BYSCORE)
+    assert [(r["round"], r["method"]) for r in report["rounds"]] == [("leave-out a_1", "b"), ("leave-out b_1", "a"), ("ship", "a")]
+    assert (report["shipped"], report["ranking"], report["retry_order"]) == ("a", ["a", "b"], ["a", "b"])
     cases = {(c["clip"], c["arrow"]): c for c in report["cases"]}
     # the window-cut clip b_1 is judged too: its 4 arrows are in a round (H127), so 6 arrows and not 2
     assert sorted(cases) == [("a_1", 1), ("a_1", 3), ("b_1", 0), ("b_1", 1), ("b_1", 2), ("b_1", 3)]
@@ -764,13 +782,13 @@ def test_judge_scores_every_clip_on_its_span_writes_report_and_summary_and_one_l
     assert (report["check"]["correct"], report["check"]["total"], report["check"]["warn"]) == (4, 6, True)
     looks = _looks(data)
     assert [(look["round"], look["method"], look["tune_clip_ids"], look["score_clip_ids"]) for look in looks] == [
-        ("leave-out a_1", "b", ["b_1"], ["a_1"]), ("leave-out b_1", "a", ["a_1"], ["b_1"]), ("ship", "b", ["a_1", "b_1"], [])]
+        ("leave-out a_1", "b", ["b_1"], ["a_1"]), ("leave-out b_1", "a", ["a_1"], ["b_1"]), ("ship", "a", ["a_1", "b_1"], [])]
     assert [(look["correct_runtime"], look["total_runtime"]) for look in looks] == [(1, 2), (3, 4), (0, 0)]
     assert len({look["utc"] for look in looks}) == 1 and looks[0]["batches"] == ["20261118T120000Z"]
     assert all(len(look["code_sha256"]) == 64 for look in looks)
     summary = (out / "summary.txt").read_text(encoding="utf-8")
     p = 4 / 6
-    for text in ("WARNING", "2 of 6", eval_spin.AGAINST_HONG, "optimistic", "H126", "judge runs logged: 1", "b, a",
+    for text in ("WARNING", "2 of 6", eval_spin.AGAINST_HONG, "optimistic", "H126", "judge runs logged: 1", "a, b",
                  "leave-out a_1: chose b", "6 spinning arrow(s) on 2 rune(s)", "p = 4/6",
                  "fresh panel", "each rests on the 6 out-of-fold arrows",
                  f"2 spinning arrows: first try p^2 = {p ** 2:.1%}, within 4 tries {1 - (1 - p ** 2) ** 4:.1%}",

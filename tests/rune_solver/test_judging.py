@@ -105,9 +105,11 @@ def test_the_ranking_follows_choose_by_answers_order_ties_included() -> None:
     answers = Answers(by_arrow={("a", 0): Arrow.UP, ("a", 1): Arrow.DOWN, ("b", 0): Arrow.UP, ("c", 0): Arrow.DOWN},
                       flagged={}, unmatched_lines=())
     up, up_twin, down = Fixed("up", Arrow.UP), Fixed("up_twin", Arrow.UP), Fixed("down", Arrow.DOWN)
-    fails = Fixed("fails", None)  # up, up_twin and down each get 1 rune and 2 of 4 arrows right: three ties; fails gets none
-    for order, expected in (([up, down, up_twin, fails], ("up", "down", "up_twin", "fails")),
-                            ([fails, up_twin, down, up], ("up_twin", "down", "up", "fails"))):
+    # up, up_twin and down each get 2 of 4 arrows right and 2 wrong: three ties; fails answers none, so it has no wrong
+    # direction and comes first (ruling C213-D1-BYSCORE: most right with 0 wrong)
+    fails = Fixed("fails", None)
+    for order, expected in (([up, down, up_twin, fails], ("fails", "up", "down", "up_twin")),
+                            ([fails, up_twin, down, up], ("fails", "up_twin", "down", "up"))):
         by_candidate = {c.name: score(c, cases, answers) for c in order}  # each candidate's pooled leave-one-rune-out tally
         assert rank_candidates(by_candidate) == expected
         chosen = choose_by_answers(order, cases, answers)
@@ -115,14 +117,21 @@ def test_the_ranking_follows_choose_by_answers_order_ties_included() -> None:
     assert rank_candidates({}) == ()
 
 
-def test_the_ranking_puts_runes_right_before_arrow_accuracy() -> None:
-    by_candidate = {"many_arrows": tally_of([rune("a", 4, 3), rune("b", 2, 1), rune("c", 2, 1)]),  # 5/8 arrows, 0 runes
-                    "many_runes": tally_of([rune("a", 4, 0), rune("b", 2, 2), rune("c", 2, 2)])}  # 4/8 arrows, 2 runes
-    assert rank_candidates(by_candidate) == ("many_runes", "many_arrows")
-    tied = {"low_accuracy": tally_of([rune("a", 4, 2), rune("b", 2, 2)]),  # 1 rune each: 4/6 arrows
-            "high_accuracy_one_failure": tally_of([rune("a", 4, 3), rune("b", 2, 2)], failures_runtime=1),  # 5/6
-            "high_accuracy": tally_of([rune("a", 4, 3), rune("b", 2, 2)])}  # 5/6, no Failure
-    assert rank_candidates(tied) == ("high_accuracy", "high_accuracy_one_failure", "low_accuracy")
+def test_the_ranking_puts_no_wrong_first_then_most_right_then_fewer_failures_then_the_combined_try() -> None:
+    """Ruling C213-D1-BYSCORE. In `tally_of`, wrong directions = arrows - right - Failures."""
+    by_candidate = {"five_right_one_wrong": tally_of([rune("a", 4, 3), rune("b", 2, 2)]),
+                    "three_right_no_wrong": tally_of([rune("a", 4, 1), rune("b", 2, 2)], failures_runtime=3),
+                    "four_right_no_wrong": tally_of([rune("a", 4, 2), rune("b", 2, 2)], failures_runtime=2)}
+    assert rank_candidates(by_candidate) == ("four_right_no_wrong", "three_right_no_wrong", "five_right_one_wrong")
+    runes_first = {"many_arrows": tally_of([rune("a", 4, 3), rune("b", 2, 1), rune("c", 2, 1)]),  # 5/8, 0 runes
+                   "many_runes": tally_of([rune("a", 4, 0), rune("b", 2, 2), rune("c", 2, 2)])}  # 4/8, 2 runes
+    assert rank_candidates(runes_first) == ("many_arrows", "many_runes")  # runes right is no longer a key
+    wrong_both = {"two_failures": tally_of([rune("a", 4, 1)], failures_runtime=2),  # 1 right, 1 wrong
+                  "one_failure": tally_of([rune("a", 4, 1)], failures_runtime=1)}  # 1 right, 2 wrong
+    assert rank_candidates(wrong_both) == ("one_failure", "two_failures")  # a tie in right: fewer no-answers
+    same = tally_of([rune("a", 4, 2), rune("b", 2, 2)], failures_runtime=2)  # 4/6, 0 wrong
+    tied = {"keypoints+reversal": same, "keypoints+dwell": same, "keypoints+tell-then-reversal": same}
+    assert rank_candidates(tied) == ("keypoints+tell-then-reversal", "keypoints+reversal", "keypoints+dwell")
 
 
 # --- the check ---------------------------------------------------------------------------------------------------

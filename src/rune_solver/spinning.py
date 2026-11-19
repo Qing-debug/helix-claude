@@ -16,6 +16,8 @@ crop -> an angle) and a `DirectionRule` (the angle track -> a direction):
   uniform, and that is a finding to report.
 - `ForwardBackForwardRule` (step T, `tell:forward-back-forward`): Hong's one tell in `data/runes/spin_videos/TELLS.md`,
   read literally. The smooth spin jerks forwards, steps back and jerks forwards again where the arrow really points.
+- `TellThenReversalRule` (`tell-then-reversal`, ruling C213-D1-BYSCORE): the combined try, Hong's tell first and the
+  turn-back (`reversal`) reading only when the tell gives no answer, in one try on the same frames.
 
 Angles are degrees with 0 = right and 90 = up (image y negated), as HX `keypoints.py` :60-61. Every public function
 returns a `returns.result` `Success`/`Failure`; the one `except` is in `ComposedSolver.solve`. The pose candidate
@@ -318,6 +320,28 @@ class ForwardBackForwardRule:
         return Success(ranked[0][0])
 
 
+class TellThenReversalRule:
+    """The combined try (ruling C213-D1-BYSCORE; Hong, page orch213-1: "I dont care which way you read it as long as we
+    answer the runes correctly"): `ForwardBackForwardRule` (his tell) on the angle track and, only when it gives no
+    answer, `ReversalRule` (the turn-back reading) on the same track, in one try. Both failing is one Failure naming
+    both reasons. C11's ranking puts it first when it ties with another candidate (`is_combined`)."""
+
+    name: str = "tell-then-reversal"
+
+    def __init__(self) -> None:
+        self.tell = ForwardBackForwardRule()
+        self.reversal = ReversalRule()
+
+    def decide(self, series: ArrowSeries, angles: Sequence[float | None]) -> Result[Arrow, str]:
+        told = self.tell.decide(series, angles)
+        if is_successful(told):
+            return told
+        turned = self.reversal.decide(series, angles)
+        if is_successful(turned):
+            return turned
+        return Failure(f"{self.tell.name}: {told.failure()}; then {self.reversal.name}: {turned.failure()}")
+
+
 class ComposedSolver:
     """A `SpinSolver` from a reader and a rule; `name` is `f"{reader.name}+{rule.name}"`.
 
@@ -360,8 +384,10 @@ _KEYPOINTS = KeypointsReader()
 _REVERSAL = ReversalRule()
 _DWELL = DwellRule()
 _TELL_FORWARD_BACK_FORWARD = ForwardBackForwardRule()
-# step T's tell rules after the two from step B, so a tie in C11's ranking still keeps the older candidates first
-_RULES: tuple[DirectionRule, ...] = (_REVERSAL, _DWELL, _TELL_FORWARD_BACK_FORWARD)
+_TELL_THEN_REVERSAL = TellThenReversalRule()
+# step T's tell rule after the two from step B, then the combined try; C11's ranking gives a tie to the combined try
+# (`is_combined`) and keeps this order otherwise
+_RULES: tuple[DirectionRule, ...] = (_REVERSAL, _DWELL, _TELL_FORWARD_BACK_FORWARD, _TELL_THEN_REVERSAL)
 
 CANDIDATES: tuple[SpinSolver, ...] = tuple(
     ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in _RULES)
@@ -369,6 +395,12 @@ CANDIDATES: tuple[SpinSolver, ...] = tuple(
 METHOD_NAME: str = "keypoints+reversal"  # provisional (C10): C11 sets the judged choice
 ACCURACY_UNVERIFIED: bool = True  # stays True: no judging score clears it (C11 step F, H126); only Hong's word does
 ACCURACY_EVIDENCE: str = ""  # "" while unverified; once Hong says so: "<decision id>, <date>: <his words>"
+
+
+def is_combined(name: str) -> bool:
+    """Whether a candidate name is a combined try (`<reader>+tell-then-reversal`): C11's ranking puts it before any
+    candidate it ties with (ruling C213-D1-BYSCORE)."""
+    return name.endswith(f"+{TellThenReversalRule.name}")
 
 
 def all_candidates() -> tuple[SpinSolver, ...]:
