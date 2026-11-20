@@ -752,6 +752,64 @@ def test_step_f_picks_the_ship_choice_not_the_first_candidate_and_the_ranking_is
     assert isinstance(constants.retry_order, tuple) and all(isinstance(name, str) for name in constants.retry_order)
 
 
+# The judge run step F set the shipped constants from: 2026-11-20 on Hong's answers.csv, run log (looks.jsonl) utc
+# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z (orchestrator notes C217-JUDGE.md). One row per spinning
+# arrow, copied from that run's report.json at the runtime rate (the same as at the video rate on every arrow): clip,
+# arrow index, Hong's reading, then each candidate's answer in the run's all_candidates() order; "-" is a Failure.
+_RUN_2026_11_20_CANDIDATES = ("keypoints+reversal", "keypoints+dwell", "keypoints+tell:forward-back-forward",
+                              "keypoints+tell-then-reversal")
+_RUN_2026_11_20 = (
+    ("Untitled - October 27, 2026 at 11.36.55 (1)_1", 2, "D", "D R D D"),
+    ("Untitled - October 27, 2026 at 11.36.55 (1)_1", 3, "D", "D L D D"),
+    ("Untitled - October 27, 2026 at 11.36.55_0", 1, "L", "L D L L"),
+    ("Untitled - October 27, 2026 at 11.36.55_0", 2, "U", "U R U U"),
+    ("Untitled - October 27, 2026 at 11.40.39_0", 0, "U", "U U U U"),
+    ("Untitled - October 27, 2026 at 11.40.39_0", 1, "R", "R U R R"),
+    ("Untitled - October 27, 2026 at 11.40.39_0", 2, "L", "L - L L"),
+    ("Untitled - October 27, 2026 at 11.40.39_0", 3, "R", "R D R R"),
+    ("Untitled - October 27, 2026 at 11.41.41_0", 0, "D", "D L D D"),
+    ("Untitled - October 27, 2026 at 11.41.41_0", 2, "R", "R L R R"),
+    ("spinninng_0", 0, "L", "L - L L"),
+    ("spinninng_0", 1, "D", "D R - D"),
+    ("spinninng_0", 2, "L", "L - - L"),
+    ("spinninng_0", 3, "U", "U - - U"),
+)
+
+
+def test_4_step_f_the_shipped_constants_are_shipped_constants_of_the_judge_run_of_2026_11_20() -> None:
+    """Plan C11 step F and test 4 on the real run: replaying its per-arrow answers through `judge` gives back that run's
+    figures (summary.txt), and `spinning.METHOD_NAME` / `RETRY_ORDER` are exactly what `shipped_constants` returns for
+    it. The combined try ties the turn-back reading (14 right, 0 wrong each) and takes the tie (C214-SPINBUILD-R-D1 =
+    B). The flag stays up whatever the score (H126). A new judge run (C10b's pose candidates) means a new step F."""
+    letters: dict[str, Arrow | None] = {"U": UP, "D": DOWN, "L": LEFT, "R": RIGHT, "-": None}
+    cases: list[SpinCase] = []
+    hong: dict[tuple[str, int], Arrow] = {}
+    by_name: dict[str, dict[int, Arrow | None]] = {name: {} for name in _RUN_2026_11_20_CANDIDATES}
+    for row, (clip, arrow, reading, answers) in enumerate(_RUN_2026_11_20, start=1):
+        cases.append(_case(clip, arrow, 10 * row))
+        expected = letters[reading]
+        assert expected is not None
+        hong[(clip, arrow)] = expected
+        for name, letter in zip(_RUN_2026_11_20_CANDIDATES, answers.split(), strict=True):
+            by_name[name][10 * row] = letters[letter]
+    judged = judge([Scripted(name, by_name[name]) for name in _RUN_2026_11_20_CANDIDATES], cases, _answers(hong))
+    assert is_successful(judged)
+    found = judged.unwrap()
+    # the run's own figures: right and Failures per candidate, the check, the choice of every round
+    assert {name: (t.correct_runtime, t.total_runtime, t.failures_runtime) for name, t in found.by_candidate.items()} \
+        == {"keypoints+reversal": (14, 14, 0), "keypoints+dwell": (1, 14, 4),
+            "keypoints+tell:forward-back-forward": (11, 14, 3), "keypoints+tell-then-reversal": (14, 14, 0)}
+    assert (found.check.correct, found.check.total, found.check.runes_right, found.check.runes) == (14, 14, 5, 5)
+    assert found.check.warn is False
+    assert set(found.choices.values()) == {"keypoints+tell-then-reversal"} and len(found.choices) == 6
+    constants = shipped_constants(found)
+    assert spinning.METHOD_NAME == constants.method_name == "keypoints+tell-then-reversal"
+    assert spinning.RETRY_ORDER == constants.retry_order == (
+        "keypoints+tell-then-reversal", "keypoints+reversal", "keypoints+tell:forward-back-forward", "keypoints+dwell")
+    assert spinning.shipped_solver().name == spinning.METHOD_NAME
+    assert spinning.ACCURACY_UNVERIFIED is True and spinning.ACCURACY_EVIDENCE == ""  # no score clears the flag
+
+
 # --- J. the `judge` command: refusals, outputs, the run log ------------------------------------------------------------
 
 _GOOD_ROWS = ("a_1.mp4,0:00,U U L U", "b_1.mp4,0:00,U U U U")  # a_1's static letters 1 and 3 match Stage B (UP, LEFT)

@@ -23,8 +23,8 @@ Angles are degrees with 0 = right and 90 = up (image y negated), as HX `keypoint
 returns a `returns.result` `Success`/`Failure`; the one `except` is in `ComposedSolver.solve`. The pose candidate
 (C10b) adds itself to `all_candidates()` later; this module imports no model library.
 
-`METHOD_NAME` is provisional: C11 step F sets it, and `RETRY_ORDER` (C16 adds it), from its judging step.
-`ACCURACY_UNVERIFIED` stays `True` and `ACCURACY_EVIDENCE` stays `""`: no score clears the label (H126). It comes off
+`METHOD_NAME` and `RETRY_ORDER` are C11 step F's: the judged choice and step J's ranking, from the judge run named at
+the constants below. `ACCURACY_UNVERIFIED` stays `True` and `ACCURACY_EVIDENCE` stays `""`: no score clears the label (H126). It comes off
 only when Hong says so after trying the bot in game or on other spinning runes (see the constants below).
 """
 
@@ -397,7 +397,15 @@ _RULES: tuple[DirectionRule, ...] = (_REVERSAL, _DWELL, _TELL_FORWARD_BACK_FORWA
 CANDIDATES: tuple[SpinSolver, ...] = tuple(
     ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in _RULES)
 
-METHOD_NAME: str = "keypoints+reversal"  # provisional (C10): C11 sets the judged choice
+# C11 step F: `judging.shipped_constants` of the judge run of 2026-11-20 on Hong's answers.csv (run log utc
+# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z; its summary.txt is in this commit's body, the run in
+# `.superpowers/orchestrator/2026-10-21-phase1/notes/C217-JUDGE.md`): 14 of 14 spinning arrows right out of fold on 5
+# runes, against Hong's reading, not game-confirmed. The combined try ties the turn-back reading (14 right, 0 wrong
+# each) and takes the tie (C214-SPINBUILD-R-D1 = B). Classical candidates only: C10b's pose candidates mean a new judge
+# run and a new step F. `tests/rune_solver/test_eval_spin.py` replays that run and pins both values.
+METHOD_NAME: str = "keypoints+tell-then-reversal"  # the ship round's choice
+RETRY_ORDER: tuple[str, ...] = (  # step J's ranking, METHOD_NAME first (DC9): C16 takes the next name for a new answer
+    "keypoints+tell-then-reversal", "keypoints+reversal", "keypoints+tell:forward-back-forward", "keypoints+dwell")
 ACCURACY_UNVERIFIED: bool = True  # stays True: no judging score clears it (C11 step F, H126); only Hong's word does
 ACCURACY_EVIDENCE: str = ""  # "" while unverified; once Hong says so: "<decision id>, <date>: <his words>"
 

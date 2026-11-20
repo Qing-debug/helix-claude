@@ -326,6 +326,10 @@ def test_5_candidates_are_unique_and_the_shipped_solver_is_one_of_them():
     assert shipped_solver().name == METHOD_NAME
     assert shipped_solver() in all_candidates()
     assert isinstance(METHOD_NAME, str)
+    # RETRY_ORDER (C11 step F, DC9): the shipped name first, each name once, every name a candidate C16 can look up
+    retry = spinning.RETRY_ORDER
+    assert isinstance(retry, tuple) and retry[0] == METHOD_NAME and len(retry) == len(set(retry))
+    assert set(retry) <= set(names)
     # C11 keeps this pin: the flag is set exactly while there is no evidence
     assert isinstance(ACCURACY_UNVERIFIED, bool) and isinstance(ACCURACY_EVIDENCE, str)
     assert ACCURACY_UNVERIFIED == (ACCURACY_EVIDENCE == "")
