@@ -65,7 +65,7 @@ SOLVED: dict[str, bool | None] = {"y": True, "n": False, "-": None}
 NO_DIRECTION_LINE = "# No direction anywhere in this file: directions go only in answers.csv."
 SCAN_BEFORE_S = 3  # the panel is looked for from this long before the clips.csv time ...
 SCAN_AFTER_S = 6  # ... until this long after it
-READS_PER_S = 5  # Stage A + B reads per second, while scanning for the panel and while following the span
+READS_PER_S = 5  # Stage A + B reads per second while scanning for the panel (every picture is read once ready is found)
 STILL_AFTER_S = 1.0  # the panel at ready and at ready + this must overlap by at least STILL_IOU
 STILL_IOU = 0.9
 WINDOW_DELAY_S = 0.3  # the runtime's order: read the panel first, then a 1.2 s burst (RuneParams.burst_s) ...
@@ -441,8 +441,9 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
     turn): a second pass reads every picture from the scan's start to ready, and each arrow's span starts at the
     first picture with its spinning box at its place from which ready is reached without a GONE_S run of misses
     (C216-CUTFIX). A kept picture before ready therefore lies at or after one where Stage B read that arrow spinning at
-    its place: pictures from before the arrows appear hold no arrow to read there, and GONE_S of them ends the reach
-    back. The window stays tied to ready (the runtime's order)."""
+    its place. Before the arrows appear there is normally no arrow to read there, and GONE_S of those pictures ends the
+    reach back; only a false spinning read at that empty place less than GONE_S before the real first read lets the
+    pictures in between in. The window stays tied to ready (the runtime's order)."""
     step = _NS // READS_PER_S
     start = max(0, row.time_s - SCAN_BEFORE_S) * _NS
     end = (row.time_s + SCAN_AFTER_S) * _NS

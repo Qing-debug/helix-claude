@@ -399,9 +399,8 @@ CANDIDATES: tuple[SpinSolver, ...] = tuple(
     ComposedSolver(reader, rule) for reader in (_KEYPOINTS,) for rule in _RULES)
 
 # C11 step F: `judging.shipped_constants` of the judge run of 2026-11-20 on Hong's answers.csv (run log utc
-# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z; its summary.txt is in this commit's body, the run in
-# `.superpowers/orchestrator/2026-10-21-phase1/notes/C217-JUDGE.md`): 14 of 14 spinning arrows right out of fold on 5
-# runes, against Hong's reading, not game-confirmed. The combined try ties the turn-back reading (14 right, 0 wrong
+# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z; its summary.txt is in the body of step F's commit
+# 2dee5cf): 14 of 14 spinning arrows right out of fold on 5 runes, against Hong's reading, not game-confirmed. The combined try ties the turn-back reading (14 right, 0 wrong
 # each) and takes the tie (C214-SPINBUILD-R-D1 = B). Classical candidates only: C10b's pose candidates mean a new judge
 # run and a new step F. `tests/rune_solver/test_eval_spin.py` replays that run and pins both values.
 METHOD_NAME: str = "keypoints+tell-then-reversal"  # the ship round's choice

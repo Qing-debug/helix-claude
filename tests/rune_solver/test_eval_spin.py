@@ -753,9 +753,10 @@ def test_step_f_picks_the_ship_choice_not_the_first_candidate_and_the_ranking_is
 
 
 # The judge run step F set the shipped constants from: 2026-11-20 on Hong's answers.csv, run log (looks.jsonl) utc
-# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z (orchestrator notes C217-JUDGE.md). One row per spinning
-# arrow, copied from that run's report.json at the runtime rate (the same as at the video rate on every arrow): clip,
-# arrow index, Hong's reading, then each candidate's answer in the run's all_candidates() order; "-" is a Failure.
+# 2026-11-20T20:51:47Z, ingest batch 20261120T204401.367958Z (step F's commit 2dee5cf has the run's summary). One row
+# per spinning arrow, copied from that run's report.json at the runtime rate (the same as at the video rate on every
+# arrow): clip, arrow index, Hong's reading, then each candidate's answer in the run's all_candidates() order; "-" is a
+# Failure.
 _RUN_2026_11_20_CANDIDATES = ("keypoints+reversal", "keypoints+dwell", "keypoints+tell:forward-back-forward",
                               "keypoints+tell-then-reversal")
 _RUN_2026_11_20 = (

@@ -13,7 +13,9 @@ full-frame pixel `(region_x1, region_y1)`. The staged HX burst is region-sized t
 timestamp in the names (checked read-only 2026-10-27), so frame k of N gets stamp `k * 1e9 // N` ns (the burst's 1.0 s
 split into N equal steps; HX's 1 s burst kept 82 grabs, 62 distinct, N1C66:35-38), then `dedupe_adjacent` drops the
 repeats. A folder holding `stamps.csv` is a `saved_frames` folder (C17, which keeps real stamps there): the loader
-refuses it with a `Failure` that points at `saved_frames.load_frames`, rather than make up stamps (C8-D1).
+refuses it with a `Failure` that points at `saved_frames.load_frames`, rather than make up stamps (C8-D1). That module
+and function are C17's to create (plan C17: `saved_frames.py` with `save_frames` and `load_frames`): they do not exist
+before it.
 """
 
 import math
@@ -103,7 +105,7 @@ def load_burst_frames(burst_dir: Path) -> Result[tuple[tuple[np.ndarray, int], .
         return Failure(f"burst folder not found: {burst_dir}")
     if (burst_dir / "stamps.csv").exists():
         return Failure(f"{burst_dir} holds stamps.csv: it is a saved_frames folder (C17); "
-                       "read it with saved_frames.load_frames")
+                       "read it with saved_frames.load_frames")  # C17 creates saved_frames.py (plan C17)
     paths = sorted(burst_dir.glob("*.png"), key=lambda p: p.name)
     if not paths:
         return Failure(f"no PNG frames in {burst_dir}")
