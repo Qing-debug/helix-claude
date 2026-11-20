@@ -105,8 +105,8 @@ def shipped_constants(found: JudgeRun) -> ShippedConstants:
     """Step F's code path: what `METHOD_NAME` and `RETRY_ORDER` are to become after `found`. It returns the two values
     and sets nothing (no module constant, no file, and `spinning` is not imported here): step F copies them into
     `spinning.py` by hand from a judge run on Hong's answers.csv (the run is named there, and a test replays it).
-    `ACCURACY_UNVERIFIED` and `ACCURACY_EVIDENCE` are not here at all: no score clears
-    the label, only Hong does (H126), by a separate one-line change."""
+    `ACCURACY_UNVERIFIED` and `ACCURACY_EVIDENCE` are not here at all: no score clears the label, only Hong does
+    (H126), by a separate one-line change."""
     return ShippedConstants(method_name=found.shipped, retry_order=found.retry_order)
 
 

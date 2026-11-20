@@ -24,8 +24,9 @@ returns a `returns.result` `Success`/`Failure`; the one `except` is in `Composed
 (C10b) adds itself to `all_candidates()` later; this module imports no model library.
 
 `METHOD_NAME` and `RETRY_ORDER` are C11 step F's: the judged choice and step J's ranking, from the judge run named at
-the constants below. `ACCURACY_UNVERIFIED` stays `True` and `ACCURACY_EVIDENCE` stays `""`: no score clears the label (H126). It comes off
-only when Hong says so after trying the bot in game or on other spinning runes (see the constants below).
+the constants below. `ACCURACY_UNVERIFIED` stays `True` and `ACCURACY_EVIDENCE` stays `""`: no score clears the label
+(H126). It comes off only when Hong says so after trying the bot in game or on other spinning runes (see the constants
+below).
 """
 
 import math
