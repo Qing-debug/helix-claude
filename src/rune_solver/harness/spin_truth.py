@@ -72,7 +72,8 @@ WINDOW_DELAY_S = 0.3  # the runtime's order: read the panel first, then a 1.2 s 
 WINDOW_S = 1.2  # ... so the window is [ready + 0.3 s, ready + 1.5 s); cut shorter than WINDOW_S: window_cut
 # 1.2 s (H133): the slowest turn measured on the clips (0.89 s) + one jerk (0.13 s) + spare, so a burst started at any
 # moment shows every spinning arrow's full turn and its jerk (Hong: "the bar can be adjust as needed")
-CHANGE_MARGIN_S = 0.3  # a spinning arrow's span ends this long before its own box goes (it was answered, H43)
+GONE_S = 0.2  # a spinning arrow's box missing from every picture for this long has gone (answered, H43); a shorter
+# miss ends nothing (Stage A loses the panel, Stage B reads a spinning arrow as static: 0.1 s at most on spinninng.mp4)
 SPAN_MAX_S = 10.0  # an arrow still there stops this long after ready, or at the video's end
 MIN_FPS = 30
 GAME_WH = (1366, 768)  # the game pictures we hold
@@ -132,8 +133,8 @@ _SETTINGS = (f"settings: the panel is looked for from {SCAN_BEFORE_S} s before t
              f"time, {READS_PER_S} reads a second; ready = the first of two reads in a row that both give "
              f"{PANEL_ARROWS} boxes with the same classes; still = IoU >= "
              f"{STILL_IOU} between ready and ready + {STILL_AFTER_S:g} s; window = ready + {WINDOW_DELAY_S:g} s for "
-             f"{WINDOW_S:g} s; each spinning arrow's span = ready until {CHANGE_MARGIN_S:g} s before its own box is "
-             f"gone or not spinning in two reads in a row (at most {SPAN_MAX_S:g} s)")
+             f"{WINDOW_S:g} s; each spinning arrow's span = ready until the picture before its own box is gone or "
+             f"not spinning, checked on every picture, for {GONE_S:g} s (at most {SPAN_MAX_S:g} s)")
 
 _Box = tuple[int, int, int, int]
 
@@ -425,12 +426,14 @@ def _spinning_at(panel: _Box | None, boxes: Sequence[ArrowBox],
 def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detectors: Detectors) -> Result[_Clip, str]:
     """Find ready, follow each spinning arrow's span and cut its C8 squares (plan C9 `ingest`). Ready is the first of
     two reads in a row that both give 4 boxes with the same classes, so one misread at the first panel cannot turn a
-    spinning arrow into a static one for good (review C205-U4P3-R I1). A spinning arrow ends at the first of two reads
-    in a row with no spinning box at its place (its box gone, or read as a static class); one such read alone (Stage B
-    misreads a spinning arrow as static now and then, Stage A loses the panel for a read) ends nothing, and another
-    arrow's going never does (ruling C213-D2: a pressed arrow disappears, H43, and the others look the same after it).
-    The one exception is the last read before the reading stops (the video's end, or ready + SPAN_MAX_S): a miss there
-    has no next read, so it ends the arrow."""
+    spinning arrow into a static one for good (review C205-U4P3-R I1). After ready every picture is read while an
+    arrow is followed: a spinning arrow ends at the first picture of a run of pictures with no spinning box at its
+    place (its box gone, or read as a static class) that lasts GONE_S, so its span keeps every picture up to the one
+    before its box first goes (C216-CUTFIX, Hong's pick A on orch215-1). A shorter run (Stage B misreads a spinning
+    arrow as static now and then, Stage A loses the panel for a picture or two) ends nothing and its pictures stay, and
+    another arrow's going never ends one (ruling C213-D2: a pressed arrow's box goes, H43, and the others look the
+    same after it). The one exception is a run still open when the reading stops (the video's end, or ready +
+    SPAN_MAX_S): it has no later picture to clear it, so it ends the arrow at its first picture."""
     step = _NS // READS_PER_S
     start = max(0, row.time_s - SCAN_BEFORE_S) * _NS
     end = (row.time_s + SCAN_AFTER_S) * _NS
@@ -485,8 +488,8 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
     crops: dict[int, list[tuple[np.ndarray, int]]] = {i: [] for i in spinning}
     padded: dict[int, bool] = {i: False for i in spinning}
     following = list(spinning)  # the spinning arrows not yet ended
-    missed: dict[int, int] = {}  # arrow -> the read that missed it, while the next read is awaited
-    ends: dict[int, int] = {}  # arrow -> the first of two reads in a row that missed it
+    missed: dict[int, int] = {}  # arrow -> the first picture of the run of pictures that miss it, while it lasts
+    ends: dict[int, int] = {}  # arrow -> the first picture of the run that ended it (its box gone for GONE_S)
 
     def take(frame: np.ndarray, t_ns: int) -> Result[None, str]:
         cut = series_for([(frame, t_ns)], region, boxes_frame, following)
@@ -502,7 +505,7 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
         return Failure(taken.failure())
     still_at = ready_ns + round(STILL_AFTER_S * _NS)
     limit = ready_ns + round(SPAN_MAX_S * _NS)
-    next_ns = ready_ns + step
+    gone = round(GONE_S * _NS)
     still_read = False
     still: float | None = None  # IoU at ready + 1 s; None: no panel there
     last = ready_ns
@@ -514,36 +517,34 @@ def _scan(row: ClipRow, capture: cv2.VideoCapture, info: dict[str, Any], detecto
             taken = take(frame, t_ns)
             if not is_successful(taken):
                 return Failure(taken.failure())
-        if t_ns >= next_ns:
-            next_ns = _next_read(next_ns, t_ns, step)
-            look = _look(frame, detectors)
-            if not is_successful(look):
-                return Failure(look.failure())
-            panel, boxes = look.unwrap()
-            if not still_read and t_ns >= still_at:
-                still_read, still = True, (None if panel is None else _iou(panel0, panel))
-            seen = _spinning_at(panel, boxes, {i: boxes_frame[i] for i in following})
-            for i in tuple(following):
-                if i in seen:
-                    missed.pop(i, None)
-                elif i in missed:
-                    ends[i] = missed.pop(i)
-                    following.remove(i)
-                else:
-                    missed[i] = t_ns
+        elif t_ns < still_at:
+            continue  # every arrow has ended: only the still check at ready + STILL_AFTER_S is left to read
+        look = _look(frame, detectors)
+        if not is_successful(look):
+            return Failure(look.failure())
+        panel, boxes = look.unwrap()
+        if not still_read and t_ns >= still_at:
+            still_read, still = True, (None if panel is None else _iou(panel0, panel))
+        seen = _spinning_at(panel, boxes, {i: boxes_frame[i] for i in following})
+        for i in tuple(following):
+            if i in seen:
+                missed.pop(i, None)
+            elif t_ns - missed.setdefault(i, t_ns) >= gone:
+                ends[i] = missed.pop(i)
+                following.remove(i)
         if not following and still_read:
             break
-    # a miss still pending when the reading stops (the video's end, or ready + SPAN_MAX_S) has no next read to clear
-    # it: it ends that arrow, so an arrow whose box went at the last read keeps none of its frames from the 0.3 s
-    # before (review C214-SPINBUILD-R)
+    # a run of misses still open when the reading stops (the video's end, or ready + SPAN_MAX_S) has no later picture
+    # to clear it: it ends that arrow at its first picture, so no picture without the arrow's box enters its span
+    # (review C214-SPINBUILD-R)
     ends.update(missed)
 
     fps = float(info["fps"])
     period = round(_NS / fps) if fps > 0 else 0
     still_there = min(limit, last + period)  # the end of an arrow not ended when the reading stopped
-    margin = round(CHANGE_MARGIN_S * _NS)
-    # the ready frame was read before any arrow went: it always stays
-    span_ends = {i: max(ends[i] - margin if i in ends else still_there, ready_ns + 1) for i in spinning}
+    # an arrow's span ends at the first picture without its box, so it keeps the picture before; the ready frame was
+    # read before any arrow went: it always stays
+    span_ends = {i: max(ends.get(i, still_there), ready_ns + 1) for i in spinning}
     span_end = max(span_ends.values(), default=max(still_there, ready_ns + 1))
     window_start = ready_ns + round(WINDOW_DELAY_S * _NS)
     full_end = ready_ns + round((WINDOW_DELAY_S + WINDOW_S) * _NS)

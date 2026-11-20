@@ -246,21 +246,22 @@ def test_ingest_writes_each_clip_its_window_and_span(tmp_path: Path, capsys: pyt
     assert (clip["window_cut"], clip["solved"], clip["map"]) == (False, True, "Map A")
     assert isinstance(clip["batch"], str) and clip["batch"]
     assert len(str(clip["video_sha256"])) == 64
-    # ready at 6 s; arrow 0 disappears at 7.8 s, arrow 2 at 10 s: each span ends 0.3 s before its own arrow goes
-    assert clip["span_ms_by_arrow"] == {"0": [6000, 7500], "2": [6000, 9700]}
-    assert clip["span_ms"] == [6000, 9700]
+    # ready at 6 s; arrow 0 disappears at 7.8 s, arrow 2 at 10 s: each span keeps every picture before its own arrow
+    # goes (C216-CUTFIX)
+    assert clip["span_ms_by_arrow"] == {"0": [6000, 7800], "2": [6000, 10000]}
+    assert clip["span_ms"] == [6000, 10000]
     assert spin_truth.WINDOW_S == 1.2  # the capture length, H133
-    assert clip["window_ms"] == [6300, 7500]  # arrow 0's span ends just as the window does: not cut
+    assert clip["window_ms"] == [6300, 7500]  # arrow 0's span ends after the window does: not cut
     later = clip_json(out, "a_15")
-    assert later["solved"] is None and later["span_ms"] == [16000, 17500]
-    assert later["span_ms_by_arrow"] == {str(i): [16000, 17500] for i in range(4)}
+    assert later["solved"] is None and later["span_ms"] == [16000, 17800]
+    assert later["span_ms_by_arrow"] == {str(i): [16000, 17800] for i in range(4)}
 
     frames = frames_json(out, "a_5", 0)
     entries = frames["frames"]
     assert isinstance(entries, list) and frames["padded"] is False
     stamps = [e["t_ns"] for e in entries]
     assert all(b > a for a, b in zip(stamps, stamps[1:]))
-    assert stamps[0] == 6_000_000_000 and stamps[-1] == 7_450_000_000  # span frame 0 is ready
+    assert stamps[0] == 6_000_000_000 and stamps[-1] == 7_750_000_000  # span frame 0 is ready; the last is before 7.8 s
     window = [e["t_ns"] for e in entries if e["window"]]
     assert abs(len(window) - FPS * 1.2) <= 1
     assert window[0] - stamps[0] == 300_000_000
@@ -617,46 +618,51 @@ def test_check_answers_good_file_prints_counts(tmp_path: Path, capsys: pytest.Ca
     assert "U D D R" not in out
 
 
-# --- 8. each spinning arrow's span ends 0.3 s before its own arrow goes (C213-D2) ------------------------------
+# --- 8. each spinning arrow's span ends at the picture before its own box goes (C213-D2, C216-CUTFIX) -----------
 
-# ready at 4 s (reads every 0.2 s): arrow 0 (static) is answered at 4.4 s and disappears; spinning arrow 1 disappears
-# at 5.0 s; spinning arrow 2 reads static for one read at 5.4 s, then reads static for good from 6.6 s; the panel is
-# lost for one read at 5.8 s; spinning arrow 3 stays until the panel closes at 8 s
-OWN_ENDS = scene((4.0, 4.4, (2, 4, 4, 4)), (4.4, 5.0, (GONE, 4, 4, 4)), (5.0, 5.4, (GONE, GONE, 4, 4)),
-                 (5.4, 5.6, (GONE, GONE, 1, 4)), (5.6, 5.8, (GONE, GONE, 4, 4)), (6.0, 6.6, (GONE, GONE, 4, 4)),
-                 (6.6, 8.0, (GONE, GONE, 3, 4)))
+# ready at 4 s (pictures every 0.05 s, the old checks every 0.2 s): arrow 0 (static) is answered at 4.4 s and
+# disappears; spinning arrow 1 disappears at 5.05 s, between two 0.2 s checks; spinning arrow 2 reads static for 4
+# pictures from 5.4 s (0.15 s, a 0.2 s check among them), then reads static for good from 6.65 s; the panel is lost
+# for 4 pictures from 5.8 s; spinning arrow 3 stays until the panel closes at 8 s
+OWN_ENDS = scene((4.0, 4.4, (2, 4, 4, 4)), (4.4, 5.05, (GONE, 4, 4, 4)), (5.05, 5.4, (GONE, GONE, 4, 4)),
+                 (5.4, 5.6, (GONE, GONE, 1, 4)), (5.6, 5.8, (GONE, GONE, 4, 4)), (6.0, 6.65, (GONE, GONE, 4, 4)),
+                 (6.65, 8.0, (GONE, GONE, 3, 4)))
 
 
-def test_each_spinning_arrow_ends_before_its_own_box_goes_in_two_reads_in_a_row(tmp_path: Path) -> None:
+def test_each_spinning_arrow_ends_at_the_picture_before_its_own_box_goes(tmp_path: Path) -> None:
     videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=OWN_ENDS)
     assert ingest(tmp_path, videos, data, out, OWN_ENDS) == 0
     clip = clip_json(out, "a_3")
     assert clip["spinning"] == [1, 2, 3]
-    # arrow 0's disappearance at 4.4 s ends no spinning arrow; arrow 1's box gone at 5.0 and 5.2 s ends it at 4.7 s;
-    # arrow 2's one static read at 5.4 s and the one read with no panel at 5.8 s end nothing; arrow 2 static at 6.6
-    # and 6.8 s ends it at 6.3 s; arrow 3 goes with the panel at 8 s and ends at 7.7 s
-    assert clip["span_ms_by_arrow"] == {"1": [4000, 4700], "2": [4000, 6300], "3": [4000, 7700]}
-    assert clip["span_ms"] == [4000, 7700]
-    assert clip["window_ms"] == [4300, 4700] and clip["window_cut"] is True  # arrow 1's window: 0.4 s, under 1.2 s
+    # arrow 0's disappearance at 4.4 s ends no spinning arrow; arrow 1's box gone from 5.05 s ends it there (the 0.2 s
+    # checks first missed it at 5.2 s, and the old rule ended it at 4.9 s); arrow 2's 0.15 s of static pictures and the
+    # 0.15 s with no panel end nothing; arrow 2 static from 6.65 s ends it there; arrow 3 goes with the panel at 8 s
+    assert clip["span_ms_by_arrow"] == {"1": [4000, 5050], "2": [4000, 6650], "3": [4000, 8000]}
+    assert clip["span_ms"] == [4000, 8000]
+    assert clip["window_ms"] == [4300, 5050] and clip["window_cut"] is True  # arrow 1's window: 0.75 s, under 1.2 s
     last = {}
     for index in (1, 2, 3):
         entries = frames_json(out, "a_3", index)["frames"]
         assert isinstance(entries, list)
         last[index] = (entries[-1]["t_ns"], max(e["t_ns"] for e in entries if e["window"]))
-    assert last == {1: (4_650_000_000, 4_650_000_000), 2: (6_250_000_000, 5_450_000_000),
-                    3: (7_650_000_000, 5_450_000_000)}  # windows 2 and 3 run to ready + 1.5 s
+    assert last == {1: (5_000_000_000, 5_000_000_000), 2: (6_600_000_000, 5_450_000_000),
+                    3: (7_950_000_000, 5_450_000_000)}  # windows 2 and 3 run to ready + 1.5 s
+    entries = frames_json(out, "a_3", 2)["frames"]
+    assert isinstance(entries, list)
+    stamps = [e["t_ns"] for e in entries]
+    assert stamps ==[4_000_000_000 + k * 50_000_000 for k in range(len(stamps))]  # the short misses' pictures stay
     window_cases = load_spin_cases(out)
     assert is_successful(window_cases) and window_cases.unwrap() == ()
     span_cases = load_spin_cases(out, span=True)
     assert is_successful(span_cases)
-    assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [4_650_000_000, 6_250_000_000, 7_650_000_000]
+    assert [c.series.t_ns[-1] for c in span_cases.unwrap()] == [5_000_000_000, 6_600_000_000, 7_950_000_000]
 
 
-# ready at 4 s, all four spinning; arrow 0's box is gone from the last read before the reading stops (the video's end,
-# or ready + SPAN_MAX_S), so no second read can confirm the miss (review C214-SPINBUILD-R, Important)
+# ready at 4 s, all four spinning; arrow 0's box is gone from shortly before the reading stops (the video's end, or
+# ready + SPAN_MAX_S), so its run of misses is still under GONE_S when no picture is left (review C214-SPINBUILD-R)
 @pytest.mark.parametrize("seconds, gone_s, stop_ms", [
     (8.1, 8.0, 8100),  # the last frame is at 8.05 s: the arrows still there end at the video's end, 8.1 s
-    (20.0, 14.0, 14000),  # ready + 10 s = 14 s is the last read: the arrows still there end at 14 s
+    (20.0, 13.9, 14000),  # ready + 10 s = 14 s is the last picture read: the arrows still there end at 14 s
 ], ids=["video_end", "span_max"])
 def test_a_miss_pending_when_the_reading_stops_ends_that_arrow(tmp_path: Path, seconds: float, gone_s: float,
                                                                stop_ms: int) -> None:
@@ -665,21 +671,21 @@ def test_a_miss_pending_when_the_reading_stops_ends_that_arrow(tmp_path: Path, s
     assert ingest(tmp_path, videos, data, out, at) == 0
     clip = clip_json(out, "a_3")
     gone_ms = round(gone_s * 1000)
-    assert clip["span_ms_by_arrow"] == {"0": [4000, gone_ms - 300], **{str(i): [4000, stop_ms] for i in (1, 2, 3)}}
+    assert clip["span_ms_by_arrow"] == {"0": [4000, gone_ms], **{str(i): [4000, stop_ms] for i in (1, 2, 3)}}
     assert clip["span_ms"] == [4000, stop_ms]
     entries = frames_json(out, "a_3", 0)["frames"]
     assert isinstance(entries, list)
-    assert entries[-1]["t_ns"] == (gone_ms - 350) * 1_000_000  # no frame of the 0.3 s before its box went, nor after
+    assert entries[-1]["t_ns"] == (gone_ms - 50) * 1_000_000  # the picture before its box went, none after
 
 
 def test_the_window_cut_check_names_each_cut_arrow_with_its_own_window(tmp_path: Path) -> None:
-    # ready at 4 s, all four spinning: arrow 0 gone from 4.8 s (span to 4.5 s), arrow 1 from 5.2 s (span to 4.9 s)
+    # ready at 4 s, all four spinning: arrow 0 gone from 4.8 s (span to 4.8 s), arrow 1 from 5.2 s (span to 5.2 s)
     at = scene((4.0, 4.8, (4, 4, 4, 4)), (4.8, 5.2, (GONE, 4, 4, 4)), (5.2, 8.0, (GONE, GONE, 4, 4)))
     videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
     assert ingest(tmp_path, videos, data, out, at) == 0
     clip = clip_json(out, "a_3")
-    assert clip["window_ms"] == [4300, 4500] and clip["window_cut"] is True
-    assert "window cut under 1.2 s for arrow(s) 0 (200 ms), 1 (600 ms): left out of the window cases" in clip["checks"]
+    assert clip["window_ms"] == [4300, 4800] and clip["window_cut"] is True
+    assert "window cut under 1.2 s for arrow(s) 0 (500 ms), 1 (900 ms): left out of the window cases" in clip["checks"]
 
 
 # --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
@@ -698,12 +704,12 @@ def test_a_single_4_box_read_followed_by_a_different_read_is_not_ready(
     clip = clip_json(out, "a_3")
     ready_ms = round(ready_s * 1000)
     assert (clip["stage_b"], clip["spinning"]) == ([4, 4, 4, 4], [0, 1, 2, 3])
-    assert clip["span_ms"] == [ready_ms, 8000 - 300] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1500]
+    assert clip["span_ms"] == [ready_ms, 8000] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1500]
     assert clip["window_cut"] is False
     entries = frames_json(out, "a_3", 0)["frames"]
     assert isinstance(entries, list)
     stamps = [e["t_ns"] for e in entries]  # every frame from ready on, those before the read that confirmed it too
-    assert stamps == [ready_ms * 1_000_000 + k * 50_000_000 for k in range(len(stamps))] and stamps[-1] == 7_650_000_000
+    assert stamps == [ready_ms * 1_000_000 + k * 50_000_000 for k in range(len(stamps))] and stamps[-1] == 7_950_000_000
 
 
 def test_4_boxes_never_twice_in_a_row_with_the_same_classes_gives_no_ready(
