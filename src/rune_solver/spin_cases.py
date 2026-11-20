@@ -13,7 +13,7 @@ to right; [] when no panel, else exactly 4), `stage_b` (Stage B class id per box
 the indices of the class-4 boxes), `window_cut`, `solved`
 (true, false or null), `map` and `batch`. The others ingest writes (`video_sha256`, `frame_wh`, `panel_xyxy`,
 `window_ms`, `span_ms`, `span_ms_by_arrow`) are not read: each arrow's frames.json already holds exactly its own span
-(ingest ends each spinning arrow on its own, C213-D2). A clip with a spinning arrow whose window was cut under 1.0 s
+(ingest ends each spinning arrow on its own, C213-D2). A clip with a spinning arrow whose window was cut under 1.2 s
 (`window_cut`, one flag per clip) is left out of the window cases and kept with `span=True`.
 
 `load_answers` is the one parser of Hong's `answers.csv` (`video,time,directions`, H127); only `eval_spin judge` and
