@@ -688,28 +688,62 @@ def test_the_window_cut_check_names_each_cut_arrow_with_its_own_window(tmp_path:
     assert "window cut under 1.2 s for arrow(s) 0 (500 ms), 1 (900 ms): left out of the window cases" in clip["checks"]
 
 
+# a late ready (C216-CUTFIX, spinninng.mp4's case): the four arrows turn from 4.05 s, but the 0.2 s reads find the
+# panel with no arrow on it (4.0 s), no panel (4.2 s, 4.6 s) and arrow 0 misread as static (4.4 s), so ready comes at
+# 4.8 s; before that, the panel shows with no arrow from 3.8 s, and a 0.1 s turning stretch at 3.5 s lies 0.2 s before it
+LATE = scene((3.5, 3.6, (4, 4, 4, 4)), (3.8, 4.05, ()), (4.05, 4.2, (4, 4, 4, 4)), (4.3, 4.4, (4, 4, 4, 4)),
+             (4.4, 4.5, (2, 4, 4, 4)), (4.5, 4.6, (4, 4, 4, 4)), (4.7, 8.0, (4, 4, 4, 4)))
+
+
+def test_a_late_ready_keeps_each_arrows_pictures_back_to_the_first_with_it_turning(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=LATE)
+    assert ingest(tmp_path, videos, data, out, LATE) == 0
+    assert "ready at 4.8 s" in report_line(capsys.readouterr().out, "a_3")
+    clip = clip_json(out, "a_3")
+    assert clip["spinning"] == [0, 1, 2, 3]
+    assert clip["window_ms"] == [5100, 6300] and clip["window_cut"] is False  # the window stays tied to ready
+    # every arrow from 4.05 s: the 0.1 s gaps (no panel at 4.2 and 4.6 s, arrow 0 static at 4.4 s) are bridged; the
+    # panel with no arrow (3.8 to 4.05 s) and the stretch at 3.5 s, 0.2 s of misses before it, are not kept
+    assert clip["span_ms_by_arrow"] == {str(i): [4050, 8000] for i in range(4)}
+    assert clip["span_ms"] == [4050, 8000]
+    entries = frames_json(out, "a_3", 0)["frames"]
+    assert isinstance(entries, list)
+    stamps = [e["t_ns"] for e in entries]
+    assert stamps == [4_050_000_000 + k * 50_000_000 for k in range(79)]  # 4.05 to 7.95 s, every picture
+    assert [e["t_ns"] for e in entries if e["window"]] == [5_100_000_000 + k * 50_000_000 for k in range(24)]
+    span_cases = load_spin_cases(out, span=True)
+    assert is_successful(span_cases)
+    assert [c.series.t_ns[0] for c in span_cases.unwrap()] == [4_050_000_000] * 4
+
+
 # --- 9. ready: the first of two reads in a row with 4 boxes and the same classes (review C205-U4P3-R I1) ----------
 
-@pytest.mark.parametrize("parts, ready_s", [
-    (((4.0, 4.2, (2, 4, 4, 4)), (4.6, 8.0, (4, 4, 4, 4))), 4.6),  # spinninng.mp4: one misread, then no panel twice
-    (((4.0, 4.2, (2, 4, 4, 4)), (4.2, 8.0, (4, 4, 4, 4))), 4.2),
-    (((4.0, 4.2, (4, 4, 4, 4)), (4.2, 4.4, (4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4),
-    (((4.0, 4.2, (4, 4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4),  # a read with no panel clears the waiting candidate
+@pytest.mark.parametrize("parts, ready_s, start_s, first_s", [
+    # spinninng.mp4: one misread, then no panel twice: 0.4 s with no panel before ready, so nothing earlier is kept
+    (((4.0, 4.2, (2, 4, 4, 4)), (4.6, 8.0, (4, 4, 4, 4))), 4.6, 4.6, 4.6),
+    # arrow 0 read static before ready is not kept; arrows 1 to 3, spinning there, start at 4.0 s (C216-CUTFIX)
+    (((4.0, 4.2, (2, 4, 4, 4)), (4.2, 8.0, (4, 4, 4, 4))), 4.2, 4.2, 4.0),
+    # 0.15 s of three boxes, or of no panel, before ready is bridged: every arrow starts at 4.0 s (C216-CUTFIX)
+    (((4.0, 4.2, (4, 4, 4, 4)), (4.2, 4.4, (4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4, 4.0, 4.0),
+    (((4.0, 4.2, (4, 4, 4, 4)), (4.4, 8.0, (4, 4, 4, 4))), 4.4, 4.0, 4.0),  # no panel clears the waiting candidate
 ], ids=["then_no_panel", "then_other_classes", "then_three_boxes", "same_classes_after_a_read_with_no_panel"])
 def test_a_single_4_box_read_followed_by_a_different_read_is_not_ready(
-        tmp_path: Path, parts: tuple[tuple[float, float, tuple[int, ...]], ...], ready_s: float) -> None:
+        tmp_path: Path, parts: tuple[tuple[float, float, tuple[int, ...]], ...], ready_s: float, start_s: float,
+        first_s: float) -> None:
     at = scene(*parts)  # reads every 0.2 s from 0 s: the first 4-box read is at 4.0 s, and the next read differs
     videos, data, out = setup(tmp_path, ["a.avi,0:03,y,Map A,"], seconds=10, at=at)
     assert ingest(tmp_path, videos, data, out, at) == 0
     clip = clip_json(out, "a_3")
-    ready_ms = round(ready_s * 1000)
+    ready_ms, start_ms, first_ms = round(ready_s * 1000), round(start_s * 1000), round(first_s * 1000)
     assert (clip["stage_b"], clip["spinning"]) == ([4, 4, 4, 4], [0, 1, 2, 3])
-    assert clip["span_ms"] == [ready_ms, 8000] and clip["window_ms"] == [ready_ms + 300, ready_ms + 1500]
-    assert clip["window_cut"] is False
+    assert clip["window_ms"] == [ready_ms + 300, ready_ms + 1500] and clip["window_cut"] is False
+    assert clip["span_ms"] == [first_ms, 8000]
+    assert clip["span_ms_by_arrow"] == {"0": [start_ms, 8000], **{str(i): [first_ms, 8000] for i in (1, 2, 3)}}
     entries = frames_json(out, "a_3", 0)["frames"]
     assert isinstance(entries, list)
-    stamps = [e["t_ns"] for e in entries]  # every frame from ready on, those before the read that confirmed it too
-    assert stamps == [ready_ms * 1_000_000 + k * 50_000_000 for k in range(len(stamps))] and stamps[-1] == 7_950_000_000
+    stamps = [e["t_ns"] for e in entries]  # every frame from the start on, those before the read that confirmed it too
+    assert stamps == [start_ms * 1_000_000 + k * 50_000_000 for k in range(len(stamps))] and stamps[-1] == 7_950_000_000
 
 
 def test_4_boxes_never_twice_in_a_row_with_the_same_classes_gives_no_ready(
