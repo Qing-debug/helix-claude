@@ -315,6 +315,74 @@ def test_u08_a_process_that_dies_between_a_png_and_its_stamp_leaves_at_most_one_
     assert [t_ns for _, t_ns in loaded.unwrap()] == [100, 101]
 
 
+CRASH_IN_PNG_CHILD = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+import numpy as np
+from src.rune_solver.saved_frames import FrameAppender
+
+real_write_bytes = Path.write_bytes
+writes = 0
+
+
+def dying_write_bytes(self, data):
+    global writes
+    writes += 1
+    if writes == 3:  # frame 2's PNG: half of it reaches the disk, then the process dies
+        with open(self, "wb") as handle:
+            handle.write(data[: len(data) // 2])
+            handle.flush()
+        os._exit(4)
+    return real_write_bytes(self, data)
+
+
+Path.write_bytes = dying_write_bytes
+appender = FrameAppender.open(Path(sys.argv[2]), rgb=False).unwrap()
+frame = np.zeros((8, 8, 3), np.uint8)
+for k in range(5):
+    appender.append(frame, 100 + k)
+sys.exit(0)
+"""
+
+
+@pytest.mark.slow
+def test_u08_a_process_that_dies_inside_the_png_write_leaves_no_png_that_cannot_be_read(tmp_path):
+    directory = tmp_path / "died_in_png"
+    done = subprocess.run([sys.executable, "-I", "-c", CRASH_IN_PNG_CHILD, str(REPO), str(directory)], cwd=REPO,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 4, done.stderr  # the child died inside frame 2's PNG write
+    pngs = sorted(path.name for path in directory.glob("*.png"))
+    assert pngs == ["00000.png", "00001.png"]  # the half-written file is still `.png.tmp`
+    for name in pngs:  # what `rune_icon` does with every *.png: each decodes
+        assert cv2.imdecode(np.fromfile(directory / name, dtype=np.uint8), cv2.IMREAD_COLOR) is not None, name
+    assert [path.name for path in directory.glob("*.tmp")] == ["00002.png.tmp"]  # allowed; load_frames ignores it
+    assert (directory / "stamps.csv").read_text().splitlines() == ["index,t_ns", "0,100", "1,101"]
+    loaded = load_frames(directory, rgb=False)
+    assert is_successful(loaded)
+    assert [t_ns for _, t_ns in loaded.unwrap()] == [100, 101]
+
+
+def test_u08_a_png_write_that_fails_part_way_leaves_no_png_and_no_tmp(tmp_path, monkeypatch):
+    directory = tmp_path / "partway"
+    appender = FrameAppender.open(directory, rgb=False).unwrap()
+    real_write_bytes = Path.write_bytes
+
+    def half_then_fail(self, data):
+        real_write_bytes(self, data[: len(data) // 2])
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_bytes", half_then_fail)
+        failed = appender.append(np.zeros((8, 8, 3), np.uint8), 1)
+    assert not is_successful(failed)
+    assert str(directory / "00000.png") in failed.failure() and "disk full" in failed.failure()
+    assert sorted(path.name for path in directory.iterdir()) == ["stamps.csv"]
+    assert appender.count == 0
+    assert is_successful(appender.append(np.zeros((8, 8, 3), np.uint8), 2))  # the appender stays usable
+    appender.close()
+
+
 def test_u08_a_png_that_cannot_be_written_is_a_failure_and_the_index_is_not_used(tmp_path, monkeypatch):
     frames = _frames(3, (16, 24, 3), seed=8)
     directory = tmp_path / "png"
@@ -364,6 +432,10 @@ def test_u08_a_stamp_that_is_not_an_integer_is_refused(tmp_path):
     assert not is_successful(refused)
     assert str(directory / "00000.png") in refused.failure()
     assert not (directory / "00000.png").exists()
+    bool_refused = appender.append(np.zeros((8, 8, 3), np.uint8), True)  # a bool is an Integral, but not a stamp
+    assert not is_successful(bool_refused)
+    assert str(directory / "00000.png") in bool_refused.failure()
+    assert not (directory / "00000.png").exists() and not (directory / "00000.png.tmp").exists()
     assert is_successful(appender.append(np.zeros((8, 8, 3), np.uint8), np.int64(7)))  # a numpy integer is one
     appender.close()
     assert [t_ns for _, t_ns in load_frames(directory, rgb=False).unwrap()] == [7]

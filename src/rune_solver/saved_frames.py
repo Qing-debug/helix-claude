@@ -6,14 +6,18 @@ A folder of frames is `NNNNN.png` files plus one `stamps.csv`:
   are BGR on disk (`cv2.imencode`'s order), so a frame the caller holds as RGB (`rgb=True`) is converted to BGR to
   write and back to RGB on load, and a round trip is exact. Which order a folder holds is not recorded: the caller
   says it again to `load_frames`, and `rgb` is the only difference between reading a minimap folder and a full-frame one.
+- While a PNG is being written it is called `NNNNN.png.tmp`, and it is renamed to `NNNNN.png` (`os.replace`) only when
+  fully written, so no `NNNNN.png` is ever a half-written file. A `.tmp` left by a process that died in the write is not
+  a frame: `load_frames` never looks at it (it reads the names in `stamps.csv`), and `harness/rune_icon.py` reads only
+  image suffixes, which `.tmp` is not. It is not part of the format.
 - `stamps.csv` is ASCII with a `\\n` after every line (never `\\r\\n`): the header `index,t_ns`, then one `index,t_ns`
   line per frame in the order written, two integers each (the frame number, and the time the caller gave).
   `load_frames` reads the frames in the order of those lines, so a PNG with no line is not a frame: that is the one
   file a crash can leave (below).
 
-Writing. `FrameAppender.append` writes the PNG first and then its `stamps.csv` line in one `write` call, followed by
+Writing. `FrameAppender.append` writes the PNG (to its `.tmp` name, then renamed) first and then its `stamps.csv` line in one `write` call, followed by
 `flush()`, and the frame's index is used only once both are done. So a process that dies at any point leaves at most
-one PNG without its stamp, and every stamp line that was written belongs to a complete PNG (the process dying, not the
+one PNG without its stamp (a whole one), and every stamp line that was written belongs to a complete PNG (the process dying, not the
 machine losing power: nothing here calls `fsync`). `open` makes the folder (and its parents) and refuses one that
 exists and is not empty, so nothing already on disk is overwritten, and writes the header at once, so even a folder
 with no frame loads (as no frames). A PNG that cannot be encoded or written is a `Failure` naming it and leaves the
@@ -32,6 +36,7 @@ are the same PNGs `cv2.imwrite` makes.
 """
 
 import contextlib
+import os
 import re
 from collections.abc import Sequence
 from numbers import Integral
@@ -95,15 +100,19 @@ class FrameAppender:
             shape = getattr(frame, "shape", None)
             return Failure(f"cannot write {path}: a frame must be a uint8 height x width x 3 array, "
                            f"got {getattr(frame, 'dtype', type(frame).__name__)} {shape}")
-        if not isinstance(t_ns, Integral):
+        if isinstance(t_ns, bool) or not isinstance(t_ns, Integral):
             return Failure(f"cannot write {path}: the stamp must be an integer, got {t_ns!r}")
         bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR) if self._rgb else np.ascontiguousarray(frame)
         ok, encoded = cv2.imencode(".png", bgr)
         if not ok:
             return Failure(f"cannot encode {path} as PNG")
+        partial = path.with_name(path.name + ".tmp")
         try:
-            path.write_bytes(encoded.tobytes())
+            partial.write_bytes(encoded.tobytes())
+            os.replace(partial, path)
         except OSError as error:
+            with contextlib.suppress(OSError):
+                partial.unlink(missing_ok=True)
             return Failure(f"cannot write {path}: {error}")
         stamps_path = self._directory / STAMPS_FILE
         try:
