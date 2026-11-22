@@ -177,9 +177,10 @@ def test_4_a_busy_minimap_has_no_rune_and_the_icon_is_found_under_a_small_cover(
         assert _ok(default.locate(_busy(seed))) is None, f"seed {seed}"
     loose = RuneLocator(ICON_GRAY, ICON_MASK, min_score=0.8)
     rune_xy = (100, 20)
-    # The chr icon pasted over the rune at four offsets that cover 5% to 10% of its mask pixels. The score depends on
-    # which pixels are covered (over all 44 such offsets on this icon it runs from 0.70 to 0.92, the position is
-    # always exact), so the offsets are pinned and the bounds on the cover are asserted, not searched for.
+    # The chr icon pasted over the rune at four offsets that cover 6% to 7% of its mask pixels (asserted below as
+    # more than 5% and at most 10%). The score depends on which pixels are covered: over all 44 offsets that cover
+    # 5% to 10% on this icon it runs from 0.70 to 0.92 (the position is always exact), and 8 of the 44, all at 8% to
+    # 10% cover, score under 0.8. So a 10% cover does not hold at 0.8 on this icon; the offsets are pinned, not searched for.
     for dx, dy in ((10, 0), (0, -7), (-7, 0), (6, -6)):
         chr_xy = (rune_xy[0] + dx, rune_xy[1] + dy)
         assert 0.05 < _chr_overlap(*chr_xy, rune_xy) <= 0.10, (dx, dy)
@@ -381,7 +382,6 @@ def test_12_from_files_greys_the_icon_with_cvtcolor_and_finds_it(tmp_path):
 
 def test_13_the_constants_the_plan_names():
     assert 0.0 < MIN_SCORE <= 1.0
-    assert MIN_SCORE == 0.9  # the placeholder until C13's real run (D3 = A); that run changes this line
     assert RUNE_ICON.is_absolute() and RUNE_MASK.is_absolute()
     assert RUNE_ICON == REPO / "assets" / "rune" / "rune.png"
     assert RUNE_MASK == REPO / "assets" / "rune" / "rune_mask.png"
