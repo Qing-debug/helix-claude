@@ -248,6 +248,8 @@ def _read_index(path: Path) -> Result[list[_Row], str]:
                 return Failure(f"{path}: missing columns {missing}")
             rows = []
             for row in reader:
+                if None in row.values():    # DictReader fills the columns a short line lacks with None
+                    return Failure(f"{path}: line {reader.line_num} has fewer fields than the header")
                 native = row["native"].strip().lower()
                 if native not in ("true", "false"):
                     return Failure(f"{path}: native of {row['id']} must be true or false, got {row['native']!r}")

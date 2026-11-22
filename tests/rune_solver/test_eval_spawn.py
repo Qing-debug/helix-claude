@@ -378,6 +378,18 @@ def test_5b_an_existing_out_and_a_missing_icon_and_a_crop_that_cannot_be_read_ex
     assert str(set_dir / "minimaps" / "00002.png") in _refusal(tmp_path, capsys, ["check", *set_args(set_dir)])
 
 
+def test_5b2_a_short_row_in_index_csv_exits_2_naming_the_file_and_the_line(tmp_path, capsys):
+    crops = passing_crops()
+    set_dir = make_set(tmp_path, "base", crops)
+    index = set_dir / "index.csv"
+    lines = index.read_text(encoding="utf-8").splitlines()
+    lines[3] = "00002,src/2.png,Map 1,8"                     # line 4 of the file: the header is line 1
+    index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for command in ("check", "tune"):
+        err = _refusal(tmp_path, capsys, [command, *set_args(set_dir)])
+        assert str(index) in err and "line 4" in err and "fewer fields" in err
+
+
 def test_5c_a_locator_failure_on_a_crop_exits_2_naming_the_crop(tmp_path, capsys):
     crops = passing_crops()
     set_dir = make_set(tmp_path, "base", crops)
