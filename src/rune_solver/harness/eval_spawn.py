@@ -30,8 +30,9 @@ within 2 px of the label on both axes; *wrong* is a position more than 3 px away
 that is neither (not found, not more than 3 px away); *none* is no position. All three kinds of miss are misses and are
 listed. Rune-free: *false* is any position. The result is PASS when the held-out rune-present crops number at least
 `GATE.min_present` from at least `min_sightings` sightings on at least `min_map_keys` map keys, found is at least
-`found_percent`, rune-free crops number at least `min_free` and false is at most `false_per_mille` per mille (the
-plan's 100 / 20 / 3 / 1,000, 99% and 0.1%, specC:L62); any count below its floor is INSUFFICIENT whatever the rates, with
+`found_percent`, rune-free crops number at least `min_free` on at least `min_free_map_keys` map keys (3: a floor added
+in review, the plan's text has none) and false is at most `false_per_mille` per mille (the plan's 100 / 20 / 3 / 1,000,
+99% and 0.1%, specC:L62); any count below its floor is INSUFFICIENT whatever the rates, with
 what is missing; otherwise FAIL. The report also gives the overlap rate (found on the crops where the character's dot is
 within the icon's longer side of the rune, an input to DC4; unmeasured below 20 such crops), the counts per set, per
 map key and per sighting, the ten highest rune-free scores with ids (from the low-threshold locator, so the nearest
@@ -106,6 +107,7 @@ class Gate:
     min_free: int           # distinct rune-free crops
     found_percent: int      # found / present at least this, in percent
     false_per_mille: int    # false / free at most this, in per mille
+    min_free_map_keys: int = 3  # distinct map keys with a rune-free crop (a floor added in review; the plan's text has none)
 
 
 GATE = Gate(min_present=100, min_sightings=20, min_map_keys=3, min_free=1000, found_percent=99, false_per_mille=1)
@@ -412,12 +414,13 @@ def _tune(corpus: Corpus, kit: Kit) -> Result[str, str]:
 
 # ---- check ---------------------------------------------------------------------------------------------------------------
 
-def verdict(present: int, sightings_: int, map_keys: int, found: int, free: int, false: int,
+def verdict(present: int, sightings_: int, map_keys: int, found: int, free: int, free_map_keys: int, false: int,
             gate: Gate) -> tuple[str, list[str]]:
     """PASS, FAIL or INSUFFICIENT, and what is missing for INSUFFICIENT. Integer arithmetic: the rates sit on boundaries."""
     missing = [f"{what}: {have} of {need}" for what, have, need in (
         ("rune-present crops", present, gate.min_present), ("sightings", sightings_, gate.min_sightings),
-        ("map keys", map_keys, gate.min_map_keys), ("rune-free crops", free, gate.min_free)) if have < need]
+        ("map keys", map_keys, gate.min_map_keys), ("rune-free crops", free, gate.min_free),
+        ("rune-free map keys", free_map_keys, gate.min_free_map_keys)) if have < need]
     if missing:
         return "INSUFFICIENT", missing
     if found * 100 >= gate.found_percent * present and false * 1000 <= gate.false_per_mille * free:
@@ -475,8 +478,9 @@ def _check_report(corpus: Corpus, kit: Kit, gate: Gate, scored: _Scored, held: S
     found_count = kinds.count("found")
     found_sightings = sightings(held)
     false_crops = [crop for crop in free if scored.reported[keyed[crop]] is not None]
+    free_keys = len({crop.map_key for crop in free})
     outcome, missing = verdict(len(held), len(found_sightings), len({crop.map_key for crop in held}), found_count,
-                               len(free), len(false_crops), gate)
+                               len(free), free_keys, len(false_crops), gate)
     overlap = [crop for crop in held if crop.char is not None and crop.label is not None
                and max(abs(crop.char[0] - crop.label[0]), abs(crop.char[1] - crop.label[1])) <= kit.icon_side]
     overlap_found = sum(scored.kinds[keyed[crop]] == "found" for crop in overlap)
@@ -487,7 +491,7 @@ def _check_report(corpus: Corpus, kit: Kit, gate: Gate, scored: _Scored, held: S
         "missing": missing, "gate": asdict(gate),
         "counts": {"present": len(held), "sightings": len(found_sightings), "map_keys": len({crop.map_key for crop in held}),
                    "found": found_count, "wrong": kinds.count("wrong"), "near": kinds.count("near"),
-                   "none": kinds.count("none"), "free": len(free), "false": len(false_crops)},
+                   "none": kinds.count("none"), "free": len(free), "free_map_keys": free_keys, "false": len(false_crops)},
         "rates": {"found": _rate(found_count, len(held)), "false": _rate(len(false_crops), len(free))},
         "overlap": {"count": len(overlap), "found": overlap_found, "rate": _rate(overlap_found, len(overlap)),
                     "measured": len(overlap) >= OVERLAP_MIN},
@@ -534,10 +538,11 @@ def _check_summary(report: dict) -> str:
         f"held-out rune-present: {counts['present']} distinct crops, {counts['sightings']} sightings, {counts['map_keys']} map "
         f"keys; found {counts['found']} ({_percent(report['rates']['found'])}), wrong {counts['wrong']}, near {counts['near']}, "
         f"none {counts['none']}",
-        f"rune-free: {counts['free']} distinct crops; false {counts['false']} ({_percent(report['rates']['false'])})",
+        f"rune-free: {counts['free']} distinct crops on {counts['free_map_keys']} map keys; false {counts['false']} "
+        f"({_percent(report['rates']['false'])})",
         f"gate: at least {gate['min_present']} present from {gate['min_sightings']} sightings on {gate['min_map_keys']} map "
-        f"keys, found at least {gate['found_percent']}%; at least {gate['min_free']} rune-free, false at most "
-        f"{gate['false_per_mille']} per mille",
+        f"keys, found at least {gate['found_percent']}%; at least {gate['min_free']} rune-free on {gate['min_free_map_keys']} "
+        f"map keys, false at most {gate['false_per_mille']} per mille",
         f"overlap (the character's dot within the icon's longer side of the rune; an input to DC4): found "
         f"{overlap['found']} of {overlap['count']} ({_percent(overlap['rate'])})"
         + ("" if overlap["measured"] else f"; unmeasured, fewer than {OVERLAP_MIN} crops"),

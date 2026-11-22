@@ -125,9 +125,11 @@ def report_of(root: Path, stamp: str = STAMP) -> dict:
 
 
 def passing_crops(found: int = 10, false: int = 0, present: int = 10, free: int = 20) -> list[C]:
-    """10 held-out present crops on 2 map keys (5 positions, 10 px apart, on each: 10 sightings), then 20 rune-free crops."""
+    """10 held-out present crops on 2 map keys (5 positions, 10 px apart, on each: 10 sightings), then 20 rune-free crops,
+    the last of them on a third map key (the rune-free floor is 3)."""
     crops = [C(HELD[i % 2], (10 * (i // 2 + 1) + 4, 20), reported=_SAME if i < found else None) for i in range(present)]
-    crops += [C(HELD[i % 2], "absent", reported=(5, 5) if i < false else None) for i in range(free)]
+    crops += [C(HELD[3] if i == free - 1 else HELD[i % 2], "absent", reported=(5, 5) if i < false else None)
+              for i in range(free)]
     return crops
 
 
@@ -136,8 +138,8 @@ def passing_crops(found: int = 10, false: int = 0, present: int = 10, free: int 
 def test_1_the_gate_at_the_plans_numbers():
     assert GATE == Gate(min_present=100, min_sightings=20, min_map_keys=3, min_free=1000, found_percent=99, false_per_mille=1)
 
-    def result(present=100, sightings_=20, keys=3, found=99, free=1000, false=1):
-        return verdict(present, sightings_, keys, found, free, false, GATE)
+    def result(present=100, sightings_=20, keys=3, found=99, free=1000, free_keys=3, false=1):
+        return verdict(present, sightings_, keys, found, free, free_keys, false, GATE)
 
     assert result() == ("PASS", [])
     assert result(found=98)[0] == "FAIL"
@@ -152,7 +154,22 @@ def test_1_the_gate_at_the_plans_numbers():
         outcome, missing = result(**broken)
         assert outcome == "INSUFFICIENT" and any(text in line for line in missing), (broken, missing)
     assert result(present=99, found=10, free=999, false=500)[0] == "INSUFFICIENT"    # too few counts: the rates mean nothing
-    assert verdict(0, 0, 0, 0, 0, 0, GATE)[0] == "INSUFFICIENT"                      # no division by zero
+    assert verdict(0, 0, 0, 0, 0, 0, 0, GATE)[0] == "INSUFFICIENT"                  # no division by zero
+
+
+def test_1d_rune_free_crops_on_fewer_than_3_map_keys_are_insufficient():
+    assert GATE.min_free_map_keys == 3
+    assert verdict(100, 20, 3, 99, 1000, 2, 1, GATE) == ("INSUFFICIENT", ["rune-free map keys: 2 of 3"])
+    assert verdict(100, 20, 3, 99, 1000, 3, 1, GATE) == ("PASS", [])                    # 3 passes that check
+
+
+def test_1e_end_to_end_rune_free_crops_on_2_map_keys_are_insufficient(tmp_path, capsys):
+    crops = [C(HELD[i % 2], (10 * (i // 2 + 1) + 4, 20)) for i in range(10)]
+    crops += [C(HELD[i % 2], "absent") for i in range(20)]
+    set_dir = make_set(tmp_path, "base", crops)
+    assert go(tmp_path, ["check", *set_args(set_dir)], crops) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("check: INSUFFICIENT") and "rune-free map keys: 2 of 3" in out
 
 
 @pytest.mark.parametrize("found,false,expect_result,expect_exit", [
@@ -299,7 +316,7 @@ def test_4c_the_overlap_rate_counts_only_crops_with_the_dot_within_one_icon_side
             C(HELD[0], (120, 30), char=None),                                             # no dot position: not counted
             C(HELD[1], (30, 70), char=(31, 70))]                                          # counts, found
     set_dir = make_set(tmp_path, "base", spec)
-    assert go(tmp_path, ["check", *set_args(set_dir)], spec, gate=Gate(1, 1, 1, 0, 1, 1000)) == 0
+    assert go(tmp_path, ["check", *set_args(set_dir)], spec, gate=Gate(1, 1, 1, 0, 1, 1000, min_free_map_keys=0)) == 0
     overlap = report_of(tmp_path)["overlap"]
     assert (overlap["count"], overlap["found"], overlap["measured"]) == (3, 2, False)     # fewer than 20: unmeasured
     assert overlap["rate"] == pytest.approx(2 / 3)
@@ -309,7 +326,7 @@ def test_4d_non_native_crops_and_null_labels_are_skipped_and_counted_in_the_repo
     spec = [C(HELD[0], (20, 20)), C(HELD[0], (50, 20), native=False), C(HELD[0], "absent", native=False),
             C(HELD[0], None), C(HELD[1], "absent", labelled=False, native=False)]            # non-native needs no label
     set_dir = make_set(tmp_path, "base", spec)
-    assert go(tmp_path, ["check", *set_args(set_dir)], spec, gate=Gate(1, 1, 1, 0, 1, 1000)) == 0
+    assert go(tmp_path, ["check", *set_args(set_dir)], spec, gate=Gate(1, 1, 1, 0, 1, 1000, min_free_map_keys=0)) == 0
     report = report_of(tmp_path)
     assert report["counts"]["present"] == 1 and report["counts"]["free"] == 0
     assert report["sets"][0] | {"set": ""} == {"set": "", "rows": 5, "not_native": 3, "null_label": 1, "duplicates": 0,
@@ -489,7 +506,7 @@ def test_6_the_real_locator_finds_the_icon_through_the_sets_and_the_colour_order
     set_dir = tmp_path / "data" / "runes" / "spawn" / "real"
     (set_dir / "minimaps").mkdir(parents=True)
     spots = [(5, 5), (40, 30), (70, 45), (20, 40), (60, 10), (30, 20)]
-    names = HELD[:2] * 3
+    names = HELD[:3] * 2
     rows, labels = [], {}
     for i in range(12):
         present = i < 6
