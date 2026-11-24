@@ -37,6 +37,11 @@ def rg() -> RouteGraph:
 # ---- Test 1: ground point, target node and the loose attach ----
 
 
+def test_burst_s_default_is_the_h133_ruling():
+    # H133 ruled 1.2 s; the other defaults are unverified guesses that C22 measures, so only this one is pinned.
+    assert RuneParams().burst_s == 1.2
+
+
 def test_ground_point_is_three_px_below_the_icon_centre():
     assert ground_point((90, 57), RuneParams()) == (90, 60)
 
@@ -58,6 +63,14 @@ def test_each_rune_position_has_a_hand_checked_target_node_and_its_ground_point_
         assert is_successful(result), (rune, result)
         node, platform = result.unwrap()
         assert (node.minimap_position, platform) == expected[rune], rune
+
+
+def test_a_tie_between_two_nodes_goes_to_the_first_in_platform_order(rg: RouteGraph):
+    # Ground (102, 60): 3 px from (99, 60) and 3 px from (105, 60) on the floor; platform order is by x, so the left one.
+    result = target_node(rg, (102, 57), RuneParams())
+    assert is_successful(result), result
+    node, platform = result.unwrap()
+    assert (node.minimap_position, platform) == ((99, 60), 0)
 
 
 def test_target_node_off_graph_is_a_failure_naming_off_graph(rg: RouteGraph):
@@ -119,6 +132,21 @@ def test_in_reach_on_y_is_same_platform_px_inclusive_and_measured_from_the_groun
     assert in_reach((gx, gy - params.same_platform_px), rune, params)
     assert not in_reach((gx, gy + params.same_platform_px + 1), rune, params)
     assert not in_reach((gx, gy - params.same_platform_px - 1), rune, params)
+
+
+def test_in_reach_uses_reach_px_on_x_and_same_platform_px_on_y():
+    # The two defaults are both 3, so they cannot tell the axes apart; these two differ (x limit 2, y limit 4).
+    params = RuneParams(reach_px=2, same_platform_px=4)
+    rune = (90, 57)
+    gx, gy = ground_point(rune, params)
+    assert in_reach((gx + 2, gy), rune, params)
+    assert in_reach((gx - 2, gy), rune, params)
+    assert not in_reach((gx + 3, gy), rune, params)
+    assert not in_reach((gx - 3, gy), rune, params)
+    assert in_reach((gx, gy + 4), rune, params)
+    assert in_reach((gx, gy - 4), rune, params)
+    assert not in_reach((gx, gy + 5), rune, params)
+    assert not in_reach((gx, gy - 5), rune, params)
 
 
 def test_in_reach_uses_the_ground_point_not_the_icon_centre():
