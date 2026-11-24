@@ -1,0 +1,189 @@
+"""Rune watch (contract R8, task C14): a daemon thread that looks for the rune icon on the shared minimap frame about
+once a second, numbers the runes it sees and keeps the latest sighting for the trip (C18) and the run (C20).
+
+One look (`look`, the thread's loop body), after `src/route/position.py`'s `MinimapPositionSource.read`:
+  1. Under `shared.minimap_frame_lock` take `shared.minimap_frame`. None, or the same object as the frame the last
+     look took, is not a look: nothing changes. A frozen frame (the camera lock holds the minimap thread for a whole
+     burst; a lost minimap keeps its last frame) says nothing about the rune, so it must not count as absent. Else copy
+     it, keep the reference (not an `id()`: a freed frame's id can be given to a new one) and stamp the look with
+     `clock.now_ns()`, the moment the watch looked; the frame's own stamp is not read.
+  2. `locator.locate_all` on the copy, after the lock is released, so the capture thread never waits on matching.
+     A `Failure` (a bad frame) is not a look either; it is logged once per distinct text.
+  3. No match is an absent look: the current sighting, if any, becomes `present=False`, `looks_absent + 1`.
+  4. A match is a present look at the strongest match. It starts a new rune (the next number, from 1) when there is
+     no current sighting, or the current one has `looks_absent >= absent_looks`, or the match is more than `moved_px`
+     from the current position on either axis (a rune does not move: a new place is a new rune, DC2); otherwise it
+     updates the current rune's `pos` and `last_seen_ns` and sets it present again.
+  5. Two or more matches log one line on the first look of each run of such looks; a look with at most one match
+     ends the run.
+The position is the icon's own centre: the 3 px to the foot point (`position.foot_from_dot`) is added only where the
+trip compares the icon with the character's read (R9).
+
+`shared` is duck-typed (`minimap_frame` and `minimap_frame_lock`), so this module imports neither src.main nor
+src.vision; `Clock` is the walker's protocol, imported for the annotation only.
+
+Where the plan is silent:
+- `look` is called by one thread at a time: the watch's own thread, or a test that has not started it. Only the
+  current sighting and the `sightings()` list are read from other threads, under the watch's own lock.
+- A look that is not a look (no frame, a frozen frame, a locator `Failure`) neither ends a run of multi-match looks
+  nor counts as the previous look for `prev_look_ns`.
+- `start()` after a `stop()` that came first starts a thread that ends at once: the stop event stays set.
+- `stop()` joins for at most 5 s; a thread still inside the locator after that is left to end on its own (a daemon).
+"""
+
+import numbers
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+from returns.pipeline import is_successful
+
+from src.rune_solver.spawn import RuneLocator, RuneMatch
+
+if TYPE_CHECKING:
+    from src.route.walker import Clock
+
+THREAD_NAME = "rune-watch"
+_JOIN_TIMEOUT_S = 5.0
+
+
+@dataclass(frozen=True)
+class RuneSighting:
+    rune: int  # numbered from 1 per watch
+    pos: tuple[int, int]  # the icon's centre at the latest present look, minimap pixels
+    first_seen_ns: int  # the look that started this rune number
+    last_seen_ns: int  # the latest present look
+    present: bool  # the latest look found it
+    looks_absent: int  # consecutive absent looks since last_seen_ns
+    prev_look_ns: int | None  # the watch's look before first_seen_ns; None: first_seen_ns was its first look
+
+
+def _print_error(text: str) -> None:
+    """`RuneWatch`'s `log` default: the line on stderr."""
+    print(text, file=sys.stderr)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+class RuneWatch:
+    def __init__(self, shared, locator: RuneLocator, clock: "Clock", period_s: float = 1.0,
+                 absent_looks: int = 3, moved_px: int = 4, log: Callable[[str], None] | None = None) -> None:
+        """`shared` has `minimap_frame_lock` (a lock) and `minimap_frame` (an RGB uint8 H x W x 3 array, or None).
+        `period_s`: wall time between looks. Raises ValueError for arguments that cannot work (programmer error)."""
+        if not (isinstance(period_s, numbers.Real) and not isinstance(period_s, bool)
+                and 0.0 < float(period_s) < float("inf")):
+            raise ValueError("period_s must be a finite number > 0")
+        if not (_is_int(absent_looks) and absent_looks >= 1):
+            raise ValueError("absent_looks must be an int >= 1")
+        if not (_is_int(moved_px) and moved_px >= 0):
+            raise ValueError("moved_px must be an int >= 0")
+        self._shared = shared
+        self._locator = locator
+        self._clock = clock
+        self._period_s = float(period_s)
+        self._absent_looks = int(absent_looks)
+        self._moved_px = int(moved_px)
+        self._log = log if log is not None else _print_error
+        # Guards the two values other threads read: the current sighting, replaced whole, and the first sightings.
+        self._lock = threading.Lock()
+        self._current: RuneSighting | None = None
+        self._sightings: list[RuneSighting] = []
+        # Only `look` uses these (one thread at a time; see the module docstring).
+        self._last_frame = None  # a reference, not an id()
+        self._prev_look_ns: int | None = None
+        self._in_multi_run = False
+        self._logged: set[str] = set()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def absent_looks(self) -> int:
+        """The constructor's value (C18's gone rule reads it)."""
+        return self._absent_looks
+
+    def start(self) -> None:
+        """Start the `rune-watch` daemon thread. A second call raises RuntimeError (as `threading.Thread.start`)."""
+        if self._thread is not None:
+            raise RuntimeError("the rune watch was already started")
+        self._thread = threading.Thread(target=self._run, name=THREAD_NAME, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the thread and join it for at most 5 s. Idempotent; works before `start`."""
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(_JOIN_TIMEOUT_S)
+
+    def latest(self) -> RuneSighting | None:
+        """The current sighting (None before the first present look). Thread-safe."""
+        with self._lock:
+            return self._current
+
+    def sightings(self) -> tuple[RuneSighting, ...]:
+        """Each rune number's sighting as it was at its first present look, oldest first. Thread-safe; still readable
+        after `stop`."""
+        with self._lock:
+            return tuple(self._sightings)
+
+    def look(self) -> RuneSighting | None:
+        """One look (the module docstring's steps); returns `latest()`."""
+        copy = None
+        t_ns = 0
+        with self._shared.minimap_frame_lock:
+            frame = self._shared.minimap_frame
+            if frame is not None and frame is not self._last_frame:
+                copy = frame.copy()
+                self._last_frame = frame
+                t_ns = self._clock.now_ns()
+        if copy is None:  # no frame, or the frame the last look took: not a look
+            return self.latest()
+        found = self._locator.locate_all(copy)
+        if not is_successful(found):
+            self._log_once(f"rune watch: {found.failure()}")
+            return self.latest()
+        matches: tuple[RuneMatch, ...] = found.unwrap()
+        self._note_multi(matches)
+        with self._lock:
+            current = self._current
+            if not matches:
+                if current is not None:
+                    self._current = replace(current, present=False, looks_absent=current.looks_absent + 1)
+            else:
+                pos = matches[0].pos
+                if (current is None or current.looks_absent >= self._absent_looks
+                        or abs(pos[0] - current.pos[0]) > self._moved_px
+                        or abs(pos[1] - current.pos[1]) > self._moved_px):
+                    self._current = RuneSighting(rune=len(self._sightings) + 1, pos=pos, first_seen_ns=t_ns,
+                                                 last_seen_ns=t_ns, present=True, looks_absent=0,
+                                                 prev_look_ns=self._prev_look_ns)
+                    self._sightings.append(self._current)
+                else:
+                    self._current = replace(current, pos=pos, last_seen_ns=t_ns, present=True, looks_absent=0)
+            self._prev_look_ns = t_ns
+            return self._current
+
+    def _note_multi(self, matches: tuple[RuneMatch, ...]) -> None:
+        if len(matches) < 2:
+            self._in_multi_run = False
+            return
+        if not self._in_multi_run:
+            listed = ", ".join(f"({m.pos[0]}, {m.pos[1]}) s={m.score:.2f}" for m in matches)
+            self._log(f"rune watch: {len(matches)} matches {listed}; using the strongest")
+        self._in_multi_run = True
+
+    def _log_once(self, line: str) -> None:
+        if line not in self._logged:
+            self._logged.add(line)
+            self._log(line)
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.look()
+            except Exception as error:  # a locator bug: a dead watch would leave the trip on an old sighting forever
+                self._log_once(f"rune watch: look failed: {type(error).__name__}: {error}")
+            self._stop_event.wait(self._period_s)
