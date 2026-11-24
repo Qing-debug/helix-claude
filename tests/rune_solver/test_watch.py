@@ -40,6 +40,25 @@ def _frame() -> np.ndarray:
     return np.zeros((8, 8, 3), np.uint8)
 
 
+class _CopyProbe(np.ndarray):
+    """A frame whose `copy()` records whether `lock` was held at that moment (`Lock.locked()`: held by anyone, so it
+    means "held by the watch" only while no other thread takes the lock, as `FakeShared.reads_locked`)."""
+
+    lock: threading.Lock
+    copies_locked: list[bool]
+
+    @classmethod
+    def of(cls, array: np.ndarray, lock: threading.Lock) -> "_CopyProbe":
+        probe = array.view(cls)
+        probe.lock = lock
+        probe.copies_locked = []
+        return probe
+
+    def copy(self, *args, **kwargs):
+        self.copies_locked.append(self.lock.locked())
+        return super().copy(*args, **kwargs)
+
+
 class _Rig:
     """One watch over a `FakeShared`, a `FakeLocator` running `script` and a `FakeClock`; log lines go to `lines`."""
 
@@ -198,13 +217,14 @@ def test_7_a_locator_failure_is_not_a_look_and_is_logged_once_per_text():
 
 def test_8_the_locator_runs_outside_the_frame_lock_on_a_copy():
     rig = _Rig([_at(50, 40), NONE, _at(50, 40)])
-    frame = np.full((8, 8, 3), 7, np.uint8)
+    frame = _CopyProbe.of(np.full((8, 8, 3), 7, np.uint8), rig.shared.minimap_frame_lock)
     rig.shared.minimap_frame = frame
     rig.watch.look()
     rig.look()
     rig.look()
     assert rig.locator.locked == [False, False, False]
     assert rig.shared.reads_locked and all(rig.shared.reads_locked)  # the frame is read under the lock
+    assert frame.copies_locked == [True]  # and copied under it (C14 step 1), once: the first look took this frame
     frame[:] = 200  # the capture thread never does this; the matched copy must not change if it did
     matched = rig.locator.frames[0]
     assert matched is not frame
@@ -227,7 +247,7 @@ def test_9_the_thread_latest_from_another_thread_and_the_start_stop_rules(watche
 
     with _Publisher(shared):
         watch.start()
-        thread = next(t for t in threading.enumerate() if t.name == THREAD_NAME)
+        thread = next(t for t in threading.enumerate() if t.name == "rune-watch")  # the literal: C14 names the thread
         assert thread.daemon
         reader = threading.Thread(target=read, name="test-reader", daemon=True)
         reader.start()
