@@ -5,7 +5,6 @@ from enum import Enum
 
 def findInGameMinimapBorder(matched_templates, minimap_border_templates, corners: list[str]) -> dict[str, (int,int)]:
     in_game_border_offsets = {}
-    print(matched_templates)
     for corner in corners:
         matched_template = matched_templates[corner]
         template_height, template_width = minimap_border_templates[corner].shape
