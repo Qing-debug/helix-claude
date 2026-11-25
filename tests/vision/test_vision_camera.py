@@ -101,6 +101,44 @@ def grab_frame_loop(wrapper):
         pass
 
 
+class BurstThread(threading.Thread):
+    """`wrapper.burst_frame` on a daemon thread of its own, so the test can join it with a time-out.
+
+    A lock someone else keeps for good (a `grab_frame` that holds it across its tries on a still screen) then fails the
+    test through `result`, where a burst on the test's own thread would hang the suite. A burst still waiting then is
+    ended by the test's `finally`: it sets the stand-in's `stop`, which ends the holder, and the burst's own grab raises
+    `Stop`.
+    """
+
+    def __init__(self, wrapper, region, duration_s, timeout=3.0):
+        super().__init__(daemon=True)
+        self._call = (wrapper, region, duration_s)
+        self._timeout = timeout
+        self._frames = None
+        self._error = None
+
+    def run(self):
+        wrapper, region, duration_s = self._call
+        try:
+            self._frames = wrapper.burst_frame(region, duration_s)
+        except BaseException as exc:  # handed to the test's thread by `result`
+            self._error = exc
+
+    def result(self):
+        self.join(self._timeout)
+        if self.is_alive():
+            pytest.fail(f"burst_frame did not end within {self._timeout} s: the camera's lock is held for good")
+        if self._error is not None:
+            raise self._error
+        return self._frames
+
+
+def run_burst(wrapper, region, duration_s):
+    burst = BurstThread(wrapper, region, duration_s)
+    burst.start()
+    return burst.result()
+
+
 # Plan C7 test 1: grab_stamped is one try under the lock; grab_frame retries, the lock let go between tries.
 
 def test_grab_stamped_is_one_try_under_the_lock(rig):
@@ -154,14 +192,13 @@ def test_a_burst_and_a_grab_frame_loop_never_grab_at_once(rig):
     loop.start()
     try:
         time.sleep(0.05)
-        burst = wrapper.burst_frame(REGION, 0.3)
+        burst = run_burst(wrapper, REGION, 0.3)
         time.sleep(0.05)
     finally:
         stand_in.stop.set()
         loop.join(2.0)
-    me = threading.get_ident()
-    burst_calls = sorted((c for c in stand_in.calls if c[0] == me), key=lambda c: c[1])
-    loop_calls = [c for c in stand_in.calls if c[0] != me]
+    burst_calls = sorted((c for c in stand_in.calls if c[0] != loop.ident), key=lambda c: c[1])
+    loop_calls = [c for c in stand_in.calls if c[0] == loop.ident]
     first_start, last_end = burst_calls[0][1], burst_calls[-1][2]
     assert not stand_in.overlap
     assert len(burst) >= 10
@@ -179,20 +216,31 @@ def test_each_side_gets_the_lock_within_one_wait_of_the_other(rig):
         stand_in.started.wait(1.0)
         for _ in range(10):
             called = time.perf_counter()
-            assert wrapper.burst_frame(REGION, 0.1) == []
+            assert run_burst(wrapper, REGION, 0.1) == []
             bursts.append((called, time.perf_counter()))
     finally:
         stand_in.stop.set()
         loop.join(2.0)
-    me = threading.get_ident()
     calls = sorted(stand_in.calls, key=lambda c: c[1])
     assert not stand_in.overlap
     for called, returned in bursts:
-        mine = [c for c in calls if c[0] == me and called <= c[1] <= returned]
+        mine = [c for c in calls if c[0] != loop.ident and called <= c[1] <= returned]
         assert mine[0][1] - called < 0.15  # the burst's first grab: within one wait of the loop's
         last_end = mine[-1][2]
-        loop_after = [c[1] for c in calls if c[0] != me and c[1] >= last_end]
+        loop_after = [c[1] for c in calls if c[0] == loop.ident and c[1] >= last_end]
         assert loop_after and loop_after[0] - last_end < 0.15  # the loop grabs again soon after the burst
+
+
+def test_a_burst_counts_its_duration_from_when_it_gets_the_lock(rig):
+    counter = itertools.count()
+    wrapper, _ = rig(after=lambda: (frame(next(counter) % 256), time.perf_counter_ns()), wait_s=0.01)
+    burst = BurstThread(wrapper, REGION, 0.1)
+    with wrapper.lock:  # another caller holds the camera for 0.2 s, longer than the burst asks for
+        burst.start()
+        time.sleep(0.2)
+    # the deadline is taken inside the lock, so the burst still lasts its 0.1 s once it has it (about 10 grabs of
+    # 10 ms; with the deadline taken before the lock it is already past, and the burst keeps none)
+    assert len(burst.result()) >= 5
 
 
 # Plan C7 test 3: adjacent repeats dropped; kept frames are copies that hold only the region.
@@ -220,9 +268,16 @@ def test_burst_drops_adjacent_repeats_and_keeps_copies(rig):
 def test_a_burst_on_a_still_screen_ends_within_one_wait_and_never_polls(rig):
     wrapper, stand_in = rig(after=None, wait_s=0.02)
     start = time.perf_counter()
-    assert wrapper.burst_frame(REGION, 0.2) == []
-    assert time.perf_counter() - start < 0.3
-    assert len(stand_in.calls) <= 16
+    assert run_burst(wrapper, REGION, 0.2) == []
+    assert 0.2 <= time.perf_counter() - start < 0.3  # it lasts its duration, and ends within one wait after it
+    calls = sorted(stand_in.calls, key=lambda c: c[1])
+    assert len(calls) <= 16  # about 10 grabs of 20 ms in 0.2 s
+    # No poll, bounded from below: the grabs follow each other with next to nothing between them, so nearly all the
+    # burst's time is inside the stand-in's wait. A sleep of the burst's own after a None leaves a gap on every call
+    # (a 10 ms one: two thirds of the time inside, a 50 ms one: under a third). A count of calls would be slower
+    # under load (about 4 on a PC running twice as many busy loops as it has cores); this share does not move.
+    inside = sum(end - begin for _, begin, end in calls)
+    assert inside >= 0.85 * (calls[-1][2] - calls[0][1])
     assert not wrapper.lock.locked()
 
 
@@ -235,6 +290,13 @@ def test_a_grab_error_inside_a_burst_propagates_and_frees_the_lock(rig):
         wrapper.burst_frame(REGION, 1.0)
     assert not wrapper.lock.locked()
     assert wrapper.grab_frame() is picture
+
+
+def test_a_grab_error_in_grab_stamped_propagates_and_frees_the_lock(rig):
+    wrapper, _ = rig([ValueError("region outside the output")])  # what a bad region gives, before any wait
+    with pytest.raises(ValueError, match="outside"):
+        wrapper.grab_stamped(REGION)
+    assert not wrapper.lock.locked()
 
 
 # Plan C7 test 6: one wrapper per monitor.

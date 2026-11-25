@@ -36,7 +36,7 @@ Grounded (rune plan C7 "Ground", hard rule 11; bettercam 1.0.0 as installed in `
   (`frame_wait.py:114-116`), so a frame is not a view of bettercam's buffer; but a region's frame is a column view of
   a strip as wide as the screen (`bettercam/processor/numpy_processor.py:78-79`), so the burst keeps `frame.copy()`.
 - One camera per monitor. `bettercam.create` returns the camera it already made for the same `(device_idx,
-  output_idx)` (`bettercam/__init__.py:57-68`) and remembers it only weakly (:22, `WeakValueDictionary`), so the
+  output_idx)` (`bettercam/__init__.py:57-68`) and remembers it only weakly (:24, `WeakValueDictionary`), so the
   wrapper keeps the camera referenced and `get_camera`'s table keeps one wrapper, so one lock, per monitor.
 
 The lock's rules: `grab_stamped` holds it for one wait (up to 100 ms), never across two tries; `grab_frame` takes it
