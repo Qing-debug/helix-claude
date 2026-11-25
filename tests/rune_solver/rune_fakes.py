@@ -1,12 +1,15 @@
 """Shared fakes for the rune tests. Test modules import them with `from rune_fakes import ...` (pytest puts this
 directory on sys.path; there is no conftest), as `tests/input/input_fakes.py`.
 
-C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeClock`; later tasks add their own.
+C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeClock`; C15 (the approach, build unit
+U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; later tasks add their own.
 """
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from returns.result import Success
+from returns.result import Failure, Success
+
+from src.route.leg_log import LegOutcome, LegRecord, MoveEntry
 
 S = 1_000_000_000
 
@@ -75,3 +78,112 @@ class FakeLocator:
         if isinstance(entry, BaseException):
             raise entry
         return entry
+
+
+class FakeWalker:
+    """A stand-in for `RouteWalker` with only `walk_leg`. Call k returns a `LegRecord` whose outcome is
+    `outcomes[k]` (the last one again once the list is used up), with `moves` placeholder move entries and the given
+    `off_graph` count. Each call appends `(lap, leg, src, dst)` to `calls` and, with a clock, the clock's `now` to
+    `times`; then `on_call(k)` runs (k counts from 1), e.g. to set a stop event or move a `ScriptedPositions`."""
+
+    def __init__(self, outcomes: Sequence[LegOutcome] = (LegOutcome.REACHED,), *, moves: int = 0, off_graph: int = 0,
+                 on_call: Callable[[int], None] | None = None, clock=None) -> None:
+        self._outcomes = list(outcomes)
+        self._moves = moves
+        self._off_graph = off_graph
+        self.on_call = on_call
+        self._clock = clock
+        self.calls: list[tuple] = []
+        self.times: list[int] = []
+
+    def walk_leg(self, lap, leg, src, dst) -> LegRecord:
+        self.calls.append((lap, leg, src, dst))
+        if self._clock is not None:
+            self.times.append(self._clock.now)
+        if self.on_call is not None:
+            self.on_call(len(self.calls))
+        outcome = self._outcomes[min(len(self.calls), len(self._outcomes)) - 1]
+        entry = MoveEntry(0, (0, 0), "walk", "RIGHT", 100.0, 1.0, "ok", (0, 0))
+        return LegRecord(lap, leg, None if src is None else src.minimap_position, dst.minimap_position, 0, 0,
+                         outcome, (entry,) * self._moves, 0, self._off_graph, 0)
+
+
+class ScriptedPositions:
+    """A `PositionSource` returning scripted reads: read k returns `script[k]`, the last entry again once the script is
+    used up. An `(x, y)` entry is a `Success`, a string a `Failure` (`STALE`, or any other text for a miss). `set`
+    replaces the script and starts it again (for a callback that moves the character). With a clock, every read appends
+    the clock's `now` to `times` (the moment just before the reader takes its own stamp). `on_read(k)` runs before read k
+    (k counts from 1), e.g. to set a stop event."""
+
+    def __init__(self, script: Sequence, *, clock=None, on_read: Callable[[int], None] | None = None) -> None:
+        self._script = list(script)
+        self._k = 0
+        self._clock = clock
+        self.on_read = on_read
+        self.reads = 0
+        self.times: list[int] = []
+
+    def set(self, script: Sequence) -> None:
+        self._script = list(script)
+        self._k = 0
+
+    def read(self):
+        self.reads += 1
+        if self.on_read is not None:
+            self.on_read(self.reads)
+        if self._clock is not None:
+            self.times.append(self._clock.now)
+        entry = self._script[min(self._k, len(self._script) - 1)]
+        self._k += 1
+        if isinstance(entry, str):
+            return Failure(entry)
+        return Success(entry)
+
+
+class SpyLayer:
+    """Duck-types `InputLayer`: records every `walk`, `tap`, `sequence`, `teleport`, `jump_off` and `drop` call in
+    `calls` as `(name, args, stimulus_ns)` (args without the stimulus), with a clock the clock's `now` in `times`, and
+    returns `Success(None)` unless `fail_next[name]` holds an `InputError`, which is popped and returned as a `Failure`.
+    `on_call(name, args)` runs after the call is recorded, e.g. to move a `ScriptedPositions`. `release_all` is counted
+    in `released`."""
+
+    def __init__(self, *, clock=None, on_call: Callable[[str, tuple], None] | None = None) -> None:
+        self._clock = clock
+        self.on_call = on_call
+        self.calls: list[tuple[str, tuple, int | None]] = []
+        self.times: list[int] = []
+        self.fail_next: dict[str, list] = {}
+        self.released = 0
+
+    def _call(self, name: str, args: tuple, stimulus_ns: int | None):
+        self.calls.append((name, args, stimulus_ns))
+        if self._clock is not None:
+            self.times.append(self._clock.now)
+        if self.on_call is not None:
+            self.on_call(name, args)
+        pending = self.fail_next.get(name)
+        if pending:
+            return Failure(pending.pop(0))
+        return Success(None)
+
+    def walk(self, direction, intended_ms, stimulus_ns=None):
+        return self._call("walk", (direction, intended_ms), stimulus_ns)
+
+    def tap(self, key, stimulus_ns=None):
+        return self._call("tap", (key,), stimulus_ns)
+
+    def sequence(self, keys, stimulus_ns=None):
+        return self._call("sequence", (tuple(keys),), stimulus_ns)
+
+    def teleport(self, direction, stimulus_ns=None):
+        return self._call("teleport", (direction,), stimulus_ns)
+
+    def jump_off(self, direction, stimulus_ns=None):
+        return self._call("jump_off", (direction,), stimulus_ns)
+
+    def drop(self, stimulus_ns=None):
+        return self._call("drop", (), stimulus_ns)
+
+    def release_all(self):
+        self.released += 1
+        return Success(None)

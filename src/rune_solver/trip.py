@@ -1,18 +1,33 @@
-"""The rune trip's pure approach helpers (plan contract R9, approach part; plan task C15, build unit U15).
+"""The rune trip's approach (plan contract R9, approach part; plan task C15, build units U15 and U16).
 
 `ground_point` is the point the walker reads when the character stands at the rune; `target_node` is the map node the
-approach walks to; `in_reach` says whether a read is close enough to press Space. The rune trip itself (`Approach`,
-the retry loop) comes in the later units.
+approach walks to; `in_reach` says whether a read is close enough to press Space. `Approach.run` takes the character
+there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6). `Approach.leave_rope` (C15 step 7)
+and the rune trip itself (C18) come in later units.
 """
+
+import threading
+from dataclasses import dataclass
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.controller.node import Node
+from src.input.input_layer import InputLayer
+from src.input.link import InputError
+from src.input.protocol import Key
+from src.route.leg_log import LegOutcome, LegRecord
 from src.route.locate import attach, attach_standing
+from src.route.ports import STALE, Clock, PositionSource
 from src.route.position import DOT_TO_FOOT_PX
+from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
+from src.route.walker import RouteWalker
+from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.rune_params import RuneParams
+
+_NS_PER_S = 1_000_000_000
+_LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})  # as the walker's `_LINK_DOWN`
 
 
 def ground_point(rune_pos: tuple[int, int], params: RuneParams) -> tuple[int, int]:
@@ -54,3 +69,241 @@ def in_reach(char_pos: tuple[int, int], rune_pos: tuple[int, int], params: RuneP
     measured from `ground_point`."""
     gx, gy = ground_point(rune_pos, params)
     return abs(char_pos[0] - gx) <= params.reach_px and abs(char_pos[1] - gy) <= params.same_platform_px
+
+
+def _unplaced_on_rope(rg: RouteGraph, ropes: RopeZones, pos: tuple[int, int]) -> bool:
+    """A read the strict attach cannot place, inside a marked rope's zone: the character on that rope (H88, H93). The
+    walker's own test (its `_plan` asks the zones for a read neither `next_move` nor `attach` places). C15 step 4 and
+    C18 step 3 both call it, so the approach and the trip cannot differ (RUNE225-F1R-D1 = A). Never True with
+    `RopeZones.EMPTY`."""
+    return ropes.at(pos) is not None and not is_successful(attach(rg, pos))
+
+
+def _xy(pos: tuple[int, int]) -> str:
+    return f"({pos[0]}, {pos[1]})"
+
+
+@dataclass(frozen=True)
+class ApproachResult:
+    """How `Approach.run` ended (R9)."""
+
+    outcome: AttemptOutcome | None  # None: in reach; else UNREACHED, STOPPED or LINK_DOWN
+    char_pos: tuple[int, int] | None  # the last position read
+    target: tuple[int, int] | None  # the target node's minimap position; None if the rune did not attach
+    legs: int  # walk_leg calls
+    walks: int  # final-approach walks sent
+    t_arrived_ns: int | None  # clock time of the read that found the character in reach (Space's stimulus, DC6)
+    detail: str
+    lost: bool  # the character is lost: walk_leg TIMED_OUT with no move (the 60 s leg timeout, H44), or walk_leg
+    #   OFF_MAP (H85, H88; RUNE222-U03-D2 = A). A 2 s no-position read is not lost (Hong, QB98, H44)
+    lost_source: str | None  # why `lost` (RUNE224-U04-D1 = A): "no_position" or "off_graph" for the no-move
+    #   TIMED_OUT, by session._LostLegSink's rule ("off_graph" when the record's off_graph count is not 0), "off_map"
+    #   for OFF_MAP; None when `lost` is False
+
+
+@dataclass
+class _Run:
+    """The counts of one `Approach.run` so far, and its result for each way it ends."""
+
+    target: tuple[int, int] | None
+    legs: int = 0
+    walks: int = 0
+    char_pos: tuple[int, int] | None = None
+
+    def end(self, outcome: AttemptOutcome | None, detail: str, *, t_arrived_ns: int | None = None,
+            lost: bool = False, lost_source: str | None = None) -> ApproachResult:
+        return ApproachResult(outcome, self.char_pos, self.target, self.legs, self.walks, t_arrived_ns, detail, lost,
+                              lost_source)
+
+
+def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
+    """C15 step 2: the result a `walk_leg` record ends the run with, or None to go on (REACHED)."""
+    where = f"walk to {_xy(r.target)}" if r.target is not None else "walk"
+    outcome = record.outcome
+    if outcome is LegOutcome.REACHED:
+        return None
+    if outcome is LegOutcome.STOPPED:
+        return r.end(AttemptOutcome.STOPPED, f"{where} stopped")
+    if outcome is LegOutcome.LINK_DOWN:
+        return r.end(AttemptOutcome.LINK_DOWN, f"{where}: link down")
+    if outcome is LegOutcome.OFF_MAP:
+        # The walker's still rule found no platform within 6 px, or its rope rule could not get the character off a
+        # rope; it printed its one line. C18 ends the trip; the next rotation leg ends the run off_map (U03-D2 = A).
+        return r.end(AttemptOutcome.UNREACHED, f"{where} ended off the map", lost=True, lost_source="off_map")
+    # TIMED_OUT: lost only with no move (the 60 s leg timeout, B19-D1's lost character, N4 B6)
+    lost = not record.moves
+    source = ("off_graph" if record.off_graph != 0 else "no_position") if lost else None
+    return r.end(AttemptOutcome.UNREACHED, f"{where} timed out", lost=lost, lost_source=source)
+
+
+class Approach:
+    """Walks the character to within reach of a rune (C15). Every wait is `clock.sleep(poll_s)`: there is no frame
+    waiter (R9; C20 passes none)."""
+
+    def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
+                 clock: Clock, stop: threading.Event, params: RuneParams = RuneParams(),
+                 use_stimulus: bool = True, ropes: RopeZones = RopeZones.EMPTY) -> None:
+        self._rg = rg
+        self._walker = walker
+        self._layer = layer
+        self._positions = positions
+        self._clock = clock
+        self._stop = stop
+        self._params = params
+        self._use_stimulus = use_stimulus
+        self._ropes = ropes  # the map's zones, the walker's own (RUNE222-U03-D3 = C')
+
+    def run(self, rune_pos: tuple[int, int], lap: int, leg: int) -> ApproachResult:
+        """C15 steps 1-6. `lap` and `leg` are the rotation leg that just ended, passed to `walk_leg` as labels only;
+        its record is written nowhere (hard rule 6 keeps rune trips out of legs.jsonl). Never raises."""
+        params = self._params
+        moves = self._rg.params
+        found = target_node(self._rg, rune_pos, params)
+        if not is_successful(found):  # step 1: no walk_leg and no key
+            return _Run(None).end(AttemptOutcome.UNREACHED, str(found.failure()))
+        node, platform = found.unwrap()
+        r = _Run(node.minimap_position)
+        gx, gy = ground_point(rune_pos, params)
+        walk_needed = True  # every run starts with a walk_leg
+        while True:
+            # Step 2.
+            if self._stop.is_set():
+                return r.end(AttemptOutcome.STOPPED, "stopped")
+            if walk_needed:
+                if r.legs == params.approach_legs:
+                    return r.end(AttemptOutcome.UNREACHED,
+                                 f"off the rune's platform after {r.legs} walks to {_xy(node.minimap_position)}")
+                r.legs += 1
+                ended = _leg_end(self._walker.walk_leg(lap, leg, None, node), r)
+                if ended is not None:
+                    return ended
+                walk_needed = False
+            # Step 3.
+            read = self._read()
+            if read is None:
+                return r.end(AttemptOutcome.UNREACHED, "no position read")
+            if isinstance(read, AttemptOutcome):
+                return r.end(read, "stopped")
+            pos, t = read
+            r.char_pos = pos
+            # Step 4: on a rope (back to walk_leg, whose rope rule gets the character off it), then in reach.
+            if _unplaced_on_rope(self._rg, self._ropes, pos):
+                walk_needed = True
+                continue
+            if in_reach(pos, rune_pos, params):
+                return r.end(None, f"in reach at {_xy(pos)}", t_arrived_ns=t)
+            # Step 5: off the rune's platform (the knock-off case) goes back to walk_leg, never a final walk across.
+            on = self._platform(pos)
+            if on is None:  # the strict attach cannot place it: the still check (H85)
+                held = self._hold(pos, t, r)
+                if held is None:
+                    return r.end(AttemptOutcome.UNREACHED, "no position read")
+                if isinstance(held, AttemptOutcome):
+                    return r.end(held, "stopped")
+                on = self._standing_platform(pos) if held else None
+            if on != platform:
+                walk_needed = True
+                continue
+            # Step 6: one final walk from the raw read.
+            if r.walks == params.approach_walks:
+                return r.end(AttemptOutcome.UNREACHED,
+                             f"not in reach after {r.walks} walks: char {_xy(pos)}, rune {_xy(rune_pos)}")
+            dx = gx - pos[0]
+            if abs(dx) <= params.reach_px:  # in reach on x, so out on y: a walk cannot mend dy (N4 B10)
+                return r.end(AttemptOutcome.UNREACHED, f"in reach on x, |dy| = {abs(gy - pos[1])} > same_platform_px")
+            intended_ms = min(abs(dx) * 1000 / moves.walk_px_per_s, moves.max_walk_ms)
+            sent = self._layer.walk(Key.RIGHT if dx > 0 else Key.LEFT, intended_ms,
+                                    stimulus_ns=t if self._use_stimulus else None)
+            if not is_successful(sent):
+                error = sent.failure()
+                if error is InputError.ABORTED:
+                    return r.end(AttemptOutcome.STOPPED, "final walk aborted")
+                if error in _LINK_DOWN:
+                    return r.end(AttemptOutcome.LINK_DOWN, f"final walk: {error.name}")
+                return r.end(AttemptOutcome.UNREACHED, f"final walk failed: {error.name}")
+            r.walks += 1
+            settled, stopped = self._settle()
+            if settled is not None:
+                r.char_pos = settled
+            if stopped:
+                return r.end(AttemptOutcome.STOPPED, "stopped")
+
+    def _platform(self, pos: tuple[int, int]) -> int | None:
+        """The platform `attach` places `pos` on, or None."""
+        anchored = attach(self._rg, pos)
+        return anchored.unwrap().platform if is_successful(anchored) else None
+
+    def _standing_platform(self, pos: tuple[int, int]) -> int | None:
+        """The platform of H85's loose attach of a read held still: `attach_standing` snaps it to the nearest line
+        within standing_band_px, and `attach` places the snapped point; None with no line that close."""
+        snapped = attach_standing(self._rg, pos)
+        return self._platform(snapped.unwrap()) if is_successful(snapped) else None
+
+    def _read(self) -> tuple[tuple[int, int], int] | AttemptOutcome | None:
+        """C15 step 3: `positions.read()` every poll_s until a Success, for at most settle_timeout_s (a STALE read or a
+        miss is skipped), the stop event checked before each poll. Returns the read and the clock time right after
+        it; STOPPED; or None when no read came (not a lost character: Hong, QB98, H44)."""
+        moves = self._rg.params
+        clock = self._clock
+        start_ns = clock.now_ns()
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED
+            read = self._positions.read()
+            t = clock.now_ns()
+            if is_successful(read):
+                return read.unwrap(), t
+            if t - start_ns >= moves.settle_timeout_s * _NS_PER_S:
+                return None
+            clock.sleep(moves.poll_s)
+
+    def _hold(self, held: tuple[int, int], t0: int, r: _Run) -> bool | AttemptOutcome | None:
+        """C15 step 5's still check, H85's rule as the walker's still rule applies it: from the step-3 read `held` at
+        `t0`, re-read every poll_s, the stop event checked before each poll. True once `held` is read again at least
+        standing_s after `t0`; False when a different read or a miss ends the hold (the walker restarts its timer on
+        both); a STALE read neither restarts nor ends it. STOPPED; or None when no successful read came for
+        settle_timeout_s."""
+        moves = self._rg.params
+        clock = self._clock
+        last_ok_ns = t0
+        while True:
+            clock.sleep(moves.poll_s)
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED
+            read = self._positions.read()
+            t = clock.now_ns()
+            if not is_successful(read):
+                if read.failure() != STALE:
+                    return False
+                if t - last_ok_ns >= moves.settle_timeout_s * _NS_PER_S:
+                    return None
+                continue
+            r.char_pos = read.unwrap()
+            if r.char_pos != held:
+                return False
+            if t - t0 >= moves.standing_s * _NS_PER_S:
+                return True
+            last_ok_ns = t
+
+    def _settle(self) -> tuple[tuple[int, int] | None, bool]:
+        """After a final walk, the walker's settle rule (`RouteWalker._settle`) as it runs with no frame waiter,
+        written out because the walker's is private: sleep min_settle_s, then read until two consecutive successful
+        reads are equal or settle_timeout_s has passed since the settle began, sleeping poll_s after every read,
+        failed or not; the stop event checked before each poll. Returns `(the last successful read or None,
+        stopped)`."""
+        moves = self._rg.params
+        clock = self._clock
+        start_ns = clock.now_ns()
+        clock.sleep(moves.min_settle_s)
+        last: tuple[int, int] | None = None
+        while clock.now_ns() - start_ns < moves.settle_timeout_s * _NS_PER_S:
+            if self._stop.is_set():
+                return last, True
+            read = self._positions.read()
+            if is_successful(read):
+                current = read.unwrap()
+                if current == last:
+                    return current, False
+                last = current
+            clock.sleep(moves.poll_s)
+        return last, False
