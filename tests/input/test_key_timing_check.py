@@ -702,7 +702,16 @@ def test_load_picture_is_found_by_the_capture(ktc, clw, monkeypatch, capsys):
     class Stop(BaseException):
         pass
 
+    holder = ktc.CountingFrame()
+    holder.minimap_lost = False
+
+    def get_camera(device_idx, output_idx):
+        assert (device_idx, output_idx) == (0, 1)  # the loop makes its own camera for monitor 1 of device 0 only
+        return camera
+
     def grab(_camera, region=None):
+        # no grab under the minimap lock (rune plan C7, R5): this fails at once, a grab inside it would not hang the test
+        assert not holder.minimap_frame_lock.locked(), "a camera grab was made under minimap_frame_lock"
         state["grabs"] += 1
         if state["grabs"] > 40:
             raise Stop
@@ -717,11 +726,9 @@ def test_load_picture_is_found_by_the_capture(ktc, clw, monkeypatch, capsys):
 
     stamps = itertools.count(1)
     camera = SimpleNamespace(grab_frame=lambda: grab(None))  # the shared camera: grab_frame is the whole-screen search
-    monkeypatch.setattr(vision_mod, "get_camera", lambda *_a, **_kw: camera)
+    monkeypatch.setattr(vision_mod, "get_camera", get_camera)
     monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (grab(camera, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
-    holder = ktc.CountingFrame()
-    holder.minimap_lost = False
     with pytest.raises(Stop):
         vision_mod.capture_and_process_minimap(holder)
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]

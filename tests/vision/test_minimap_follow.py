@@ -246,6 +246,26 @@ def stand_in_camera(grab):
     return camera
 
 
+def stand_in_get_camera(camera):
+    """The `get_camera` of the loop tests. The loop makes its own camera only for monitor 1 of device 0
+    (`get_camera(0, 1)`, which `output_idx = 1` in `vision.py` names; U11 review m1), so any other arguments fail the test
+    at once. Without the assert a camera for the wrong monitor would still be handed this stand-in."""
+    def get_camera(device_idx, output_idx):
+        assert (device_idx, output_idx) == (0, 1)
+        return camera
+    return get_camera
+
+
+def refuse_under_the_lock(shared, grab):
+    """`grab` with a check in front: no camera grab is made while `shared.minimap_frame_lock` is held (rune plan C7, R5; U11
+    review m2). The scripts that run inside the fake grab (`Watch`) take that lock themselves and it is not reentrant, so
+    a grab made under it would hang the test for ever; this fails it at once instead."""
+    def checked(camera, region=None):
+        assert not shared.minimap_frame_lock.locked(), "a camera grab was made under minimap_frame_lock"
+        return grab(camera, region)
+    return checked
+
+
 @pytest.fixture
 def run_loop(monkeypatch, capsys):
     vision_mod = pytest.importorskip("src.vision.vision")  # needs Windows and bettercam
@@ -259,9 +279,10 @@ def run_loop(monkeypatch, capsys):
             clock["now"] += seconds_per_grab
             return screen.grab(camera, region)
 
-        camera = stand_in_camera(ticking_grab)  # grab_frame is the whole-screen search
-        monkeypatch.setattr(vision_mod, "get_camera", lambda *_a, **_kw: camera)
-        monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (ticking_grab(camera, region), next(stamps)))
+        checked_grab = refuse_under_the_lock(shared, ticking_grab)  # both the search and the minimap grabs go through it
+        camera = stand_in_camera(checked_grab)  # grab_frame is the whole-screen search
+        monkeypatch.setattr(vision_mod, "get_camera", stand_in_get_camera(camera))
+        monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (checked_grab(camera, region), next(stamps)))
         monkeypatch.setattr(vision_mod, "_monotonic", lambda: clock["now"])
         monkeypatch.setattr(vision_mod.time, "sleep", sleeps.append)
         with pytest.raises(Stop):
