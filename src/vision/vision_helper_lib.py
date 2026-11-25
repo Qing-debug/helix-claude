@@ -1,9 +1,8 @@
 import cv2
 import numpy as np
-from enum import Enum
 
 
-def findInGameMinimapBorder(matched_templates, minimap_border_templates, corners: list[str]) -> dict[str, (int,int)]:
+def findInGameMinimapBorder(matched_templates, minimap_border_templates, corners: list[str]) -> dict[str, tuple[int,int]]:
     in_game_border_offsets = {}
     print(matched_templates)
     for corner in corners:
@@ -63,7 +62,7 @@ def cameraGrab(camera ,minimap_detection_region_of_interest : (int, int, int, in
     return frame
 
 #checks if the proposed region to grab a frame is valid according to bettercamera's.grab() function. Screen dimensions are passed as separate width/height ints to prevent (H,W) vs (W,H) tuple-order mix-ups.
-def isProposedMinimapRegionValid(minimap_region: (int, int, int, int), screen_width: int, screen_height: int) -> bool:
+def isProposedMinimapRegionValid(minimap_region: tuple[int, int, int, int], screen_width: int, screen_height: int) -> bool:
     x1, y1, x2, y2 = minimap_region[0], minimap_region[1], minimap_region[2], minimap_region[3]
     if x1 < 0 or y1 < 0 or x2 > screen_width or y2 > screen_height:
         return False

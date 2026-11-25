@@ -15,7 +15,7 @@ if sys.platform != "win32":
 import src.vision.frame_wait as frame_wait  # noqa: E402
 import src.vision.minimap_follow as follow  # noqa: E402
 from test_frame_wait import FakeCamera  # noqa: E402
-from test_minimap_follow import FakeScreen, Stop, build_screen, new_shared, region_of  # noqa: E402
+from test_minimap_follow import FakeScreen, Stop, build_screen, new_shared, region_of, stand_in_camera  # noqa: E402
 
 
 @pytest.fixture
@@ -131,8 +131,8 @@ def test_capture_loop_publishes_the_grab_stamp(monkeypatch):
         screen.gray[y1:y2, x1:x2] = 30 + screen.n  # this grab's picture shows its own grab number
 
     screen = FakeScreen(gray.copy(), script, max_grabs=12, noise=0)
-    monkeypatch.setattr(vision_mod.bettercam, "create", lambda **_kw: object())
-    monkeypatch.setattr(vision_mod.vision, "cameraGrab", screen.grab)  # the whole-screen search: no stamp
+    camera = stand_in_camera(screen.grab)  # grab_frame is the whole-screen search: no stamp
+    monkeypatch.setattr(vision_mod, "get_camera", lambda *_a, **_kw: camera)
     monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (screen.grab(camera, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
     with pytest.raises(Stop):

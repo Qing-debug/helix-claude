@@ -111,7 +111,7 @@ _cameras_lock = threading.Lock()
 
 
 def get_camera(device_idx: int = 0, output_idx: int = 1) -> CameraWrapper:
-    """The one wrapper for this monitor, made on the first call with the call `vision.py` makes today.
+    """The one wrapper for this monitor, made on the first call with the call `vision.py` made before C7.
 
     bettercam already returns the same camera for the same output, so two wrappers would be two locks over one camera.
     """

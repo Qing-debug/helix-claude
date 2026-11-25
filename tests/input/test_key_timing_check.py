@@ -15,6 +15,7 @@ import textwrap
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -715,8 +716,8 @@ def test_load_picture_is_found_by_the_capture(ktc, clw, monkeypatch, capsys):
         return screen[region[1]:region[3], region[0]:region[2]]
 
     stamps = itertools.count(1)
-    monkeypatch.setattr(vision_mod.bettercam, "create", lambda **_kw: object())
-    monkeypatch.setattr(vision_mod.vision, "cameraGrab", grab)
+    camera = SimpleNamespace(grab_frame=lambda: grab(None))  # the shared camera: grab_frame is the whole-screen search
+    monkeypatch.setattr(vision_mod, "get_camera", lambda *_a, **_kw: camera)
     monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (grab(camera, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
     holder = ktc.CountingFrame()

@@ -18,6 +18,8 @@ if sys.platform != "win32":
 import numpy as np  # noqa: E402
 
 import src.vision.camera as camera_mod  # noqa: E402
+import src.vision.vision as vision_mod  # noqa: E402
+from src.route import runtime  # noqa: E402
 
 CAM = object()  # the bettercam camera the wrapper holds; the stand-in only checks it is passed through
 REGION = (10, 20, 30, 40)
@@ -318,3 +320,37 @@ def test_get_camera_keeps_one_wrapper_per_monitor(monkeypatch):
     assert other is not first
     assert other.lock is not first.lock
     assert made[1:] == [{"device_idx": 0, "output_idx": 0, "output_color": "BGR"}]
+
+
+# Plan C7 tests 7 and 8: the capture loop and `start_capture` take the camera.
+
+class Sentinel(Exception):
+    """Raised by the fake camera's first grab: it ends the loop and shows that the camera passed in is the one used."""
+
+
+def test_the_capture_loop_uses_the_camera_it_is_given(monkeypatch):
+    def no_get_camera(*_args, **_kwargs):
+        raise AssertionError("get_camera must not be called when a camera is passed")
+
+    class FakeCamera:
+        def grab_frame(self, region_of_interest=None):
+            raise Sentinel  # the loop's first grab: the whole-screen search
+
+        def grab_stamped(self, region_of_interest=None):
+            raise AssertionError("the loop searches the whole screen before any minimap grab")
+
+    monkeypatch.setattr(vision_mod, "get_camera", no_get_camera)  # the name vision.py looks it up by
+    shared = runtime.SharedFrame()
+    with pytest.raises(Sentinel):
+        vision_mod.capture_and_process_minimap(shared, camera=FakeCamera())
+
+
+def test_start_capture_passes_the_camera_only_when_given_one(monkeypatch):
+    calls = []
+    monkeypatch.setattr(vision_mod, "capture_and_process_minimap", lambda *args, **kwargs: calls.append((args, kwargs)))
+    shared, cam = runtime.SharedFrame(), object()
+    for args in ((shared,), (shared, cam)):
+        thread = runtime.start_capture(*args)
+        thread.join(timeout=5)  # one at a time, so the calls come in this order
+        assert not thread.is_alive() and thread.daemon and thread.name == "minimap-capture"
+    assert calls == [((shared,), {}), ((shared, cam), {})]

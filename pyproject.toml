@@ -9,7 +9,6 @@ select = ["E4", "E7", "E9", "F"]   # explicit: ruff 0.17's default set is much w
 ignore = ["E741"]                  # ambiguous name `l`: style only
 
 [tool.ruff.lint.per-file-ignores]
-"src/vision/vision_helper_lib.py" = ["F401"]   # unused Enum; removed after the runes port (ruling 1)
 "src/input/harness/listener.py" = ["F821"]     # poll() reads `root`, `del root` at :350; sink tool, not changed here
 
 [tool.basedpyright]
