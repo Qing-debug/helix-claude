@@ -3358,3 +3358,15 @@ In plain words: an agent may merge a reviewed, fully tested fix into its own fea
 Cost if wrong: a fix lands on a feature branch and on GitHub without Hong seeing it first. Undo: revert the merge commit on the feature branch with a new commit and push it (no force).
 
 Pointer: Hong in chat, 2026-11-15, page set qbr171 (ledger-ROPE.md:626, orch 180); H147.
+
+## H149 (2026-11-25): A rune trip whose walk ends off the map ends as lost, and the run then stops with the off-the-map reason (Hong, Q&A page; orch223-4, RUNE222-U03-D2, extends H44)
+
+Context: H44 (2026-10-27) ruled that a rune trip which cannot see the character keeps retrying, and ends as lost only when a walk to the rune times out after 60 s with no move. It was about not seeing the character. H85 and H88 say what the walker does when it does see the character but the map cannot place it (still for 0.5 s, more than 6 px from any platform line): on a marked rope it first tries to get off, otherwise the run ends at once with exit 10 and `stop.json` reason `off_map`. Nothing said what happens when that case comes up during a rune trip. While Hong was away the orchestrator ruled on it as him (RUNE222-U03-D2 = A) and put it on the Q&A page for him to confirm or change (set orch223, question orch223-4, bank QB398). Hong answered on 2026-11-25, option A, verbatim: "Keep the ruling: the trip ends as lost and the run then stops with the off-the-map reason".
+
+In plain words: when the walk to a rune ends off the map (the walker's `OFF_MAP` outcome), the trip ends as lost (`UNREACHED`, `lost` true, `lost_source` `"off_map"`), the rune is skipped, and the next rotation leg meets the same rule and ends the run with exit 10 and reason `off_map`, as in a walk with no runes. The reason: `OFF_MAP` appears only when the position is read successfully and the character stays still, so it can never come from a few missed pictures; it is not the case H44's retry rule was written for. It does add a second way for a trip to end as lost besides H44's 60 s walk timeout, so this entry extends H44. It keeps H85 and H88 as they are (option B, retrying instead, would have loosened them). `walker.py`'s freeze is not touched: the trip only reads the outcome `walk_leg` already returns.
+
+Cost if wrong: a run ends where Hong wanted the trip to retry. Undo: Hong says so; in the plan, drop C15 step 2's `OFF_MAP` sentence, the last clause of its test 7 and R9's `lost` comment (they were written in 15eeed7).
+
+Affects: plan R9 (`ApproachResult.lost` and `lost_source`), C15 step 2 and test 7, C18, C20 (what the console shows when a trip loses the character). No code changed by this entry.
+
+Pointer: Hong on the Q&A page, 2026-11-25, set orch223, question orch223-4 (bank QB398); RUNE222-U03-D2 (`helix-share/.superpowers/sdd/2026-11-15-share/progress.md:870`); H44, H85, H88.
