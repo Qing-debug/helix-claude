@@ -37,6 +37,7 @@ class AttemptOutcome(StrEnum):
     UNREACHED = "unreached"
     STOPPED = "stopped"
     LINK_DOWN = "link_down"
+    BAD_MINIMAP = "bad_minimap"  # H150: the minimap picture stayed bad in the approach's rope hold; ends the run
 
 
 @dataclass(frozen=True)

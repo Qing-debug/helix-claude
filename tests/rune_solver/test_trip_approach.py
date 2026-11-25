@@ -1,6 +1,6 @@
 """Tests for the rune trip's approach (plan task C15): `ground_point`, `target_node` and `in_reach` (build unit U15,
-tests 1-2) and `Approach.run` with `Approach.leave_rope` (build unit U16, tests 3-14) in src/rune_solver/trip.py, on the
-Fossil Foundry 2 map. The numbers are the plan's (2026-10-27-p1c-runes.md, Task C15).
+tests 1-2) and `Approach.run` with `Approach.leave_rope` (build unit U16, tests 3-14; the rope hold on a bad minimap, H150, unit
+U16F) in src/rune_solver/trip.py, on the Fossil Foundry 2 map. The numbers are the plan's (2026-10-27-p1c-runes.md, Task C15).
 
 The rune positions are synthetic icon centres: no real rune position on FF2 is recorded. Each is a point of the sim
 terrain's surface moved up by DOT_TO_FOOT_PX, so its ground point with the default rune_dy_px = 0 is the surface point.
@@ -242,6 +242,7 @@ class Fakes:
     stop: threading.Event
     approach: Approach
     exits: list[RopeExit]  # every leave_rope return, from run or called directly
+    lines: list[str]  # every line the approach logged (its `log`)
 
 
 def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int = 0, off_graph: int = 0,
@@ -251,8 +252,9 @@ def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int 
     walker = FakeWalker(outcomes, moves=moves, off_graph=off_graph, clock=clock)
     layer = SpyLayer(clock=clock)
     stop = threading.Event()
+    lines: list[str] = []
     approach = Approach(rg, walker, layer, positions, clock, stop, RuneParams(),  # pyright: ignore[reportArgumentType]
-                        use_stimulus=use_stimulus, ropes=ropes)
+                        use_stimulus=use_stimulus, ropes=ropes, log=lines.append)
     exits: list[RopeExit] = []
     leave_rope = approach.leave_rope
 
@@ -264,7 +266,7 @@ def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int 
         return left
 
     approach.leave_rope = checked
-    return Fakes(clock, positions, walker, layer, stop, approach, exits)
+    return Fakes(clock, positions, walker, layer, stop, approach, exits, lines)
 
 
 def _run(approach: Approach, rune: tuple[int, int]) -> ApproachResult:
@@ -797,9 +799,10 @@ def test_leave_rope_with_no_trigger_returns_at_once_and_reads_nothing(rg, zones,
     assert f.positions.reads == 0 and f.layer.calls == []
 
 
-@pytest.mark.parametrize("reads", [[(106, 46)], [(106, 45), (106, 46)], [STALE], [(106, 45), STALE]])
+@pytest.mark.parametrize("reads", [[(106, 46)], [(106, 45), (106, 46)], [STALE]])
 def test_leave_rope_ends_with_no_key_on_a_read_that_moved_or_no_read(rg: RouteGraph, zones: RopeZones, reads):
-    # A different first read, a different read in the hold, no read for settle_timeout_s, at the start or in the hold.
+    # A different first read, a different read in the hold, no read for settle_timeout_s at the start (b, step 3's
+    # read). No read in the hold is H150's (the tests below).
     f, left = _leave(rg, reads, ropes=zones)
     assert (left.outcome, left.keys) == (None, ())
     assert f.layer.calls == []
@@ -844,3 +847,91 @@ def test_a_rope_keys_stimulus_is_the_held_reads_clock_time(rg: RouteGraph, zones
         assert stimulus is not None and f.positions.times[2] < stimulus <= f.layer.times[0] < f.positions.times[3]
     else:
         assert stimulus is None
+
+
+def test_leave_rope_after_a_final_walk_starts_from_the_read_the_walk_was_sent_from(rg: RouteGraph, zones: RopeZones):
+    # RUNE229-U16R m1 (its mutant M10 gave leave_rope the settled read): the step-3 read (104, 60) and the read the
+    # walk leaves, (107, 60), are both placed and in the zone. From (104, 60) the walk moved the character, so the next
+    # key is a walk; from the settled read it would be a rope key.
+    f = _fakes(rg, [(104, 60)], ropes=zones)
+    _move_reads(f, at="walk", then=(107, 60), last=(113, 60))
+    result = _run(f.approach, (113, 57))  # ground (113, 60), target node (113, 60)
+    assert _keys(f) == [("walk", (Key.RIGHT, 720.0)), ("walk", (Key.RIGHT, 480.0))]
+    assert result.outcome is None and "rope keys" not in result.detail
+
+
+def test_a_stop_after_a_rope_key_that_moved_the_character_returns_the_moved_read_as_char_pos(rg, zones):
+    # RUNE229-U16R m2: char_pos is the last position read, leave_rope's reads included.
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.on_call = lambda name, args: f.positions.set([(106, 42)]) if name == "teleport" else None
+    f.positions.on_read = lambda k: f.stop.set() if k == 7 else None  # read 7: the settle's first after the teleport
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [WALK_320, ("teleport", (Key.UP,))]
+    assert result.outcome is AttemptOutcome.STOPPED and result.char_pos == (106, 42)
+
+
+# H150: the rope hold on a bad minimap picture (a STALE read or a miss) sends no key and ends the run once the picture
+# has been bad for bad_minimap_stop_s in all; H151: the notice at its start and the end line say what is wrong.
+
+BAD_LIMIT_NS = int(RuneParams().bad_minimap_stop_s * S)
+POLL_NS = int(MovementParams().poll_s * S)
+CAP = 1000  # at this read a stop is set, so a hold that never ends fails as STOPPED instead of hanging (U16R m3)
+
+
+def _notice(what: str) -> str:
+    return (f"minimap problem: {what}, while the bot waited to get the character off the rope at (106, 45); it sends "
+            "no key until the minimap shows the character again, and stops the run if the picture stays bad for 10 s "
+            "in all")
+
+
+def _end_line(kinds: str) -> str:
+    return ("minimap problem: the minimap picture was bad for 10 s in all while the bot waited to get the character off "
+            f"the rope at (106, 45) ({kinds}); the run stops here, and no key was sent while the picture was bad")
+
+
+def test_bad_minimap_stop_s_default_is_the_h150_ruling():
+    assert RuneParams().bad_minimap_stop_s == 10.0
+
+
+@pytest.mark.parametrize(("bad", "what", "kinds"),
+                         [(STALE, "the minimap picture stopped updating", "it stopped updating for 10.0 s"),
+                          ("miss", "the character's dot could not be found on the minimap",
+                           "the character's dot could not be found on it for 10.0 s")])
+def test_a_bad_picture_for_10_s_in_the_rope_hold_ends_the_run_with_no_rope_key(rg, zones, bad, what, kinds):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    # Reads 1-4: the step-3 read, the walk's two settle reads, leave_rope's read that starts the hold; then bad only.
+    f.positions.on_read = lambda k: f.positions.set([bad]) if k == 5 else f.stop.set() if k == CAP else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [WALK_320]  # the final walk only: no rope key and no walk after it
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP and result.lost is False
+    assert result.detail == _end_line(kinds) and result.char_pos == (106, 45)
+    assert f.exits == [RopeExit(AttemptOutcome.BAD_MINIMAP, (), _end_line(kinds))]
+    assert f.lines == [_notice(what), _end_line(kinds)]
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[3] < BAD_LIMIT_NS + POLL_NS
+
+
+def test_good_and_bad_reads_that_alternate_in_the_rope_hold_end_it_after_10_s_of_bad_pictures(rg, zones):
+    # RUNE229-U16R I1's demo (20000 reads, ended only by the stop): each miss restarts the hold and each good read
+    # keeps it alive. Bad time adds up over the misses, so the hold ends after 200 misses, 20 s, with one notice.
+    f = _fakes(rg, [(106, 45), "miss"] * CAP, ropes=zones)
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    left = f.approach.leave_rope((106, 45), node)
+    end = _end_line("the character's dot could not be found on it for 10.0 s")
+    assert left == RopeExit(AttemptOutcome.BAD_MINIMAP, (), end)
+    assert f.layer.calls == [] and f.positions.reads < CAP
+    assert f.lines == [_notice("the character's dot could not be found on the minimap"), end]
+    assert 2 * BAD_LIMIT_NS - POLL_NS <= f.positions.times[-1] - f.positions.times[0] < 2 * BAD_LIMIT_NS + POLL_NS
+
+
+@pytest.mark.parametrize(("bad", "polls"), [(STALE, 1), ("miss", 3)])
+def test_a_good_read_before_10_s_of_bad_pictures_ends_the_rope_hold_as_before(rg, zones, bad, polls):
+    # 9.5 s of bad pictures, then the held read again: the order as with no bad picture, and only the start notice.
+    # After STALE reads the first good read ends the hold (a STALE read never restarts it); after a miss the hold starts
+    # again at the next read, so it ends rope_still_s later.
+    bad_reads = round(9.5 / MovementParams().poll_s)
+    f, left = _leave(rg, [(106, 45)] + [bad] * bad_reads + [(106, 45)], ropes=zones)
+    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_LEFT_KEYS, "")
+    assert len(f.lines) == 1 and f.lines[0].startswith("minimap problem: ")
+    first_key = f.layer.times[0] - f.positions.times[0]
+    assert bad_reads * POLL_NS <= first_key < (bad_reads + polls + 1) * POLL_NS
