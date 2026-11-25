@@ -50,6 +50,13 @@ Where the plan is silent:
 - The step observer (route view, contract V2) is optional: it is called at the V2 points of `walk_leg` on the walker's
   thread, and after its first exception it is reported once through `log` and not called again this run. With no
   observer nothing else happens: each call site is one `is not None` test.
+- The `between_legs` hook (Feature C, C19, R10, N3PC67-D5): `WalkerConfig.between_legs`, when set, is called with
+  `BetweenLegs(lap, leg, record)` on the walker's thread in `run` (`_run_laps`), right after each leg's record is
+  written and before the next leg, the approach leg (lap 0) included, only for a leg that ended `REACHED` or
+  `TIMED_OUT` and only when the stop flag is not set (so never after a leg that ends `STOPPED`, `LINK_DOWN` or
+  `OFF_MAP`, nor after a stop). For a lap's last leg it comes before the lap record is written, and the lap record is
+  still built from the leg records alone. No `try` wraps it: an exception from it leaves `run` through its `finally`
+  (keys released). With no hook nothing else happens, and the field is out of `WalkerConfig`'s repr (`repr=False`).
 """
 
 import math
@@ -80,6 +87,7 @@ from src.route.route_graph import RouteGraph
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
 _ENDS_THE_RUN = (LegOutcome.STOPPED, LegOutcome.LINK_DOWN, LegOutcome.OFF_MAP)
+_HOOKED = (LegOutcome.REACHED, LegOutcome.TIMED_OUT)  # the outcomes the between_legs hook follows (C19)
 _GUARD_PERIOD_S = 0.05  # the stop guard sends release_all this often, in wall time (PB-D4)
 _GUARD_JOIN_S = 1.0     # how long run waits for the stop guard to end
 
@@ -142,10 +150,21 @@ _Planned = tuple[tuple[int, int], Decision, bool]
 
 
 @dataclass(frozen=True)
+class BetweenLegs:
+    """What the `between_legs` hook is given (Feature C, C19, R10): the leg just written and its lap and index."""
+
+    lap: int
+    leg: int
+    record: LegRecord
+
+
+@dataclass(frozen=True)
 class WalkerConfig:
     use_stimulus: bool = True  # pass stimulus_ns to InputLayer (runtime); the simulator uses False
     leg_timeout_s: float | None = None
     max_laps: int | None = None
+    # Feature C's hook (C19): called in `_run_laps` between legs; repr=False keeps the repr the trace test pins
+    between_legs: Callable[[BetweenLegs], None] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -443,6 +462,7 @@ class RouteWalker:
 
         record = self.walk_leg(0, 0, None, rotation[0])
         self._log(self._sink.write_leg(record))
+        self._between_legs(0, 0, record)
         legs += 1
         if record.outcome in _ENDS_THE_RUN:
             return RunSummary(laps, legs, _reason(record))
@@ -454,6 +474,7 @@ class RouteWalker:
                 record = self.walk_leg(lap, i, rotation[i], rotation[(i + 1) % n])
                 records.append(record)
                 self._log(self._sink.write_leg(record))
+                self._between_legs(lap, i, record)
                 legs += 1
                 if record.outcome in _ENDS_THE_RUN:
                     return RunSummary(laps, legs, _reason(record))
@@ -462,6 +483,13 @@ class RouteWalker:
             laps += 1
             lap += 1
         return RunSummary(laps, legs, "max_laps")
+
+    def _between_legs(self, lap: int, leg: int, record: LegRecord) -> None:
+        """Call the config's `between_legs` hook (Feature C, C19, R10) for the leg just written, when it is set, the leg
+        ended `REACHED` or `TIMED_OUT` and no stop has come. No `try`: an exception leaves `run` through its `finally`."""
+        hook = self._config.between_legs
+        if hook is not None and record.outcome in _HOOKED and not self._stop.is_set():
+            hook(BetweenLegs(lap, leg, record))
 
     def _log(self, written: Result[None, str]) -> None:
         """A sink `Failure` is reported once per run and the walk goes on."""
