@@ -401,11 +401,16 @@ def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]], *,
         raise held
 
 
-def start_capture(shared) -> threading.Thread:
-    """Start the minimap capture thread (`src.vision`'s loop) writing into `shared`, as `src/main.py` does."""
+def start_capture(shared, camera=None) -> threading.Thread:
+    """Start the minimap capture thread (`src.vision`'s loop) writing into `shared`, as `src/main.py` does.
+
+    `camera` is the shared camera (`src.vision.camera.get_camera`'s wrapper, rune plan C7, R5), for a caller that also
+    grabs with it; with None the loop takes the monitor's own, the same one. Not annotated: an import of
+    `src.vision.camera` here breaks import-linter contract e (`pyproject.toml`)."""
     from src.vision.vision import capture_and_process_minimap
 
-    thread = threading.Thread(target=capture_and_process_minimap, args=(shared,), name="minimap-capture", daemon=True)
+    args = (shared,) if camera is None else (shared, camera)
+    thread = threading.Thread(target=capture_and_process_minimap, args=args, name="minimap-capture", daemon=True)
     thread.start()
     return thread
 

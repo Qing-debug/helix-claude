@@ -92,7 +92,7 @@ def _detect(model: _Model, image_bgr: np.ndarray) -> Result[list[_Detection], st
     (a) Channel order. A numpy array goes in as BGR, with no conversion by the caller. loaders.py:529 says "NumPy color
         inputs are returned as-is (no channel-order conversion is applied)", then engine/predictor.py:167-168 does
         `if im.shape[-1] == 3: im = im[..., ::-1]  # BGR to RGB` on every non-tensor input. bettercam frames are BGR
-        (src/vision/vision.py:34, output_color="BGR"), so they are passed as they are. Run: the BGR array scored the
+        (src/vision/camera.py:122, output_color="BGR"), so they are passed as they are. Run: the BGR array scored the
         same as reading the file (0.9429 0.9344 0.9196 0.6023 0.3745); the RGB-swapped array gave 4 boxes, 0.9477 ...
     (b) What comes back. `results[0].boxes.xyxy`, `.conf` and `.cls` are the slices [:, :4], [:, -2] and [:, -1] of
         `Boxes.data` (engine/results.py:953, :969, :985), built from `pred[:, :6]` (models/yolo/detect/predict.py:121-122):

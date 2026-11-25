@@ -1,10 +1,9 @@
-import bettercam
 import cv2
 import numpy as np
 from pathlib import Path
 import src.vision.vision_helper_lib as vision
 import src.vision.minimap_follow as follow
-import src.vision.frame_wait as frame_wait
+from src.vision.camera import get_camera
 import time
 from collections import namedtuple
 # Constants
@@ -19,15 +18,16 @@ MINIMAP_TEMPLATE_MATCH_CONFIDENCE_THRESHOLD = 0.95
 MatchedTemplateInfo = namedtuple("MatchedTemplateInfo", ["x", "y", "conf_score"])
 
 def _grab_stamped(camera, region):
-    """`cameraGrab`'s retry loop over `frame_wait.grab_new_frame_stamped`: the next picture of `region` and the time
-    Windows handed it over (QB283 2d). The whole-screen search keeps `vision.cameraGrab`, which publishes nothing."""
+    """The retry loop over `camera.grab_stamped` (`frame_wait.grab_new_frame_stamped` under the camera's lock, one wait
+    per try): the next picture of `region` and the time Windows handed it over (QB283 2d). The whole-screen search
+    keeps `camera.grab_frame`, which drops the stamp, because it publishes nothing."""
     while True:
-        got = frame_wait.grab_new_frame_stamped(camera, region)
+        got = camera.grab_stamped(region)
         if got is not None:
             return got
 
 #could convert to a class if it makes more sense later on.
-def capture_and_process_minimap(sharedInfo):
+def capture_and_process_minimap(sharedInfo, camera=None):
     # Get the project root directory
     project_root = Path(__file__).parent.parent.parent
 
@@ -41,7 +41,8 @@ def capture_and_process_minimap(sharedInfo):
     # instantiate camera and find maplestory pixel location
     output_idx = 1
     print(f"target monitor for screen grab is currently monitor {output_idx}. main monitor = 0.")
-    camera = bettercam.create(device_idx=0, output_idx=output_idx, output_color="BGR")
+    if camera is None:  # the one camera of this monitor, shared with the rune solver behind its lock (rune plan C7, R5)
+        camera = get_camera(0, output_idx)
 
     minimap_border_templates = {}
     minimap_border_masks = {}
@@ -52,7 +53,7 @@ def capture_and_process_minimap(sharedInfo):
     print("Beginning minimap capture process...")
     tracker = follow.LostTracker(sharedInfo)
     while True:
-        entire_monitor_frame = vision.cameraGrab(camera)
+        entire_monitor_frame = camera.grab_frame()  # waits inside Windows for a new image, one try per lock (H77)
         screen_height, screen_width = entire_monitor_frame.shape[:2]
         minimap_gray = cv2.cvtColor(entire_monitor_frame, cv2.COLOR_BGR2GRAY)
 
