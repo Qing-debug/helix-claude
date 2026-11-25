@@ -2,8 +2,9 @@
 
 `ground_point` is the point the walker reads when the character stands at the rune; `target_node` is the map node the
 approach walks to; `in_reach` says whether a read is close enough to press Space. `Approach.run` takes the character
-there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6). `Approach.leave_rope` (C15 step 7)
-and the rune trip itself (C18) come in later units.
+there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6); after each final walk,
+`Approach.leave_rope` (C15 step 7) gets the character off a rope when the walk left a read the map places, inside a
+marked rope's zone, exactly unchanged. The rune trip itself (C18) comes in a later unit.
 """
 
 import threading
@@ -18,6 +19,8 @@ from src.input.link import InputError
 from src.input.protocol import Key
 from src.route.leg_log import LegOutcome, LegRecord
 from src.route.locate import attach, attach_standing
+from src.route.moves import execute
+from src.route.planner import rope_move
 from src.route.ports import STALE, Clock, PositionSource
 from src.route.position import DOT_TO_FOOT_PX
 from src.route.ropes import RopeZones
@@ -109,11 +112,23 @@ class _Run:
     legs: int = 0
     walks: int = 0
     char_pos: tuple[int, int] | None = None
+    rope_keys: int = 0  # the rope keys `leave_rope` sent in this run (per run: RUNE225-F1R-m3)
 
     def end(self, outcome: AttemptOutcome | None, detail: str, *, t_arrived_ns: int | None = None,
             lost: bool = False, lost_source: str | None = None) -> ApproachResult:
+        if self.rope_keys:
+            detail = f"{detail}; rope keys: {self.rope_keys}"
         return ApproachResult(outcome, self.char_pos, self.target, self.legs, self.walks, t_arrived_ns, detail, lost,
                               lost_source)
+
+
+@dataclass(frozen=True)
+class RopeExit:
+    """What `Approach.leave_rope` did (R9, RUNE225-U05-D1 = A)."""
+
+    outcome: AttemptOutcome | None  # None: the caller goes on (no trigger, the read moved, no read, or the order is
+    #   used up); else STOPPED or LINK_DOWN
+    keys: tuple[str, ...]  # the rope keys sent, in order, as "<MoveKind value> <Key name>", e.g. "teleport UP"
 
 
 def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
@@ -227,6 +242,83 @@ class Approach:
                 r.char_pos = settled
             if stopped:
                 return r.end(AttemptOutcome.STOPPED, "stopped")
+            # Step 7, from the read the walk was sent from: a walk that left a placed read on a rope unchanged.
+            left = self.leave_rope(pos, node)
+            r.rope_keys += len(left.keys)
+            if left.outcome is AttemptOutcome.STOPPED:
+                return r.end(left.outcome, "stopped")
+            if left.outcome is not None:  # LINK_DOWN
+                return r.end(left.outcome, "rope key: link down")
+
+    def leave_rope(self, sent_from: tuple[int, int], target: Node) -> RopeExit:
+        """C15 step 7: the walker's no-op rope rule (H93 update; walker.py `_plan` and `_rope_rule`) for a key the
+        caller sent from `sent_from`. When that read is placed (`attach`) and inside a marked rope's zone, and the next
+        reads equal it for rope_still_s, it sends `planner.rope_move`'s order through `moves.execute`, one key per
+        hold, the settle after each; otherwise it sends nothing. The order goes toward `target`'s x. The trigger, the
+        hold and the counter are written out because they live inside the frozen `walk_leg` (hard rule 6, H140); test
+        14f compares them with the walker's. Writes no console line, touches no run's count. Never raises."""
+        rope = self._ropes.at(sent_from)
+        if rope is None or not is_successful(attach(self._rg, sent_from)):  # a: an unplaced zone read is step 4's
+            return RopeExit(None, ())
+        moves = self._rg.params
+        mark = self._ropes.mark(rope)
+        tries = 0
+        keys: tuple[str, ...] = ()
+        while True:
+            read = self._read()  # b: the stop event, then a read as step 3's
+            if isinstance(read, AttemptOutcome):
+                return RopeExit(read, keys)
+            if read is None or read[0] != sent_from:  # no read (H44), or the key moved the character
+                return RopeExit(None, keys)
+            held = self._rope_hold(sent_from, read[1])  # c
+            if isinstance(held, AttemptOutcome):
+                return RopeExit(held, keys)
+            if held is None:
+                return RopeExit(None, keys)
+            move = rope_move(mark, sent_from, target, tries, self._rg.reach_v, moves.rope_blink_tries)  # d
+            if move is None:  # the order is used up: the caller's own key is next, and its no-op starts it again
+                return RopeExit(None, keys)
+            sent = execute(self._layer, move, held if self._use_stimulus else None)  # e
+            if not is_successful(sent):  # no key was sent
+                error = sent.failure()
+                if error is InputError.ABORTED:
+                    return RopeExit(AttemptOutcome.STOPPED, keys)
+                return RopeExit(AttemptOutcome.LINK_DOWN if error in _LINK_DOWN else None, keys)
+            assert move.direction is not None  # `rope_move` gives its moves a direction; basedpyright cannot see it
+            tries += 1
+            keys += (f"{move.kind.value} {move.direction.name}",)
+            _, stopped = self._settle()
+            if stopped:
+                return RopeExit(AttemptOutcome.STOPPED, keys)
+
+    def _rope_hold(self, held: tuple[int, int], t0: int) -> int | AttemptOutcome | None:
+        """C15 step 7 c, the walker's rope hold (`_rope_rule` on its `_Stillness`): from leave_rope's read `held` at
+        `t0`, re-read every poll_s, the stop event checked before each poll. Returns the clock time of the read of
+        `held` that comes at least rope_still_s after the hold's start. A STALE read is skipped; a miss restarts the
+        hold from the next read (the walker's `still.reset()`). STOPPED; or None on a different read, or when no
+        successful read came for settle_timeout_s (as step 3's read)."""
+        moves = self._rg.params
+        clock = self._clock
+        start: int | None = t0  # the read the hold counts from; None after a miss, until the next read
+        seen = t0  # the clock time of the last read of `held`
+        while start is None or seen - start < moves.rope_still_s * _NS_PER_S:
+            clock.sleep(moves.poll_s)
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED
+            read = self._positions.read()
+            t = clock.now_ns()
+            if not is_successful(read):
+                if read.failure() != STALE:
+                    start = None
+                if t - seen >= moves.settle_timeout_s * _NS_PER_S:
+                    return None
+                continue
+            if read.unwrap() != held:
+                return None
+            seen = t
+            if start is None:
+                start = t
+        return seen
 
     def _platform(self, pos: tuple[int, int]) -> int | None:
         """The platform `attach` places `pos` on, or None."""

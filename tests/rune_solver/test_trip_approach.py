@@ -1,6 +1,6 @@
 """Tests for the rune trip's approach (plan task C15): `ground_point`, `target_node` and `in_reach` (build unit U15,
-tests 1-2) and `Approach.run` (build unit U16, tests 3-13) in src/rune_solver/trip.py, on the Fossil Foundry 2 map. The
-numbers are the plan's (2026-10-27-p1c-runes.md, Task C15); test 14 (`Approach.leave_rope`) comes with the next unit.
+tests 1-2) and `Approach.run` with `Approach.leave_rope` (build unit U16, tests 3-14) in src/rune_solver/trip.py, on the
+Fossil Foundry 2 map. The numbers are the plan's (2026-10-27-p1c-runes.md, Task C15).
 
 The rune positions are synthetic icon centres: no real rune position on FF2 is recorded. Each is a point of the sim
 terrain's surface moved up by DOT_TO_FOOT_PX, so its ground point with the default rune_dy_px = 0 is the surface point.
@@ -22,6 +22,7 @@ from rune_fakes import FakeClock, FakeWalker, ScriptedPositions, SpyLayer
 
 from src.classes.classes import Kanna
 from src.controller.controller import MapleAgent
+from src.controller.node import Node
 from src.controller.rope_file import read_ropes
 from src.input.input_layer import InputLayer
 from src.input.link import InputError
@@ -38,7 +39,7 @@ from src.route.sim.world import NoiseConfig, SimParams, SimTerrain, SimWorld, lo
 from src.route.walker import RouteWalker, WalkerConfig
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.rune_params import RuneParams
-from src.rune_solver.trip import Approach, ApproachResult, ground_point, in_reach, target_node
+from src.rune_solver.trip import Approach, ApproachResult, RopeExit, ground_point, in_reach, target_node
 
 REPO = Path(__file__).resolve().parent.parent.parent
 FIXTURES = REPO / "tests" / "fixtures"
@@ -206,7 +207,7 @@ def test_in_reach_uses_the_ground_point_not_the_icon_centre():
     assert in_reach((90, 54), (90, 57), RuneParams()) is False
 
 
-# ---- The rigs of tests 3-13 ----
+# ---- The rigs of tests 3-14 ----
 
 
 @dataclass
@@ -240,6 +241,7 @@ class Fakes:
     layer: SpyLayer
     stop: threading.Event
     approach: Approach
+    exits: list[RopeExit]  # every leave_rope return, from run or called directly
 
 
 def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int = 0, off_graph: int = 0,
@@ -251,7 +253,18 @@ def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int 
     stop = threading.Event()
     approach = Approach(rg, walker, layer, positions, clock, stop, RuneParams(),  # pyright: ignore[reportArgumentType]
                         use_stimulus=use_stimulus, ropes=ropes)
-    return Fakes(clock, positions, walker, layer, stop, approach)
+    exits: list[RopeExit] = []
+    leave_rope = approach.leave_rope
+
+    def checked(sent_from: tuple[int, int], target: Node) -> RopeExit:
+        """Test 11: every leave_rope path returns a RopeExit (run's calls included: the instance attribute wins)."""
+        left = leave_rope(sent_from, target)
+        assert isinstance(left, RopeExit)
+        exits.append(left)
+        return left
+
+    approach.leave_rope = checked
+    return Fakes(clock, positions, walker, layer, stop, approach, exits)
 
 
 def _run(approach: Approach, rune: tuple[int, int]) -> ApproachResult:
@@ -468,7 +481,8 @@ def test_sim_every_walk_a_no_op_is_unreached_after_approach_walks(ff2: FF2):
     assert result.lost is False
 
 
-# ---- Test 11: imports (the "never raises" half is `_run`, used by every test of `run`) ----
+# ---- Test 11: imports (the "never raises" half is `_run`, used by every test of `run`, and `_fakes`' check of every
+# `leave_rope` return) ----
 
 
 @pytest.mark.slow  # a subprocess (tests/CLAUDE.md, Speed)
@@ -589,3 +603,244 @@ def test_the_rope_test_comes_before_the_reach_check(rg: RouteGraph, zones: RopeZ
     f = _fakes(rg, [(106, 52)])
     result = _run(f.approach, (106, 52))
     assert result.outcome is None and result.legs == 1 and f.positions.reads == 1
+
+
+# ---- Test 14: a key that did nothing on a rope (step 7, Approach.leave_rope) ----
+
+MID_RIGHT_RUNE = (110, 39)  # ground (110, 42) on mid-right; target node (105, 42)
+ROPE_STILL_NS = int(MovementParams().rope_still_s * S)
+
+
+def _move_reads(f: Fakes, *, at: str, then: tuple[int, int], last: tuple[int, int]) -> None:
+    """The scripted reads become `then` at the first `at` layer call, and `last` at the next `walk` call."""
+    moved = []
+
+    def on_call(name: str, args: tuple) -> None:
+        if not moved and name == at:
+            moved.append(name)
+            f.positions.set([then])
+        elif moved and name == "walk":
+            f.positions.set([last])
+
+    f.layer.on_call = on_call
+
+
+@pytest.mark.parametrize("hanging", [(106, 45), (106, 44)])
+def test_a_final_walk_that_leaves_a_placed_rope_read_unchanged_gets_the_rope_order(rg, zones, hanging):
+    # FF2's real case (RUNE224-U05 I1): hanging at the top rows of the rope at x 107, which the map places, so walk_leg
+    # ends REACHED with no move. Up gap 2 (or 1) < down gap 16 (or 17), within reach_v 23: a teleport up.
+    f = _fakes(rg, [hanging], ropes=zones)
+    _move_reads(f, at="teleport", then=(106, 42), last=(110, 42))
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [("walk", (Key.RIGHT, 320.0)), ("teleport", (Key.UP,)), ("walk", (Key.RIGHT, 320.0))]
+    # Reads 0-3: the step-3 read, the walk's two settle reads, then leave_rope's first read, which starts the hold.
+    assert f.layer.times[0] < f.positions.times[1]
+    assert f.layer.times[1] - f.positions.times[3] >= ROPE_STILL_NS
+    assert result.outcome is None and result.legs == 1 and result.walks == 2
+    assert result.detail == "in reach at (110, 42); rope keys: 1"
+    assert result.t_arrived_ns is not None and f.positions.times[-1] < result.t_arrived_ns <= f.clock.now
+
+
+def test_an_unplaced_hanging_read_walks_again_at_once_with_no_rope_key(rg: RouteGraph, zones: RopeZones):
+    # (106, 46): 3.92 px off mid-right, not placed: step 4 (as test 13) and the walker's own rope rule, not leave_rope.
+    f = _fakes(rg, [(106, 46)], ropes=zones)
+    f.walker.on_call = lambda k: f.positions.set([(110, 42)]) if k == 2 else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert len(f.walker.calls) == 2 and f.layer.calls == []
+    assert f.walker.times[1] - f.positions.times[0] < ROPE_STILL_NS
+    assert result.outcome is None and "rope keys" not in result.detail
+
+
+WALK_320 = ("walk", (Key.RIGHT, 320.0))
+ORDER_UP_LEFT = [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.LEFT,))]
+ORDER_UP_LEFT_KEYS = ("teleport UP", "teleport UP", "jump_off LEFT")
+
+
+def test_a_character_no_key_moves_gets_one_rope_order_per_final_walk_then_is_unreached(rg, zones, capsys):
+    # 14b: two blinks up, then the jump off toward the target node's x (105 < 106), after each of the 5 final walks.
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == ([WALK_320] + ORDER_UP_LEFT) * 5
+    assert result.outcome is UNREACHED
+    assert result.detail == "not in reach after 5 walks: char (106, 45), rune (110, 39); rope keys: 15"
+    assert result.walks == 5 and result.legs == 1 and result.lost is False
+    assert f.exits == [RopeExit(None, ORDER_UP_LEFT_KEYS)] * 5
+    assert capsys.readouterr().out == ""  # the approach writes no console line
+
+
+@pytest.mark.parametrize(("read", "rune", "with_zones"), [((106, 45), MID_RIGHT_RUNE, False),
+                                                          ((86, 60), FLOOR_RUNE, True)])
+def test_outside_every_zone_a_walk_that_did_nothing_gets_no_rope_key(rg, zones, read, rune, with_zones):
+    # 14c: RopeZones.EMPTY, or a read outside every zone.
+    f = _fakes(rg, [read], ropes=zones if with_zones else RopeZones.EMPTY)
+    result = _run(f.approach, rune)
+    assert _keys(f) == [WALK_320] * 5
+    assert result.outcome is UNREACHED and "rope keys" not in result.detail
+
+
+def test_at_the_ropes_foot_a_walk_that_did_nothing_gets_two_teleports_down_and_a_jump_off(rg, zones):
+    # 14d, QB243's accepted false trigger: (106, 60) is on the floor (A1, node (105, 60)) and in the zone's foot rows.
+    # Down gap 1 < up gap 17; the jump off goes right, toward the target node's x 113.
+    f = _fakes(rg, [(106, 60)], ropes=zones)
+    _move_reads(f, at="jump_off", then=(109, 60), last=(113, 60))
+    result = _run(f.approach, (113, 57))  # ground (113, 60), target node (113, 60)
+    assert _keys(f) == [("walk", (Key.RIGHT, 560.0)), ("teleport", (Key.DOWN,)), ("teleport", (Key.DOWN,)),
+                        ("jump_off", (Key.RIGHT,)), WALK_320]
+    assert result.outcome is None and result.walks == 2 and result.legs == 1
+    assert result.detail == "in reach at (113, 60); rope keys: 3"
+
+
+def test_a_stop_inside_the_rope_hold_is_stopped_with_no_rope_key(rg: RouteGraph, zones: RopeZones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    # Reads 1-5: the step-3 read, two settle reads, leave_rope's first read, then the hold's first re-read.
+    f.positions.on_read = lambda k: f.stop.set() if k == 5 else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert result.outcome is AttemptOutcome.STOPPED
+    assert _keys(f) == [WALK_320]
+
+
+@pytest.mark.parametrize(("error", "expected", "detail"),
+                         [(InputError.ABORTED, AttemptOutcome.STOPPED, "stopped"),
+                          (InputError.LINK_LOST, AttemptOutcome.LINK_DOWN, "rope key: link down"),
+                          (InputError.NOT_CONNECTED, AttemptOutcome.LINK_DOWN, "rope key: link down")])
+def test_a_rope_key_aborted_or_with_the_link_down_ends_the_run(rg, zones, error, expected, detail):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.fail_next["teleport"] = [error]
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert result.outcome is expected and result.detail == detail  # the failed key pressed nothing: no count
+    assert f.exits == [RopeExit(expected, ())]
+    assert _keys(f) == [WALK_320, ("teleport", (Key.UP,))]
+
+
+def test_a_link_down_on_a_later_rope_key_counts_the_keys_sent_before_it(rg: RouteGraph, zones: RopeZones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.fail_next["jump_off"] = [InputError.LINK_LOST]
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert result.outcome is AttemptOutcome.LINK_DOWN
+    assert result.detail == "rope key: link down; rope keys: 2"
+    assert _keys(f) == [WALK_320] + ORDER_UP_LEFT
+
+
+def test_a_rope_key_that_fails_otherwise_ends_its_order_and_the_next_key_is_a_final_walk(rg, zones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.fail_next["teleport"] = [InputError.TOO_LONG]
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [WALK_320, ("teleport", (Key.UP,))] + ([WALK_320] + ORDER_UP_LEFT) * 4
+    assert result.outcome is UNREACHED and result.detail.endswith("; rope keys: 12")
+
+
+def test_a_failed_final_walk_never_reaches_leave_rope(rg: RouteGraph, zones: RopeZones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.fail_next["walk"] = [InputError.TOO_LONG]
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [WALK_320] and f.exits == []
+    assert result.outcome is UNREACHED and result.detail == "final walk failed: TOO_LONG"
+
+
+@pytest.mark.parametrize(("read", "rune", "order"),
+                         [((106, 45), (114, 40), [("teleport", Key.UP), ("teleport", Key.UP), ("jump_off", Key.RIGHT)]),
+                          ((106, 60), (113, 57),
+                           [("teleport", Key.DOWN), ("teleport", Key.DOWN), ("jump_off", Key.RIGHT)])])
+def test_the_rope_keys_after_a_walk_are_the_walkers_own(ff2: FF2, zones: RopeZones, read, rune, order):
+    # 14f, the drift guard (RUNE224-U05-ADJ cost (i)): leave_rope's trigger, hold and counter are a copy of walk_leg's,
+    # so the same reads through a real RouteWalker and through the approach give the same rope keys.
+    rg = ff2.rg
+    node = target_node(rg, rune, RuneParams()).unwrap()[0]  # (118, 43) for (i), (113, 60) for (ii)
+    clock = FakeClock()
+    positions = ScriptedPositions([read], clock=clock)
+    layer = SpyLayer(clock=clock)
+    walker = RouteWalker(rg, ff2.rotation, layer, positions, clock, MemorySink(),  # pyright: ignore[reportArgumentType]
+                         np.random.default_rng(1), WalkerConfig(use_stimulus=False, leg_timeout_s=3.0), ropes=zones)
+    walker.walk_leg(0, 0, None, node)
+    f = _fakes(rg, [read], ropes=zones)
+    _run(f.approach, rune)
+    holds = []
+    for spy, reads in ((layer, positions), (f.layer, f.positions)):
+        names = [name for name, _, _ in spy.calls]
+        assert names[0] == "walk" and spy.calls[0][1][0] is Key.RIGHT  # walk lengths are not compared
+        assert [(name, args[0]) for name, args, _ in spy.calls[1:names.index("walk", 1)]] == order
+        # Every read equals the one the walk was sent from: the first rope key comes rope_still_s after the read that
+        # started the hold, and as many reads after the walk in both.
+        walk_t, key_t = spy.times[0], spy.times[1]
+        between = [t for t in reads.times if walk_t < t < key_t]
+        assert key_t - between[-3] >= ROPE_STILL_NS
+        holds.append((len(between), key_t - walk_t))
+    print(f"C15 test 14f: reads and ns from the walk to the first rope key, walker then approach: {holds}")
+    assert holds[0][0] == holds[1][0]
+    assert abs(holds[0][1] - holds[1][1]) < 1_000_000  # 1 ms: only FakeClock's 1 us per clock read differs
+
+
+def test_the_rope_key_count_is_per_run(rg: RouteGraph, zones: RopeZones):
+    # 14g (RUNE225-F1R-m3): C18 step 4's leave_rope call between two runs adds nothing to the next run's count.
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    assert _run(f.approach, MID_RIGHT_RUNE).detail.endswith("; rope keys: 15")
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]  # (105, 42)
+    left = f.approach.leave_rope((106, 45), node)
+    assert left == RopeExit(None, ORDER_UP_LEFT_KEYS)
+    assert _run(f.approach, MID_RIGHT_RUNE).detail.endswith("; rope keys: 15")
+
+
+# leave_rope called on its own (as C18 step 4 calls it): step 7's paths one by one.
+
+
+def _leave(rg: RouteGraph, reads, *, ropes: RopeZones, sent_from=(106, 45), use_stimulus: bool = False):
+    f = _fakes(rg, reads, ropes=ropes, use_stimulus=use_stimulus)
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]  # (105, 42): the jump off goes left
+    return f, f.approach.leave_rope(sent_from, node)
+
+
+@pytest.mark.parametrize(("sent_from", "with_zones"), [((86, 60), True), ((106, 52), True), ((106, 45), False)])
+def test_leave_rope_with_no_trigger_returns_at_once_and_reads_nothing(rg, zones, sent_from, with_zones):
+    # Outside every zone; in a zone but not placed (step 4's, and the walker's); no zones at all.
+    f, left = _leave(rg, [sent_from], ropes=zones if with_zones else RopeZones.EMPTY, sent_from=sent_from)
+    assert (left.outcome, left.keys) == (None, ())
+    assert f.positions.reads == 0 and f.layer.calls == []
+
+
+@pytest.mark.parametrize("reads", [[(106, 46)], [(106, 45), (106, 46)], [STALE], [(106, 45), STALE]])
+def test_leave_rope_ends_with_no_key_on_a_read_that_moved_or_no_read(rg: RouteGraph, zones: RopeZones, reads):
+    # A different first read, a different read in the hold, no read for settle_timeout_s, at the start or in the hold.
+    f, left = _leave(rg, reads, ropes=zones)
+    assert (left.outcome, left.keys) == (None, ())
+    assert f.layer.calls == []
+
+
+def test_a_stale_read_in_the_rope_hold_neither_restarts_nor_ends_it(rg: RouteGraph, zones: RopeZones):
+    f, left = _leave(rg, [(106, 45), STALE, (106, 45)], ropes=zones)
+    assert left.keys == ORDER_UP_LEFT_KEYS
+    poll_ns = int(MovementParams().poll_s * S)
+    assert ROPE_STILL_NS <= f.layer.times[0] - f.positions.times[0] < ROPE_STILL_NS + poll_ns
+
+
+def test_a_miss_in_the_rope_hold_restarts_it_from_the_next_read_and_keeps_the_order(rg, zones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+
+    def after_the_first_key(name: str, args: tuple) -> None:
+        # Then: two settle reads, leave_rope's read, a miss, and the read that starts the hold again (read 8).
+        if len(f.layer.calls) == 1:
+            f.positions.set([(106, 45)] * 3 + ["miss", (106, 45)])
+
+    f.layer.on_call = after_the_first_key
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    left = f.approach.leave_rope((106, 45), node)
+    assert left.keys == ORDER_UP_LEFT_KEYS  # tries kept: not a third teleport
+    assert f.positions.times[6] - f.positions.times[5] < ROPE_STILL_NS  # the miss came inside the hold
+    assert f.layer.times[1] - f.positions.times[7] >= ROPE_STILL_NS
+
+
+def test_a_stop_in_the_settle_after_a_rope_key_returns_stopped_with_the_keys_sent(rg, zones):
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.positions.on_read = lambda k: f.stop.set() if k == 4 else None  # read 4: the settle's first after the teleport
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    left = f.approach.leave_rope((106, 45), node)
+    assert (left.outcome, left.keys) == (AttemptOutcome.STOPPED, ("teleport UP",))
+
+
+@pytest.mark.parametrize("use_stimulus", [False, True])
+def test_a_rope_keys_stimulus_is_the_held_reads_clock_time(rg: RouteGraph, zones: RopeZones, use_stimulus):
+    f, _ = _leave(rg, [(106, 45)], ropes=zones, use_stimulus=use_stimulus)
+    stimulus = f.layer.calls[0][2]
+    if use_stimulus:  # read 3 ends the hold: its stamp is after it and before the teleport
+        assert stimulus is not None and f.positions.times[2] < stimulus <= f.layer.times[0] < f.positions.times[3]
+    else:
+        assert stimulus is None
