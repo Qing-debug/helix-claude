@@ -30,8 +30,9 @@ takes any name, used the same way every time.
 Exit codes: 0 at least one frame saved; 1 none saved, or a write failed (the frames saved before it stay); 2 refused, always
 before the camera is made: an `--out` that does not resolve inside `data/runes/capture/` (or is that folder itself), is a
 file or holds anything, `--minutes` not finite and above 0, `--every-s` not finite and at least 0.5 (a full-frame PNG
-write takes a noticeable part of a second), `--max-frames` below 1. At the end it prints `<saved> frames, <misses>
-misses in <out>`, the mean PNG size and the next commands (`rune_icon sheets`, then `draft` for Hong's label check, H-3).
+write takes a noticeable part of a second), either one so large that its nanoseconds are not finite (1e300), `--max-frames`
+below 1. At the end it prints `<saved> frames, <misses> misses in <out>`, the mean PNG size and the next commands
+(`rune_icon sheets`, then `draft` for Hong's label check, H-3).
 
 Imports: the camera (`src.vision.camera`, bettercam, Windows only) and `CameraFrameSource` are imported inside
 `_make_frames`, and `RealClock` inside `_make_clock`; `Clock` and `FrameSource` are imported under `TYPE_CHECKING` only
@@ -73,11 +74,13 @@ class CaptureCount:
 
 
 def _check_arguments(every_s: float, seconds: float, max_frames: int) -> Result[None, str]:
-    if not (math.isfinite(seconds) and seconds > 0):
-        return Failure(f"the capture time (--minutes) must be a finite number above 0, got {seconds!r} s")
-    if not (math.isfinite(every_s) and every_s >= MIN_EVERY_S):
+    # the nanosecond values `capture` rounds below must be finite too: 1e300 s * 1e9 is inf, and `round(inf)` raises
+    if not (math.isfinite(seconds * 1e9) and seconds > 0):
+        return Failure(f"the capture time (--minutes) must be a finite number above 0 (and not so large that its "
+                       f"nanoseconds overflow), got {seconds!r} s")
+    if not (math.isfinite(every_s * 1e9) and every_s >= MIN_EVERY_S):
         return Failure(f"--every-s must be a finite number of at least {MIN_EVERY_S:g} (a full-frame PNG write takes "
-                       f"a noticeable part of a second), got {every_s!r}")
+                       f"a noticeable part of a second; not so large that its nanoseconds overflow), got {every_s!r}")
     if isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 1:
         return Failure(f"--max-frames must be a whole number of at least 1, got {max_frames!r}")
     return Success(None)

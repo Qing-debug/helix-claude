@@ -213,13 +213,16 @@ def _refusal_cases(rig: Rig) -> dict[str, list[str]]:
         "minutes 0": ["--out", new, "--minutes", "0"],
         "minutes nan": ["--out", new, "--minutes", "nan"],
         "minutes inf": ["--out", new, "--minutes", "inf"],
+        "minutes 1e300": ["--out", new, "--minutes", "1e300"],  # finite, but its nanoseconds are inf (RUNE231-U13R m1)
         "every-s 0.1": ["--out", new, "--minutes", "1", "--every-s", "0.1"],
+        "every-s 1e300": ["--out", new, "--minutes", "1", "--every-s", "1e300"],  # the same for the interval
         "max-frames 0": ["--out", new, "--minutes", "1", "--max-frames", "0"],
     }
 
 
 @pytest.mark.parametrize("case", ["outside", "the capture folder itself", "a non-empty folder", "a file", "minutes 0",
-                                  "minutes nan", "minutes inf", "every-s 0.1", "max-frames 0"])
+                                  "minutes nan", "minutes inf", "minutes 1e300", "every-s 0.1", "every-s 1e300",
+                                  "max-frames 0"])
 def test_9_a_refusal_exits_2_before_the_camera_is_made_and_writes_nothing(rig, capsys, case):
     argv = _refusal_cases(rig)[case]
     before = rig.tree()
