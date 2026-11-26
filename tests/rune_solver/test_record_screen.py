@@ -229,11 +229,20 @@ def test_9_a_refusal_exits_2_before_the_camera_is_made_and_writes_nothing(rig, c
     assert capsys.readouterr().err.startswith("error: ")
 
 
+def test_9b_the_capture_folder_itself_is_refused_even_when_it_is_empty(rig, capsys):
+    before = rig.tree()
+    assert record_screen.main(["--out", str(rig.root), "--minutes", "1"]) == 2
+    assert rig.made == 0
+    assert rig.tree() == before
+    assert capsys.readouterr().err.startswith("error: --out must be a folder inside ")
+
+
 # ---- Test 10: runs ----
 
 
 def test_10_frames_saved_exit_0_and_print_the_counts_and_the_sheets_command(rig, capsys):
-    rig.frames = FakeFrames([_bgr(k) for k in range(13)], clock=rig.clock)
+    shots = [_bgr(k) for k in range(13)]
+    rig.frames = FakeFrames(shots, clock=rig.clock)
     out = rig.root / "Arcana - X_2026-11-27"
     assert record_screen.main(["--out", str(out), "--minutes", "1", "--every-s", "5"]) == 0
     printed = capsys.readouterr().out
@@ -243,7 +252,10 @@ def test_10_frames_saved_exit_0_and_print_the_counts_and_the_sheets_command(rig,
             '--out "data/runes/spawn/Arcana - X_2026-11-27"') in printed
     assert 'rune_icon draft --set "data/runes/spawn/Arcana - X_2026-11-27" --icon assets/rune' in printed
     assert rig.made == 1
-    assert [t for _, t in _loaded(out)] == rig.frames.stamps
+    loaded = _loaded(out)
+    assert [t for _, t in loaded] == rig.frames.stamps
+    # saved as the camera gave them (BGR, `rgb=False`): no channel swap on the way to disk
+    assert all(np.array_equal(frame, shot) for (frame, _), shot in zip(loaded, shots, strict=True))
     assert sorted(p.name for p in out.iterdir()) == [f"{k:05d}.png" for k in range(13)] + ["stamps.csv"]
 
 
@@ -284,6 +296,17 @@ def test_10_ctrl_c_after_two_frames_exits_0_with_both_frames_and_both_stamps_on_
     assert (out / "stamps.csv").read_bytes() == f"index,t_ns\n0,{s0}\n1,{s1}\n".encode("ascii")
     assert sorted(p.name for p in out.iterdir()) == ["00000.png", "00001.png", "stamps.csv"]
     assert len(_loaded(out)) == 2
+
+
+def test_10b_ctrl_c_inside_capture_closes_the_appender_and_returns_the_counts_so_far(tmp_path):
+    clock = InterruptingClock()
+    lines: list[str] = []
+    appender = FrameAppender.open(tmp_path / "cap", rgb=False).unwrap()
+    got = capture(FakeFrames([_bgr(1)], clock=clock), appender, 5, 60, 1000, clock, log=lines.append)
+    assert got == Success(CaptureCount(2, 0))
+    assert lines == ["stopped (Ctrl+C)"]
+    assert not is_successful(appender.append(_bgr(9), 1))  # closed by `capture`: an append after close is a Failure
+    assert len(_loaded(tmp_path / "cap")) == 2
 
 
 def test_10_a_write_failure_exits_1_and_keeps_the_frames_before_it(rig, capsys, monkeypatch):
