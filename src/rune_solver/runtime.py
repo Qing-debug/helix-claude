@@ -84,13 +84,18 @@ class CameraFrameSource:
 
         A region that is not four whole numbers with `x2 > x1`, `y2 > y1`, all at least 0 and inside the last full
         frame (when one was taken) is a `Failure` before the camera is called; so are a failed grab and an empty burst.
+        A whole number may be a numpy integer (not a bool); the camera always gets plain Python ints.
         """
         bad = self._region_problem(region)
         if bad is not None:
             return Failure(f"bad burst region {region!r}: {bad}")
+        # bettercam 1.0.0's crop does ctypes pointer arithmetic with the region (`NumpyProcessor.process`,
+        # `bettercam/processor/numpy_processor.py:43, :54`), where a numpy y1 raises TypeError or OverflowError, neither
+        # caught here, so numpy integers become Python ints before the camera sees them (RUNE230-U12R I1).
+        x1, y1, x2, y2 = (int(v) for v in region)
         errors = _capture_errors()
         try:
-            frames = self._camera.burst_frame(region, duration_s)
+            frames = self._camera.burst_frame((x1, y1, x2, y2), duration_s)
         except errors as error:
             return Failure(f"burst failed: {error}")
         if not frames:

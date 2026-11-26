@@ -77,6 +77,18 @@ def test_full_frame_on_a_still_screen_fails_naming_the_time_out_within_0_6_s():
     assert len(camera.grab_regions) >= 15  # the wait inside the grab is the only pacing: no sleep of its own
 
 
+def test_full_frame_asks_again_at_once_after_a_none_with_no_sleep_of_its_own():
+    # 200 instant Nones, then a frame: the 201 tries take well under 50 ms (a 1 ms sleep per None would take 200 ms).
+    frame = _frame()
+    camera = FakeCamera([None] * 200 + [(frame, 9)])
+    start = time.perf_counter()
+    got = CameraFrameSource(camera).full_frame()
+    elapsed = time.perf_counter() - start
+    assert is_successful(got) and got.unwrap()[0] is frame
+    assert len(camera.grab_regions) == 201
+    assert elapsed < 0.05
+
+
 # ---- Test 10: burst's region check, the camera's errors, an empty burst ----
 
 
@@ -85,8 +97,11 @@ def _check_burst_cases() -> None:
         (10, 10, 10, 20),   # x2 == x1
         (10, 10, 5, 20),    # x2 < x1
         (10, 20, 30, 20),   # y2 == y1
-        (-1, 0, 10, 10),    # a negative value
+        (-1, 0, 10, 10),    # a negative x1
+        (0, -1, 10, 10),    # a negative y1
         (0, 0, 10.0, 10),   # a float
+        (False, 0, 10, 10),     # a bool is not a whole number here (RUNE230-U12-D1)
+        (np.False_, 0, 10, 10),  # nor is numpy's bool
         (0, 0, 10),         # not four values
     ]
     for region in bad_regions:
@@ -109,6 +124,22 @@ def _check_burst_cases() -> None:
     assert isinstance(kept, tuple) and len(kept) == 2 and all(a is b for a, b in zip(kept, frames))
     assert camera.bursts == [((90, 50, 100, 60), 1.2)]
 
+    # The bound is the last full frame's size, not the first's: a smaller frame next (50 x 30) narrows it.
+    camera = FakeCamera([(_frame(100, 60), 5), (_frame(50, 30), 6)], burst_frames=frames)
+    source = CameraFrameSource(camera)
+    assert is_successful(source.full_frame()) and is_successful(source.full_frame())
+    assert not is_successful(source.burst((0, 0, 60, 40), 1.2))
+    assert camera.bursts == []
+    assert is_successful(source.burst((0, 0, 50, 30), 1.2))
+
+    # Numpy integers (a box computed with numpy) are whole numbers: accepted, and the camera gets them as Python ints,
+    # because bettercam's crop does ctypes pointer arithmetic with them (RUNE230-U12-D1, RUNE230-U12R I1).
+    camera = FakeCamera(burst_frames=frames)
+    got = CameraFrameSource(camera).burst((np.int64(0), np.int32(2), np.uint16(8), np.int64(6)), 1.2)
+    assert is_successful(got)
+    sent, _ = camera.bursts[0]
+    assert sent == (0, 2, 8, 6) and type(sent) is tuple and all(type(v) is int for v in sent)
+
     camera = FakeCamera(burst_error=ValueError("Invalid Region: Region should be in 1920x1080"))
     got = CameraFrameSource(camera).burst((0, 0, 10, 10), 1.2)
     assert not is_successful(got)
@@ -126,6 +157,14 @@ def _check_burst_cases() -> None:
 
 def test_burst_refuses_a_bad_region_and_turns_errors_and_an_empty_burst_into_failures():
     _check_burst_cases()
+
+
+def test_an_error_that_is_not_one_of_the_three_comes_out():
+    # Only ValueError, OSError and COMError (a failed grab) become a Failure; anything else is a bug and is raised.
+    with pytest.raises(RuntimeError, match="a bug"):
+        CameraFrameSource(FakeCamera([RuntimeError("a bug")])).full_frame()
+    with pytest.raises(RuntimeError, match="a bug"):
+        CameraFrameSource(FakeCamera(burst_error=RuntimeError("a bug"))).burst((0, 0, 10, 10), 1.2)
 
 
 # ---- Test 11: no capture module on import ----
