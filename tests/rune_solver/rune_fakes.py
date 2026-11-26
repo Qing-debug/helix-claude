@@ -2,7 +2,8 @@
 directory on sys.path; there is no conftest), as `tests/input/input_fakes.py`.
 
 C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeClock`; C15 (the approach, build unit
-U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; later tasks add their own.
+U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen capture, build unit U13) added
+`FakeFrames`; later tasks add their own.
 """
 import threading
 from collections.abc import Callable, Sequence
@@ -28,6 +29,35 @@ class FakeClock:
 
     def sleep(self, seconds: float) -> None:
         self.now += int(seconds * 1e9)
+
+
+class FakeFrames:
+    """A `FrameSource` (R5) with only `full_frame`: call k returns `script[k]`, the last entry again once the script is
+    used up. An array entry is a `Success` of `(frame, t_ns)`, stamped with the clock's `now_ns()` (with no clock, the
+    call's number from 0); a string is a `Failure`. Each call counts in `calls` and, with a clock, appends the clock's
+    `now` at the call to `times`; then `on_call(k)` runs (k counts from 1), e.g. to move the clock on for a slow grab,
+    and only then is the stamp taken. `stamps` holds the stamps given, in order."""
+
+    def __init__(self, script: Sequence, *, clock=None, on_call: Callable[[int], None] | None = None) -> None:
+        self._script = list(script)
+        self._clock = clock
+        self.on_call = on_call
+        self.calls = 0
+        self.times: list[int] = []
+        self.stamps: list[int] = []
+
+    def full_frame(self):
+        self.calls += 1
+        if self._clock is not None:
+            self.times.append(self._clock.now)
+        if self.on_call is not None:
+            self.on_call(self.calls)
+        entry = self._script[min(self.calls, len(self._script)) - 1]
+        if isinstance(entry, str):
+            return Failure(entry)
+        t_ns = self._clock.now_ns() if self._clock is not None else self.calls - 1
+        self.stamps.append(t_ns)
+        return Success((entry, t_ns))
 
 
 class FakeShared:
