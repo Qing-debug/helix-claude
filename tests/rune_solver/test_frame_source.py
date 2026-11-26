@@ -161,10 +161,13 @@ def test_burst_refuses_a_bad_region_and_turns_errors_and_an_empty_burst_into_fai
 
 def test_an_error_that_is_not_one_of_the_three_comes_out():
     # Only ValueError, OSError and COMError (a failed grab) become a Failure; anything else is a bug and is raised.
-    with pytest.raises(RuntimeError, match="a bug"):
-        CameraFrameSource(FakeCamera([RuntimeError("a bug")])).full_frame()
-    with pytest.raises(RuntimeError, match="a bug"):
-        CameraFrameSource(FakeCamera(burst_error=RuntimeError("a bug"))).burst((0, 0, 10, 10), 1.2)
+    # TypeError and OverflowError are the two errors a numpy region made bettercam raise (RUNE230-U12R I1): they must
+    # come out too, so the caught errors are never widened to hide them (RUNE230-U12MERGE, U12FR m1).
+    for error_type in (RuntimeError, TypeError, OverflowError):
+        with pytest.raises(error_type, match="a bug"):
+            CameraFrameSource(FakeCamera([error_type("a bug")])).full_frame()
+        with pytest.raises(error_type, match="a bug"):
+            CameraFrameSource(FakeCamera(burst_error=error_type("a bug"))).burst((0, 0, 10, 10), 1.2)
 
 
 # ---- Test 11: no capture module on import ----
