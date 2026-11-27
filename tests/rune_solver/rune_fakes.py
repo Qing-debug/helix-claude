@@ -4,8 +4,10 @@ directory on sys.path; there is no conftest), as `tests/input/input_fakes.py`.
 C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeClock`; C15 (the approach, build unit
 U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen capture, build unit U13) added
 `FakeFrames`; C16 (the solve attempt, build unit U17) gave `FakeFrames` its `burst` and added `FakePanelDetector`,
-`FakeArrowDetector` and `FakeSpin`; later tasks add their own.
+`FakeArrowDetector` and `FakeSpin`; C17 (the outcome read, build unit U19) added `TimedShared` and
+`RecordingPanelDetector`; later tasks add their own.
 """
+import bisect
 import threading
 from collections.abc import Callable, Sequence
 
@@ -293,3 +295,47 @@ class FakeSpin:
             self.on_solve(len(self.indices))
         entry = _scripted(self._script, len(self.indices))
         return Failure(entry) if isinstance(entry, str) else Success(entry)
+
+
+class RecordingPanelDetector(FakePanelDetector):
+    """A `FakePanelDetector` (scripted `find` results, `calls` counted) that also appends each frame `find` was given
+    to `frames` and, with a clock, the clock's `now` at the call to `times` (C17's panel check)."""
+
+    def __init__(self, script: Sequence, *, clock=None) -> None:
+        super().__init__(script)
+        self._clock = clock
+        self.frames: list = []
+        self.times: list[int] = []
+
+    def find(self, frame_bgr):
+        self.frames.append(frame_bgr)
+        if self._clock is not None:
+            self.times.append(self._clock.now)
+        return super().find(frame_bgr)
+
+
+class TimedShared:
+    """What C17's outcome read takes of `SharedInfo`, on the `FakeClock`'s time: `minimap_frame_lock` and
+    `minimap_frame`, the latest frame of `frames` (`(t_ns, frame)` pairs in time order; a frame may be None) due at
+    the clock's `now` (`t_ns <= now`, read without moving the clock), None before the first is due, and the same object
+    while it stays the latest. Every read counts in `reads`, appends to `reads_locked` whether the lock was held (as
+    `FakeShared.reads_locked`), then runs `on_read(k)` (k counts from 1), e.g. to set the stop event."""
+
+    def __init__(self, clock, frames: Sequence, *, on_read: Callable[[int], None] | None = None) -> None:
+        self.minimap_frame_lock = threading.Lock()
+        self._clock = clock
+        self._times = [t_ns for t_ns, _ in frames]
+        assert self._times == sorted(self._times), "frames must be in time order"
+        self._frames = [frame for _, frame in frames]
+        self.on_read = on_read
+        self.reads = 0
+        self.reads_locked: list[bool] = []
+
+    @property
+    def minimap_frame(self):
+        self.reads += 1
+        self.reads_locked.append(self.minimap_frame_lock.locked())
+        if self.on_read is not None:
+            self.on_read(self.reads)
+        due = bisect.bisect_right(self._times, self._clock.now)
+        return self._frames[due - 1] if due else None
