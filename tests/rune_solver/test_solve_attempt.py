@@ -410,6 +410,13 @@ def test_a_retry_method_that_repeats_a_failed_answer_or_fails_is_passed_over(mon
     assert c[R[1]].indices == [1, 2] and c[R[2]].indices == [1, 2] and c[R[3]].indices == [1, 2]
 
 
+def test_a_retry_answer_with_no_key_is_passed_over_and_raises_nothing(monkeypatch):
+    rig, c = _retry_rig(monkeypatch, {R[1]: (Arrow.SPINNING,), R[2]: (Arrow.RIGHT,)})
+    res = rig.run(avoid=frozenset({(SPUN, SHIPPED)}))
+    assert res.outcome is None and res.pressed == ("UP", "RIGHT", "RIGHT", "RIGHT")
+    assert res.detail == f"retry method {R[2]}" and c[R[1]].indices == [1, 2]
+
+
 @pytest.mark.parametrize("script", [(Arrow.DOWN, Arrow.LEFT), ("no turn-back found",)], ids=["repeat", "fail"])
 def test_every_method_repeating_or_failing_presses_the_shipped_answer_and_says_so(monkeypatch, script):
     rig, c = _retry_rig(monkeypatch, {name: script for name in R[1:]})
