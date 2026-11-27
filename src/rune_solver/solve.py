@@ -6,12 +6,19 @@ can fail comes back as an `AttemptResult` whose `outcome` names it; it never rai
 every call it makes returns a `Result`. A stop seen at any step before the arrow keys ends it `STOPPED` with nothing
 more sent. `outcome is None` means the arrow keys were sent and C17 reads what happened.
 
+No repeated failed answer (DC9, PC201; build unit U18): `avoid` holds the rune's `(read, pressed)` pairs that already
+failed (C18 passes them). When a read with a spinning arrow would press one of them again, the next methods of
+`spinning.RETRY_ORDER` solve the same burst, in order, and the first new answer is pressed ("retry method <name>" in
+`detail`); with none new, the shipped answer is pressed again and `detail` says so. A read with no spinning arrow
+ignores `avoid`.
+
 The stimuli are DC6's: Space carries `t_arrived_ns`, the arrow keys the stamp of the frame the panel was read on, or of
 the last burst frame when an arrow spun. `clock` must be the clock of those stamps (perf_counter_ns) at runtime. The
 attempt never calls `release_all` and sleeps only in the panel wait. C17 adds the outcome part to this module.
 """
 
 import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -24,7 +31,7 @@ from src.route.ports import Clock
 from src.rune_solver import spinning
 from src.rune_solver.arrows import Arrow, ArrowBox, PanelRead, keys_for
 from src.rune_solver.attempt_log import AttemptOutcome
-from src.rune_solver.burst import burst_region, crop_arrow_series, to_frame_xyxy
+from src.rune_solver.burst import ArrowSeries, burst_region, crop_arrow_series, to_frame_xyxy
 from src.rune_solver.detector import ArrowDetector, PanelDetector, ReadError, read_panel
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
@@ -32,6 +39,7 @@ from src.rune_solver.spinning import SpinSolver
 
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})  # as trip.py's and the walker's
+_NO_NEW_ANSWER = "no retry method gives a new answer: pressed the shipped answer again"
 
 
 @dataclass(frozen=True)
@@ -94,9 +102,17 @@ def _key_name(key: Key) -> str:
     return name
 
 
+def _key_names(keys: Sequence[Key]) -> tuple[str, ...]:
+    return tuple(_key_name(key) for key in keys)
+
+
 def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDetector, spin: SpinSolver,
-            clock: Clock, stop: threading.Event, params: RuneParams, t_arrived_ns: int) -> AttemptResult:
-    """One solve attempt from the moment the character stands at the rune (C16 steps 1-7). Never raises."""
+            clock: Clock, stop: threading.Event, params: RuneParams, t_arrived_ns: int,
+            avoid: frozenset[tuple[tuple[str, ...], tuple[str, ...]]] = frozenset()) -> AttemptResult:
+    """One solve attempt from the moment the character stands at the rune (C16 steps 1-7). Never raises.
+
+    `avoid`: this rune's failed `(read, pressed)` pairs from C18; an answer that would repeat one takes the next method
+    of `spinning.RETRY_ORDER` whose answer is new, named in `detail` (DC9, PC201)."""
     progress = _Progress(spin.name)
     # 1. A stop before anything is sent
     if stop.is_set():
@@ -125,6 +141,7 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
     # 4. Spinning arrows: one burst for all of them, then one solve per arrow, left to right
     directions = [box.cls for box in panel.arrows]
     spinning_at = [i for i, box in enumerate(panel.arrows) if box.cls is Arrow.SPINNING]
+    series_of: dict[int, ArrowSeries] = {}  # each spinning arrow's series, kept for the retry methods
     if not spinning_at:
         progress.t_read_ns = panel.t_ns
     else:
@@ -140,7 +157,8 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
             series = crop_arrow_series(progress.burst, region, i, boxes[i])
             if not is_successful(series):
                 return progress.end(AttemptOutcome.BAD_READ, f"arrow {i}: {series.failure()}")
-            solved = spin.solve(series.unwrap())
+            series_of[i] = series.unwrap()
+            solved = spin.solve(series_of[i])
             if not is_successful(solved):
                 return progress.end(AttemptOutcome.BAD_READ, f"arrow {i}: {solved.failure()}")
             directions[i] = solved.unwrap()
@@ -150,14 +168,24 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
     keys = keys_for(directions)
     if not is_successful(keys):
         return progress.end(AttemptOutcome.BAD_READ, keys.failure())
+    chosen = keys.unwrap()
+
+    # No repeated failed answer (DC9, PC201): a spinning read whose answer already failed on this rune
+    if spinning_at and (progress.read, _key_names(chosen)) in avoid:
+        retried = _retry(spin.name, progress.read, directions, series_of, avoid)
+        if retried is None:
+            progress.details.append(_NO_NEW_ANSWER)
+        else:
+            name, chosen = retried
+            progress.details.append(f"retry method {name}")
 
     # 6. A stop before the arrow keys (the burst is kept)
     if stop.is_set():
         return progress.end(AttemptOutcome.STOPPED, "stopped before the arrow keys")
 
     # 7. The arrow keys: one sequence, the read as its stimulus (DC6)
-    progress.pressed = tuple(_key_name(key) for key in keys.unwrap())
-    sent = layer.sequence(keys.unwrap(), stimulus_ns=progress.t_read_ns)
+    progress.pressed = _key_names(chosen)
+    sent = layer.sequence(chosen, stimulus_ns=progress.t_read_ns)
     progress.t_keys_done_ns = clock.now_ns()
     if not is_successful(sent):
         error = sent.failure()
@@ -167,6 +195,34 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
             return progress.end(AttemptOutcome.LINK_DOWN, f"arrow keys: {error}")
         return progress.end(None, f"arrow keys: {error}")  # the keys may have reached the game: C17 reads it
     return progress.end(None)
+
+
+def _retry(spin_name: str, read: tuple[str, ...] | None, directions: Sequence[Arrow],
+           series_of: Mapping[int, ArrowSeries], avoid: frozenset[tuple[tuple[str, ...], tuple[str, ...]]]
+           ) -> tuple[str, tuple[Key, ...]] | None:
+    """DC9's switch: the first method after `spin_name` in `spinning.RETRY_ORDER` (all of them when the name is not
+    there) whose answer on the same series, with the static arrows as read, is not a failed pair in `avoid`.
+
+    Returns that method's name and keys, or None when none gives a new answer. A method that fails on an arrow, or a
+    name no candidate of `spinning.all_candidates()` has, gives no answer. Both are read at call time, as METHOD_NAME."""
+    order = spinning.RETRY_ORDER
+    after = order[order.index(spin_name) + 1:] if spin_name in order else order
+    by_name = {candidate.name: candidate for candidate in spinning.all_candidates()}
+    for name in after:
+        solver = by_name.get(name)
+        if solver is None:
+            continue
+        answer = list(directions)
+        for i, series in series_of.items():
+            solved = solver.solve(series)
+            if not is_successful(solved):
+                break
+            answer[i] = solved.unwrap()
+        else:
+            keys = keys_for(answer)
+            if is_successful(keys) and (read, _key_names(keys.unwrap())) not in avoid:
+                return name, keys.unwrap()
+    return None
 
 
 def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, b: ArrowDetector, clock: Clock,

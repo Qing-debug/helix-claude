@@ -1,8 +1,9 @@
-"""Tests for one rune solve attempt (plan task C16, tests 1-8 and 10; build unit U17).
+"""Tests for one rune solve attempt (plan task C16, tests 1-10 and the "no repeated failed answer" tests; build units
+U17 and U18).
 
-Fakes only: rune_fakes' FakeFrames, FakePanelDetector, FakeArrowDetector, FakeSpin, SpyLayer and FakeClock, whose
-`sleep` moves time, so every wait ends. The real `read_panel` runs on the fake detectors. No test sends a key anywhere.
-Test 9 (a real InputLayer over a recording link) comes with C16's "no repeated failed answer" (build unit U18).
+Fakes: rune_fakes' FakeFrames, FakePanelDetector, FakeArrowDetector, FakeSpin, SpyLayer and FakeClock, whose `sleep`
+moves time, so every wait ends. The real `read_panel` runs on the fake detectors. Test 9 runs the real `InputLayer` over
+`RecordingLink`, a link that records the steps and returns Success. No test sends a key anywhere.
 """
 
 import subprocess
@@ -13,10 +14,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from returns.result import Success
 from rune_fakes import S, FakeArrowDetector, FakeClock, FakeFrames, FakePanelDetector, FakeSpin, SpyLayer
 
-from src.input.link import InputError
-from src.input.protocol import Key
+from src.input import input_layer
+from src.input.input_layer import InputLayer
+from src.input.link import InputError, SendReport
+from src.input.protocol import Done, Key, Step
+from src.input.timing import TimingModel
 from src.rune_solver import spinning
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import AttemptOutcome
@@ -50,8 +55,9 @@ class Rig:
     spin: FakeSpin
     stop: threading.Event = field(default_factory=threading.Event)
 
-    def run(self, params: RuneParams = PARAMS) -> AttemptResult:
-        return attempt(self.frames, self.layer, self.a, self.b, self.spin, self.clock, self.stop, params, ARRIVED)
+    def run(self, params: RuneParams = PARAMS, **kwargs) -> AttemptResult:
+        return attempt(self.frames, self.layer, self.a, self.b, self.spin, self.clock, self.stop, params, ARRIVED,
+                       **kwargs)
 
     def sent(self, name: str) -> list[tuple]:
         return [call for call in self.layer.calls if call[0] == name]
@@ -302,6 +308,153 @@ def test_sequence_write_failed_leaves_the_outcome_to_c17_and_names_the_error():
     res = _rig(sequence=InputError.WRITE_FAILED).run()
     assert res.outcome is None and res.detail == "arrow keys: WRITE_FAILED" and res.space_failed is False
     assert res.t_keys_done_ns is not None
+
+
+# ---- Test 9: a real InputLayer over a recording link ----
+
+_REPORT = SendReport(seq=1, sent_ns=1, written_ns=2, accepted_ns=3, done_ns=4, accepted=None,
+                     done=Done(seq=1, status=0, fail_step=None, rc=0, t0_us=0, late_us=()))
+_KEY_OF = {Arrow.UP: Key.UP, Arrow.DOWN: Key.DOWN, Arrow.LEFT: Key.LEFT, Arrow.RIGHT: Key.RIGHT}
+
+
+class RecordingLink:
+    """A `Link` (input_layer.py `Link`) that records each `play`'s steps and each `release_all` in `events`, in order,
+    and returns Success."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def play(self, steps):
+        self.events.append(("play", tuple(steps)))
+        return Success(_REPORT)
+
+    def release_all(self):
+        self.events.append(("release_all",))
+        return Success(_REPORT)
+
+
+def _downs(steps: tuple[Step, ...]) -> list[Key]:
+    """The key that goes down at each step that presses one, in order (a step changes exactly one key, protocol.py)."""
+    downs: list[Key] = []
+    held = Key(0)
+    for step in steps:
+        if step.mask & ~held:
+            downs.append(step.mask & ~held)
+        held = step.mask
+    return downs
+
+
+@pytest.mark.parametrize("arrows", [STATIC, (Arrow.LEFT, Arrow.LEFT, Arrow.DOWN, Arrow.LEFT)])
+def test_a_real_input_layer_plays_space_then_the_arrows_left_to_right_one_down_per_arrow(monkeypatch, arrows):
+    """C16 test 9. The input layer's clock and sleep are the attempt's FakeClock (as tests/route/test_walk_cli.py:576-577),
+    so both reaction waits run on fake time."""
+    clock = FakeClock()
+    monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
+    monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
+    link = RecordingLink()
+    layer = InputLayer(link, TimingModel(np.random.default_rng(9)))
+    frames = FakeFrames((FRAME,), clock=clock)
+    res = attempt(frames, layer, FakePanelDetector((PANEL,)), FakeArrowDetector((_boxes(*arrows),)), FakeSpin(), clock,
+                  threading.Event(), PARAMS, clock.now_ns())
+    assert res.outcome is None and res.detail == ""
+    assert [event[0] for event in link.events] == ["play", "play"]  # exactly two plays and no release_all
+    space, keys = link.events[0][1], link.events[1][1]
+    assert _downs(space) == [Key.SPACE] and {step.mask for step in space} == {Key.SPACE, Key(0)}
+    assert _downs(keys) == [_KEY_OF[arrow] for arrow in arrows]  # left to right, one down per arrow
+    assert {step.mask for step in keys} <= {Key(0), *_KEY_OF.values()}
+    assert res.pressed == tuple(_KEY_OF[arrow].name for arrow in arrows)
+
+
+# ---- No repeated failed answer (DC9, PC201) ----
+
+R = spinning.RETRY_ORDER  # as shipped (C11 step F); the tests only patch which solver each name finds
+SPUN = ("UP", "SPINNING", "SPINNING", "RIGHT")  # the read of SPIN_13
+SHIPPED = ("UP", "DOWN", "LEFT", "RIGHT")  # pressed when the solver answers DOWN, LEFT
+NEVER = "this candidate was not to be asked"
+
+
+def _retry_rig(monkeypatch, scripts: dict[str, tuple], *, spin_name: str = R[0], **kwargs) -> tuple[Rig, dict]:
+    """A rig whose panel spins at indices 1 and 2 and whose solver, named `spin_name`, answers DOWN, LEFT; each name of
+    RETRY_ORDER finds, through `spinning.all_candidates()`, a FakeSpin scripted with `scripts[name]` (with none, it
+    fails)."""
+    candidates = {name: FakeSpin(name, scripts.get(name, (NEVER,))) for name in R}
+    monkeypatch.setattr(spinning, "all_candidates", lambda: tuple(candidates.values()))
+    rig = _rig(boxes=(_boxes(*SPIN_13),), spins=(Arrow.DOWN, Arrow.LEFT), spin_name=spin_name, **kwargs)
+    return rig, candidates
+
+
+def test_retry_order_as_shipped_starts_with_the_shipped_method_and_has_three_more():
+    assert R[0] == spinning.METHOD_NAME and len(R) >= 4  # the tests below take R[1] to R[3]
+
+
+def test_a_repeated_failed_answer_is_replaced_by_the_next_method_of_retry_order_on_the_same_burst(monkeypatch):
+    rig, c = _retry_rig(monkeypatch, {R[0]: (Arrow.RIGHT,), R[1]: (Arrow.LEFT, Arrow.UP), R[2]: (Arrow.DOWN,)})
+    res = rig.run(avoid=frozenset({(SPUN, SHIPPED)}))
+    assert rig.sent("sequence") == [("sequence", ((Key.UP, Key.LEFT, Key.UP, Key.RIGHT),), BURST_STAMPS[-1])]
+    assert res.outcome is None and res.pressed == ("UP", "LEFT", "UP", "RIGHT") and res.read == SPUN
+    assert res.detail == f"retry method {R[1]}"
+    assert c[R[1]].indices == [1, 2] and all(a is b for a, b in zip(c[R[1]].series, rig.spin.series, strict=True))
+    assert rig.frames.burst_calls == [(_spin_region(), PARAMS.burst_s)]  # one burst, solved again, not taken again
+    assert c[R[0]].indices == [] and c[R[2]].indices == [] and c[R[3]].indices == []
+    assert res.t_read_ns == BURST_STAMPS[-1] and res.spinning_method == R[0]  # R7: spin.name; the switch is in detail
+
+
+def test_a_retry_method_that_repeats_a_failed_answer_or_fails_is_passed_over(monkeypatch):
+    rig, c = _retry_rig(monkeypatch, {R[1]: (Arrow.DOWN, Arrow.LEFT), R[2]: (Arrow.UP, "no turn-back found"),
+                                      R[3]: (Arrow.RIGHT,)})
+    # a failed pair of another read does not count against R[3]'s answer
+    avoid = frozenset({(SPUN, SHIPPED), (("UP", "SPINNING", "SPINNING", "LEFT"), ("UP", "RIGHT", "RIGHT", "RIGHT"))})
+    res = rig.run(avoid=avoid)
+    assert res.outcome is None and res.pressed == ("UP", "RIGHT", "RIGHT", "RIGHT")
+    assert res.detail == f"retry method {R[3]}"
+    assert c[R[1]].indices == [1, 2] and c[R[2]].indices == [1, 2] and c[R[3]].indices == [1, 2]
+
+
+@pytest.mark.parametrize("script", [(Arrow.DOWN, Arrow.LEFT), ("no turn-back found",)], ids=["repeat", "fail"])
+def test_every_method_repeating_or_failing_presses_the_shipped_answer_and_says_so(monkeypatch, script):
+    rig, c = _retry_rig(monkeypatch, {name: script for name in R[1:]})
+    res = rig.run(avoid=frozenset({(SPUN, SHIPPED)}))
+    assert rig.sent("sequence") == [("sequence", ((Key.UP, Key.DOWN, Key.LEFT, Key.RIGHT),), BURST_STAMPS[-1])]
+    assert res.outcome is None and res.pressed == SHIPPED
+    assert res.detail == "no retry method gives a new answer: pressed the shipped answer again"
+    assert all(c[name].indices[:1] == [1] for name in R[1:]) and c[R[0]].indices == []
+
+
+@pytest.mark.parametrize("avoid", [None, frozenset(), frozenset({(("UP", "SPINNING", "SPINNING", "LEFT"), SHIPPED)}),
+                                   frozenset({(SPUN, ("UP", "LEFT", "DOWN", "RIGHT"))})],
+                         ids=["default", "empty", "another read", "another answer"])
+def test_an_avoid_without_the_answer_presses_the_shipped_method_as_before(monkeypatch, avoid):
+    rig, c = _retry_rig(monkeypatch, {name: (Arrow.UP,) for name in R})
+    res = rig.run() if avoid is None else rig.run(avoid=avoid)
+    assert res.outcome is None and res.pressed == SHIPPED and res.detail == ""
+    assert all(candidate.indices == [] for candidate in c.values())
+
+
+def test_a_read_with_no_spinning_arrow_ignores_avoid(monkeypatch):
+    _, c = _retry_rig(monkeypatch, {name: (Arrow.UP,) for name in R})
+    rig = _rig()  # the static panel
+    res = rig.run(avoid=frozenset({(_names(STATIC), _names(STATIC_KEYS))}))
+    assert rig.sent("sequence") == [("sequence", (STATIC_KEYS,), rig.frames.stamps[0])]
+    assert res.detail == "" and rig.frames.burst_calls == []
+    assert all(candidate.indices == [] for candidate in c.values())
+
+
+@pytest.mark.parametrize("spin_name, first", [(R[1], R[2]), ("fake-spin", R[0])], ids=["second", "not in the order"])
+def test_the_retry_starts_after_the_solvers_own_place_in_retry_order(monkeypatch, spin_name, first):
+    """The next methods are those after the solver's name; a solver named nowhere in RETRY_ORDER (a test's) has all of
+    them next. The solver's own name is not tried again."""
+    rig, c = _retry_rig(monkeypatch, {name: (Arrow.UP,) for name in R}, spin_name=spin_name)
+    res = rig.run(avoid=frozenset({(SPUN, SHIPPED)}))
+    assert res.pressed == ("UP", "UP", "UP", "RIGHT") and res.detail == f"retry method {first}"
+    assert [name for name in R if c[name].indices] == [first]
+
+
+def test_a_stop_set_by_a_retry_method_ends_stopped_before_the_keys_with_the_burst_kept(monkeypatch):
+    rig, c = _retry_rig(monkeypatch, {R[1]: (Arrow.UP,)})
+    c[R[1]].on_solve = lambda k: rig.stop.set()
+    res = rig.run(avoid=frozenset({(SPUN, SHIPPED)}))
+    assert res.outcome is AttemptOutcome.STOPPED and rig.sent("sequence") == [] and res.pressed is None
+    assert [t for _, t in res.burst] == list(BURST_STAMPS) and rig.layer.released == 0
 
 
 # ---- Test 10: every failure is an AttemptResult; the stamps are set exactly when their step ran ----
