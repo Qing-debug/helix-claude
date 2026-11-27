@@ -1,4 +1,5 @@
-"""Saved frames (plan task C17, contract R7 "Saved frames and outcome cases"; `FrameAppender` is task C21's).
+"""Saved frames and outcome cases (plan task C17, contract R7 "Saved frames and outcome cases"; `FrameAppender` is
+task C21's).
 
 A folder of frames is `NNNNN.png` files plus one `stamps.csv`:
 
@@ -33,24 +34,57 @@ The PNGs go through `cv2.imencode` / `cv2.imdecode` on bytes that `pathlib` and 
 `cv2.imwrite` / `cv2.imread`: those cannot open a path with non-ASCII characters on Windows, and a capture folder is
 named after the map, which may be in another language (`burst.py` and `harness/rune_icon.py` do the same). The files
 are the same PNGs `cv2.imwrite` makes.
+
+An outcome case is a folder holding what one `read_outcome` saw, so it can be replayed (`harness/eval_outcome.py`):
+
+- `case.json`, UTF-8, one JSON object with exactly the keys `CASE_KEYS`: `rune_pos` (2 integers) and `panel_xyxy`
+  (4 integers) as lists, `t_keys_done_ns` an integer, `t_space_ns` and `t_panel_ns` an integer or `null`, `read_as`
+  an `AttemptOutcome` value (`"solved"`, ...) and `detail` a string (the read's).
+- `minimap/`: the read's minimap looks, a frames folder (above) written from RGB, so loaded with `rgb=True`; it is
+  there even when the read had no look (a `stamps.csv` with only its header).
+- `panel/`: the panel check's full frame, a frames folder with one frame, written from BGR; only when the read has one.
+- `expected.txt`: only a person writes it (C22): one line, `solved` or `failed`, with or without a line end (`\\n` or
+  `\\r\\n`). No file means the case is not labelled yet.
+
+`save_outcome_case` checks its values, refuses a folder that exists and is not empty (so no case is overwritten), and
+writes `minimap/`, then `panel/`, then `case.json` last (to `case.json.tmp`, renamed when complete). A folder is a
+case only when it holds `case.json`, so a save that stops part way (a write error, or the process dying) leaves a
+folder that `load_outcome_cases` does not take for a case, never a case with missing parts. `load_outcome_cases`
+checks every key of every `case.json`, and a bad file anywhere is a `Failure` naming it (and the key or line), not a
+case left out.
 """
 
 import contextlib
+import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from numbers import Integral
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 import cv2
 import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
+from src.rune_solver.attempt_log import AttemptOutcome
+
+if TYPE_CHECKING:  # solve.py imports the input layer and the detectors; saving a case needs none of them
+    from src.rune_solver.solve import OutcomeRead
+
 STAMPS_FILE = "stamps.csv"
 STAMPS_HEADER = "index,t_ns"
 _INTEGER = re.compile(r"-?[0-9]+")
+
+CASE_FILE = "case.json"
+CASE_KEYS = ("rune_pos", "panel_xyxy", "t_keys_done_ns", "t_space_ns", "t_panel_ns", "read_as", "detail")
+EXPECTED_FILE = "expected.txt"
+EXPECTED_LABELS = ("solved", "failed")
+MINIMAP_DIR = "minimap"
+PANEL_DIR = "panel"
+_OUTCOMES = frozenset(outcome.value for outcome in AttemptOutcome)
 
 
 def _png_name(index: int) -> str:
@@ -194,3 +228,170 @@ def load_frames(directory: Path, rgb: bool) -> Result[tuple[tuple[np.ndarray, in
         frame = image.unwrap()
         frames.append((cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if rgb else frame, int(fields[1])))
     return Success(tuple(frames))
+
+
+@dataclass(frozen=True)
+class OutcomeCase:
+    name: str  # the case folder's path relative to the root, with `/` (any depth, N4 Q12); "." for the root itself
+    rune_pos: tuple[int, int]
+    panel_xyxy: tuple[int, int, int, int]
+    t_keys_done_ns: int
+    t_space_ns: int | None
+    t_panel_ns: int | None  # Space → panel time for C22 step M (N4 B21)
+    minimaps: tuple[tuple[np.ndarray, int], ...]  # RGB
+    panel_frame: tuple[np.ndarray, int] | None  # BGR
+    read_as: str  # the outcome read_outcome gave at the time ("solved", ...)
+    detail: str  # the read's detail at the time (C22 step O reports a wrong case with its read_as and detail)
+    expected: str | None  # expected.txt: "solved" or "failed"; None = not labelled yet
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, Integral) and not isinstance(value, bool)
+
+
+def _case_problem(case: Mapping[str, object]) -> str:
+    """'' when `case` has exactly `CASE_KEYS` with the types of the module docstring, else the problem, naming the key.
+    Lists and tuples are both taken (`case.json` holds lists, a caller passes tuples)."""
+    for key in CASE_KEYS:
+        if key not in case:
+            return f"missing key {key!r}"
+    for key in case:
+        if key not in CASE_KEYS:
+            return f"unexpected key {key!r}"
+    for key, size in (("rune_pos", 2), ("panel_xyxy", 4)):
+        value = case[key]
+        if not (isinstance(value, (list, tuple)) and len(value) == size and all(_is_int(v) for v in value)):
+            return f"key {key!r} must be {size} integers, got {value!r}"
+    if not _is_int(case["t_keys_done_ns"]):
+        return f"key 't_keys_done_ns' must be an integer, got {case['t_keys_done_ns']!r}"
+    for key in ("t_space_ns", "t_panel_ns"):
+        if case[key] is not None and not _is_int(case[key]):
+            return f"key {key!r} must be an integer or null, got {case[key]!r}"
+    read_as = case["read_as"]
+    if not isinstance(read_as, str) or read_as not in _OUTCOMES:
+        return f"key 'read_as' must be one of {', '.join(sorted(_OUTCOMES))}, got {read_as!r}"
+    if not isinstance(case["detail"], str):
+        return f"key 'detail' must be a string, got {case['detail']!r}"
+    return ""
+
+
+def _optional_int(value: int | None) -> int | None:
+    return None if value is None else int(value)
+
+
+def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tuple[int, int, int, int],
+                      t_keys_done_ns: int, t_space_ns: int | None, t_panel_ns: int | None,
+                      read: OutcomeRead) -> Result[Path, str]:
+    """Write one outcome case into a new folder (layout in the module docstring); `Success` holds the folder.
+
+    The folder and its parents are made. A value `case.json` could not hold, or a folder that exists and is not empty,
+    is a `Failure` before anything is written; a write error is a `Failure` naming the path, and leaves a folder with
+    no `case.json` (not a case). Never writes `expected.txt` (a person does, C22)."""
+    directory = Path(directory)
+    case_path = directory / CASE_FILE
+    case = {"rune_pos": rune_pos, "panel_xyxy": panel_xyxy, "t_keys_done_ns": t_keys_done_ns,
+            "t_space_ns": t_space_ns, "t_panel_ns": t_panel_ns, "read_as": read.outcome, "detail": read.detail}
+    problem = _case_problem(case)
+    if problem:
+        return Failure(f"cannot write {case_path}: {problem}")
+    try:
+        if directory.exists() and not directory.is_dir():
+            return Failure(f"cannot save an outcome case in {directory}: it is a file, not a folder")
+        if directory.is_dir() and any(directory.iterdir()):
+            return Failure(f"cannot save an outcome case in {directory}: the folder is not empty")
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return Failure(f"cannot create {directory}: {error}")
+    minimaps = save_frames(directory / MINIMAP_DIR, read.minimaps, rgb=True)
+    if not is_successful(minimaps):
+        return Failure(minimaps.failure())
+    if read.panel_frame is not None:
+        panel = save_frames(directory / PANEL_DIR, (read.panel_frame,), rgb=False)
+        if not is_successful(panel):
+            return Failure(panel.failure())
+    written = {"rune_pos": [int(v) for v in rune_pos], "panel_xyxy": [int(v) for v in panel_xyxy],
+               "t_keys_done_ns": int(t_keys_done_ns), "t_space_ns": _optional_int(t_space_ns),
+               "t_panel_ns": _optional_int(t_panel_ns), "read_as": AttemptOutcome(read.outcome).value,
+               "detail": read.detail}
+    partial = case_path.with_name(CASE_FILE + ".tmp")
+    try:
+        partial.write_bytes((json.dumps(written, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        os.replace(partial, case_path)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        return Failure(f"cannot write {case_path}: {error}")
+    return Success(directory)
+
+
+def _read_expected(path: Path) -> Result[str | None, str]:
+    if not path.exists():
+        return Success(None)
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return Failure(f"cannot read {path}: {error}")
+    label = text.removesuffix("\n").removesuffix("\r") if text.endswith("\n") else text
+    if label not in EXPECTED_LABELS:
+        return Failure(f"{path}: expected one line, 'solved' or 'failed', got {text!r}")
+    return Success(label)
+
+
+def _load_case(root: Path, folder: Path) -> Result[OutcomeCase, str]:
+    case_path = folder / CASE_FILE
+    try:
+        text = case_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return Failure(f"cannot read {case_path}: {error}")
+    try:
+        case = json.loads(text)
+    except json.JSONDecodeError as error:
+        return Failure(f"{case_path} line {error.lineno}: not valid JSON: {error.msg}")
+    except (ValueError, RecursionError) as error:  # an integer too long to convert, or nesting too deep
+        return Failure(f"{case_path}: not valid JSON: {error}")
+    if not isinstance(case, dict):
+        return Failure(f"{case_path}: expected a JSON object with the keys {', '.join(CASE_KEYS)}")
+    problem = _case_problem(case)
+    if problem:
+        return Failure(f"{case_path}: {problem}")
+    expected = _read_expected(folder / EXPECTED_FILE)
+    if not is_successful(expected):
+        return Failure(expected.failure())
+    minimaps = load_frames(folder / MINIMAP_DIR, rgb=True)
+    if not is_successful(minimaps):
+        return Failure(minimaps.failure())
+    panel_frame: tuple[np.ndarray, int] | None = None
+    panel_dir = folder / PANEL_DIR
+    if panel_dir.exists():
+        panel = load_frames(panel_dir, rgb=False)
+        if not is_successful(panel):
+            return Failure(panel.failure())
+        if len(panel.unwrap()) != 1:
+            return Failure(f"{panel_dir}: expected one panel frame, found {len(panel.unwrap())}")
+        panel_frame = panel.unwrap()[0]
+    return Success(OutcomeCase(
+        name=folder.relative_to(root).as_posix(), rune_pos=tuple(case["rune_pos"]),
+        panel_xyxy=tuple(case["panel_xyxy"]), t_keys_done_ns=case["t_keys_done_ns"], t_space_ns=case["t_space_ns"],
+        t_panel_ns=case["t_panel_ns"], minimaps=minimaps.unwrap(), panel_frame=panel_frame, read_as=case["read_as"],
+        detail=case["detail"], expected=expected.unwrap()))
+
+
+def load_outcome_cases(root: Path) -> Result[tuple[OutcomeCase, ...], str]:
+    """Every folder at any depth under `root` (`root` too) that holds a `case.json`, sorted by its path relative to
+    `root` (folder by folder, so a trip's cases stay together). A `Failure` names the file and the bad key or line; one
+    bad case fails the whole load, so no case is left out unseen."""
+    root = Path(root)
+    if not root.is_dir():
+        return Failure(f"outcome cases folder not found: {root}")
+    try:
+        folders = sorted((path.parent for path in root.rglob(CASE_FILE, case_sensitive=True)),
+                         key=lambda folder: folder.relative_to(root).parts)
+    except OSError as error:
+        return Failure(f"cannot search {root} for outcome cases: {error}")
+    cases: list[OutcomeCase] = []
+    for folder in folders:
+        case = _load_case(root, folder)
+        if not is_successful(case):
+            return Failure(case.failure())
+        cases.append(case.unwrap())
+    return Success(tuple(cases))
