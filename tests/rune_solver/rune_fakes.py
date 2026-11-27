@@ -3,11 +3,13 @@ directory on sys.path; there is no conftest), as `tests/input/input_fakes.py`.
 
 C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeClock`; C15 (the approach, build unit
 U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen capture, build unit U13) added
-`FakeFrames`; later tasks add their own.
+`FakeFrames`; C16 (the solve attempt, build unit U17) gave `FakeFrames` its `burst` and added `FakePanelDetector`,
+`FakeArrowDetector` and `FakeSpin`; later tasks add their own.
 """
 import threading
 from collections.abc import Callable, Sequence
 
+import numpy as np
 from returns.result import Failure, Success
 
 from src.route.leg_log import LegOutcome, LegRecord, MoveEntry
@@ -32,19 +34,36 @@ class FakeClock:
 
 
 class FakeFrames:
-    """A `FrameSource` (R5) with only `full_frame`: call k returns `script[k]`, the last entry again once the script is
-    used up. An array entry is a `Success` of `(frame, t_ns)`, stamped with the clock's `now_ns()` (with no clock, the
+    """A `FrameSource` (R5). `full_frame` call k returns `script[k]`, the last entry again once the script is used
+    up. An array entry is a `Success` of `(frame, t_ns)`, stamped with the clock's `now_ns()` (with no clock, the
     call's number from 0); a string is a `Failure`. Each call counts in `calls` and, with a clock, appends the clock's
-    `now` at the call to `times`; then `on_call(k)` runs (k counts from 1), e.g. to move the clock on for a slow grab,
-    and only then is the stamp taken. `stamps` holds the stamps given, in order."""
+    `now` at the call to `times`; then `on_call(k)` runs (k counts from 1), e.g. to move the clock on for a slow grab or
+    to set a stop event, and only then is the stamp taken. `stamps` holds the stamps given, in order.
 
-    def __init__(self, script: Sequence, *, clock=None, on_call: Callable[[int], None] | None = None) -> None:
+    `burst` call k returns `bursts[k]` (the last entry again; with no entries, a `Failure`): a sequence of stamps is a
+    `Success` of black BGR frames the size of the region, one per stamp; a string is a `Failure`. Each call appends
+    `(region, duration_s)` to `burst_calls`."""
+
+    def __init__(self, script: Sequence, *, clock=None, on_call: Callable[[int], None] | None = None,
+                 bursts: Sequence = ()) -> None:
         self._script = list(script)
         self._clock = clock
         self.on_call = on_call
+        self._bursts = list(bursts)
         self.calls = 0
         self.times: list[int] = []
         self.stamps: list[int] = []
+        self.burst_calls: list[tuple] = []
+
+    def burst(self, region, duration_s):
+        self.burst_calls.append((region, duration_s))
+        if not self._bursts:
+            return Failure("no burst scripted")
+        entry = self._bursts[min(len(self.burst_calls), len(self._bursts)) - 1]
+        if isinstance(entry, str):
+            return Failure(entry)
+        x1, y1, x2, y2 = region
+        return Success(tuple((np.zeros((y2 - y1, x2 - x1, 3), np.uint8), t_ns) for t_ns in entry))
 
     def full_frame(self):
         self.calls += 1
@@ -217,3 +236,60 @@ class SpyLayer:
     def release_all(self):
         self.released += 1
         return Success(None)
+
+
+def _scripted(script: list, calls: int):
+    """Entry `calls` (counting from 1) of a script, the last one again once it is used up."""
+    return script[min(calls, len(script)) - 1]
+
+
+class FakePanelDetector:
+    """A stand-in for `PanelDetector` with only `find`, so the real `read_panel` runs on it: call k returns
+    `script[k]` (the last entry again): an `(x1, y1, x2, y2)` tuple or None is a `Success`, a string a `Failure`
+    (`read_panel` makes it a MODEL error). `calls` counts the calls."""
+
+    def __init__(self, script: Sequence) -> None:
+        self._script = list(script)
+        self.calls = 0
+
+    def find(self, frame_bgr):
+        self.calls += 1
+        entry = _scripted(self._script, self.calls)
+        return Failure(entry) if isinstance(entry, str) else Success(entry)
+
+
+class FakeArrowDetector:
+    """A stand-in for `ArrowDetector` with only `boxes`: call k returns `script[k]` (the last entry again): a tuple
+    of `ArrowBox`es (left to right, as the real one gives them) is a `Success`, so `read_panel` makes `WRONG_COUNT` of
+    three; a string is a `Failure` (a MODEL error). Each call appends the crop's shape to `crops`."""
+
+    def __init__(self, script: Sequence) -> None:
+        self._script = list(script)
+        self.crops: list[tuple] = []
+
+    def boxes(self, crop_bgr):
+        self.crops.append(crop_bgr.shape)
+        entry = _scripted(self._script, len(self.crops))
+        return Failure(entry) if isinstance(entry, str) else Success(tuple(entry))
+
+
+class FakeSpin:
+    """A `SpinSolver` (R6) named `name`: call k returns `script[k]` (the last entry again): an `Arrow` is a `Success`,
+    a string a `Failure`. Each call appends the series' index to `indices` and the series to `series`; then
+    `on_solve(k)` runs (k counts from 1), e.g. to set a stop event."""
+
+    def __init__(self, name: str = "fake-spin", script: Sequence = (), *,
+                 on_solve: Callable[[int], None] | None = None) -> None:
+        self.name = name
+        self._script = list(script)
+        self.on_solve = on_solve
+        self.indices: list[int] = []
+        self.series: list = []
+
+    def solve(self, series):
+        self.indices.append(series.index)
+        self.series.append(series)
+        if self.on_solve is not None:
+            self.on_solve(len(self.indices))
+        entry = _scripted(self._script, len(self.indices))
+        return Failure(entry) if isinstance(entry, str) else Success(entry)
