@@ -22,9 +22,10 @@ within `outcome_window_s` of the keys is `SOLVED`; the rune still shown at the w
 the screen is `FAILED`; anything else is `UNKNOWN`. It reads the shared minimap itself at frame rate, by the watch's
 frame-identity rule (`watch.py`, C14 step 1), because `gone_frames` looks at the watch's 1 Hz would outlast the
 window. Where the plan is silent or says two things:
-- The first frame the window takes may be older than the keys (it is whatever the capture thread last published, and
-  no frame stamp is read), so a window whose only look is on that frame has seen no new minimap frame and is
-  `UNKNOWN` "no new minimap frame" (plan C17 test 5: a frozen minimap is matched once and reads so).
+- The first look may be older than the keys (it is whatever the capture thread last published, and no frame stamp is
+  read), so a window with one look or none has seen no new minimap frame and is `UNKNOWN` "no new minimap frame"
+  (plan C17 test 5: a frozen minimap is matched once and reads so). Counting looks, not frames taken, makes the live
+  read and the replay of the saved looks (U21) agree.
 - A locator `Failure` takes the frame (it is not matched again) but is no look: it neither adds to nor ends a run of
   absent looks.
 - `panel_frame` is kept whenever the panel check's `full_frame` succeeded, a `find` failure too.
@@ -298,8 +299,6 @@ class _Window:
     """What the outcome window has seen so far; `end` makes the `OutcomeRead` from it."""
 
     clock: Clock
-    taken: int = 0  # frames taken from the shared minimap (copied), a locator Failure's too
-    new_looks: int = 0  # looks on a frame after the first one taken
     absent_run: int = 0
     minimaps: list[tuple[np.ndarray, int]] = field(default_factory=list)
 
@@ -355,14 +354,11 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
                 last_frame = frame
                 t_ns = clock.now_ns()
         if copy is not None:  # matched outside the lock, so the capture thread never waits on matching
-            window.taken += 1
             found = locator.locate_all(copy)
             if not is_successful(found):
                 locator_error = found.failure()  # no look
             else:
                 window.minimaps.append((copy, t_ns))
-                if window.taken > 1:
-                    window.new_looks += 1
                 if _here(found.unwrap(), rune_pos, params.outcome_spot_px):
                     window.absent_run = 0
                 else:
@@ -372,7 +368,7 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
         clock.sleep(params.outcome_poll_s)
 
     # 3. Window over without SOLVED
-    if window.new_looks == 0:
+    if len(window.minimaps) <= 1:  # the first look may predate the keys, so one look is no new minimap frame
         detail = f"no new minimap frame in {params.outcome_window_s:g} s"
         if locator_error is not None:
             detail += f" (last locator failure: {locator_error})"

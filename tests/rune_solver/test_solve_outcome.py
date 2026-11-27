@@ -203,12 +203,13 @@ def test_2_the_rune_staying_with_the_panel_gone_is_failed_after_the_window():
 
 
 # The Stage A box against panel_xyxy (400, 300, 600, 400): IoU below PANEL_SAME_IOU is the panel gone, at or above it
-# the panel still shown. The last box lies off both axes (no overlap on either).
+# the panel still shown. The two IoU 1/3 boxes are the panel shifted half its width or height (they tell `_iou`'s min
+# and max apart); the last box lies off both axes (no overlap on either).
 @pytest.mark.parametrize("box, iou, outcome", [
     ((400, 300, 600, 330), 0.3, FAILED), ((400, 300, 600, 349), 0.49, FAILED), ((400, 300, 600, 350), 0.5, UNKNOWN),
     ((400, 300, 600, 380), 0.8, UNKNOWN), ((500, 350, 700, 450), 5000 / 35000, FAILED),
     ((300, 250, 500, 350), 5000 / 35000, FAILED), ((420, 310, 620, 410), 16200 / 23800, UNKNOWN),
-    ((700, 500, 800, 600), 0.0, FAILED)])
+    ((500, 300, 700, 400), 1 / 3, FAILED), ((400, 350, 600, 450), 1 / 3, FAILED), ((700, 500, 800, 600), 0.0, FAILED)])
 def test_2_a_box_below_panel_same_iou_is_the_panel_gone(box, iou, outcome):
     rig = _Rig(_maps("H"), panel=(box,))
     read = rig.run()
@@ -297,6 +298,24 @@ def test_5_a_frozen_minimap_and_no_minimap_are_no_new_minimap_frame():
     assert read.outcome is UNKNOWN and read.detail == "no new minimap frame in 3 s"
     assert rig.locator.calls == 0 and read.looks == 0 and read.minimaps == ()
     assert rig.shared.reads == 150 and rig.no_panel_check()
+
+
+def test_5b_one_look_after_a_locator_failure_reads_as_the_replay_of_the_saved_case_does():
+    # The first frame taken fails the locator, the next one is a look, then the minimap freezes. Only the looks are
+    # saved (C18), so U21's replay of this case has one saved minimap and takes it as its first frame: both reads must
+    # be "no new minimap frame", not the panel check (RUNE232-U19R m1).
+    shown, frozen = _minimap(0), _minimap(1)
+    live = _Rig(timeline=[(T_KEYS - FRAME_NS, shown), (_due(0), frozen)],
+                locator=lambda shared: _Spy(LOCATOR, shared, fail_on=(1,)))
+    read = live.run()
+    assert live.locator.calls == 2 and read.looks == 1
+    assert read.outcome is UNKNOWN
+    assert read.detail == "no new minimap frame in 3 s (last locator failure: bad frame: test)"
+    assert read.panel_gone is None and live.no_panel_check()
+    replay = _Rig(timeline=[(T_KEYS - FRAME_NS, read.minimaps[0][0])])  # the saved look, the only frame there is
+    again = replay.run()
+    assert (again.outcome, again.looks) == (read.outcome, read.looks)
+    assert again.detail == "no new minimap frame in 3 s" and replay.no_panel_check()
 
 
 def test_6_locator_failures_are_no_look_and_neither_add_to_nor_break_the_run():
