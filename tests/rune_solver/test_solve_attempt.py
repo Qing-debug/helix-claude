@@ -101,6 +101,20 @@ def test_a_static_panel_on_the_second_frame_gives_one_space_and_one_sequence_sti
     assert rig.b.crops == [(40, 120, 3)]  # Stage B ran on the panel crop once (the first frame had no panel)
 
 
+@pytest.mark.parametrize("kwargs, sleeps", [
+    ({"panels": (None, PANEL)}, [PARAMS.panel_poll_s]),  # one read with no panel: one poll
+    ({"boxes": (_boxes(*SPIN_13),), "spins": (Arrow.DOWN, Arrow.LEFT)}, []),  # panel at once, then a burst
+])
+def test_the_attempt_sleeps_only_in_the_panel_wait(kwargs, sleeps):
+    """C16: the attempt never sleeps outside step 3 (a sleep before Space or the keys would delay them past R)."""
+    rig = _rig(**kwargs)
+    got: list[float] = []
+    sleep = rig.clock.sleep
+    rig.clock.sleep = lambda s: (got.append(s), sleep(s))[1]
+    res = rig.run()
+    assert res.outcome is None and got == sleeps
+
+
 # ---- Test 2: Review Focus 2, the panel caught mid-animation ----
 
 
