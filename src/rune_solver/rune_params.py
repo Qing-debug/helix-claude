@@ -1,7 +1,7 @@
 """The rune solver's tunable numbers (plan contract R7, `RuneParams`; plan task C15, build unit U15).
 
 Every field that the plan calls a guess is marked "unverified" or "guess" here and is measured in the supervised
-session (C22). C17 adds `outcome_poll_s` and `outcome_spot_px` to this class.
+session (C22). C17 (build unit U19) added `outcome_poll_s` and `outcome_spot_px`, which `solve.read_outcome` reads.
 """
 
 from dataclasses import dataclass
@@ -24,3 +24,6 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     approach_legs: int = 2  # guess: walk_leg calls to the target node per approach (a knock-off re-walks)
     bad_minimap_stop_s: float = 10.0  # H150 (Hong): how long in all the minimap picture may be bad (not updating,
     #   or the character's dot not found) in C15 step 7c's rope hold before the approach ends the run (BAD_MINIMAP)
+    outcome_poll_s: float = 0.02  # piece 3c: minimap poll period in C17's outcome window (repeats are dropped)
+    outcome_spot_px: int = 4  # piece 3c: a match farther than this (either axis) from the rune is another
+    #   icon in C17's outcome read (RuneWatch's moved_px default)
