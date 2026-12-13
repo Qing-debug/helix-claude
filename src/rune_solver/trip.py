@@ -5,7 +5,7 @@ approach walks to; `in_reach` says whether a read is close enough to press Space
 there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6); after each final walk,
 `Approach.leave_rope` (C15 step 7) gets the character off a rope when the walk left a read the map places, inside a
 marked rope's zone, exactly unchanged. While the minimap picture is bad in leave_rope's hold, no key is sent, and
-once it has been bad for `bad_minimap_stop_s` (10 s) in all the approach ends with `BAD_MINIMAP`, which ends the run
+once it has been bad for `bad_minimap_stop_s` (10 s) in a row the approach ends with `BAD_MINIMAP`, which ends the run
 (H150); both the start of the problem and the end are told in plain words through `log` (H151).
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
@@ -118,7 +118,7 @@ def _bad_minimap_text(held: tuple[int, int], stale_ns: int, missed_ns: int, limi
         parts.append(f"it stopped updating for {stale_ns / _NS_PER_S:.1f} s")
     if missed_ns:
         parts.append(f"the character's dot could not be found on it for {missed_ns / _NS_PER_S:.1f} s")
-    return (f"minimap problem: the minimap picture was bad for {limit_s:g} s in all while the bot waited to get the "
+    return (f"minimap problem: the minimap picture was bad for {limit_s:g} s in a row while the bot waited to get the "
             f"character off the rope at {_xy(held)} ({' and '.join(parts)}); the run stops here, and no key was sent "
             f"while the picture was bad")
 
@@ -345,17 +345,19 @@ class Approach:
 
         A bad picture (a STALE read: the minimap stopped updating; a miss: the character's dot was not found) sends no
         key (H150, Hong: "the bot should not move until we can ascertain the capture is correctly readin the
-        minimap"). Each bad read adds the time since the read before it to the hold's bad time, which a good read
-        never resets, so good and bad reads that alternate still add up. The first bad read logs one notice; once the
-        bad time reaches bad_minimap_stop_s (10 s) the hold logs the end line and returns BAD_MINIMAP with it as
-        `detail`, which ends the run (H151: both name the problem in plain words)."""
+        minimap"). Each bad read adds the time since the read before it to the hold's bad time, and a good read of
+        `held` sets it back to 0, so only bad reads in a row count (H152, Hong: "Yes the rope co8unting should"). The
+        hold's first bad read logs one notice, once per hold even after a good read (`noticed`); once the bad time
+        reaches bad_minimap_stop_s (10 s) the hold logs the end line and returns BAD_MINIMAP with it as `detail`, which
+        ends the run (H151: both name the problem in plain words)."""
         moves = self._rg.params
         clock = self._clock
         limit_s = self._params.bad_minimap_stop_s
         start: int | None = t0  # the read the hold counts from; None after a miss, until the next read
         seen = t0  # the clock time of the last read of `held`
         last = t0  # the clock time of the read before this one
-        stale_ns = missed_ns = 0  # the hold's bad time so far, by kind
+        stale_ns = missed_ns = 0  # the hold's bad time since its last good read, by kind
+        noticed = False  # the hold has logged its one notice (H150; once per hold, BADPIC236 PLANR I1)
         while start is None or seen - start < moves.rope_still_s * _NS_PER_S:
             clock.sleep(moves.poll_s)
             if self._stop.is_set():
@@ -365,12 +367,13 @@ class Approach:
             since, last = t - last, t
             if not is_successful(read):
                 stale = read.failure() == STALE
-                if not stale_ns and not missed_ns:  # the first bad read of this hold: one notice (H150)
+                if not noticed:  # the first bad read of this hold: one notice (H150)
+                    noticed = True
                     what = ("the minimap picture stopped updating" if stale
                             else "the character's dot could not be found on the minimap")
                     self._log(f"minimap problem: {what}, while the bot waited to get the character off the rope at "
                               f"{_xy(held)}; it sends no key until the minimap shows the character again, and stops "
-                              f"the run if the picture stays bad for {limit_s:g} s in all")
+                              f"the run if the picture stays bad for {limit_s:g} s in a row")
                 if stale:
                     stale_ns += since
                 else:
@@ -383,6 +386,7 @@ class Approach:
                 continue
             if read.unwrap() != held:
                 return RopeExit(None, keys)
+            stale_ns = missed_ns = 0  # a good read ends the bad stretch (H152: in a row)
             seen = t
             if start is None:
                 start = t
