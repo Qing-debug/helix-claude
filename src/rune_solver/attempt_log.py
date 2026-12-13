@@ -37,7 +37,9 @@ class AttemptOutcome(StrEnum):
     UNREACHED = "unreached"
     STOPPED = "stopped"
     LINK_DOWN = "link_down"
-    BAD_MINIMAP = "bad_minimap"  # H150: the minimap picture stayed bad in the approach's rope hold; ends the run
+    # H150, H152: the minimap picture stayed bad for 10 s in a row, at any read of the walk to the rune (the rope
+    # hold included) or in the walker's leg; ends the run
+    BAD_MINIMAP = "bad_minimap"
 
 
 @dataclass(frozen=True)

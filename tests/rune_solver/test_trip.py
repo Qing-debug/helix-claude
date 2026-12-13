@@ -534,27 +534,74 @@ def test_lost_character_ends_the_trip(rg, monkeypatch, legs, moves, off_graph, s
     assert len(records) == 1 and rig.attempts.attempts == [] and rig.clock.sleeps == []
 
 
-def test_no_position_read_in_the_approach_retries(rg, monkeypatch):
-    """H44: a 2 s no-position read is not a lost character; the trip waits and tries again."""
-    def on_write(rec):
-        rig.positions.set([IN])
-
-    rig = make(rg, monkeypatch, [OUT, "miss"], [O.SOLVED], on_write=on_write)
+def test_bad_pictures_in_the_approach_end_the_trip_bad_minimap_at_10_s(rg, monkeypatch):
+    """H152 replaced H44's 2 s give-up and retry (a bad picture is still not a lost character): an approach whose
+    reads stay bad for 10 s in a row after its walk_leg ends the trip, and the run, BAD_MINIMAP, its end line logged
+    once and kept as the record's detail; no retry wait and no attempt."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [OUT, "miss"], [O.SOLVED], log=logged.append)
     result, records = run(rig)
-    assert [rec.outcome for rec in records] == [O.UNREACHED, O.SOLVED]
-    assert "no position read" in records[0].detail
-    assert WAIT_NS <= records[1].start_ns - records[0].end_ns < WAIT_NS + POLL_NS
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, OUT)
+    (rec,) = records
+    assert rec.outcome is O.BAD_MINIMAP and [rec.detail] == logged
+    assert "while the bot was walking to the rune at (90, 60) on the minimap" in rec.detail
+    assert rig.attempts.attempts == [] and len(rig.walker.calls) == 1
+    assert 10 * S <= rig.positions.times[-1] - rig.walker.times[0] < 10 * S + POLL_NS
+
+
+@pytest.mark.parametrize("bad", [STALE, "miss"])
+def test_bad_pictures_at_the_fresh_read_end_the_trip_bad_minimap_at_10_s(rg, monkeypatch, bad):
+    """Step 3's fresh read waits for a good read, with no 2 s give-up and no approach after it (H152): 10 s of bad
+    pictures in a row from the step's start end the trip BAD_MINIMAP, the end line in the record; no walk_leg, no
+    Space."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [bad], [O.SOLVED], log=logged.append)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, None)
+    (rec,) = records
+    assert (rec.outcome, rec.char_pos) == (O.BAD_MINIMAP, None) and [rec.detail] == logged
+    assert rec.detail.startswith("minimap problem: the minimap picture was bad for 10 s in a row while the bot was "
+                                 "walking to the rune at (90, 60) on the minimap")
+    assert rig.walker.calls == [] and rig.attempts.attempts == [] and rig.layer.calls == []
+    assert 10 * S <= rig.positions.times[-1] - rec.start_ns < 10 * S + POLL_NS
+
+
+@pytest.mark.parametrize("n_stale, min_span_s", [(1, 0.0), (60, 2.5)], ids=["one_stale_read", "3_s_of_stale_reads"])
+def test_a_stale_fresh_read_after_an_attempt_and_the_retry_wait_does_not_stop_the_trip(rg, monkeypatch, n_stale,
+                                                                                      min_span_s):
+    """BADPIC235 PLANR C1 (PLANRR m-e): the fresh read starts a new wait. Cycle 2's first read is STALE after the
+    attempt (panel_wait_s 2 s + burst_s 1.2 s + outcome_window_s 3 s here) and the 8 s retry wait, 14.2 s with no
+    approach read: it adds microseconds, not those 14.2 s, and the good read after it goes on. The second case keeps
+    the picture STALE for 3 s after the retry wait (BADPIC245-R2b1R m1): the restart must come at step 3's read, not
+    before the retry wait, which would count the wait's 8 s and stop these reads at 10 s, 2 s in."""
+    logged: list[str] = []
+    p = RuneParams()
+    rig = make(rg, monkeypatch, [IN, *[STALE] * n_stale, IN], [O.FAILED, O.SOLVED], log=logged.append)
+    rig.attempts.on_attempt = lambda k: rig.clock.sleep(p.panel_wait_s + p.burst_s + p.outcome_window_s) if k == 1 \
+        else None
+    result, records = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and logged == []
+    assert rig.positions.reads == n_stale + 2
+    times = rig.positions.times
+    assert times[1] - records[0].end_ns >= round(p.retry_wait_s * S)  # the first STALE read came after the retry wait
+    assert times[n_stale] - times[1] >= round(min_span_s * S)  # and the STALE reads span at least min_span_s
 
 
-def test_no_fresh_read_goes_to_the_approach(rg, monkeypatch):
-    """Step 3's "(or no read)": no read in settle_timeout_s, then the approach."""
-    rig = make(rg, monkeypatch, ["miss"], [O.SOLVED])
-    rig.walker.on_call = lambda k: rig.positions.set([IN])  # the walk_leg brings the character in reach
-    result, _ = run(rig)
-    assert result == TripResult(RUNE, 1, O.SOLVED, IN)
-    assert len(rig.walker.calls) == 1
-    assert rig.walker.times[0] - rig.positions.times[0] >= MovementParams().settle_timeout_s * S
+def test_a_long_walk_leg_in_the_trips_approach_then_a_stale_read_does_not_stop_the_trip(rg, monkeypatch):
+    """BADPIC235 PLANR C1 (row R2b): the approach's wait starts again when its walk_leg returns. The fresh read is out
+    of reach, so the trip's approach walks; its walk_leg takes 30 s of fake time here, longer than any can (H153's
+    20 s leg limit), and the approach's first read after it is STALE: that read adds microseconds, not the walker's
+    30 s, and the good read after it is in reach and goes on to the attempt."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [OUT, STALE, IN], [O.SOLVED], log=logged.append)
+    rig.walker.on_call = lambda k: rig.clock.sleep(30.0)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.SOLVED, IN) and logged == []
+    (rec,) = records
+    assert (rec.outcome, rec.char_pos) == (O.SOLVED, IN)
+    assert len(rig.walker.calls) == 1 and rig.positions.reads == 3 and len(rig.attempts.attempts) == 1
+    assert rig.positions.times[1] - rig.walker.times[0] >= 30 * S  # the STALE read came after the 30 s walk_leg
 
 
 # ---- Test 10: the sink ----
@@ -574,11 +621,9 @@ def test_failing_sink_prints_once_per_trip(rg, monkeypatch, capsys):
 # ---- Test 11: records keep R3 (run() checks every trip of this file; this one shows the mix) ----
 
 def test_records_keep_r3_across_a_mixed_trip(rg, monkeypatch):
-    def on_write(rec):
-        if rec.attempt == 1:
-            rig.positions.set([IN])
-
-    rig = make(rg, monkeypatch, [OUT, "miss"], [O.NO_PANEL, O.FAILED, O.SOLVED], on_write=on_write)
+    # The first record is an approach whose walk_leg timed out with a move (PLANRR m-c: no longer a 2 s no-read).
+    rig = make(rg, monkeypatch, [OUT, IN], [O.NO_PANEL, O.FAILED, O.SOLVED], legs=(LegOutcome.TIMED_OUT,),
+               leg_moves=1)
     result, records = run(rig)
     assert [rec.outcome for rec in records] == [O.UNREACHED, O.NO_PANEL, O.FAILED, O.SOLVED]
     assert result.attempts == len(records) == 4
@@ -757,6 +802,7 @@ def test_the_rope_holds_minimap_notices_go_to_the_trips_log(rg, monkeypatch, zon
     logged: list[str] = []
     rig = rope_trip(rg, monkeypatch, zones, log=logged.append if given else None)
     rig.attempts.on_attempt = lambda k: rig.positions.set([HANGING, STALE]) if k == 1 else None
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 1000 else None  # a broken limit fails (BADPIC238-R1R m2)
     result, records = run(rig, ROPE_RUNE)
     assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, HANGING)
     lines = logged if given else capsys.readouterr().err.splitlines()
@@ -768,6 +814,62 @@ def test_the_rope_holds_minimap_notices_go_to_the_trips_log(rg, monkeypatch, zon
     assert rig.layer.calls == [] and len(rig.attempts.attempts) == 1
     if given:
         assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("bad", [STALE, "miss"])
+def test_bad_pictures_at_the_first_read_after_space_on_a_rope_end_the_trip_bad_minimap_at_10_s(rg, monkeypatch, zones,
+                                                                                                 bad):
+    """BADPIC235 PLANR I2 (row R2b): after a NO_PANEL on a rope every read of the post-solve leave_rope is bad, so its
+    first read (read b, C15 step 3's reader) never gets one. 10 s of bad pictures in a row, counted from the restart
+    just before leave_rope, end the cycle, and the trip, BAD_MINIMAP: the RopeExit's detail, the end line logged once,
+    follows the attempt's text in the record's detail. No rope key, no attempt 2. (The test above covers the rope
+    hold's bad pictures after a good read b.)"""
+    logged: list[str] = []
+    rig = rope_trip(rg, monkeypatch, zones, log=logged.append)
+    rig.attempts.on_attempt = lambda k: rig.positions.set([bad]) if k == 1 else None
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 1000 else None  # a read cap: a broken limit ends STOPPED
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, HANGING)  # end_pos: the fresh read, the last good one
+    (rec,) = records
+    assert (rec.outcome, rec.char_pos) == (O.BAD_MINIMAP, HANGING)
+    assert len(logged) == 1 and rec.detail == f"no panel; {logged[0]}"
+    assert logged[0].startswith("minimap problem: the minimap picture was bad for 10 s in a row while the bot waited "
+                                "to get the character off the rope at (106, 45)")
+    assert rig.layer.calls == [] and rig.walker.calls == [] and len(rig.attempts.attempts) == 1
+    assert 10 * S <= rig.positions.times[-1] - rig.attempts.attempt_times[0] < 10 * S + POLL_NS
+
+
+ATTEMPT_S = RuneParams().panel_wait_s + RuneParams().burst_s + RuneParams().outcome_window_s  # 6.2 s: Space to outcome
+
+
+@pytest.mark.parametrize("attempt_s, bad_s", [(RuneParams().bad_minimap_stop_s, 0.0), (ATTEMPT_S, 4.0)],
+                         ids=["10_s_attempt_one_stale_read", "6.2_s_attempt_4_s_of_stale_reads"])
+def test_stale_reads_after_a_long_attempt_on_a_rope_do_not_stop_the_trip(rg, monkeypatch, zones, attempt_s, bad_s):
+    """BADPIC235 PLANR C1 (row R2b) and BADPIC244-R2aR m1: the post-solve leave_rope starts a new wait, since the
+    attempt read no position. Attempt 1, a NO_PANEL on a rope, takes `attempt_s` of fake time (10 s, or panel_wait_s
+    2 + burst_s 1.2 + outcome_window_s 3); leave_rope's first reads are then STALE for `bad_s` (one read for 0 s) and
+    a good read of HANGING follows. Counted from the restart that is under 10 s, so the trip does not stop and the
+    rope order runs; counted from the fresh read before the attempt it would reach 10 s at a STALE read (the attempt's
+    time added to the first one) and end the trip BAD_MINIMAP."""
+    logged: list[str] = []
+    rig = rope_trip(rg, monkeypatch, zones, log=logged.append)
+    n_bad = round(bad_s / MovementParams().poll_s) + 1  # STALE reads poll_s apart, spanning bad_s
+
+    def slow_attempt(k: int) -> None:
+        if k == 1:
+            rig.clock.sleep(attempt_s)
+            rig.positions.set([STALE] * n_bad + [HANGING])
+
+    rig.attempts.on_attempt = slow_attempt
+    rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 2, O.SOLVED, UP_THERE) and logged == []
+    first, second = records
+    assert first.outcome is O.NO_PANEL and first.detail == "no panel; off the rope: teleport UP"
+    assert layer_calls(rig) == [("teleport", (Key.UP,))]
+    after = rig.positions.times[1]  # leave_rope's first read (STALE), the first read after attempt 1
+    assert after - rig.attempts.attempt_times[0] >= round(attempt_s * S)
+    assert rig.positions.times[1 + n_bad] - after >= round(bad_s * S)  # the good read that ends the STALE reads
 
 
 # ---- Test 16: the trip's fresh read on a rope (RUNE225-F1R-D1 = A) ----
