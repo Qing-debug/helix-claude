@@ -113,8 +113,11 @@ def _rotation_legs(ff2, laps):
 # --- test 1 ---------------------------------------------------------------------------------------------------
 
 
-def test_1_the_hook_is_the_last_config_field_and_leaves_the_config_as_it_was():
-    assert [f.name for f in fields(WalkerConfig)] == ["use_stimulus", "leg_timeout_s", "max_laps", "between_legs"]
+def test_1_the_hook_is_the_first_added_field_and_leaves_the_config_as_it_was():
+    # the merged order (LEG237-PLAN 2.3): the hook, then bad_picture and failed_legs_stop, after the first three fields
+    assert [f.name for f in fields(WalkerConfig)] == [
+        "use_stimulus", "leg_timeout_s", "max_laps", "between_legs", "bad_picture", "failed_legs_stop",
+    ]
     assert WalkerConfig().between_legs is None
     # positional construction and the repr the trace test writes into every pinned trace are unchanged
     assert repr(WalkerConfig(False, 30.0, 20)) == "WalkerConfig(use_stimulus=False, leg_timeout_s=30.0, max_laps=20)"
