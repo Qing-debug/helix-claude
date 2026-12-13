@@ -248,6 +248,6 @@ def test_start_capture_runs_the_capture_with_restarts(monkeypatch):
 def test_capture_with_restarts_hands_the_loop_to_the_supervisor(monkeypatch):
     vision_mod = pytest.importorskip("src.vision.vision")
     got = []
-    monkeypatch.setattr(vision_mod.capture_restart, "run", lambda shared, capture: got.append((shared, capture)))
+    monkeypatch.setattr("src.vision.capture_restart.run", lambda shared, capture: got.append((shared, capture)))
     vision_mod.capture_with_restarts("shared")
     assert got == [("shared", vision_mod.capture_and_process_minimap)]

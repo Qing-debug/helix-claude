@@ -5,7 +5,6 @@ from pathlib import Path
 import src.vision.vision_helper_lib as vision
 import src.vision.minimap_follow as follow
 import src.vision.frame_wait as frame_wait
-import src.vision.capture_restart as capture_restart
 import time
 from collections import namedtuple
 # Constants
@@ -103,4 +102,6 @@ def capture_with_restarts(sharedInfo):
     """The capture thread's target (CAPRST241-C1, H156): the loop above, started again by `capture_restart.run` when it
     breaks (4 tries, then the thread ends). `src/route/harness/record_minimap.py` keeps the bare loop: a recording ends
     when the capture breaks."""
+    import src.vision.capture_restart as capture_restart
+
     capture_restart.run(sharedInfo, capture_and_process_minimap)
