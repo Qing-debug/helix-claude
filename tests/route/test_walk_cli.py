@@ -27,7 +27,7 @@ from src.route.leg_log import LegOutcome, LegRecord, MemorySink, MoveEntry
 from src.route.runtime import StopControl
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
-from src.route.walker import RouteWalker, RunSummary
+from src.route.walker import STALE, RouteWalker, RunSummary
 
 
 class Remove:
@@ -933,15 +933,28 @@ def test_lost_leg_sink_triggers_then_stops_the_walker(rec, expected):
     assert calls == expected
 
 
-def test_lost_on_the_approach_leg_exits_10_no_position(sim):
+def test_misses_from_the_approach_leg_exit_12_bad_minimap(sim, capsys):
+    """H152 (plan BADPIC235 row U2; it replaces B19-D1's 60 s `no_position` for a leg with only bad pictures): the
+    pre-check read succeeds, then the character's dot is never found. The first leg ends `bad_minimap` 10 s after its
+    start with no key, the run exits 12 with `stop.json` reason `bad_minimap` and nothing triggers the stop control.
+    The walker's end line is the only line on stderr; `stopped: bad_minimap` follows on stdout."""
+    sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
     sim.positions = LostAfter(sim.positions, Failure("miss"), reads=1)  # main's pre-check read succeeds
-    assert sim.main("--laps", "1") == 10
+    assert sim.main("--laps", "1") == 12
+    out, err = capsys.readouterr()
+    assert len(err.splitlines()) == 1
+    assert err.startswith("minimap problem: the minimap picture was bad for 10 s in a row while the bot was walking to ")
+    assert "(the character's dot could not be found on it for 10.0 s)" in err
+    assert out.splitlines()[-1] == "stopped: bad_minimap"
     legs = _lines(sim.out / "legs.jsonl")
-    assert legs[0]["outcome"] == "timed_out" and legs[0]["moves"] == [] and legs[0]["misses"] > 0
-    assert [leg["outcome"] for leg in legs[1:]] == ["stopped"]
-    stop = _json(sim.out / "stop.json")
-    assert stop["reason"] == "no_position" and stop["trigger_source"] == "no_position"
-    assert stop["trigger_ns"] is not None
+    assert [leg["outcome"] for leg in legs] == ["bad_minimap"] and legs[0]["moves"] == [] and legs[0]["misses"] > 0
+    assert legs[0]["end_ns"] - legs[0]["start_ns"] == 10 * 10**9
+    assert _json(sim.out / "stop.json") == {"reason": "bad_minimap", "trigger_ns": None, "trigger_source": None}
+    assert sim.stops[0].triggers == [] and sim.link.plays == 0
+    assert _json(sim.out / "session.json")["bad_minimap_stop_s"] == 10.0
+    steps = _lines(sim.out / "steps.jsonl")
+    assert [ev["outcome"] for ev in steps if ev.get("ev") == "leg_end"] == ["bad_minimap"]
+    assert (steps[-1]["ev"], steps[-1]["reason"], steps[-1]["code"]) == ("end", "bad_minimap", 12)
 
 
 def test_lost_mid_lap_off_graph_exits_10_and_sends_no_move_after_the_trigger(sim, monkeypatch, capsys):
@@ -963,8 +976,10 @@ def test_lost_mid_lap_off_graph_exits_10_and_sends_no_move_after_the_trigger(sim
     assert "stopped: off_graph (off_graph)" in capsys.readouterr().out
 
 
-def test_lost_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatch):
-    positions = LostAfter(sim.positions, Failure("miss"))
+def test_bad_pictures_on_the_last_leg_of_the_last_lap_exit_12(sim, monkeypatch):
+    """No new picture from the last leg of the last lap: that leg ends `bad_minimap`, the run exits 12, and the lap is
+    not written (as for `off_map`)."""
+    positions = LostAfter(sim.positions, Failure(STALE))
     sim.positions = positions
     last = len(sim.rotation) - 1
 
@@ -973,11 +988,11 @@ def test_lost_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatch):
             positions.lost = True
 
     _patch_walk_leg(monkeypatch, before)
-    assert sim.main("--laps", "1") == 10
+    assert sim.main("--laps", "1") == 12
     legs = _lines(sim.out / "legs.jsonl")
-    assert len(legs) == 1 + len(sim.rotation) and legs[-1]["outcome"] == "timed_out"
-    assert _lines(sim.out / "laps.jsonl")[0]["all_reached"] is False
-    assert _json(sim.out / "stop.json")["reason"] == "no_position"
+    assert len(legs) == 1 + len(sim.rotation) and legs[-1]["outcome"] == "bad_minimap"
+    assert _lines(sim.out / "laps.jsonl") == []
+    assert _json(sim.out / "stop.json")["reason"] == "bad_minimap"
 
 
 def test_a_leg_with_moves_that_times_out_does_not_end_the_run(sim, monkeypatch):

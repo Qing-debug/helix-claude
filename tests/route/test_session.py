@@ -26,6 +26,7 @@ from test_walk_cli import (
     LinkWrap,
     LostAfter,
     _alive_names,
+    _drifting_off_graph,
     _json,
     _lines,
     _patch_walk_leg,
@@ -42,7 +43,7 @@ from src.route.harness.record_minimap import INDEX_NAME
 from src.route.session import RunEvent, RunSession, RunSettings
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
-from src.route.walker import RouteWalker, RunSummary
+from src.route.walker import STALE, RouteWalker, RunSummary
 
 
 @pytest.fixture(autouse=True)
@@ -496,10 +497,10 @@ def test_start_capture_order(env, tmp_path, broken):
     assert _ended(env.events).code == code
 
 
-_REASONS = {0: "max_laps", 1: "link_down", 6: "error", 10: "no_position"}
+_REASONS = {0: "max_laps", 1: "link_down", 6: "error", 10: "off_graph", 12: "bad_minimap"}
 
 
-@pytest.mark.parametrize("case", ["0", "1", "2", "3-frame", "3-character", "4", "5", "6", "9", "10"])
+@pytest.mark.parametrize("case", ["0", "1", "2", "3-frame", "3-character", "4", "5", "6", "9", "10", "12"])
 def test_exit_codes(env, monkeypatch, tmp_path, case):
     expected = int(case.split("-")[0])
     if case == "1":
@@ -518,13 +519,16 @@ def test_exit_codes(env, monkeypatch, tmp_path, case):
         monkeypatch.setattr(RouteWalker, "run", lambda self: Failure("boom"))  # as test_i_record_with_a_run_failure
     elif case == "9":
         env.stop_start = Failure("no hook")
-    elif case == "10":
-        env.positions = LostAfter(env.positions, Failure("miss"), reads=1)  # run()'s own read succeeds
+    elif case == "10":  # a lost character that is read but never placed (with the bad-picture rule on, H152, a leg
+        # of misses ends `bad_minimap` at 10 s, case 12, so `no_position` no longer happens in a session)
+        env.positions = LostAfter(env.positions, _drifting_off_graph(), reads=1)  # run()'s own read succeeds
+    elif case == "12":
+        env.positions = LostAfter(env.positions, Failure("miss"), reads=1)
     assert env.run() == expected
     ended = _ended(env.events)
     assert ended.code == expected
     if expected in _REASONS:
-        source = "no_position" if expected == 10 else ""
+        source = "off_graph" if expected == 10 else ""
         assert ended.text == f"{_REASONS[expected]}/{source}"
         assert _json(env.out / "stop.json")["reason"] == _REASONS[expected]
     else:
@@ -552,6 +556,62 @@ def test_off_map_run_exits_10(env, monkeypatch):
     assert [text for text, error in env.lines if error] == []
     assert env.lines[-1] == ("stopped: off_map", False)
     assert _no_run_thread_left()
+
+
+def test_a_minimap_that_stops_updating_mid_run_exits_12_bad_minimap(env, monkeypatch):
+    """H152 (plan BADPIC235 row U2, ruling BADPIC235-REPLAN-D1 A): from leg 2 of lap 1 no new picture comes. The leg
+    ends `bad_minimap` 10 s after its start with no key, and the run exits 12 with `stop.json` reason `bad_minimap` (no
+    stop-control trigger) and `ended` text `bad_minimap/`. The walker's end line is the only error line, followed by the
+    `stopped: bad_minimap` line every stop.json write prints, as for `off_map`. `session.json` records the 10 s."""
+    env.lines = []
+    positions = LostAfter(env.positions, Failure(STALE))
+    env.positions = positions
+    plays_when_lost: list[int] = []
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 2):
+            positions.lost = True
+            plays_when_lost.append(env.link.plays)
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 12
+    ended = _ended(env.events)
+    assert ended.code == 12 and ended.text == "bad_minimap/"
+    stop_json = _json(env.out / "stop.json")
+    assert stop_json == {"reason": "bad_minimap", "trigger_ns": None, "trigger_source": None}
+    assert [source for stop in env.stops for source in stop.triggers] == []
+    assert plays_when_lost and env.link.plays == plays_when_lost[0]  # no key after the pictures stopped
+    errors = [text for text, error in env.lines if error]
+    assert len(errors) == 1 and errors[0].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
+    assert "(it stopped updating for 10.0 s)" in errors[0]
+    assert env.lines[-2:] == [(errors[0], True), ("stopped: bad_minimap", False)]
+    legs = _lines(env.out / "legs.jsonl")
+    assert [leg["outcome"] for leg in legs][-1] == "bad_minimap" and len(legs) == 4 and legs[-1]["moves"] == []  # the approach, legs 0 to 2
+    assert legs[-1]["end_ns"] - legs[-1]["start_ns"] == 10 * 10**9
+    end = _lines(env.out / "steps.jsonl")[-1]
+    assert (end["ev"], end["reason"], end["code"]) == ("end", "bad_minimap", 12)
+    assert _json(env.out / "session.json")["bad_minimap_stop_s"] == 10.0
+    assert _no_run_thread_left()
+
+
+@pytest.mark.parametrize(("reason", "code", "stop_reason"), [
+    ("link_down", 1, "link_down"),
+    ("off_map", 10, "off_map"),
+    ("bad_minimap", 12, "bad_minimap"),
+    ("stopped", 10, "off_graph"),
+])
+def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, monkeypatch, reason, code, stop_reason):
+    """The end mapping is keyed on the walker's reason, in order: `link_down`, `off_map`, `bad_minimap` (H152), then a
+    lost trigger (`off_graph` here), then any other reason. A run whose stop control also holds a lost trigger keeps
+    the walker's reason for the first three."""
+    def run(self):
+        env.stops[0].trigger_source = "off_graph"
+        return Success(RunSummary(0, 1, reason))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == code
+    assert _json(env.out / "stop.json")["reason"] == stop_reason
+    assert _ended(env.events).text == f"{stop_reason}/off_graph"
 
 
 def test_recording_always_on(env):

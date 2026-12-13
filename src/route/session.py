@@ -15,6 +15,11 @@ Rulings this builds on top of the plan text:
   `walker.stop_now()` itself on the walker thread, so no move follows the lost leg (`trigger` only sets an event,
   runtime.py:90-98). `stop.json` reason is that source and the exit is 10, also when the lost leg was the last leg of
   the last lap. A leg that sent moves and then timed out does not end the run (the walker goes on to the next leg).
+  With the bad-picture rule on (H152, `WalkerConfig.bad_picture=BAD_PICTURE_STOP_S`) a leg can no longer end lost
+  `no_position`: a timed-out leg with no move and no off-graph count has only bad reads (every good read sends a move,
+  ends the leg reached or counts off-graph, walker.py `_pass`), and 10 s of those in a row end the run first, with the
+  walker's one end line, `stop.json` reason `bad_minimap` and exit 12 (the session adds no line of its own); `off_graph`
+  stays, and `no_position` stays in the code for the simulator, which runs with the rule off.
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
   platform of the map) makes `stop.json` reason `off_map` and exit 10. The walker has already printed its one line, so
   the session adds none; the Route tab keeps its exit-10 text.
@@ -26,8 +31,8 @@ Where the plan is silent:
 - Without a seed one is drawn from the OS (`secrets.randbits(64)`) and written into `session.json`; the timing and
   planner generators are `SeedSequence(seed).spawn(2)`.
 - A leg log that cannot be opened (a permission error, say) returns 2, like the other bad-`--out` cases.
-- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62) and the
-  walker's leg timeout.
+- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62), the
+  walker's leg timeout and the bad-picture stop seconds (`bad_minimap_stop_s`).
 - Every walk writes `map.csv` (a byte copy of the map), `minimap.png` (the first frame it waited for) and
   `steps.jsonl` (the step log, the walker's observer) once the stop control has started (spec 5.9 step 1).
 - A step-1 failure prints one line (`step log unavailable: ...; walking without the route view`) and walks on with
@@ -71,6 +76,7 @@ from src.input.input_layer import InputLayer, Link
 from src.input.link import BleLink
 from src.input.timing import TimingModel
 from src.route import runtime
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import MovementParams
@@ -499,7 +505,8 @@ class RunSession:
                 stop_payload = {"reason": "cancelled"}
                 return 0
             sink = _LostLegSink(log, self._log)
-            config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps)
+            config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
+                                  bad_picture=BAD_PICTURE_STOP_S)
             clock = self._make_clock()
             # no I/O; every walk passes it (V7 step 3). A minimap position source has the stamp of its last good read
             # (QB283 2d): the log asks it live, on the walker's thread. Another source (the simulator's) has none.
@@ -541,6 +548,7 @@ class RunSession:
                 "seed": seed,
                 "params": asdict(rg.params),
                 "leg_timeout_s": LEG_TIMEOUT_S,
+                "bad_minimap_stop_s": BAD_PICTURE_STOP_S,
                 "map": str(s.map_csv),
                 "map_sha256": _sha256(s.map_csv),
                 "git_head": head,
@@ -604,6 +612,9 @@ class RunSession:
             elif summary is not None and summary.reason == "off_map":  # QB213: stood more than 6 px from every platform
                 stop_payload = {"reason": "off_map"}
                 code = 10  # the walker's own log line is the console line (QB215); this adds none
+            elif summary is not None and summary.reason == "bad_minimap":  # H152: 10 s of bad pictures in a row
+                stop_payload = {"reason": "bad_minimap"}
+                code = 12  # the walker's end line is the console line; this adds none
             elif summary is not None and stop.trigger_source in _LOST_SOURCES:
                 stop_payload = {"reason": stop.trigger_source}
                 code = 10

@@ -96,6 +96,24 @@ def test_stale_from_the_leg_start_stops_at_10_s_with_one_end_line(floor):
     assert rig.rec.of("leg_end")[0][2] == "bad_minimap"
 
 
+def test_the_count_starts_at_the_leg_start_when_a_read_takes_time(floor):
+    """U1R minor-2: each read takes 0.25 ms of fake time, so the first read ends 0.25 ms after the leg's start. The
+    stretch counts from the leg's start (its restart), not from that first read: the read that ends at exactly 10 s
+    stops the leg (the 200th: 200 x 0.25 ms of reads + 199 x 50 ms of waits)."""
+    class CostlySource(ScriptedSource):
+        def read(self):
+            self.clock.advance(250_000)
+            return super().read()
+
+    rig = _rig(floor, lambda clock, layer: CostlySource(clock, lambda t: Failure(STALE)))
+    record = _leg(floor, rig, FLOOR[1])
+
+    assert record.outcome == LegOutcome.BAD_MINIMAP
+    assert record.end_ns - record.start_ns == 10 * S
+    assert len(rig.source.reads) == 200
+    assert rig.lines == [_end_line(FLOOR[1], "it stopped updating for 10.0 s")]
+
+
 def test_no_frame_counts_as_stopped_updating_and_still_as_a_miss(floor):
     """`"no frame"` (no picture at all) is the stale kind for the rule, and `misses` counts it as before."""
     rig = _rig(floor, _scripted(lambda t: Failure("no frame")))
@@ -178,6 +196,26 @@ def test_a_settle_all_bad_then_bad_reads_stop_10_s_after_the_settle_start(floor)
     settled = rig.rec.of("settled")[-1]
     assert settled[2] is None and settled[1] - settle_start == 2 * S   # the settle timed out with no position
     assert len(rig.lines) == 1
+
+
+def test_the_settle_hands_its_misses_to_the_stretch_by_kind(floor):
+    """U1R minor-1: after the second key the dot is not found for the settle's first second, then no new picture
+    comes. The settle's misses (0.15 s to 1.0 s, counted from its start) go to the dot kind and the STALE reads after
+    them, in the settle and in the walker's reads, to the stale kind: the end line names both, 9.0 s and 1.0 s."""
+    def source_of(clock, layer):
+        def fn(t):
+            if len(layer.plays) < 2:
+                return Success(FLOOR[0])
+            return Failure("miss") if clock.now_ns() - layer.plays[1][0] <= 1 * S else Failure(STALE)
+        return ScriptedSource(clock, fn)
+
+    rig = _rig(floor, source_of, layer_of=SlowLayer)
+    record = _leg(floor, rig, FLOOR[1])
+
+    assert record.outcome == LegOutcome.BAD_MINIMAP and len(rig.layer.plays) == 2
+    assert record.end_ns - rig.layer.plays[1][0] == 10 * S
+    assert rig.lines == [_end_line(FLOOR[1], "it stopped updating for 9.0 s and the character's dot could not be "
+                                             "found on it for 1.0 s")]
 
 
 class _Spy(BadStretch):
