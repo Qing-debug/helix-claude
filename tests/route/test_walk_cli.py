@@ -514,7 +514,8 @@ class LostAfter:
 
 def _drifting_off_graph():
     """A lost character that is never still: far outside the minimap, a pixel further at every read. (A character read
-    still there for 0.5 s ends its leg `off_map`, QB213; this one keeps the 60 s leg watchdog, B19-D1, under test.)"""
+    still there for 0.5 s ends its leg `off_map`, QB213; this one keeps the leg watchdog, B19-D1, under test: 20 s since
+    H153, 60 s before.)"""
     reads = itertools.count(500)
     return lambda: Success((next(reads), 500))
 
@@ -619,7 +620,8 @@ def test_end_to_end_over_the_simulator(sim):
     assert len(_lines(sim.out / "legs.jsonl")) == 1 + len(sim.rotation) == 8
     assert len(_lines(sim.out / "laps.jsonl")) == 1
     session_json = _json(sim.out / "session.json")
-    assert session_json["leg_timeout_s"] == 60.0 and session_json["map"] == str(FIXTURE) and len(session_json["map_sha256"]) == 64
+    assert session_json["leg_timeout_s"] == 20.0 and session_json["failed_legs_stop"] == 3  # H153
+    assert session_json["map"] == str(FIXTURE) and len(session_json["map_sha256"]) == 64
     assert isinstance(session_json["seed"], int)
     assert sim.link.release_calls >= 1 and sim.link.close_calls >= 1
     assert _json(sim.out / "stop.json") == {"reason": "max_laps", "trigger_ns": None, "trigger_source": None}
@@ -934,7 +936,8 @@ def test_lost_leg_sink_triggers_then_stops_the_walker(rec, expected):
 
 
 def test_misses_from_the_approach_leg_exit_12_bad_minimap(sim, capsys):
-    """H152 (plan BADPIC235 row U2; it replaces B19-D1's 60 s `no_position` for a leg with only bad pictures): the
+    """H152 (plan BADPIC235 row U2; it replaces B19-D1's `no_position` timeout, then 60 s, 20 s since H153, for a leg
+    with only bad pictures): the
     pre-check read succeeds, then the character's dot is never found. The first leg ends `bad_minimap` 10 s after its
     start with no key, the run exits 12 with `stop.json` reason `bad_minimap` and nothing triggers the stop control.
     The walker's end line is the only line on stderr; `stopped: bad_minimap` follows on stdout."""
@@ -998,7 +1001,9 @@ def test_bad_pictures_on_the_last_leg_of_the_last_lap_exit_12(sim, monkeypatch):
 def test_lost_off_graph_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatch):
     """B19-D1: a lost leg ends the run with exit 10 also when it was the last leg of the last lap. The character drifts
     off the graph from the last leg on (never still, so not `off_map`; good reads, so not `bad_minimap`): that leg
-    times out with no move, `_LostLegSink` triggers `off_graph`, `stop.json` reason is `off_graph`."""
+    times out with no move, `_LostLegSink` triggers `off_graph`, `stop.json` reason is `off_graph`. Since H153 the
+    walker retries the stop after a timed-out leg, and the sink's stop makes that retry end `stopped` at once, before
+    the lap is written: `legs.jsonl` ends with the `stopped` retry and `laps.jsonl` is empty (plan LEG237 2.1 step 8)."""
     positions = LostAfter(sim.positions, _drifting_off_graph())
     sim.positions = positions
     last = len(sim.rotation) - 1
@@ -1010,24 +1015,80 @@ def test_lost_off_graph_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatc
     _patch_walk_leg(monkeypatch, before)
     assert sim.main("--laps", "1") == 10
     legs = _lines(sim.out / "legs.jsonl")
-    assert len(legs) == 1 + len(sim.rotation)
-    assert legs[-1]["outcome"] == "timed_out" and legs[-1]["moves"] == [] and legs[-1]["off_graph"] > 0
+    assert len(legs) == 2 + len(sim.rotation)
+    assert legs[-2]["outcome"] == "timed_out" and legs[-2]["moves"] == [] and legs[-2]["off_graph"] > 0
+    assert legs[-1]["outcome"] == "stopped" and legs[-1]["moves"] == []
+    assert (legs[-1]["lap"], legs[-1]["leg"]) == (legs[-2]["lap"], legs[-2]["leg"]) == (1, last)  # the same stop again
     assert sim.stops[0].triggers == ["off_graph"]
-    assert _lines(sim.out / "laps.jsonl")[0]["all_reached"] is False
+    assert _lines(sim.out / "laps.jsonl") == []
     assert _json(sim.out / "stop.json")["reason"] == "off_graph"
 
 
-def test_a_leg_with_moves_that_times_out_does_not_end_the_run(sim, monkeypatch):
+# H153 (LEG237-D1 = A, LEG237-D2 = A): a leg that sent moves and timed out is retried at the same stop; the third failed
+# leg in a row ends the run `unreached`, exit 13
+
+def test_three_failed_legs_at_one_stop_exit_13_unreached(sim, monkeypatch, capsys):
+    """The board refuses every key from the first leg of lap 1 on: each try sends moves and runs out of its 20 s. The
+    walker walks the same stop three times, logs a line after the first two tries and its end line after the third,
+    and walks no further leg. Exit 13, `stop.json` reason `unreached` with no stop-control trigger, then the
+    `stopped: unreached` line every stop.json write prints; the lap is not written."""
+    sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
+    walked: list[tuple[int, int]] = []
+
     def before(lap: int, leg: int) -> None:
+        walked.append((lap, leg))
         sim.link.reject = (lap, leg) == (1, 0)
+
+    _patch_walk_leg(monkeypatch, before)
+    assert sim.main("--laps", "1") == 13
+    assert walked == [(0, 0), (1, 0), (1, 0), (1, 0)]  # no leg after the third try, so no key after it
+    legs = _lines(sim.out / "legs.jsonl")
+    assert len(legs) == 4
+    tries = legs[1:]
+    assert all(leg["outcome"] == "timed_out" and len(leg["moves"]) > 0 for leg in tries)
+    assert len({(leg["lap"], leg["leg"], tuple(leg["from"]), tuple(leg["to"])) for leg in tries}) == 1
+    assert all(leg["end_ns"] - leg["start_ns"] >= 20 * 10**9 for leg in tries)
+    assert _lines(sim.out / "laps.jsonl") == []
+    assert _json(sim.out / "stop.json") == {"reason": "unreached", "trigger_ns": None, "trigger_source": None}
+    assert sim.stops[0].triggers == []
+    assert sim.link.release_calls >= 1 and sim.link.close_calls == 1
+    out, err = capsys.readouterr()
+    errors = err.splitlines()
+    assert len(errors) == 3
+    assert [line.endswith(f"(try {j} of 3); trying the same stop again") for j, line in enumerate(errors[:2], 1)] == [
+        True, True]
+    assert all(line.startswith("leg to stop 2 at ") and ": not reached in 20 s although " in line for line in errors[:2])
+    assert errors[2].startswith("the character did not reach stop 2 at ")
+    assert " in 3 tries of 20 s each; the run stops here." in errors[2]
+    assert out.splitlines()[-1] == "stopped: unreached"
+    steps = _lines(sim.out / "steps.jsonl")
+    assert (steps[-1]["ev"], steps[-1]["reason"], steps[-1]["code"]) == ("end", "unreached", 13)
+
+
+def test_a_failed_leg_then_a_reached_retry_ends_the_run_normally(sim, monkeypatch, capsys):
+    """The board refuses every key of the first try at lap 1's first stop only: that leg times out with moves, the
+    retry reaches the same stop and the run goes on to its laps' end (exit 0, `max_laps`). The lap record counts both
+    tries (LEG237-D3 = A) and is not all reached; one per-leg line, no end line."""
+    sim.frame = np.zeros((4, 6, 3), np.uint8)
+    walked: list[tuple[int, int]] = []
+
+    def before(lap: int, leg: int) -> None:
+        walked.append((lap, leg))
+        sim.link.reject = walked.count((1, 0)) == 1 and (lap, leg) == (1, 0)
 
     _patch_walk_leg(monkeypatch, before)
     assert sim.main("--laps", "1") == 0
     legs = _lines(sim.out / "legs.jsonl")
+    assert len(legs) == 2 + len(sim.rotation)
     assert legs[1]["outcome"] == "timed_out" and len(legs[1]["moves"]) > 0
-    assert len(legs) == 1 + len(sim.rotation)
+    assert legs[2]["outcome"] == "reached" and (legs[2]["lap"], legs[2]["leg"]) == (1, 0)
+    assert [leg["outcome"] for leg in legs[3:]] == ["reached"] * (len(sim.rotation) - 1)
+    laps = _lines(sim.out / "laps.jsonl")
+    assert len(laps) == 1 and laps[0]["legs"] == len(sim.rotation) + 1 and laps[0]["all_reached"] is False
     assert sim.stops[0].triggers == []
     assert _json(sim.out / "stop.json")["reason"] == "max_laps"
+    errors = capsys.readouterr().err.splitlines()
+    assert len(errors) == 1 and errors[0].endswith("(try 1 of 3); trying the same stop again")
 
 
 # B19-D2 (ruling, as Hong: A widened): an --out that already holds a run is refused, exit 2
@@ -1079,7 +1140,7 @@ def test_a_still_off_map_read_exits_10_with_the_walkers_line_only(sim, capsys):
     """The pre-check read succeeds, then the character is read at (500, 500) for ever: the first leg stands 0.5 s
     (QB213), finds no platform within 6 px and ends `off_map`. Exit 10, `stop.json` reason `off_map`, no key, and the
     walker's one line on stderr is the only console line about it (Hong's QB215, "Console line only"); the session's
-    own `stopped: off_map` is the line every stop.json write prints, on stdout. The 60 s watchdog (B19-D1) never
+    own `stopped: off_map` is the line every stop.json write prints, on stdout. The 20 s watchdog (B19-D1, H153) never
     fires and nothing triggers the stop control."""
     sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
     sim.positions = LostAfter(sim.positions, OFF_GRAPH, reads=1)  # main's pre-check read succeeds

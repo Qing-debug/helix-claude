@@ -497,10 +497,10 @@ def test_start_capture_order(env, tmp_path, broken):
     assert _ended(env.events).code == code
 
 
-_REASONS = {0: "max_laps", 1: "link_down", 6: "error", 10: "off_graph", 12: "bad_minimap"}
+_REASONS = {0: "max_laps", 1: "link_down", 6: "error", 10: "off_graph", 12: "bad_minimap", 13: "unreached"}
 
 
-@pytest.mark.parametrize("case", ["0", "1", "2", "3-frame", "3-character", "4", "5", "6", "9", "10", "12"])
+@pytest.mark.parametrize("case", ["0", "1", "2", "3-frame", "3-character", "4", "5", "6", "9", "10", "12", "13"])
 def test_exit_codes(env, monkeypatch, tmp_path, case):
     expected = int(case.split("-")[0])
     if case == "1":
@@ -524,6 +524,8 @@ def test_exit_codes(env, monkeypatch, tmp_path, case):
         env.positions = LostAfter(env.positions, _drifting_off_graph(), reads=1)  # run()'s own read succeeds
     elif case == "12":
         env.positions = LostAfter(env.positions, Failure("miss"), reads=1)
+    elif case == "13":  # H153: the third failed leg in a row (the walk itself is in test_walk_cli's exit-13 test)
+        monkeypatch.setattr(RouteWalker, "run", lambda self: Success(RunSummary(0, 4, "unreached")))
     assert env.run() == expected
     ended = _ended(env.events)
     assert ended.code == expected
@@ -598,14 +600,15 @@ def test_a_minimap_that_stops_updating_mid_run_exits_12_bad_minimap(env, monkeyp
     ("link_down", "off_graph", 1, "link_down"),
     ("off_map", "off_graph", 10, "off_map"),
     ("bad_minimap", "off_graph", 12, "bad_minimap"),
+    ("unreached", "off_graph", 13, "unreached"),
     ("stopped", "off_graph", 10, "off_graph"),
     ("stopped", "no_position", 10, "no_position"),
 ])
 def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, monkeypatch, reason, source, code,
                                                                         stop_reason):
-    """The end mapping is keyed on the walker's reason, in order: `link_down`, `off_map`, `bad_minimap` (H152), then a
-    lost trigger (`off_graph` or `no_position`, both of `_LOST_SOURCES`), then any other reason. A run whose stop
-    control also holds a lost trigger keeps the walker's reason for the first three. (`no_position` is a guard no
+    """The end mapping is keyed on the walker's reason, in order: `link_down`, `off_map`, `bad_minimap` (H152),
+    `unreached` (H153), then a lost trigger (`off_graph` or `no_position`, both of `_LOST_SOURCES`), then any other
+    reason. A run whose stop control also holds a lost trigger keeps the walker's reason for the first four. (`no_position` is a guard no
     RunSession reaches with the rule on; this case keeps it pinned.)"""
     def run(self):
         env.stops[0].trigger_source = source
@@ -615,6 +618,28 @@ def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, mon
     assert env.run() == code
     assert _json(env.out / "stop.json")["reason"] == stop_reason
     assert _ended(env.events).text == f"{stop_reason}/{source}"
+
+
+@pytest.mark.parametrize("source", ["hotkey", "timer", "sigint"])
+def test_a_users_stop_wins_over_unreached(env, monkeypatch, source):
+    """LEG238-L1R f-4: a user's stop that lands after the walker's last stop-flag check on its third failed leg leaves
+    the walker's reason `unreached` with the stop control's source set. The user's stop wins: `stop.json` reason
+    `stopped` with that source, exit 0, `ended` text `stopped/<source>` (the walker's end line has already printed)."""
+    def run(self):
+        env.stops[0].trigger_source = source
+        return Success(RunSummary(0, 4, "unreached"))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == 0
+    assert _json(env.out / "stop.json")["reason"] == "stopped"
+    assert _ended(env.events).text == f"stopped/{source}"
+
+
+def test_the_leg_limit_is_longer_than_the_bad_picture_stop():
+    """H153 with H152 (LEG237 2.2, BADPIC237-U1R (b)): at a leg limit of 10 s or less, steady bad pictures would end each
+    leg `timed_out` first and the run would stop `unreached` instead of `bad_minimap`."""
+    assert session.LEG_TIMEOUT_S == 20.0 and session.FAILED_LEGS_STOP == 3
+    assert session.LEG_TIMEOUT_S > session.BAD_PICTURE_STOP_S
 
 
 def test_recording_always_on(env):
