@@ -57,7 +57,8 @@ def _lines(path: Path) -> list[str]:
 
 
 def test_leg_outcome_values():
-    assert [o.value for o in LegOutcome] == ["reached", "stopped", "timed_out", "link_down", "off_map"]
+    assert [o.value for o in LegOutcome] == ["reached", "stopped", "timed_out", "link_down", "off_map",
+                                             "bad_minimap"]
 
 
 def test_leg_to_json_has_exactly_c9_keys():
