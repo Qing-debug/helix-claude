@@ -343,6 +343,26 @@ def test_u21_a_report_that_exists_or_cannot_be_written_exits_2_and_no_report_mea
     assert sorted(p.name for p in tmp_path.iterdir()) == before  # nothing written without --report
 
 
+def test_u21_a_report_file_that_appears_during_the_replay_is_kept_and_the_run_exits_2(
+        tmp_path, capsys, short_window, monkeypatch):
+    root = tmp_path / "cases"
+    _collect(root, {"one": ("HHA", "solved")})
+    report = tmp_path / "report.json"
+    replay = eval_outcome.evaluate
+
+    def replay_then_a_file_appears(*args):  # after the up-front check, before the write: two runs given the same name
+        result = replay(*args)
+        report.write_text("keep me", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(eval_outcome, "evaluate", replay_then_a_file_appears)
+    code, out, err = _run(capsys, "--cases", root, "--report", report)
+    assert code == 2
+    assert out.splitlines()[-1].startswith("1 labelled: 1 correct")  # the lines were printed before the write failed
+    assert str(report) in err and "cannot write the report" in err and "Traceback" not in err
+    assert report.read_text(encoding="utf-8") == "keep me"
+
+
 def test_u21_relative_paths_are_taken_from_the_repo_root_and_a_missing_cases_argument_exits_2(
         tmp_path, capsys, models, monkeypatch):
     _collect(tmp_path / "data" / "cases", {"one": ("HHA", "solved")})

@@ -176,8 +176,9 @@ def _report_json(report: OutcomeReport, cases: Path, params: RuneParams) -> dict
 def _write_report(path: Path, report: dict) -> Result[None, str]:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    except OSError as error:
+        with path.open("x", encoding="utf-8") as stream:  # "x": a file that appeared since the check is never overwritten
+            stream.write(json.dumps(report, indent=1) + "\n")
+    except OSError as error:  # FileExistsError is one
         return Failure(f"cannot write the report {path}: {error}")
     return Success(None)
 
