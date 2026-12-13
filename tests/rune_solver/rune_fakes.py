@@ -5,7 +5,8 @@ C14 (the rune watch, build unit U14) made `FakeShared`, `FakeLocator` and `FakeC
 U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen capture, build unit U13) added
 `FakeFrames`; C16 (the solve attempt, build unit U17) gave `FakeFrames` its `burst` and added `FakePanelDetector`,
 `FakeArrowDetector` and `FakeSpin`; C17 (the outcome read, build unit U19) added `TimedShared` and
-`RecordingPanelDetector`; later tasks add their own.
+`RecordingPanelDetector`; C18 (the rune trip, build unit U22) added `FakeWatch`, `ScriptedAttempts` (with the
+`attempt_result` and `outcome_read` builders) and `FailingSink`; later tasks add their own.
 """
 import bisect
 import threading
@@ -15,6 +16,8 @@ import numpy as np
 from returns.result import Failure, Success
 
 from src.route.leg_log import LegOutcome, LegRecord, MoveEntry
+from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.solve import AttemptResult, OutcomeRead
 
 S = 1_000_000_000
 
@@ -339,3 +342,143 @@ class TimedShared:
             self.on_read(self.reads)
         due = bisect.bisect_right(self._times, self._clock.now)
         return self._frames[due - 1] if due else None
+
+
+class FakeWatch:
+    """A stand-in for `RuneWatch` with `latest`, `sightings` and `absent_looks`, on the `FakeClock`'s time: `script`
+    holds `(t_ns, RuneSighting)` pairs in time order. `latest()` returns the sighting of the last pair due at the
+    clock's `now` (`t_ns <= now`, read without moving the clock), None before the first; `sightings()` the first due
+    entry of each rune number, oldest first; `absent_looks` is the constructor's value. `add(t_ns, sighting)` appends a
+    pair no earlier than the last one, e.g. from a callback. `looks` counts the `latest` calls."""
+
+    def __init__(self, clock, script: Sequence = (), *, absent_looks: int = 3) -> None:
+        self._clock = clock
+        self._script = list(script)
+        assert [t for t, _ in self._script] == sorted(t for t, _ in self._script), "script must be in time order"
+        self._absent_looks = absent_looks
+        self.looks = 0
+
+    @property
+    def absent_looks(self) -> int:
+        return self._absent_looks
+
+    def add(self, t_ns: int, sighting) -> None:
+        assert not self._script or t_ns >= self._script[-1][0], "pairs must be added in time order"
+        self._script.append((t_ns, sighting))
+
+    def _due(self) -> list:
+        return [sighting for t_ns, sighting in self._script if t_ns <= self._clock.now]
+
+    def latest(self):
+        self.looks += 1
+        due = self._due()
+        return due[-1] if due else None
+
+    def sightings(self):
+        first: dict = {}
+        for sighting in self._due():
+            first.setdefault(sighting.rune, sighting)
+        return tuple(first.values())
+
+
+SENT_KEYS = ("UP", "DOWN", "LEFT", "RIGHT")
+
+
+def attempt_result(outcome: AttemptOutcome | None = None, **fields) -> AttemptResult:
+    """An `AttemptResult`: with outcome None, an attempt that sent four arrow keys (`read` and `pressed`
+    `SENT_KEYS`, a panel box, the clock fields 0, as C17's `read_outcome` needs); with an outcome, one that ended with
+    it and sent no arrow key. `fields` replace any field."""
+    sent = outcome is None
+    values: dict = dict(outcome=outcome, read=SENT_KEYS if sent else None, pressed=SENT_KEYS if sent else None,
+                        detail="", spinning_method=None, accuracy_unverified=False,
+                        panel_xyxy=(100, 100, 300, 140) if sent else None, burst=(), burst_region=None,
+                        t_space_ns=0 if sent else None, t_panel_ns=0 if sent else None, t_read_ns=0 if sent else None,
+                        t_keys_done_ns=0 if sent else None)
+    values.update(fields)
+    return AttemptResult(**values)
+
+
+def outcome_read(outcome: AttemptOutcome, detail: str = "", **fields) -> OutcomeRead:
+    """An `OutcomeRead` with `outcome` and `detail`, nothing looked at; `fields` replace any other field."""
+    values: dict = dict(outcome=outcome, detail=detail, looks=0, absent_run=0, panel_gone=None, minimaps=(),
+                        panel_frame=None, t_end_ns=0)
+    values.update(fields)
+    return OutcomeRead(**values)
+
+
+_READ_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.FAILED, AttemptOutcome.UNKNOWN})
+
+
+class ScriptedAttempts:
+    """Stand-ins for `solve.attempt` and `solve.read_outcome`; `install(monkeypatch, module)` puts them into the
+    module's namespace (e.g. `src.rune_solver.trip`). Attempt call k uses `script[k]` (the last entry again):
+    - an `AttemptOutcome` is shorthand: SOLVED, FAILED or UNKNOWN is an attempt that sent its keys
+      (`attempt_result()`) and an outcome read of that outcome (`outcome_read`); any other outcome is an attempt that
+      ended with it (`attempt_result(outcome)`), with no outcome read;
+    - an `AttemptResult` is returned as it is, with no outcome read;
+    - an `(AttemptResult, OutcomeRead)` pair gives both.
+    `read_outcome` returns the current entry's `OutcomeRead`, and fails the test (AssertionError) when it has none.
+    Each call appends its arguments, a dict by parameter name, to `attempts` / `outcomes` and, with a clock, the
+    clock's `now` to `attempt_times` / `outcome_times`; then `on_attempt(k)` / `on_outcome(k)` runs (k counts from
+    1), e.g. to set the stop event or move the character."""
+
+    def __init__(self, script: Sequence, *, clock=None, on_attempt: Callable[[int], None] | None = None,
+                 on_outcome: Callable[[int], None] | None = None) -> None:
+        self._script = [self._entry(entry) for entry in script]
+        self._clock = clock
+        self.on_attempt = on_attempt
+        self.on_outcome = on_outcome
+        self.attempts: list[dict] = []
+        self.outcomes: list[dict] = []
+        self.attempt_times: list[int] = []
+        self.outcome_times: list[int] = []
+        self._current: tuple | None = None
+
+    @staticmethod
+    def _entry(entry) -> tuple:
+        if isinstance(entry, AttemptOutcome):
+            if entry in _READ_BACK:
+                return attempt_result(), outcome_read(entry)
+            return attempt_result(entry), None
+        if isinstance(entry, AttemptResult):
+            return entry, None
+        result, read = entry
+        return result, read
+
+    def install(self, monkeypatch, module) -> "ScriptedAttempts":
+        monkeypatch.setattr(module, "attempt", self.attempt)
+        monkeypatch.setattr(module, "read_outcome", self.read_outcome)
+        return self
+
+    def attempt(self, frames, layer, a, b, spin, clock, stop, params, t_arrived_ns, avoid=frozenset()):
+        self.attempts.append(dict(frames=frames, layer=layer, a=a, b=b, spin=spin, clock=clock, stop=stop,
+                                  params=params, t_arrived_ns=t_arrived_ns, avoid=avoid))
+        if self._clock is not None:
+            self.attempt_times.append(self._clock.now)
+        self._current = _scripted(self._script, len(self.attempts))
+        if self.on_attempt is not None:
+            self.on_attempt(len(self.attempts))
+        return self._current[0]
+
+    def read_outcome(self, shared, locator, frames, a, result, rune_pos, clock, stop, params):
+        self.outcomes.append(dict(shared=shared, locator=locator, frames=frames, a=a, result=result,
+                                  rune_pos=rune_pos, clock=clock, stop=stop, params=params))
+        if self._clock is not None:
+            self.outcome_times.append(self._clock.now)
+        assert self._current is not None and self._current[1] is not None, \
+            "read_outcome called after an attempt that scripted no outcome read"
+        if self.on_outcome is not None:
+            self.on_outcome(len(self.outcomes))
+        return self._current[1]
+
+
+class FailingSink:
+    """A `RuneSink` whose `write_attempt` returns `Failure(text)`; every record it was given is in `attempts`."""
+
+    def __init__(self, text: str = "disk full") -> None:
+        self.text = text
+        self.attempts: list = []
+
+    def write_attempt(self, rec):
+        self.attempts.append(rec)
+        return Failure(self.text)
