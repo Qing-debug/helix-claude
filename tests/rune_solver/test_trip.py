@@ -792,6 +792,25 @@ def test_a_second_trip_of_the_same_rune_saves_in_its_own_folders(rg, monkeypatch
     assert all(path.startswith("runes/") for path in files_under(tmp_path))
 
 
+def test_the_trip_number_is_counted_per_rune_number(rg, monkeypatch, tmp_path):
+    """Plan C18 step 5 (review RUNE246-U23bR m1): the trip number counts each rune number's trips on its own, so rune 3,
+    then rune 5, then rune 3 again save in `rune003_trip01_...`, `rune005_trip01_...` and `rune003_trip02_...`. One
+    counter for every rune would pass the test above (one rune, two trips) and give `rune005_trip02_...` here."""
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], [saving(O.SOLVED), saving(O.SOLVED), saving(O.SOLVED)], save_dir=save_dir)
+    first, _ = run(rig)
+    assert first == TripResult(RUNE, 1, O.SOLVED, IN)
+    rig.watch.add(rig.clock.now, sighting(5))
+    assert rig.trip.run(sighting(5), 1, 3) == TripResult(5, 1, O.SOLVED, IN)
+    rig.watch.add(rig.clock.now, sighting(RUNE))
+    assert rig.trip.run(sighting(RUNE), 1, 4) == TripResult(RUNE, 1, O.SOLVED, IN)
+    names = ["rune003_trip01_attempt001", "rune005_trip01_attempt001", "rune003_trip02_attempt001"]
+    assert [rec.rune for rec in rig.sink.attempts] == [RUNE, 5, RUNE]
+    assert [rec.burst_dir for rec in rig.sink.attempts] == [str(save_dir / name / "burst") for name in names]
+    assert sorted(p.name for p in save_dir.iterdir()) == sorted(names)
+
+
 # ---- The failed answers (DC9, PC201; C18's failed-answers bullet, build unit U23b) ----
 # Every trip here runs on `make`'s AlarmClock (10 fake minutes or 200 000 clock reads at most), so a mutant that loops
 # cannot hang a test.
