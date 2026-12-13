@@ -3,7 +3,8 @@ unit U22: piece 1's tests 1-8, 10, 11 and 14, and a stop test for each wait the 
 and 16, the rope parts of steps 3 and 4, with a stop test for each wait they add, an approach that ends BAD_MINIMAP
 (review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A; piece 3's tests 12 and 13, end to end with the real
 attempt and outcome read and on the simulator, the two reviews' minors and the rope exit's texts, RUNE236-U22R2-D1 =
-A); build unit U23a's test 9, step 5's saving, with a test for each refusal. The numbers are the plan's
+A); build unit U23a's test 9, step 5's saving, with a test for each refusal; build unit U23b's trip number in step
+5's folders (RUNE246-U23aR-D1 = A) and the failed answers passed as `avoid` (DC9). The numbers are the plan's
 (2026-10-27-p1c-runes.md, Task C18).
 
 Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
@@ -660,12 +661,13 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
     result, records = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
     for n, rec in enumerate(records, start=1):
-        burst = save_dir / f"rune003_attempt{n:03d}" / "burst"
+        burst = save_dir / f"rune003_trip01_attempt{n:03d}" / "burst"
         assert rec.burst_dir == str(burst)
         assert same_frames(load_frames(burst, rgb=False).unwrap(), BURST)
         assert rec.detail == "arrow 1: spun; panel still shown"  # no save text: both saves worked
     cases = load_outcome_cases(save_dir).unwrap()
-    assert [case.name for case in cases] == ["rune003_attempt001/outcome", "rune003_attempt002/outcome"]
+    assert [case.name for case in cases] == ["rune003_trip01_attempt001/outcome",
+                                             "rune003_trip01_attempt002/outcome"]
     for case, read_as in zip(cases, ("failed", "solved")):
         assert (case.rune_pos, case.panel_xyxy, case.t_keys_done_ns, case.t_space_ns, case.t_panel_ns) == (
             RUNE_POS, PANEL_XYXY, 7 * S, 5 * S, 6 * S)
@@ -674,11 +676,12 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
         assert case.panel_frame is not None and same_frames((case.panel_frame,), (PANEL,))
     # Nothing written anywhere but the two attempt folders under save_dir (hard rule 8: C20's save_dir is in data/).
     written = files_under(tmp_path)
-    assert written and all(path.startswith(("data/runes/rune003_attempt001/", "data/runes/rune003_attempt002/"))
+    assert written and all(path.startswith(("data/runes/rune003_trip01_attempt001/",
+                                            "data/runes/rune003_trip01_attempt002/"))
                            for path in written)
-    assert sorted(p.name for p in save_dir.iterdir()) == ["rune003_attempt001", "rune003_attempt002"]
+    assert sorted(p.name for p in save_dir.iterdir()) == ["rune003_trip01_attempt001", "rune003_trip01_attempt002"]
     assert all(sorted(p.name for p in (save_dir / name).iterdir()) == ["burst", "outcome"]
-               for name in ("rune003_attempt001", "rune003_attempt002"))
+               for name in ("rune003_trip01_attempt001", "rune003_trip01_attempt002"))
 
 
 def test_saves_only_what_the_attempt_made(rg, monkeypatch, tmp_path):
@@ -690,17 +693,28 @@ def test_saves_only_what_the_attempt_made(rg, monkeypatch, tmp_path):
     rig = make(rg, monkeypatch, [IN], [burst_only, O.NO_PANEL, saving(O.SOLVED)], save_dir=save_dir)
     result, records = run(rig)
     assert [rec.outcome for rec in records] == [O.BAD_READ, O.NO_PANEL, O.SOLVED] and result.outcome is O.SOLVED
-    assert [rec.burst_dir for rec in records] == [str(save_dir / "rune003_attempt001" / "burst"), None,
-                                                  str(save_dir / "rune003_attempt003" / "burst")]
-    assert not (save_dir / "rune003_attempt002").exists()  # no burst, no outcome read: nothing to save
-    assert not (save_dir / "rune003_attempt001" / "outcome").exists()
-    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_attempt003/outcome"]
-    assert all(path.startswith("runes/rune003_attempt00") for path in files_under(tmp_path))
+    assert [rec.burst_dir for rec in records] == [str(save_dir / "rune003_trip01_attempt001" / "burst"), None,
+                                                  str(save_dir / "rune003_trip01_attempt003" / "burst")]
+    assert not (save_dir / "rune003_trip01_attempt002").exists()  # no burst, no outcome read: nothing to save
+    assert not (save_dir / "rune003_trip01_attempt001" / "outcome").exists()
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt003/outcome"]
+    assert all(path.startswith("runes/rune003_trip01_attempt00") for path in files_under(tmp_path))
 
 
 def test_no_save_dir_writes_nothing(rg, monkeypatch, tmp_path):
+    """With no save_dir neither save function is called, so nothing is written anywhere, not only in the current
+    folder (review RUNE246-U23aR's minor): both are replaced by spies that write nothing."""
     monkeypatch.chdir(tmp_path)
-    calls = spy_case_saves(monkeypatch)
+    calls: list[str] = []
+
+    def spy(name: str):
+        def called(*args, **kwargs):
+            calls.append(name)
+            return Failure(f"{name} was called")
+        return called
+
+    for name in ("save_frames", "save_outcome_case"):
+        monkeypatch.setattr(trip_module, name, spy(name))
     rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)])
     result, records = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
@@ -718,7 +732,7 @@ def test_a_save_dir_that_is_a_file_is_told_and_the_trip_goes_on(rg, monkeypatch,
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)  # the trip went on to attempt 2 and ended as scripted
     assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED]  # both records written
     for n, rec in enumerate(records, start=1):
-        folder = save_dir / f"rune003_attempt{n:03d}"
+        folder = save_dir / f"rune003_trip01_attempt{n:03d}"
         assert rec.burst_dir is None
         assert rec.detail.startswith("arrow 1: spun; panel still shown; save: ")
         texts = rec.detail.split("; ")[2:]  # one save text for the burst, one for the outcome case
@@ -740,15 +754,87 @@ def test_an_outcome_case_with_no_panel_box_or_keys_time_is_refused_before_the_sa
     rig = make(rg, monkeypatch, [IN], [saving(O.FAILED, **missing), saving(O.SOLVED)], save_dir=save_dir)
     result, records = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
-    first = save_dir / "rune003_attempt001"
+    first = save_dir / "rune003_trip01_attempt001"
     names = " and ".join(name for name in ("panel_xyxy", "t_keys_done_ns") if name in missing)
     assert records[0].detail == ("arrow 1: spun; panel still shown; save: cannot save the outcome case in "
                                  f"{first / 'outcome'}: the attempt has no {names}")
     assert not (first / "outcome").exists()  # nothing of the refused case written
     assert records[0].burst_dir == str(first / "burst")  # the burst is saved all the same
-    assert calls == [save_dir / "rune003_attempt002" / "outcome"]  # save_outcome_case never saw the None
+    assert calls == [save_dir / "rune003_trip01_attempt002" / "outcome"]  # save_outcome_case never saw the None
     assert records[1].detail == "arrow 1: spun; panel still shown"
-    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_attempt002/outcome"]
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt002/outcome"]
+
+
+def test_a_second_trip_of_the_same_rune_saves_in_its_own_folders(rg, monkeypatch, tmp_path):
+    """RUNE246-U23aR-D1 = A: a second trip of the same rune (C19's test 9: the rune still shown after SOLVED) counts
+    its attempts from 1 again; the folder names carry the trip number, so its burst and outcome case are saved and no
+    file of the first trip is touched. The records' `attempt` numbers and `TripResult.attempts` are as before."""
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED), saving(O.SOLVED)], save_dir=save_dir)
+    first, records = run(rig)
+    assert first == TripResult(RUNE, 2, O.SOLVED, IN)
+    before = {path: (save_dir / path).read_bytes() for path in files_under(save_dir)}
+    assert before and all(path.startswith("rune003_trip01_attempt00") for path in before)
+    second = rig.trip.run(sighting(), 1, 3)
+    later = list(rig.sink.attempts)[len(records):]
+    kept(second, later)
+    assert second == TripResult(RUNE, 1, O.SOLVED, IN)  # attempt 1 again, as before the fix
+    folder = save_dir / "rune003_trip02_attempt001"
+    assert later[0].burst_dir == str(folder / "burst")
+    assert later[0].detail == "arrow 1: spun; panel still shown"  # no save text: neither save was refused
+    assert same_frames(load_frames(folder / "burst", rgb=False).unwrap(), BURST)
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == [
+        "rune003_trip01_attempt001/outcome", "rune003_trip01_attempt002/outcome", "rune003_trip02_attempt001/outcome"]
+    assert all((save_dir / path).read_bytes() == data for path, data in before.items())  # the first trip's, unchanged
+    new = sorted(set(files_under(save_dir)) - set(before))
+    assert new and all(path.startswith("rune003_trip02_attempt001/") for path in new)
+    assert all(path.startswith("runes/") for path in files_under(tmp_path))
+
+
+# ---- The failed answers (DC9, PC201; C18's failed-answers bullet, build unit U23b) ----
+# Every trip here runs on `make`'s AlarmClock (10 fake minutes or 200 000 clock reads at most), so a mutant that loops
+# cannot hang a test.
+
+READ_1 = ("LEFT", "SPINNING", "UP", "DOWN")  # arrow names as read; the trip never looks inside them
+KEYS_1 = ("LEFT", "RIGHT", "UP", "DOWN")
+KEYS_2 = ("LEFT", "LEFT", "UP", "DOWN")  # another answer to the same read
+READ_3 = ("RIGHT", "SPINNING", "SPINNING", "UP")
+KEYS_3 = ("RIGHT", "UP", "DOWN", "UP")
+
+
+def tried(read: tuple[str, ...], pressed: tuple[str, ...], outcome: AttemptOutcome) -> tuple:
+    """A `ScriptedAttempts` entry: an attempt that sent `pressed` for `read`, and its outcome read of `outcome`."""
+    return attempt_result(read=read, pressed=pressed), outcome_read(outcome)
+
+
+def test_a_failed_answer_reaches_every_later_attempt_as_avoid(rg, monkeypatch):
+    """After an attempt that sent its keys and ended FAILED or UNKNOWN, every later attempt of the trip gets its
+    `(read, pressed)` in `avoid`, as a frozenset; a cycle that sent no keys adds nothing, not even a read it made."""
+    no_keys = attempt_result(O.BAD_READ, read=READ_3)  # a read (a WRONG_COUNT one, say) and no key sent
+    rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), O.NO_PANEL, no_keys,
+                                       tried(READ_1, KEYS_2, O.UNKNOWN), tried(READ_3, KEYS_3, O.SOLVED)])
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 5, O.SOLVED, IN)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.NO_PANEL, O.BAD_READ, O.UNKNOWN, O.SOLVED]
+    avoid = [call["avoid"] for call in rig.attempts.attempts]
+    assert all(isinstance(pairs, frozenset) for pairs in avoid)
+    one = frozenset({(READ_1, KEYS_1)})
+    assert avoid == [frozenset(), one, one, one, one | {(READ_1, KEYS_2)}]
+
+
+def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
+    """A new trip starts empty (C18's bullet): a second trip of the same rune, as C19's test 9 makes, gets an empty
+    `avoid` at its first attempt and then only its own failed answers."""
+    rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), tried(READ_1, KEYS_2, O.SOLVED),
+                                       tried(READ_3, KEYS_3, O.FAILED), tried(READ_1, KEYS_1, O.SOLVED)])
+    first, records = run(rig)
+    assert first == TripResult(RUNE, 2, O.SOLVED, IN)
+    second = rig.trip.run(sighting(), 1, 3)
+    kept(second, list(rig.sink.attempts)[len(records):])
+    assert second == TripResult(RUNE, 2, O.SOLVED, IN)
+    assert [call["avoid"] for call in rig.attempts.attempts] == [
+        frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
 
 
 # ---- Test 10: the sink ----

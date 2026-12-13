@@ -15,8 +15,11 @@ link down, a bad minimap, or an approach that cannot reach it. Build unit U22 ma
 steps 3 and 4 (a fresh read on a rope goes to the approach, RUNE225-F1R-D1 = A; a Space that opened no panel on a rope
 gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its stop or link down is told as `Approach.run` tells it,
 RUNE236-U22R2-D1 = A). Build unit U23a made step 5: with a `save_dir`, each attempt's burst and outcome case are
-saved in `<save_dir>/rune<rune:03d>_attempt<n:03d>/` (`RuneTrip._save`); a save that fails is told in the record's
-`detail` and the trip goes on. The rune's failed answers (DC9) are U23b's, with a marked place in `run`.
+saved in `<save_dir>/rune<rune:03d>_trip<t:02d>_attempt<n:03d>/` (`RuneTrip._save`; `t` counts the `RuneTrip`'s
+trips of that rune from 1, so a second trip of a rune never meets the first one's folders, RUNE246-U23aR-D1 = A); a
+save that fails is told in the record's `detail` and the trip goes on. Build unit U23b added the trip number and the
+rune's failed answers (DC9, PC201): every attempt gets as `avoid` the `(read, pressed)` of each earlier attempt of the
+same trip that sent its keys and did not end SOLVED; a new trip starts with none.
 """
 
 import sys
@@ -549,13 +552,17 @@ class TripResult:
 
 @dataclass
 class _Trip:
-    """One trip's state: the rune, its latest position, the cycle number and what has been read and logged."""
+    """One trip's state: the rune, its latest position, its trip number, the cycle number, the failed answers and what
+    has been read and logged."""
 
     rune: int
     rune_pos: tuple[int, int]
+    trip_no: int = 1  # the RuneTrip's trip number for this rune, from 1: step 5's folders (RUNE246-U23aR-D1 = A)
     n: int = 0  # the current cycle, and so the attempt number of its record
     end_pos: tuple[int, int] | None = None  # the last position read in the trip
     sink_failed: bool = False  # a sink Failure was printed (once per trip)
+    failed: frozenset[tuple[tuple[str, ...], tuple[str, ...]]] = frozenset()  # DC9: the trip's failed (read,
+    #   pressed) pairs, every later attempt's `avoid`; one _Trip per trip, so a new trip starts with none
 
 
 class RuneTrip:
@@ -566,7 +573,9 @@ class RuneTrip:
     go to the trip's `Approach`: `log` takes its console lines, only the approach's minimap problem lines (H150-H152);
     C20 passes the session's console line, and the default writes the line on stderr (RUNE235-U22R1-D1 = A).
     `save_dir` is C18 step 5's folder (U23a): None saves nothing; C20 passes one under the gitignored `data/` (hard
-    rule 8), and the trip writes nowhere else."""
+    rule 8), and the trip writes nowhere else. The trips are counted per rune number and step 5's folder names carry
+    that count, so a second trip of the same rune (C19's test 9) saves beside the first and overwrites nothing
+    (U23b, RUNE246-U23aR-D1 = A)."""
 
     def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
                  frames: FrameSource, watch: RuneWatch, shared, locator: RuneLocator,
@@ -591,6 +600,7 @@ class RuneTrip:
         self._params = params
         self._use_stimulus = use_stimulus
         self._save_dir = save_dir  # C18 step 5 (U23a)
+        self._trips: dict[int, int] = {}  # the trips run so far, per rune number (step 5's folders, U23b)
         self._ropes = ropes
         self._log = log
 
@@ -601,7 +611,9 @@ class RuneTrip:
         and writes no `walk_leg` record (hard rule 6)."""
         params = self._params
         clock = self._clock
-        trip = _Trip(sighting.rune, sighting.pos)
+        trip_no = self._trips.get(sighting.rune, 0) + 1  # this rune's trip number, for step 5's folders
+        self._trips[sighting.rune] = trip_no
+        trip = _Trip(sighting.rune, sighting.pos, trip_no=trip_no)
         approach = Approach(self._rg, self._walker, self._layer, self._positions, clock, self._stop, params,
                             self._use_stimulus, self._ropes, self._log)
         prev_end_ns: int | None = None
@@ -659,7 +671,7 @@ class RuneTrip:
             # Step 4: the attempt, then its outcome read when the arrow keys were sent. TOO_LONG / REJECTED stay as
             # C16 step 7 returns them (outcome None, so read_outcome reads them).
             res = attempt(self._frames, self._layer, self._a, self._b, self._spin, clock, self._stop, params,
-                          t_arrived_ns)  # (U23b: avoid=, the rune's failed answers, DC9)
+                          t_arrived_ns, avoid=trip.failed)  # the trip's failed answers (DC9, PC201; U23b)
             outcome_detail = ""
             read_back: OutcomeRead | None = None
             if res.outcome is None:
@@ -692,8 +704,14 @@ class RuneTrip:
             # Step 5: the burst and the outcome case under save_dir; a save that failed is a "save: ..." text.
             burst_dir, save_texts = self._save(trip, res, read_back)
             detail = "; ".join(text for text in (res.detail, outcome_detail, *rope_texts, *save_texts) if text)
-            # Step 6: the record; step 7: the end, or the next cycle.
+            # Step 6: the record.
             self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
+            # The rune's failed answers (DC9, PC201): an attempt that sent its keys (outcome None, a try) and did not
+            # end SOLVED; every later attempt of this trip gets its (read, pressed) in `avoid`.
+            if (res.outcome is None and outcome is not AttemptOutcome.SOLVED
+                    and res.read is not None and res.pressed is not None):
+                trip.failed |= {(res.read, res.pressed)}
+            # Step 7: the end, or the next cycle.
             if outcome in _TRIP_ENDS:
                 return TripResult(trip.rune, trip.n, outcome, trip.end_pos)
             prev_end_ns = end_ns
@@ -727,7 +745,9 @@ class RuneTrip:
 
     def _save(self, trip: _Trip, res: AttemptResult,
               read_back: OutcomeRead | None) -> tuple[str | None, tuple[str, ...]]:
-        """C18 step 5, only with a `save_dir`: cycle `trip.n`'s files go in `<save_dir>/rune<rune:03d>_attempt<n:03d>/`,
+        """C18 step 5, only with a `save_dir`: cycle `trip.n`'s files go in
+        `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the trip number keeps a second trip of the rune,
+        whose attempts count from 1 again, out of the first one's folders: RUNE246-U23aR-D1 = A),
         the burst in `burst/` when the attempt took one (BGR, `save_frames`) and the outcome case in `outcome/` when
         the outcome was read (`save_outcome_case`). Returns the record's `burst_dir` (the burst folder, None when no
         burst was saved) and a "save: ..." text for each save that failed; the record is still written and the trip
@@ -736,7 +756,7 @@ class RuneTrip:
         `read_outcome` reads only an attempt that has both, so a run never meets it (RUNE232-U20R)."""
         if self._save_dir is None:
             return None, ()
-        folder = self._save_dir / f"rune{trip.rune:03d}_attempt{trip.n:03d}"
+        folder = self._save_dir / f"rune{trip.rune:03d}_trip{trip.trip_no:02d}_attempt{trip.n:03d}"
         burst_dir: str | None = None
         texts: list[str] = []
         if res.burst:
