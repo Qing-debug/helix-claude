@@ -33,6 +33,7 @@ A rune left on the map curses it after a few minutes: mobs stop giving XP and dr
   Or a combination, if it measures better.
 - **If spinning-arrow ground truth can't be established without the user, ship the best-measuring method flagged "accuracy unverified"** (in the code and in each session log), relying on the 8 s retry (user, 2026-10-21). *Since 2026-11-17 (user, `docs/decisions.md` H126): the flag comes off only when the user says so, after trying the method in game or on other spinning runes; no offline score clears it.*
 - Passive screen capture while the user is away is allowed (no input; see Feature B), including to see what a rune spawn looks like.
+- **A rune is the walk's next destination node** (user, 2026-12-13, `docs/decisions.md` H157). When a rune appears it is treated as the next destination node, and the bot routes to it through the map's existing nodes. The node sits exactly at the rune's point. If the map's nodes give no route to it, the run stops and tells the user why. A rune the bot heads for but does not reach is tried again every 8 s with no limit. There is no special rule for a rune next to a rope: the rope rule gets the character off if it grabs the rope.
 
 ## Constraints and facts
 
@@ -69,7 +70,7 @@ Only code that really works is merged (user, 2026-10-21). C needs B's movement, 
 
 ## Left to the builder
 
-- How a rune spawn is detected, and how its location is turned into a movement target for Feature B.
+- How a rune spawn is detected. (How its location is turned into a movement target is no longer left to the builder: see "Decided by the user", `docs/decisions.md` H157.)
 - How "finish the current leg" behaves at the edges (rune behind the bot, very long leg).
 - The spinning-arrow method.
 - How success/failure of a solve is read from the screen.
