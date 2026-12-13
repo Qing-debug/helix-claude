@@ -809,6 +809,29 @@ def test_the_rope_holds_minimap_notices_go_to_the_trips_log(rg, monkeypatch, zon
         assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("bad", [STALE, "miss"])
+def test_bad_pictures_at_the_first_read_after_space_on_a_rope_end_the_trip_bad_minimap_at_10_s(rg, monkeypatch, zones,
+                                                                                                 bad):
+    """BADPIC235 PLANR I2 (row R2b): after a NO_PANEL on a rope every read of the post-solve leave_rope is bad, so its
+    first read (read b, C15 step 3's reader) never gets one. 10 s of bad pictures in a row, counted from the restart
+    just before leave_rope, end the cycle, and the trip, BAD_MINIMAP: the RopeExit's detail, the end line logged once,
+    follows the attempt's text in the record's detail. No rope key, no attempt 2. (The test above covers the rope
+    hold's bad pictures after a good read b.)"""
+    logged: list[str] = []
+    rig = rope_trip(rg, monkeypatch, zones, log=logged.append)
+    rig.attempts.on_attempt = lambda k: rig.positions.set([bad]) if k == 1 else None
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 1000 else None  # a read cap: a broken limit ends STOPPED
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, HANGING)  # end_pos: the fresh read, the last good one
+    (rec,) = records
+    assert (rec.outcome, rec.char_pos) == (O.BAD_MINIMAP, HANGING)
+    assert len(logged) == 1 and rec.detail == f"no panel; {logged[0]}"
+    assert logged[0].startswith("minimap problem: the minimap picture was bad for 10 s in a row while the bot waited "
+                                "to get the character off the rope at (106, 45)")
+    assert rig.layer.calls == [] and rig.walker.calls == [] and len(rig.attempts.attempts) == 1
+    assert 10 * S <= rig.positions.times[-1] - rig.attempts.attempt_times[0] < 10 * S + POLL_NS
+
+
 ATTEMPT_S = RuneParams().panel_wait_s + RuneParams().burst_s + RuneParams().outcome_window_s  # 6.2 s: Space to outcome
 
 
