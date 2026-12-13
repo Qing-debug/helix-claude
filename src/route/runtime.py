@@ -373,6 +373,9 @@ class SharedFrame:
         self.minimap_frame = None
         self.minimap_frame_ns = None  # stamp of minimap_frame: time.perf_counter_ns() when Windows handed the picture over (QB283 2d)
         self.minimap_frame_new = threading.Condition(self.minimap_frame_lock)  # notified by LostTracker.publish (QB283 2a)
+        self.capture_down = None  # None while the capture works, else its break's error text (CAPRST241; LostTracker)
+        self.capture_gave_up = False  # True once the capture's restarts ran out; never cleared
+        self.capture_restarts = 0  # restarts of the capture that delivered a picture
 
 
 def make_positions(shared) -> PositionSource | Failure[str]:
@@ -402,10 +405,11 @@ def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]], *,
 
 
 def start_capture(shared) -> threading.Thread:
-    """Start the minimap capture thread (`src.vision`'s loop) writing into `shared`, as `src/main.py` does."""
-    from src.vision.vision import capture_and_process_minimap
+    """Start the minimap capture thread (`src.vision`'s loop, started again when it breaks: `capture_with_restarts`,
+    CAPRST241) writing into `shared`, as `src/main.py` does."""
+    from src.vision.vision import capture_with_restarts
 
-    thread = threading.Thread(target=capture_and_process_minimap, args=(shared,), name="minimap-capture", daemon=True)
+    thread = threading.Thread(target=capture_with_restarts, args=(shared,), name="minimap-capture", daemon=True)
     thread.start()
     return thread
 
