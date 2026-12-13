@@ -700,6 +700,42 @@ def test_u20_a_save_that_stops_part_way_leaves_a_folder_that_is_not_a_case(tmp_p
     assert [case.name for case in loaded.unwrap()] == ["whole"]  # the two stopped saves are not cases
 
 
+def test_u21_a_label_in_a_folder_that_is_not_a_whole_case_fails_the_load_naming_the_folder(tmp_path):
+    # RUNE233-U20ADJ-D1 = B: a label a person gave never drops out of the check unseen.
+    root = tmp_path / "trips"
+    assert is_successful(_save(root / "rune001_attempt001" / "outcome", _read(AttemptOutcome.SOLVED, "x", [])))
+    cut = root / "rune002_attempt001" / "outcome"  # a save cut part way: minimap/ is there, case.json is not
+    bad_panel = (np.zeros((72, 128, 3), dtype=np.float32), 7)
+    assert not is_successful(_save(cut, _read(AttemptOutcome.FAILED, "x", _frames(1, (30, 50, 3), seed=1), bad_panel)))
+    assert not (cut / "case.json").exists()
+    (root / "rune004_attempt001" / "expected.txt").mkdir(parents=True)  # a folder of that name is not a label
+
+    skipped = load_outcome_cases(root)  # not labelled: left out, as before
+    assert is_successful(skipped), skipped
+    assert [case.name for case in skipped.unwrap()] == ["rune001_attempt001/outcome"]
+
+    (cut / "expected.txt").write_text("failed\n")
+    loaded = load_outcome_cases(root)
+    assert not is_successful(loaded)
+    assert str(cut) in loaded.failure()
+    assert "labelled, but not a whole outcome case" in loaded.failure()
+    (cut / "expected.txt").unlink()
+
+    too_high = root / "rune003_attempt001"  # a whole case in outcome/, its label one folder too high
+    assert is_successful(_save(too_high / "outcome", _read(AttemptOutcome.SOLVED, "x", [])))
+    (too_high / "expected.txt").write_text("solved\n")
+    loaded = load_outcome_cases(root)
+    assert not is_successful(loaded)
+    assert str(too_high) in loaded.failure()
+    assert "labelled, but not a whole outcome case" in loaded.failure()
+
+    (too_high / "expected.txt").rename(too_high / "outcome" / "expected.txt")  # moved to the case: loads
+    fixed = load_outcome_cases(root)
+    assert is_successful(fixed), fixed
+    assert {case.name: case.expected for case in fixed.unwrap()} == {
+        "rune001_attempt001/outcome": None, "rune003_attempt001/outcome": "solved"}
+
+
 def _set_key(key, value):
     def change(case: dict) -> None:
         case[key] = value
