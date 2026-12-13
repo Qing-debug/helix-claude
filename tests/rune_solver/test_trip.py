@@ -566,19 +566,26 @@ def test_bad_pictures_at_the_fresh_read_end_the_trip_bad_minimap_at_10_s(rg, mon
     assert 10 * S <= rig.positions.times[-1] - rec.start_ns < 10 * S + POLL_NS
 
 
-def test_a_stale_fresh_read_after_an_attempt_and_the_retry_wait_does_not_stop_the_trip(rg, monkeypatch):
+@pytest.mark.parametrize("n_stale, min_span_s", [(1, 0.0), (60, 2.5)], ids=["one_stale_read", "3_s_of_stale_reads"])
+def test_a_stale_fresh_read_after_an_attempt_and_the_retry_wait_does_not_stop_the_trip(rg, monkeypatch, n_stale,
+                                                                                      min_span_s):
     """BADPIC235 PLANR C1 (PLANRR m-e): the fresh read starts a new wait. Cycle 2's first read is STALE after the
     attempt (panel_wait_s 2 s + burst_s 1.2 s + outcome_window_s 3 s here) and the 8 s retry wait, 14.2 s with no
-    approach read: it adds microseconds, not those 14.2 s, and the good read after it goes on."""
+    approach read: it adds microseconds, not those 14.2 s, and the good read after it goes on. The second case keeps
+    the picture STALE for 3 s after the retry wait (BADPIC245-R2b1R m1): the restart must come at step 3's read, not
+    before the retry wait, which would count the wait's 8 s and stop these reads at 10 s, 2 s in."""
     logged: list[str] = []
     p = RuneParams()
-    rig = make(rg, monkeypatch, [IN, STALE, IN], [O.FAILED, O.SOLVED], log=logged.append)
+    rig = make(rg, monkeypatch, [IN, *[STALE] * n_stale, IN], [O.FAILED, O.SOLVED], log=logged.append)
     rig.attempts.on_attempt = lambda k: rig.clock.sleep(p.panel_wait_s + p.burst_s + p.outcome_window_s) if k == 1 \
         else None
     result, records = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
     assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and logged == []
-    assert rig.positions.reads == 3
+    assert rig.positions.reads == n_stale + 2
+    times = rig.positions.times
+    assert times[1] - records[0].end_ns >= round(p.retry_wait_s * S)  # the first STALE read came after the retry wait
+    assert times[n_stale] - times[1] >= round(min_span_s * S)  # and the STALE reads span at least min_span_s
 
 
 def test_a_long_walk_leg_in_the_trips_approach_then_a_stale_read_does_not_stop_the_trip(rg, monkeypatch):
