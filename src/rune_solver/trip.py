@@ -1,4 +1,4 @@
-"""The rune trip's approach (plan contract R9, approach part; plan task C15, build units U15 and U16).
+"""The rune trip (plan contract R9; plan task C15, build units U15 and U16, and task C18, build units U22 and U23).
 
 `ground_point` is the point the walker reads when the character stands at the rune; `target_node` is the map node the
 approach walks to; `in_reach` says whether a read is close enough to press Space. `Approach.run` takes the character
@@ -6,14 +6,20 @@ there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6)
 `Approach.leave_rope` (C15 step 7) gets the character off a rope when the walk left a read the map places, inside a
 marked rope's zone, exactly unchanged. While the minimap picture is bad in leave_rope's hold, no key is sent, and
 once it has been bad for `bad_minimap_stop_s` (10 s) in all the approach ends with `BAD_MINIMAP`, which ends the run
-(H150); both the start of the problem and the end are told in plain words through `log` (H151). The rune trip itself
-(C18) comes in a later unit.
+(H150); both the start of the problem and the end are told in plain words through `log` (H151).
+
+`RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
+approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
+link down, a bad minimap, or an approach that cannot reach it. Build unit U22 made the cycle; saving bursts and
+outcome cases (C18 step 5) and the rune's failed answers (DC9) are U23's, and the rope parts of steps 3 and 4
+(RUNE225-F1R-D1 = A, RUNE225-U05-ADJ-D1 = A) come in U22's second piece; each has a marked place in `run`.
 """
 
 import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -31,8 +37,14 @@ from src.route.position import DOT_TO_FOOT_PX
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.walker import RouteWalker
-from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.attempt_log import AttemptOutcome, RuneAttempt, RuneSink
+from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.rune_params import RuneParams
+from src.rune_solver.runtime import FrameSource
+from src.rune_solver.solve import AttemptResult, attempt, read_outcome
+from src.rune_solver.spawn import RuneLocator
+from src.rune_solver.spinning import SpinSolver
+from src.rune_solver.watch import RuneSighting, RuneWatch
 
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})  # as the walker's `_LINK_DOWN`
@@ -461,3 +473,195 @@ class Approach:
                 last = current
             clock.sleep(moves.poll_s)
         return last, False
+
+
+# ---- The trip (C18) ----
+
+# Step 7: the outcomes of an attempt cycle that end the trip (BAD_MINIMAP ends the run too, H150)
+_TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.STOPPED, AttemptOutcome.LINK_DOWN,
+                        AttemptOutcome.BAD_MINIMAP})
+
+
+@dataclass(frozen=True)
+class TripResult:
+    """How `RuneTrip.run` ended (R9; C20 reads it)."""
+
+    rune: int
+    attempts: int  # the records written, one per cycle
+    outcome: AttemptOutcome  # the last record's outcome
+    end_pos: tuple[int, int] | None  # the last position read in the trip
+    lost: str | None = None  # RUNE224-U04-D1 = A: the ending approach's lost_source ("no_position", "off_graph" or
+    #   "off_map") when the trip ended UNREACHED with `lost` (N4 B6); None on every other end
+
+
+@dataclass
+class _Trip:
+    """One trip's state: the rune, its latest position, the cycle number and what has been read and logged."""
+
+    rune: int
+    rune_pos: tuple[int, int]
+    n: int = 0  # the current cycle, and so the attempt number of its record
+    end_pos: tuple[int, int] | None = None  # the last position read in the trip
+    sink_failed: bool = False  # a sink Failure was printed (once per trip)
+
+
+class RuneTrip:
+    """One rune's trip (C18, R9): one cycle per `RuneAttempt` record. `stop` is the event C20's `on_stop` sets beside
+    `walker.stop_now()`, so the trip also sees a stop outside `walk_leg`; every wait of the cycle checks it at least
+    every `poll_s` (the retry wait, the fresh read; the approach, the attempt and the outcome read check it in theirs).
+    `use_stimulus` is for the approach's walks only (the attempt's keys always carry theirs, DC6); `ropes` goes to
+    the trip's `Approach`. `save_dir` is C18 step 5's folder (U23)."""
+
+    def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
+                 frames: FrameSource, watch: RuneWatch, shared, locator: RuneLocator,
+                 a: PanelDetector, b: ArrowDetector, spin: SpinSolver,
+                 clock: Clock, sink: RuneSink, stop: threading.Event, params: RuneParams = RuneParams(),
+                 use_stimulus: bool = True, save_dir: Path | None = None,
+                 ropes: RopeZones = RopeZones.EMPTY) -> None:
+        self._rg = rg
+        self._walker = walker
+        self._layer = layer
+        self._positions = positions
+        self._frames = frames
+        self._watch = watch
+        self._shared = shared  # the watch's, duck-typed as there; read_outcome reads it at frame rate (piece 3c)
+        self._locator = locator
+        self._a = a
+        self._b = b
+        self._spin = spin
+        self._clock = clock
+        self._sink = sink
+        self._stop = stop
+        self._params = params
+        self._use_stimulus = use_stimulus
+        self._save_dir = save_dir  # C18 step 5 (U23)
+        self._ropes = ropes
+
+    def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult:
+        """The trip of `sighting`'s rune (C18): cycles until it ends (step 7, R9). `lap` and `leg` are the rotation
+        leg that just ended, for the approach's `walk_leg` labels only. Never raises: `Approach.run`, `attempt` and
+        `read_outcome` never raise (C15-C17), so there is no `try`. Never calls `release_all` (R7: `stop_now` does)
+        and writes no `walk_leg` record (hard rule 6)."""
+        params = self._params
+        clock = self._clock
+        trip = _Trip(sighting.rune, sighting.pos)
+        approach = Approach(self._rg, self._walker, self._layer, self._positions, clock, self._stop, params,
+                            self._use_stimulus, self._ropes)
+        prev_end_ns: int | None = None
+        while True:
+            # Step 1: the retry wait (DC5), from the second cycle on.
+            trip.n += 1
+            if prev_end_ns is not None:
+                ended = self._retry_wait(trip, prev_end_ns)
+                if ended is not None:
+                    return ended
+            # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked).
+            start_ns = clock.now_ns()
+            if self._stop.is_set():
+                return self._end(trip, start_ns, start_ns, None, AttemptOutcome.STOPPED, "stopped before the attempt")
+            seen = self._sighting(trip.rune)
+            if seen is None:
+                return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE,
+                                 "rune gone before the attempt")
+            trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
+            # Step 3: the fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, at most
+            # settle_timeout_s, the stop event checked before each poll (the approach's own reader, so the two
+            # cannot differ).
+            char_pos: tuple[int, int] | None = None
+            t_arrived_ns: int | None = None
+            read = approach._read()
+            if isinstance(read, AttemptOutcome):  # STOPPED
+                return self._end(trip, start_ns, clock.now_ns(), None, read, "stopped")
+            if read is not None:
+                char_pos, t = read
+                trip.end_pos = char_pos
+                # (U22 piece 2: the on-rope test, _unplaced_on_rope, before this shortcut; RUNE225-F1R-D1 = A.)
+                if in_reach(char_pos, trip.rune_pos, params):
+                    t_arrived_ns = t
+            if t_arrived_ns is None:  # out of reach, or no read: the approach
+                approached = approach.run(trip.rune_pos, lap, leg)
+                if approached.char_pos is not None:
+                    char_pos = trip.end_pos = approached.char_pos
+                if approached.outcome is not None:
+                    end_ns = clock.now_ns()
+                    outcome = approached.outcome
+                    if outcome is not AttemptOutcome.UNREACHED or approached.target is None or approached.lost:
+                        # STOPPED, LINK_DOWN, BAD_MINIMAP; UNREACHED with no target (the rune does not attach, DC2);
+                        # UNREACHED with `lost` (N4 B6; H44: not a 2 s no-position read), the approach's lost_source
+                        return self._end(trip, start_ns, end_ns, char_pos, outcome, approached.detail,
+                                         lost=approached.lost_source if approached.lost else None)
+                    # any other UNREACHED with a target (a 2 s no-position read included): the next cycle (DC5)
+                    self._record(trip, start_ns, end_ns, char_pos, outcome, approached.detail)
+                    prev_end_ns = end_ns
+                    continue
+                t_arrived_ns = approached.t_arrived_ns
+                assert t_arrived_ns is not None  # an approach that ends in reach gives its read's time (R9)
+            # Step 4: the attempt, then its outcome read when the arrow keys were sent. TOO_LONG / REJECTED stay as
+            # C16 step 7 returns them (outcome None, so read_outcome reads them).
+            res = attempt(self._frames, self._layer, self._a, self._b, self._spin, clock, self._stop, params,
+                          t_arrived_ns)  # (U23: avoid=, the rune's failed answers, DC9)
+            outcome_detail = ""
+            if res.outcome is None:
+                read_back = read_outcome(self._shared, self._locator, self._frames, self._a, res, trip.rune_pos,
+                                         clock, self._stop, params)
+                outcome = read_back.outcome
+                outcome_detail = read_back.detail
+            else:
+                outcome = res.outcome
+            # (U22 piece 2: a Space that did nothing on a rope, Approach.leave_rope; RUNE225-U05-ADJ-D1 = A.)
+            end_ns = clock.now_ns()
+            # (U23, step 5: save the burst and the outcome case under save_dir; burst_dir and a "save: ..." text.)
+            detail = "; ".join(text for text in (res.detail, outcome_detail) if text)
+            # Step 6: the record; step 7: the end, or the next cycle.
+            self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res)
+            if outcome in _TRIP_ENDS:
+                return TripResult(trip.rune, trip.n, outcome, trip.end_pos)
+            prev_end_ns = end_ns
+
+    def _retry_wait(self, trip: _Trip, prev_end_ns: int) -> TripResult | None:
+        """C18 step 1 (DC5): wait until `prev_end_ns + retry_wait_s` in slices of min(poll_s, the time left), each
+        with `clock.sleep`. Before each slice a stop, then a gone rune, ends the trip with a record whose start_ns
+        and end_ns are that moment, nothing read or pressed. None when the wait is over."""
+        poll_s = self._rg.params.poll_s
+        until_ns = prev_end_ns + round(self._params.retry_wait_s * _NS_PER_S)
+        while True:
+            now_ns = self._clock.now_ns()
+            if self._stop.is_set():
+                return self._end(trip, now_ns, now_ns, None, AttemptOutcome.STOPPED, "stopped in the retry wait")
+            if self._sighting(trip.rune) is None:
+                return self._end(trip, now_ns, now_ns, None, AttemptOutcome.RUNE_GONE,
+                                 "rune gone during the retry wait")
+            left_ns = until_ns - now_ns
+            if left_ns <= 0:
+                return None
+            self._clock.sleep(min(poll_s, left_ns / _NS_PER_S))
+
+    def _sighting(self, rune: int) -> RuneSighting | None:
+        """The watch's sighting of `rune`, or None when the rune is gone (R9): `latest()` is None, has another rune
+        number, or is not present with looks_absent >= the watch's absent_looks. One `latest()` call, so the test and
+        the position come from the same sighting."""
+        seen = self._watch.latest()
+        if seen is None or seen.rune != rune or (not seen.present and seen.looks_absent >= self._watch.absent_looks):
+            return None
+        return seen
+
+    def _record(self, trip: _Trip, start_ns: int, end_ns: int, char_pos: tuple[int, int] | None,
+                outcome: AttemptOutcome, detail: str, res: AttemptResult | None = None) -> None:
+        """C18 step 6: the cycle's `RuneAttempt` to the sink; with no attempt (`res` None) read and pressed are None,
+        spinning_method None, accuracy_unverified False. A sink Failure is printed on stderr once per trip
+        (`rune log: ...`) and the trip goes on (as the walker's `_log`)."""
+        rec = RuneAttempt(trip.rune, trip.n, start_ns, end_ns, trip.rune_pos, char_pos,
+                          res.read if res is not None else None, res.pressed if res is not None else None,
+                          res.spinning_method if res is not None else None,
+                          res.accuracy_unverified if res is not None else False,
+                          outcome, detail, None)  # burst_dir: C18 step 5 (U23)
+        written = self._sink.write_attempt(rec)
+        if not is_successful(written) and not trip.sink_failed:
+            trip.sink_failed = True
+            print(f"rune log: {written.failure()}", file=sys.stderr)
+
+    def _end(self, trip: _Trip, start_ns: int, end_ns: int, char_pos: tuple[int, int] | None,
+             outcome: AttemptOutcome, detail: str, lost: str | None = None) -> TripResult:
+        """The cycle's record with no attempt, and the trip's result: it ends with this record."""
+        self._record(trip, start_ns, end_ns, char_pos, outcome, detail)
+        return TripResult(trip.rune, trip.n, outcome, trip.end_pos, lost)
