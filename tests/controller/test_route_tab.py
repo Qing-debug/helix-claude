@@ -31,6 +31,7 @@ from src.gui.live_minimap import LiveMinimap
 from src.gui.route_tab import (NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.session import RECORD_GB_PER_HOUR, START_FREE_BYTES, RunEvent, RunSession, RunSettings
 from src.route.step_log import SNAPSHOT, STEPS_FILE
 from src.route_view.follow import LiveController
@@ -47,6 +48,12 @@ LAPS_ERROR = "Laps must be a whole number of 1 or more"
 MINUTES_ERROR = f"Minutes must be a number above 0 and at most {threading.TIMEOUT_MAX / 60:g}"
 COUNTDOWN_ERROR = "Countdown must be a whole number of seconds from 1 to 60"
 RUN_NAME = "2026-10-31T140231Z"
+# BADPIC240-U3: typed out here, so a change to the words in route_tab.py fails a test (spec 5.5)
+BAD_MINIMAP_SENTENCE = ("Ended: the minimap picture was bad for 10 s in a row, so the run stopped (it stopped updating, "
+                        "or the character's dot could not be found on it). Details: the console box on the Setup tab.")
+UNREACHED_SENTENCE = ("Ended: the character did not reach its next stop in 3 tries of 20 s each, so the run stopped. "
+                      "Is the game window in front, and is the character free to move? "
+                      "Details: the console box on the Setup tab.")
 
 
 @pytest.mark.parametrize("laps, minutes, countdown, expected", [
@@ -129,10 +136,36 @@ def test_ended_text_table(code, text, expected):
     (5, "Could not start: the map, route or character icon did not load."),
     (9, "Could not start: the F12 stop key could not be installed."),
     (10, "Ended: the character was lost (exit 10)."),
+    (12, BAD_MINIMAP_SENTENCE),  # BADPIC240-U3: a code with a reason that has no sentence of its own reads as the code
+    (13, UNREACHED_SENTENCE),
 ])
 @pytest.mark.parametrize("text", ["none/", "max_laps/", "stopped/hotkey", "link_down/", "anything"])
 def test_ended_text_maps_a_nonzero_code_first(code, expected, text, folder):
     assert endedText(code, text, folder) == expected
+
+
+@pytest.mark.parametrize("code, text, expected", [
+    (12, "bad_minimap/", BAD_MINIMAP_SENTENCE),
+    (0, "bad_minimap/", BAD_MINIMAP_SENTENCE),  # keyed on the reason, whatever the code (the rune run's code is its own)
+    (11, "bad_minimap/", BAD_MINIMAP_SENTENCE),
+    (13, "unreached/", UNREACHED_SENTENCE),
+    (0, "unreached/", UNREACHED_SENTENCE),
+    (10, "unreached/", UNREACHED_SENTENCE),  # the reason wins over a code row that says something else
+    (13, "bad_minimap/", BAD_MINIMAP_SENTENCE),
+    (12, "unreached/", UNREACHED_SENTENCE),
+])
+def test_ended_text_for_the_bad_picture_and_failed_leg_stops_goes_by_the_reason(code, text, expected, folder):
+    """BADPIC240-U3: the reason's sentence comes before the code table, with no folder name; it says what the stop is
+    (H151), what to check, and where the details are (the walker's end line is in the console box)."""
+    assert endedText(code, text, folder) == expected == endedText(code, text, None)
+    assert folder.name not in expected and "Ended (exit" not in expected
+
+
+def test_the_bad_picture_and_failed_leg_sentences_are_these_words():
+    """The numbers in them are the rule's own constants, not typed copies (H152: 10 s in a row; H153: 3 tries of 20 s)."""
+    assert BAD_MINIMAP_SENTENCE.startswith("Ended: the minimap picture was bad for 10 s in a row, so the run stopped")
+    assert UNREACHED_SENTENCE.startswith("Ended: the character did not reach its next stop in 3 tries of 20 s each, ")
+    assert BAD_PICTURE_STOP_S == 10.0 and (session.FAILED_LEGS_STOP, session.LEG_TIMEOUT_S) == (3, 20.0)
 
 
 @pytest.mark.parametrize("code", [6, 7])
@@ -967,6 +1000,20 @@ def test_events_queued_together_are_read_in_one_drain(make_rig):
         made.on_event(event)
     rig.tab.drainEvents()
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", "Ended: the time limit was reached.")
+
+
+@pytest.mark.parametrize("code, text, sentence", [
+    (12, "bad_minimap/", BAD_MINIMAP_SENTENCE),
+    (13, "unreached/", UNREACHED_SENTENCE),
+])
+def test_a_bad_picture_or_failed_leg_end_shows_its_sentence_on_the_status_line(make_rig, code, text, sentence):
+    """BADPIC240-U3: the tab's end of a run for exit 12 and 13, through the event queue and the drain."""
+    rig = make_rig()
+    made, _ = _start(rig)
+    made.on_event(_event("running", "Running."))
+    made.on_event(_event("ended", text, code=code))
+    rig.tab.drainEvents()
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", sentence)
 
 
 def test_stop_button(make_rig):
