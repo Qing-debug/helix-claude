@@ -833,3 +833,24 @@ def test_the_window_runs_as_its_own_process_and_refuses_a_bad_at():
     done = subprocess.run([sys.executable, str(REPO / "tools" / "capture_load_window.py"), "--at", "nope"],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and "--at" in done.stderr
+
+
+def test_a_capture_break_marks_the_arm_as_a_lost_minimap_does(ktc):
+    """CAPRST241 (plan 2.7): the holder takes the capture's new fields, and a break (`LostTracker.capture_broke`, called
+    by `capture_restart.run`) marks the arm as lost, as a lost minimap does: its load stopped for a while."""
+    import src.vision.minimap_follow as follow
+
+    holder = ktc.CountingFrame()
+    assert (holder.capture_down, holder.capture_gave_up, holder.capture_restarts) == (None, False, 0)
+    tracker = follow.LostTracker(holder, lambda _line: None)
+    tracker.publish(np.zeros((2, 2, 3), np.uint8), 1)
+    holder.reset()
+    assert not holder.was_lost
+    tracker.capture_broke("ValueError: Invalid Region")
+    assert holder.was_lost and holder.capture_down == "ValueError: Invalid Region"
+    holder.reset()
+    assert holder.was_lost  # still down when the arm starts: the arm has no load from its start
+    tracker.publish(np.zeros((2, 2, 3), np.uint8), 2)
+    assert holder.capture_down is None and holder.capture_restarts == 1
+    holder.reset()
+    assert not holder.was_lost and holder.pictures == 0

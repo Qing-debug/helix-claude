@@ -489,3 +489,36 @@ def test_grab_stamped_retries_without_sleeping(monkeypatch):
     assert vision_mod._grab_stamped("camera", "region") == ("picture", 123)
     assert asked == [("camera", "region")] * 2
     assert sleeps == []
+
+
+def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypatch, capsys):
+    """CAPRST241-C1: a minimap grab raises ValueError("Invalid Region ...") once, as `frame_wait` does when the locked box
+    is outside the screen after a display change. Through `vision.capture_with_restarts` the loop starts again with a new
+    camera and a new search, and publishes the right crop again."""
+    vision_mod = pytest.importorskip("src.vision.vision")  # needs Windows and bettercam
+    a, spots = build_screen()
+    shared = new_shared()
+    watch = Watch(shared)
+    creates, stamps = [], itertools.count(1)
+
+    def script(screen):
+        if screen.n == 10:
+            raise ValueError("Invalid Region: Region should be in 480x300")
+        watch(screen)
+
+    screen = FakeScreen(a, script, max_grabs=30)
+    monkeypatch.setattr(vision_mod.bettercam, "create", lambda **kw: creates.append(kw) or object())
+    monkeypatch.setattr(vision_mod.vision, "cameraGrab", screen.grab)
+    monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (screen.grab(camera, region), next(stamps)))
+    monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
+    with pytest.raises(Stop):
+        vision_mod.capture_with_restarts(shared)
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert len(creates) == 2
+    assert screen.whole_screen_grabs == [1, 11]  # the first search, and the restarted loop's own search
+    frame_at = {n: frame for n, frame, _ in watch.rows}
+    assert frame_at[30] is not frame_at[9] and close_to(frame_at[30], crop_rgb(a, spots))  # new pictures, right spot
+    assert [line for line in lines if line.startswith("Screen capture")] == [
+        "Screen capture stopped working (ValueError: Invalid Region: Region should be in 480x300). Starting it again.",
+        "Screen capture is working again (try 1)."]
+    assert shared.capture_down is None and shared.capture_restarts == 1 and not shared.minimap_lost

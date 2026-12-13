@@ -191,3 +191,18 @@ def test_bettercam_is_pinned_to_the_version_the_helper_copies():
         source = inspect.getsource(cls)
         for name in names:
             assert name in source, f"{cls.__qualname__} no longer has {name!r}"
+
+
+def test_access_lost_from_release_frame_is_raised(texture):
+    """CAPRST241 case 1b as it is: `ReleaseFrame` can return ACCESS_LOST too (Microsoft's page). It is raised, not
+    rebuilt through bettercam's `_on_output_change`, and the capture's restart (`capture_restart.py`) takes it."""
+    camera = FakeCamera()
+
+    def release():
+        camera.calls.append(("release",))
+        raise com_error(DXGI_ERROR_ACCESS_LOST)
+
+    camera._duplicator.duplicator.ReleaseFrame = release
+    with pytest.raises(comtypes.COMError):
+        frame_wait.grab_new_frame(camera)
+    assert camera.calls == [("acquire", 100), ("copy", "stage texture", "duplicated texture"), ("release",)]
