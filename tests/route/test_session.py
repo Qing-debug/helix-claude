@@ -918,6 +918,7 @@ class CaptureScript:
         self.on_capture: Callable[[str | None, int], None] | None = None
         self.reads = 0
         self.back_after: int | None = None
+        self.on_read: Callable[[int], None] | None = None  # called with the read's number before it reads
 
     def down(self, text: str, reads: int | None) -> None:
         self.state = (text, self.state[1])
@@ -925,6 +926,8 @@ class CaptureScript:
 
     def read(self):
         self.reads += 1
+        if self.on_read is not None:
+            self.on_read(self.reads)
         if self.state[0] is not None and self.back_after == 0:
             self.state = (None, self.state[1] + 1)
         if self.state != self.capture_seen:
@@ -1079,24 +1082,32 @@ def test_a_run_that_starts_with_the_capture_down_says_so_and_walks_once_it_is_ba
 
 def test_a_restart_seen_only_by_its_count_is_said(env, monkeypatch):
     """A break and its restart both between two reads show only as `capture_restarts` one up: the return is said
-    without a time. A restart and a new break between two reads: the return, then the new break with its error."""
+    without a time. A restart and a new break between two reads of a capture seen down (its error changes and the
+    count goes up): the return, with its time, then the new break with its error."""
     env.lines = []
     script = CaptureScript(env.positions)
     env.positions = script
+    cue: list[int] = []
+
+    def again(n: int) -> None:
+        if cue and n == cue[0]:
+            script.state, script.back_after = ("COMError: again", 2), 2
 
     def before(lap: int, leg: int) -> None:
         if (lap, leg) == (1, 1):
             script.state = (None, 1)
         elif (lap, leg) == (1, 2):
-            script.state = ("COMError: again", 2)
-            script.back_after = 2
+            script.down(BROKE, None)
+            cue.append(script.reads + 3)
+            script.on_read = again
 
     _patch_walk_leg(monkeypatch, before)
     assert env.run() == 0
     said = [line for line, _ in _capture_lines(env.lines)]
-    assert said[:3] == [R2_UNSEEN, R2_UNSEEN, "screen capture: it stopped working (COMError: again); Helix is starting "
-                        "it again, and no key is sent until a new picture comes"]
-    assert len(said) == 4 and R2_AFTER.fullmatch(said[3])
+    assert len(said) == 5 and said[:2] == [R2_UNSEEN, R1] and R2_AFTER.fullmatch(said[2])
+    assert said[3] == ("screen capture: it stopped working (COMError: again); Helix is starting it again, and no key "
+                       "is sent until a new picture comes")
+    assert R2_AFTER.fullmatch(said[4])
     assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
 
 
