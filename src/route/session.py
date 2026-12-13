@@ -712,8 +712,8 @@ class RunSession:
                 # saw it. Exit 12 stays; stop.json names the capture and its error.
                 self._log(f"screen capture: it stopped working ({self._capture[0]}) and was still not working when "
                           f"the minimap picture had been bad for {BAD_PICTURE_STOP_S:g} s in a row, so the run stops "
-                          "here; no key was sent while it was down. If the minimap in the app does not come back, "
-                          "close Helix and start it again.", True)
+                          "here; no key was sent while it was down. If the minimap does not come back, close Helix "
+                          "and start it again.", True)
                 stop_payload = {"reason": "capture_broken", "error": self._capture[0]}
             size_changed = getattr(positions, "size_changed", None)  # CAPRST241-D2: the source's, as its last read saw
             if stop_payload is not None and stop_payload["reason"] == "bad_minimap" and size_changed is not None:

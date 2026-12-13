@@ -989,8 +989,8 @@ def test_ten_seconds_down_ends_capture_broken_exit_12(env, monkeypatch):
                                             "trigger_source": None}
     assert plays_at_break and env.link.plays == plays_at_break[0]
     r3 = (f"screen capture: it stopped working ({BROKE}) and was still not working when the minimap picture had been "
-          "bad for 10 s in a row, so the run stops here; no key was sent while it was down. If the minimap in the app "
-          "does not come back, close Helix and start it again.")
+          "bad for 10 s in a row, so the run stops here; no key was sent while it was down. If the minimap does not "
+          "come back, close Helix and start it again.")  # C2R m3: no "in the app", the walk CLI prints it too
     errors = [text for text, error in env.lines if error]
     assert len(errors) == 3 and errors[0] == R1 and errors[2] == r3
     assert errors[1].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
@@ -1078,6 +1078,50 @@ def test_a_run_that_starts_with_the_capture_down_says_so_and_walks_once_it_is_ba
     said = _capture_lines(env.lines)
     assert len(said) == 2 and said[0] == (R1, True) and R2_AFTER.fullmatch(said[1][0])
     assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+
+
+def test_a_capture_that_restarted_before_the_run_says_nothing_at_the_start(env):
+    """C2R m1: in the app `capture_restarts` counts since Helix started, so every run after the first restart starts with
+    a count above 0. The run's own count starts from the first read's, so no restart line and no warning at its start."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    script.state = script.capture_seen = (None, 2)
+    env.positions = script
+    assert env.run() == 0
+    assert _capture_lines(env.lines) == [] and _warnings(env.events) == []
+
+
+@pytest.mark.parametrize(("reason", "code", "down", "stop_reason"), [
+    ("bad_minimap", 12, False, "bad_minimap"),  # the size line's own end (test_a_size_change_end_adds_the_size_line)
+    ("bad_minimap", 12, True, "capture_broken"),  # the capture's end wins over the size line
+    ("link_down", 1, False, "link_down"),
+    ("off_map", 10, False, "off_map"),
+    ("unreached", 13, False, "unreached"),
+    ("max_laps", 0, False, "max_laps"),
+])
+def test_only_a_bad_minimap_end_gets_the_size_rewrite(env, monkeypatch, reason, code, down, stop_reason):
+    """C2R m2: with the source's `size_changed` set, the size line and its `error` come only to an end that is
+    `bad_minimap` with the capture up. Every other end keeps its reason and has no `error`, and capture down plus a size
+    change is `capture_broken` with no size line."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    script.size_changed = ((162, 82), (170, 90))  # type: ignore[attr-defined]
+    env.positions = script
+
+    def run(self):
+        if down:
+            script.down(BROKE, None)
+            script.read()  # the walker's source sees the break
+        return Success(RunSummary(0, 1, reason))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == code
+    payload = _json(env.out / "stop.json")
+    sized = reason == "bad_minimap" and not down
+    assert payload["reason"] == stop_reason
+    assert payload.get("error") == ("the minimap picture changed size during the run: it was 162x82 pixels, it is now "
+                                    "170x90" if sized else BROKE if down else None)
+    assert any(text.startswith("minimap problem: the minimap picture changed size") for text, _ in env.lines) == sized
 
 
 def test_a_restart_seen_only_by_its_count_is_said(env, monkeypatch):
