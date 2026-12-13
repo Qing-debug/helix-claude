@@ -25,9 +25,9 @@ Rulings this builds on top of the plan text:
   stop (`WalkerConfig.failed_legs_stop=FAILED_LEGS_STOP`, the walker's rule); a leg that reaches its stop starts the
   count again, so a stop is tried at most 3 times. The third failed leg in a row ends the run with the walker's one end
   line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `session.json`
-  records `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop) that lands after the
-  walker's last stop-flag check on that third leg wins: `stop.json` reason `stopped`, exit 0 (the end line has
-  already printed).
+  records `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
+  that lands after the walker's last stop-flag check on that third leg wins: `stop.json` reason `stopped`, exit 0
+  (the end line has already printed).
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
   platform of the map) makes `stop.json` reason `off_map` and exit 10. The walker has already printed its one line, so
   the session adds none; the Route tab keeps its exit-10 text.
