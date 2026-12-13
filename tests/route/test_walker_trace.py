@@ -106,18 +106,21 @@ _SCENARIOS = {
     "stop_before_send_seed2": _Case(seed=2, stop_on=("next_move", 60)),
 }
 
-# name: (trace lines, sha-256 of the lines joined by "\n"), taken on f65ab67, before the split
+# name: (trace lines, sha-256 of the lines joined by "\n"), taken on f65ab67, before the split. Re-taken at the
+# LEG239-L2b change (H153): the simulator's walker has `_LEG_TIMEOUT_S` 20.0 (the `built` line's `leg_timeout_s`; nine
+# traces differ from 90d8c78's in those lines only) and `failed_legs_stop=3` (`held_seed1`, whose held reads time a leg
+# out, now retries it and ends `unreached` after 3 tries: 1661 lines, not 10443).
 _PINS: dict[str, tuple[int, str]] = {
-    "faults_seed2": (3417, "09c7d5b18b0c31c6bf89187f2fb4d04fec6bfc15678e22820abe3276317092a8"),
-    "ff2_seed1": (10751, "cb3a8702046d34e663f9364735f489b846a78958713d3a9e7f82a810900debed"),
-    "ff2_seed1_no_observer": (8582, "48287c81c5958a954ef8a2be23df40119b481fd81340fca96566f1bbd3799c8b"),
-    "held_seed1": (10443, "ba3d3243de0b999d049f8cfcd3c1aa3b5487febe5c22b26d43a96259df2ca3e8"),
-    "off_map_seed2": (2196, "0b5b793eef261077f3b4300e38ff7740d50ed639606abafded8bf76dc18482ad"),
-    "real_ground_seed2": (11277, "e86849c6f0b40589f0d9e6ed05141b88ddaeb26f323ac7d61cda6379baad49c2"),
-    "ropes_seed1_waiter": (9183, "6756b13e5bddbfd1167a77892772fde0677068a521ac7e2dcc9612acdb8a8120"),
-    "stop_at_top_seed1": (985, "945f02e875e4d3671fb000fc2dbcd565d9f8b8cf662e8c8e41cf35077f61b5f0"),
-    "stop_before_send_seed2": (1671, "8e61950d5d5060dcfc28ad1c2b82d1bc530e2d5bf74734f10e676c876a8b6478"),
-    "stop_in_settle_seed1": (1335, "b995c66b1246a324ef8b571e102b5e1f8d807e161c84fc8cd643cba0c810f411"),
+    "faults_seed2": (3417, "64d124dcf25c1b05ae75fa4e141f0b97956d4dff2ff6129093bda36a9eadf462"),
+    "ff2_seed1": (10751, "9e799eab70062b58b3f1166f6141c87d500f83192438f05089efe3d2509d675f"),
+    "ff2_seed1_no_observer": (8582, "57f176992dfacc69658526ae8fc1bb18fb234bc0469aafc0f336b640bdcfff07"),
+    "held_seed1": (1661, "cb9e46f659d4663758739d7b2721cdd815dd6c44d32fb7f9d80b5e64be389a5a"),
+    "off_map_seed2": (2196, "aaf5c96f54a283eda4bab42d96323b8156fd42edf39948caef380eeed195ba15"),
+    "real_ground_seed2": (11277, "67375b94f00610038334c9e3061d41d1666c9a11489d4ec104f7f70f53c62a3f"),
+    "ropes_seed1_waiter": (9183, "5aeb0aa810a150d5c1049054b6a23ebc0a6077b1515b602d2eca20bd3649b80d"),
+    "stop_at_top_seed1": (985, "525ce46feeb9e385c22d35bc2c92cc6797aba05ee1f1ef1e39a12a37611746fe"),
+    "stop_before_send_seed2": (1671, "5cdb1a3463f112817e3e92f6c064cdc21f7609cad83e262df8ee25b9eb3f00e7"),
+    "stop_in_settle_seed1": (1335, "4ec1740825faebd426e59ea22d169ffadde38e8321bd523d3d1e3da5be202d33"),
 }
 
 
