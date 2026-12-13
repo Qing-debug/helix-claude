@@ -1,6 +1,8 @@
 """Tests for the rune trip's cycle, `RuneTrip.run` and `TripResult` in src/rune_solver/trip.py (plan task C18, build
-unit U22, piece 1: tests 1-8, 10, 11 and 14, and a stop test for each wait the trip runs itself). The numbers are the
-plan's (2026-10-27-p1c-runes.md, Task C18).
+unit U22: piece 1's tests 1-8, 10, 11 and 14, and a stop test for each wait the trip runs itself; piece 2's tests 15
+and 16, the rope parts of steps 3 and 4, with a stop test for each wait they add, an approach that ends BAD_MINIMAP
+(review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A). The numbers are the plan's (2026-10-27-p1c-runes.md,
+Task C18).
 
 Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
 the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own `Approach` on
@@ -33,16 +35,22 @@ from rune_fakes import (
 import src.rune_solver.trip as trip_module
 from src.classes.classes import Kanna
 from src.controller.controller import MapleAgent
+from src.controller.rope_file import read_ropes
+from src.input.link import InputError
+from src.input.protocol import Key
 from src.route.leg_log import LegOutcome
 from src.route.params import MovementParams
+from src.route.ports import STALE
+from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
 from src.rune_solver.rune_params import RuneParams
-from src.rune_solver.trip import RuneTrip, TripResult, in_reach
+from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, in_reach
 from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parent.parent.parent
 CSV = REPO / "tests" / "fixtures" / "fossil_foundry_2.csv"
+ROPES = REPO / "tests" / "fixtures" / "fossil_foundry_2.ropes.json"
 
 RUNE = 3
 RUNE_POS = (90, 60)  # ground (90, 63); target node (82, 60) on the floor
@@ -63,6 +71,12 @@ def rg() -> RouteGraph:
     result = RouteGraph.build(agent.pathGraph, MovementParams())
     assert is_successful(result)
     return result.unwrap()
+
+
+@pytest.fixture(scope="module")
+def zones(rg: RouteGraph) -> RopeZones:
+    """FF2's rope zones, as C15 test 13."""
+    return RopeZones.build(read_ropes(ROPES).unwrap().ropes, rg.params)
 
 
 def sighting(rune: int = RUNE, pos: tuple[int, int] = RUNE_POS, *, present: bool = True,
@@ -121,9 +135,9 @@ class Rig:
 
 def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.REACHED,), leg_moves: int = 0,
          off_graph: int = 0, watch_script=None, rune_pos: tuple[int, int] = RUNE_POS, sink=None,
-         on_write=None) -> Rig:
+         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None) -> Rig:
     """A `RuneTrip` on the FF2 graph with the fakes. The watch shows `rune_pos` from the start unless `watch_script`
-    is given."""
+    is given. `ropes` goes to the trip; `log` too when given (else the trip's default)."""
     stop = threading.Event()
     clock = AlarmClock(stop)
     positions = ScriptedPositions(reads, clock=clock)
@@ -132,8 +146,9 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     watch = FakeWatch(clock, [(0, sighting(pos=rune_pos))] if watch_script is None else watch_script)
     sink = HookSink(on_write) if sink is None else sink
     scripted = ScriptedAttempts(attempts, clock=clock).install(monkeypatch, trip_module)
+    logged = {} if log is None else {"log": log}
     trip = RuneTrip(rg, walker, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
-                    object(), object(), object(), clock, sink, stop)
+                    object(), object(), object(), clock, sink, stop, ropes=ropes, **logged)  # pyright: ignore[reportArgumentType]
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads))
 
 
@@ -497,3 +512,160 @@ def test_importing_trip_imports_no_model_capture_or_vision_module():
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+# ---- Review item I1 (RUNE235-U22R1): an approach that ends BAD_MINIMAP ends the trip (H150) ----
+
+def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
+    """One record with the approach's detail, the trip BAD_MINIMAP, no attempt and no sleep (no retry wait)."""
+    text = "minimap problem: the minimap picture was bad for 10 s in all; the run stops here"
+    calls = []
+
+    def bad_minimap(self, rune_pos, lap, leg):
+        calls.append(rune_pos)
+        return ApproachResult(O.BAD_MINIMAP, OUT, (82, 60), 1, 1, None, text, False, None)
+
+    monkeypatch.setattr(trip_module.Approach, "run", bad_minimap)
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED])
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, OUT)
+    (rec,) = records
+    assert (rec.outcome, rec.detail, rec.char_pos, rec.read, rec.pressed) == (O.BAD_MINIMAP, text, OUT, None, None)
+    assert calls == [RUNE_POS] and rig.attempts.attempts == [] and rig.clock.sleeps == []
+
+
+# ---- Test 15: a Space that opened no panel on a rope (RUNE225-U05-ADJ-D1 = A) ----
+
+ROPE_RUNE = (108, 39)  # ground (108, 42) on mid-right; target node (105, 42)
+HANGING = (106, 45)  # placed, inside the zone of the rope at x 107; |dx| 2, |dy| 3 from the ground point: in reach
+UP_THERE = (106, 42)  # on mid-right's line after the teleport up: |dx| 2, |dy| 0
+ROPE_STILL_NS = int(MovementParams().rope_still_s * S)
+MIN_SETTLE_NS = int(MovementParams().min_settle_s * S)
+NO_PANEL = attempt_result(O.NO_PANEL, detail="no panel")  # Space sent (space_failed False), no panel came
+
+
+def rope_trip(rg, monkeypatch, zones, first=NO_PANEL, **kwargs) -> Rig:
+    """Test 15's rig: the fresh read HANGING (no Approach.run), attempt 1 `first`, attempt 2 SOLVED."""
+    return make(rg, monkeypatch, [HANGING], [first, O.SOLVED], rune_pos=ROPE_RUNE, ropes=zones, **kwargs)
+
+
+def layer_calls(rig: Rig) -> list[tuple]:
+    return [(name, args) for name, args, _ in rig.layer.calls]
+
+
+def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypatch, zones):
+    rig = rope_trip(rg, monkeypatch, zones)
+    rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
+    result, records = run(rig, ROPE_RUNE)
+    assert layer_calls(rig) == [("teleport", (Key.UP,))]  # Space and the arrows are ScriptedAttempts'
+    assert rig.walker.calls == []  # placed, so step 3's rope test does not fire: no Approach.run
+    after = rig.positions.times[1]  # the first read after attempt 1 (leave_rope's)
+    assert rig.attempts.attempt_times[0] < after
+    assert rig.layer.times[0] - after >= ROPE_STILL_NS
+    first, second = records
+    assert first.outcome is O.NO_PANEL and first.detail == "no panel; off the rope: teleport UP"
+    assert first.char_pos == HANGING and first.end_ns > rig.layer.times[0]
+    assert second.start_ns - first.end_ns >= WAIT_NS
+    assert second.outcome is O.SOLVED and second.char_pos == UP_THERE
+    assert result == TripResult(RUNE, 2, O.SOLVED, UP_THERE)
+    assert rig.attempts.attempts[1]["t_arrived_ns"] > rig.layer.times[0]
+
+
+@pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed"])
+def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
+    """No layer call and record 1 as without the rope branch: the first read after attempt 1 moved; a floor read
+    outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1)."""
+    first = {"failed": attempt_result(detail="arrow 2: spun"),
+             "space_failed": attempt_result(O.NO_PANEL, detail="no panel", space_failed=True)}.get(case, NO_PANEL)
+    if case == "failed":
+        first = (first, outcome_read(O.FAILED, "panel gone, rune still there"))
+    rune, read = ((90, 57), (90, 60)) if case == "floor" else (ROPE_RUNE, HANGING)
+    rig = make(rg, monkeypatch, [read], [first, O.SOLVED], rune_pos=rune,
+               ropes=RopeZones.EMPTY if case == "no_zones" else zones)
+    if case == "moved":
+        rig.attempts.on_attempt = lambda k: rig.positions.set([(105, 45), HANGING]) if k == 1 else None
+    result, records = run(rig, rune)
+    assert rig.layer.calls == [] and rig.walker.calls == []
+    assert [rec.outcome for rec in records] == [O.FAILED if case == "failed" else O.NO_PANEL, O.SOLVED]
+    assert "off the rope" not in records[0].detail
+    assert records[0].detail == ("arrow 2: spun; panel gone, rune still there" if case == "failed" else "no panel")
+    assert records[0].end_ns - rig.attempts.attempt_times[0] < POLL_NS  # no rope hold
+    assert rig.positions.reads == (3 if case == "moved" else 2)
+    assert result.outcome is O.SOLVED
+
+
+def test_a_stop_in_the_rope_hold_after_space_ends_the_trip(rg, monkeypatch, zones):
+    rig = rope_trip(rg, monkeypatch, zones)
+    # Reads 1-3: the fresh read, leave_rope's first read, then the hold's first re-read.
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 3 else None
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.STOPPED, HANGING)
+    (rec,) = records
+    assert rec.detail == "no panel" and rig.layer.calls == []
+    assert 0 <= rec.end_ns - rig.positions.times[2] <= POLL_NS + 3 * TICK_NS
+    assert len(rig.attempts.attempts) == 1
+
+
+def test_a_stop_in_the_settle_after_a_rope_key_ends_the_trip(rg, monkeypatch, zones):
+    rig = rope_trip(rg, monkeypatch, zones)
+    rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
+    # The settle's first read after the teleport sets the stop; the settle sees it before its next read.
+    rig.positions.on_read = lambda k: rig.stop.set() if rig.layer.calls else None
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.STOPPED, UP_THERE)  # end_pos: leave_rope's last read
+    (rec,) = records
+    assert rec.detail == "no panel; off the rope: teleport UP" and rec.char_pos == HANGING
+    assert layer_calls(rig) == [("teleport", (Key.UP,))]
+    assert MIN_SETTLE_NS <= rig.positions.times[-1] - rig.layer.times[0] < MIN_SETTLE_NS + POLL_NS
+    assert 0 <= rec.end_ns - rig.positions.times[-1] <= POLL_NS + 3 * TICK_NS
+    assert len(rig.attempts.attempts) == 1
+
+
+def test_a_rope_key_on_a_link_down_ends_the_trip(rg, monkeypatch, zones):
+    rig = rope_trip(rg, monkeypatch, zones)
+    rig.layer.fail_next["teleport"] = [InputError.LINK_LOST]
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.LINK_DOWN, HANGING)
+    assert records[0].detail == "no panel"  # no key was sent
+    assert layer_calls(rig) == [("teleport", (Key.UP,))] and len(rig.attempts.attempts) == 1
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given_log", "default_stderr"])
+def test_the_rope_holds_minimap_notices_go_to_the_trips_log(rg, monkeypatch, zones, capsys, given):
+    """RUNE235-U22R1-D1 = A: `RuneTrip(log=...)` reaches its Approach. The rope hold after Space sees only STALE reads
+    for bad_minimap_stop_s, so the cycle ends BAD_MINIMAP (H150) with the end line in its detail."""
+    logged: list[str] = []
+    rig = rope_trip(rg, monkeypatch, zones, log=logged.append if given else None)
+    rig.attempts.on_attempt = lambda k: rig.positions.set([HANGING, STALE]) if k == 1 else None
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, HANGING)
+    lines = logged if given else capsys.readouterr().err.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("minimap problem: the minimap picture stopped updating")
+    assert lines[1].startswith("minimap problem: the minimap picture was bad for 10 s in all")
+    (rec,) = records
+    assert rec.outcome is O.BAD_MINIMAP and rec.detail == f"no panel; {lines[1]}"
+    assert rig.layer.calls == [] and len(rig.attempts.attempts) == 1
+    if given:
+        assert capsys.readouterr().err == ""
+
+
+# ---- Test 16: the trip's fresh read on a rope (RUNE225-F1R-D1 = A) ----
+
+@pytest.mark.parametrize("with_zones", [True, False], ids=["zones", "no_zones"])
+def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, with_zones):
+    rune = (108, 40)  # ground (108, 43) on mid-right; target node (105, 42)
+    hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
+    rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune,
+               ropes=zones if with_zones else RopeZones.EMPTY)
+    rig.walker.on_call = lambda k: rig.positions.set([(108, 43)])
+    result, records = run(rig, rune)
+    (call,) = rig.attempts.attempts
+    if with_zones:  # Approach.run ran, the shortcut did not
+        assert len(rig.walker.calls) == 1 and rig.walker.times[0] < rig.attempts.attempt_times[0]
+        assert call["t_arrived_ns"] == rig.positions.times[1] + TICK_NS  # the (108, 43) read, not the fresh one
+        assert result == TripResult(RUNE, 1, O.SOLVED, (108, 43)) and records[0].char_pos == (108, 43)
+    else:  # C15 test 12a's rule: an unplaced read in reach is done
+        assert rig.walker.calls == [] and rig.layer.calls == []
+        assert call["t_arrived_ns"] == rig.positions.times[0] + TICK_NS
+        assert result == TripResult(RUNE, 1, O.SOLVED, hanging)

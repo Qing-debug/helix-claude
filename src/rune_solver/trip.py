@@ -10,9 +10,10 @@ once it has been bad for `bad_minimap_stop_s` (10 s) in all the approach ends wi
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
 approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
-link down, a bad minimap, or an approach that cannot reach it. Build unit U22 made the cycle; saving bursts and
-outcome cases (C18 step 5) and the rune's failed answers (DC9) are U23's, and the rope parts of steps 3 and 4
-(RUNE225-F1R-D1 = A, RUNE225-U05-ADJ-D1 = A) come in U22's second piece; each has a marked place in `run`.
+link down, a bad minimap, or an approach that cannot reach it. Build unit U22 made the cycle and the rope parts of
+steps 3 and 4 (a fresh read on a rope goes to the approach, RUNE225-F1R-D1 = A; a Space that opened no panel on a rope
+gets the walker's rope order, RUNE225-U05-ADJ-D1 = A); saving bursts and outcome cases (C18 step 5) and the rune's
+failed answers (DC9) are U23's, each with a marked place in `run`.
 """
 
 import sys
@@ -509,15 +510,17 @@ class RuneTrip:
     """One rune's trip (C18, R9): one cycle per `RuneAttempt` record. `stop` is the event C20's `on_stop` sets beside
     `walker.stop_now()`, so the trip also sees a stop outside `walk_leg`; every wait of the cycle checks it at least
     every `poll_s` (the retry wait, the fresh read; the approach, the attempt and the outcome read check it in theirs).
-    `use_stimulus` is for the approach's walks only (the attempt's keys always carry theirs, DC6); `ropes` goes to
-    the trip's `Approach`. `save_dir` is C18 step 5's folder (U23)."""
+    `use_stimulus` is for the approach's walks only (the attempt's keys always carry theirs, DC6); `ropes` and `log`
+    go to the trip's `Approach`: `log` takes its console lines, only the rope hold's two minimap notices (H150, H151);
+    C20 passes the session's console line, and the default writes the line on stderr (RUNE235-U22R1-D1 = A).
+    `save_dir` is C18 step 5's folder (U23)."""
 
     def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
                  frames: FrameSource, watch: RuneWatch, shared, locator: RuneLocator,
                  a: PanelDetector, b: ArrowDetector, spin: SpinSolver,
                  clock: Clock, sink: RuneSink, stop: threading.Event, params: RuneParams = RuneParams(),
                  use_stimulus: bool = True, save_dir: Path | None = None,
-                 ropes: RopeZones = RopeZones.EMPTY) -> None:
+                 ropes: RopeZones = RopeZones.EMPTY, log: Callable[[str], None] = _print_error) -> None:
         self._rg = rg
         self._walker = walker
         self._layer = layer
@@ -536,6 +539,7 @@ class RuneTrip:
         self._use_stimulus = use_stimulus
         self._save_dir = save_dir  # C18 step 5 (U23)
         self._ropes = ropes
+        self._log = log
 
     def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult:
         """The trip of `sighting`'s rune (C18): cycles until it ends (step 7, R9). `lap` and `leg` are the rotation
@@ -546,7 +550,7 @@ class RuneTrip:
         clock = self._clock
         trip = _Trip(sighting.rune, sighting.pos)
         approach = Approach(self._rg, self._walker, self._layer, self._positions, clock, self._stop, params,
-                            self._use_stimulus, self._ropes)
+                            self._use_stimulus, self._ropes, self._log)
         prev_end_ns: int | None = None
         while True:
             # Step 1: the retry wait (DC5), from the second cycle on.
@@ -575,8 +579,10 @@ class RuneTrip:
             if read is not None:
                 char_pos, t = read
                 trip.end_pos = char_pos
-                # (U22 piece 2: the on-rope test, _unplaced_on_rope, before this shortcut; RUNE225-F1R-D1 = A.)
-                if in_reach(char_pos, trip.rune_pos, params):
+                # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
+                # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
+                on_rope = _unplaced_on_rope(self._rg, self._ropes, char_pos)
+                if not on_rope and in_reach(char_pos, trip.rune_pos, params):
                     t_arrived_ns = t
             if t_arrived_ns is None:  # out of reach, or no read: the approach
                 approached = approach.run(trip.rune_pos, lap, leg)
@@ -608,10 +614,24 @@ class RuneTrip:
                 outcome_detail = read_back.detail
             else:
                 outcome = res.outcome
-            # (U22 piece 2: a Space that did nothing on a rope, Approach.leave_rope; RUNE225-U05-ADJ-D1 = A.)
-            end_ns = clock.now_ns()
+            # A Space that did nothing on a rope (RUNE225-U05-ADJ-D1 = A): Space was sent (space_failed False) and no
+            # panel came. From the read Space's stimulus came from (step 3's in-reach read, or the approach's), the
+            # walker's no-op rope order toward the target node's x (C15 step 7); a target_node Failure sends no key.
+            rope_texts: tuple[str, ...] = ()
+            if outcome is AttemptOutcome.NO_PANEL and not res.space_failed:
+                found = target_node(self._rg, trip.rune_pos, params)
+                if is_successful(found):
+                    assert char_pos is not None  # Space was sent from a read (step 3's or the approach's)
+                    left = approach.leave_rope(char_pos, found.unwrap()[0])
+                    trip.end_pos = approach._last_pos  # leave_rope's reads come last (the approach's, U16R m2)
+                    if left.keys:
+                        rope_texts += (f"off the rope: {', '.join(left.keys)}",)
+                    if left.outcome is not None:  # STOPPED, LINK_DOWN or BAD_MINIMAP (H150): step 7 ends the trip
+                        outcome = left.outcome
+                        rope_texts += (left.detail,)
+            end_ns = clock.now_ns()  # after the rope keys, so the retry wait starts when they are done
             # (U23, step 5: save the burst and the outcome case under save_dir; burst_dir and a "save: ..." text.)
-            detail = "; ".join(text for text in (res.detail, outcome_detail) if text)
+            detail = "; ".join(text for text in (res.detail, outcome_detail, *rope_texts) if text)
             # Step 6: the record; step 7: the end, or the next cycle.
             self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res)
             if outcome in _TRIP_ENDS:
