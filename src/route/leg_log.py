@@ -34,6 +34,7 @@ class LegOutcome(StrEnum):
     TIMED_OUT = "timed_out"
     LINK_DOWN = "link_down"
     OFF_MAP = "off_map"  # the character stood still where the map has no platform within the loose-attach band
+    BAD_MINIMAP = "bad_minimap"  # the minimap picture was bad for 10 s in a row (H152, `bad_picture.BadStretch`)
 
 
 @dataclass(frozen=True)

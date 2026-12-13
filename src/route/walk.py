@@ -7,13 +7,15 @@ Exit codes: 0 done · 1 run ended link_down · 2 usage (a --laps below 1, a bad 
 already holds a run (B19-D2), or a leg log that cannot be opened · 3 no first frame or no character found · 4 connect
 failed · 5 map, route graph or character icon failed to load · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start · 10 the character
 was lost: a leg timed out with no move (B19-D1), or it stood more than 6 px from every platform (QB213) · 11 Helix is not running as administrator, so F12 could not stop the
-walk with MapleStory in front (RT-FIX-1, H82; the CLI does not relaunch itself, RT-FIX-1b). 8 is the live link check's own
-code, never `main`'s.
+walk with MapleStory in front (RT-FIX-1, H82; the CLI does not relaunch itself, RT-FIX-1b) · 12 the minimap picture was bad
+for 10 s in a row: it stopped updating, or the character's dot could not be found on it (H152) · 13 the character did not
+reach a stop in 3 tries in a row (each a leg that sent keys and ran out of its 20 s; H153). 8 is the live link check's
+own code, never `main`'s.
 
 `main` checks its arguments (exit 2 before anything starts), then that the process is elevated (RT-FIX-1, H82; if it is
 not it prints `runtime.NOT_ELEVATED_CLI_TEXT` and returns 11, whatever `HELIX_NO_ELEVATE` says: a relaunch would take the
 walk's output and exit code with its closing window, RT-FIX-1b), then runs `session.RunSession` (session.py) over the seams
-below; the walk's body, its cleanup order and its rulings (B19-D1, B19-D2) are documented there. The seams are passed
+below; the walk's body, its cleanup order and its rulings (B19-D1, B19-D2, H153) are documented there. The seams are passed
 at call time, read from this module's globals when `main` runs, so a test's `setattr(walk, ...)` reaches the run.
 
 Where the plan is silent:

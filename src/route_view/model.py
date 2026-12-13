@@ -62,6 +62,7 @@ from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.map_csv import read_editor_nodes
 from src.controller.node import Node
 from src.input.protocol import Key, Step, transitions
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.locate import attach
 from src.route.params import MovementParams
 from src.route.planner import Move, MoveKind
@@ -276,7 +277,7 @@ def read_frame_index(data: bytes) -> tuple[list[tuple[int, str]], int]:
 
 
 def _build_graph(map_path: Path, header: RunHeader) -> Result[tuple[RouteGraph, MapleAgent], str]:
-    """The route graph as `session._load_route` (`session.py:203-221`) builds it, from the header's class and params."""
+    """The route graph as `session._load_route` (`session.py:213-231`) builds it, from the header's class and params."""
     maker = _CLASSES.get(header.character)
     if maker is None:
         return Failure(f"unknown class {header.character}")
@@ -636,6 +637,9 @@ class RunModel:
     def _on_leg_end(self, i: int, event: StepEvent, stamp: str) -> list[str]:
         d = event.data
         self._plan, self._since = None, []
+        if d["outcome"] == "bad_minimap":  # H152: the walker's own words for the leg that stops the run (BADPIC240-U3)
+            return [f"{stamp} leg ended: the minimap picture was bad for {BAD_PICTURE_STOP_S:g} s in a row; the run "
+                    f"stops ({d['misses']} misses, {d['off_graph']} off-graph, {d['stalls']} stalls)"]
         return [f"{stamp} leg ended: {d['outcome']} ({d['misses']} misses, {d['off_graph']} off-graph, "
                 f"{d['stalls']} stalls)"]
 

@@ -68,7 +68,7 @@ layers = [
     "src.route.locate",
     "src.route.route_graph",
     "src.route.terrain | src.route.ropes",
-    "src.route.params | src.route.leg_log | src.route.character | src.route.step_log",
+    "src.route.params | src.route.leg_log | src.route.character | src.route.step_log | src.route.bad_picture",
 ]
 
 [[tool.importlinter.contracts]]

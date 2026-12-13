@@ -202,6 +202,20 @@ def test_2_stall_send_failed_and_stop_lines(tmp_path):
     ]
 
 
+def test_2_a_leg_that_ends_on_bad_pictures_says_so(tmp_path):
+    """BADPIC240-U3: `leg_end bad_minimap` (the walker's end of the leg that stops the run, H152) has its own line, with
+    the leg's counts as the other leg-end lines; the run's `end` line after it keeps the reason's own name."""
+    events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("read_failed", 2.0, "stale"),
+              ("leg_end", 11.0, "bad_minimap", 0, 0, 0), ("end", 11.0, "bad_minimap", 12)]
+    model = _load(make_folder(tmp_path, events))
+    assert model.why[-2:] == [
+        "00:10.000 leg ended: the minimap picture was bad for 10 s in a row; the run stops (0 misses, 0 off-graph, "
+        "0 stalls)",
+        "00:10.000 run ended: bad_minimap (exit code 12)",
+    ]
+    assert model.ended and model.end_reason == "bad_minimap"
+
+
 def test_2_times_from_one_hour_have_hours(tmp_path):
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("reached", 3601.5, (101, 24)), ("end", 3725.25, None, None)]
     model = _load(make_folder(tmp_path, events))

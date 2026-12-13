@@ -135,7 +135,7 @@ class ApproachResult:
     walks: int  # final-approach walks sent
     t_arrived_ns: int | None  # clock time of the read that found the character in reach (Space's stimulus, DC6)
     detail: str
-    lost: bool  # the character is lost: walk_leg TIMED_OUT with no move (the 60 s leg timeout, H44), or walk_leg
+    lost: bool  # the character is lost: walk_leg TIMED_OUT with no move (the 20 s leg timeout, H153), or walk_leg
     #   OFF_MAP (H85, H88; RUNE222-U03-D2 = A). A 2 s no-position read is not lost (Hong, QB98, H44)
     lost_source: str | None  # why `lost` (RUNE224-U04-D1 = A): "no_position" or "off_graph" for the no-move
     #   TIMED_OUT, by session._LostLegSink's rule ("off_graph" when the record's off_graph count is not 0), "off_map"
@@ -184,7 +184,7 @@ def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
         # The walker's still rule found no platform within 6 px, or its rope rule could not get the character off a
         # rope; it printed its one line. C18 ends the trip; the next rotation leg ends the run off_map (U03-D2 = A).
         return r.end(AttemptOutcome.UNREACHED, f"{where} ended off the map", lost=True, lost_source="off_map")
-    # TIMED_OUT: lost only with no move (the 60 s leg timeout, B19-D1's lost character, N4 B6)
+    # TIMED_OUT: lost only with no move (the 20 s leg timeout, H153; B19-D1's lost character, N4 B6)
     lost = not record.moves
     source = ("off_graph" if record.off_graph != 0 else "no_position") if lost else None
     return r.end(AttemptOutcome.UNREACHED, f"{where} timed out", lost=lost, lost_source=source)

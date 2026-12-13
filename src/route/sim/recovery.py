@@ -37,7 +37,7 @@ from src.route.sim.link import SimClock, SimLink, SimPositionSource, read_of
 from src.route.sim.world import InjectedError, MoveEffect, NoiseConfig, SimParams, SimTerrain, SimWorld
 from src.route.walker import RouteWalker, WalkerConfig
 
-_LEG_TIMEOUT_S = 60.0
+_LEG_TIMEOUT_S = 20.0           # H153; session.LEG_TIMEOUT_S is the real walk's copy
 _EXTRA_PER_ERROR = 3          # each injected error is allowed this many extra moves (a no-op that starts the rope order: and its moves)
 
 

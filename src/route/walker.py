@@ -47,14 +47,36 @@ Where the plan is silent:
   `standing_s` nor `rope_still_s`. In the settle a successful read is still followed by `clock.sleep(poll_s)`
   (WALKFIX170-D1 A), so the two reads it compares are at least `poll_s` apart however often pictures arrive: two
   pictures a few milliseconds apart are equal while the character still walks (one px per 80 ms). Item 3 replaces it.
+- Bad pictures (Hong's H152; `bad_picture.BadStretch`): with `WalkerConfig.bad_picture` set (the stop seconds; None,
+  the default, turns the rule off), every read of the leg, in `walk_leg` and in the settle, goes to the leg's stretch
+  with the clock reading the walker already takes for it: a good read ends the stretch, a failed one (STALE or no
+  frame: no new picture; a miss: the dot not found) adds the time since the read before. The stretch starts again at
+  the leg's start and at each settle's start. When a failed read in `walk_leg` brings it to the stop seconds, the
+  walker logs the stretch's end line and ends the leg `BAD_MINIMAP` instead of waiting, and the run ends as for
+  `OFF_MAP` (its lap is not written). The settle never ends the leg on it: its bad tail carries into the next read.
+  Nothing else changes for a failed read (the wait, `misses`, the still timer), and no line comes before the stop.
+- Failed legs (Hong's H153): with `WalkerConfig.failed_legs_stop` set (how many failed legs stop the run; None, the
+  default, keeps the rule before it: a timed-out leg goes on to the next stop and nothing is logged), each stop of the
+  rotation, the approach's included, is a slot `_run_laps` walks until a leg reaches it. A leg that ends `TIMED_OUT`,
+  with moves or not, is a failed leg: it is counted and the same stop is walked again, with the same lap and leg
+  labels, as a new leg record; a leg that reaches its stop sets the count back to zero (LEG237-D1 A: one line in
+  `_walk_slot`), so the count spans lap boundaries and a stop is tried at most `failed_legs_stop` times. The stop flag
+  is tested after the failed leg is written and before any line: when it is set (the session's sink, F12 or
+  `--minutes` ended the run) nothing is logged and the retry's first pass ends it `STOPPED`. Otherwise a failed leg
+  that sent a move logs one line, and the failed leg that brings the count to `failed_legs_stop` logs the end line
+  instead and ends the run with reason `"unreached"`, its lap not written. A lap record's `legs` is the number of leg
+  records in the lap, retries included (LEG237-D3 A): `n` when no leg was retried. `max_laps` of 0 walks the approach
+  slot only, with its retries.
 - The step observer (route view, contract V2) is optional: it is called at the V2 points of `walk_leg` on the walker's
   thread, and after its first exception it is reported once through `log` and not called again this run. With no
   observer nothing else happens: each call site is one `is not None` test.
 - The `between_legs` hook (Feature C, C19, R10, N3PC67-D5): `WalkerConfig.between_legs`, when set, is called with
-  `BetweenLegs(lap, leg, record)` on the walker's thread in `run` (`_run_laps`), right after each leg's record is
-  written and before the next leg, the approach leg (lap 0) included, only for a leg that ended `REACHED` or
-  `TIMED_OUT` and only when the stop flag is not set (so never after a leg that ends `STOPPED`, `LINK_DOWN` or
-  `OFF_MAP`, nor after a stop). For a lap's last leg it comes before the lap record is written, and the lap record is
+  `BetweenLegs(lap, leg, record)` on the walker's thread in `run` (`_run_laps`, from `_walk_slot`), right after each
+  leg's record is written and before the next leg, the approach leg (lap 0) included, only for a leg that ended
+  `REACHED` or `TIMED_OUT` and only when the stop flag is not set (so never after a leg that ends `STOPPED`,
+  `LINK_DOWN`, `OFF_MAP` or `BAD_MINIMAP`, nor after a stop). A failed leg that is tried again (H153) gets it, after
+  its per-leg line; the failed leg that ends the run with reason `"unreached"` does not (the end returns before the
+  hook, LEG237-PLAN 2.3). For a lap's last leg it comes before the lap record is written, and the lap record is
   still built from the leg records alone. No `try` wraps it: an exception from it leaves `run` through its `finally`
   (keys released). With no hook nothing else happens, and the field is out of `WalkerConfig`'s repr (`repr=False`).
 """
@@ -74,6 +96,7 @@ from returns.result import Failure, Result, Success
 from src.controller.node import Node
 from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import InputError
+from src.route.bad_picture import BadStretch
 from src.route.leg_log import LapRecord, LegOutcome, LegRecord, LegSink, MoveEntry
 from src.route.locate import attach, attach_standing
 from src.route.moves import execute
@@ -86,8 +109,9 @@ from src.route.route_graph import RouteGraph
 
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
-_ENDS_THE_RUN = (LegOutcome.STOPPED, LegOutcome.LINK_DOWN, LegOutcome.OFF_MAP)
+_ENDS_THE_RUN = (LegOutcome.STOPPED, LegOutcome.LINK_DOWN, LegOutcome.OFF_MAP, LegOutcome.BAD_MINIMAP)
 _HOOKED = (LegOutcome.REACHED, LegOutcome.TIMED_OUT)  # the outcomes the between_legs hook follows (C19)
+_NO_NEW_PICTURE = (STALE, "no frame")  # the failed reads that are the bad-picture rule's stale kind (H152)
 _GUARD_PERIOD_S = 0.05  # the stop guard sends release_all this often, in wall time (PB-D4)
 _GUARD_JOIN_S = 1.0     # how long run waits for the stop guard to end
 
@@ -143,6 +167,7 @@ class _Leg:
     rope_at: int | None = None  # the rope the last rope move was for (an index into the zones), None before one
     rope_tries: int = 0  # how many moves of rope_move's order have been sent for it
     sent_from: tuple[int, int] | None = None  # the read the last move was sent from; the same read again: no-op
+    bad: BadStretch | None = None  # the bad-picture rule's stretch (H152); None with the rule off
 
 
 # what step 5 of a pass gives the send: the position planned from, the decision, and whether it is a rope move
@@ -165,13 +190,26 @@ class WalkerConfig:
     max_laps: int | None = None
     # Feature C's hook (C19): called in `_run_laps` between legs; repr=False keeps the repr the trace test pins
     between_legs: Callable[[BetweenLegs], None] | None = field(default=None, repr=False)
+    # the bad-picture rule's stop seconds (H152), None = off; repr=False keeps the repr the trace test pins
+    bad_picture: float | None = field(default=None, repr=False)
+    # how many failed legs in a row stop the run (H153), None = off (a timed-out leg goes on to the next stop); repr=False
+    # keeps the repr the trace test pins
+    failed_legs_stop: int | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class RunSummary:
     laps_completed: int
     legs: int
-    reason: str  # "max_laps" | "stopped" | "link_down" | "off_map"
+    reason: str  # "max_laps" | "stopped" | "link_down" | "off_map" | "bad_minimap" | "unreached" (H153)
+
+
+@dataclass
+class _Tally:
+    """What `_run_laps` counts across its slots: the legs walked (`RunSummary.legs`) and the failed legs in a row (H153)."""
+
+    legs: int = 0
+    failed: int = 0
 
 
 class RouteWalker:
@@ -220,6 +258,9 @@ class RouteWalker:
             self._emit(self._observer.leg, start_ns, lap, leg, None if src is None else src.minimap_position,
                        dst.minimap_position)
         s = _Leg(dst, params, clock, timeout_ns, stall_ns, start_ns, last_progress=start_ns)
+        if self._config.bad_picture is not None:
+            s.bad = BadStretch(self._config.bad_picture)
+            s.bad.restart(start_ns)
         outcome = None
         while outcome is None:
             outcome = self._pass(s)
@@ -254,8 +295,8 @@ class RouteWalker:
         self._count_stall(s, now)  # 3
 
         got = self._read(s)  # 4
-        if got is None:
-            return None
+        if got is None or isinstance(got, LegOutcome):
+            return got
         read_pos, read_ns = got
 
         chosen = self._plan(s, read_pos, read_ns)  # 5
@@ -281,9 +322,10 @@ class RouteWalker:
             if self._observer is not None:
                 self._emit(self._observer.stall, now, s.best)
 
-    def _read(self, s: _Leg) -> tuple[tuple[int, int], int] | None:
+    def _read(self, s: _Leg) -> tuple[tuple[int, int], int] | LegOutcome | None:
         """Step 4: one position read and the clock right after it. A failed read (a miss is counted and restarts the
-        still timer, a STALE one does neither) is reported and waited on, and gives None."""
+        still timer, a STALE one does neither) is reported and waited on, and gives None; with the bad-picture rule on,
+        one that brings the stretch to its stop seconds logs the end line and gives `BAD_MINIMAP`, with no wait."""
         read = self._positions.read()
         read_ns = s.clock.now_ns()
         if not is_successful(read):
@@ -292,8 +334,14 @@ class RouteWalker:
                 s.still.reset()
             if self._observer is not None:
                 self._emit(self._observer.read_failed, read_ns, read.failure())
+            if s.bad is not None and s.bad.bad(read_ns, stale=read.failure() in _NO_NEW_PICTURE):
+                x, y = s.dst.minimap_position
+                self._log_line(s.bad.end_text(f"was walking to ({x}, {y}) on the minimap"))
+                return LegOutcome.BAD_MINIMAP
             self._wait(s.params.poll_s)
             return None
+        if s.bad is not None:
+            s.bad.good(read_ns)
         return read.unwrap(), read_ns
 
     def _plan(self, s: _Leg, pos: tuple[int, int], read_ns: int) -> _Planned | LegOutcome | None:
@@ -411,7 +459,7 @@ class RouteWalker:
             s.entries.append(entry)
             return LegOutcome.LINK_DOWN
 
-        settled, stopped = self._settle()
+        settled, stopped = self._settle(s)
         if self._observer is not None:
             self._emit(self._observer.settled, s.clock.now_ns(), settled, stopped)
         s.entries.append(replace(entry, settled=settled))
@@ -458,31 +506,65 @@ class RouteWalker:
         rotation = self._rotation
         n = len(rotation)
         self._sink_failure_printed = False
-        legs = laps = 0
+        tally = _Tally()
+        laps = 0
 
-        record = self.walk_leg(0, 0, None, rotation[0])
-        self._log(self._sink.write_leg(record))
-        self._between_legs(0, 0, record)
-        legs += 1
-        if record.outcome in _ENDS_THE_RUN:
-            return RunSummary(laps, legs, _reason(record))
+        ended = self._walk_slot(0, 0, None, 0, [], tally)
+        if ended is not None:
+            return RunSummary(laps, tally.legs, ended)
 
         lap = 1
         while self._config.max_laps is None or lap <= self._config.max_laps:
             records: list[LegRecord] = []
             for i in range(n):
-                record = self.walk_leg(lap, i, rotation[i], rotation[(i + 1) % n])
-                records.append(record)
-                self._log(self._sink.write_leg(record))
-                self._between_legs(lap, i, record)
-                legs += 1
-                if record.outcome in _ENDS_THE_RUN:
-                    return RunSummary(laps, legs, _reason(record))
+                ended = self._walk_slot(lap, i, rotation[i], (i + 1) % n, records, tally)
+                if ended is not None:
+                    return RunSummary(laps, tally.legs, ended)
             all_reached = all(r.outcome == LegOutcome.REACHED for r in records)
-            self._log(self._sink.write_lap(LapRecord(lap, records[0].start_ns, records[-1].end_ns, n, all_reached)))
+            self._log(self._sink.write_lap(
+                LapRecord(lap, records[0].start_ns, records[-1].end_ns, len(records), all_reached)))
             laps += 1
             lap += 1
-        return RunSummary(laps, legs, "max_laps")
+        return RunSummary(laps, tally.legs, "max_laps")
+
+    def _walk_slot(
+        self, lap: int, leg: int, src: Node | None, stop: int, records: list[LegRecord], tally: _Tally
+    ) -> str | None:
+        """One slot of `_run_laps` (H153): walk to rotation stop `stop`, appending and writing each leg record, and with
+        `failed_legs_stop` set walk the same stop again after a failed (`TIMED_OUT`) leg. Returns the run's end reason,
+        or None to go on to the next slot (the stop was reached, or, with the rule off, any leg that does not end the
+        run)."""
+        dst = self._rotation[stop]
+        stop_after = self._config.failed_legs_stop
+        while True:
+            record = self.walk_leg(lap, leg, src, dst)
+            records.append(record)
+            self._log(self._sink.write_leg(record))
+            tally.legs += 1
+            if record.outcome in _ENDS_THE_RUN:
+                return _reason(record)
+            if record.outcome == LegOutcome.REACHED:
+                tally.failed = 0  # LEG237-D1 A: a reached stop starts the count again (the one place of the reset)
+                self._between_legs(lap, leg, record)
+                return None
+            if stop_after is None:  # the rule off: a timed-out leg goes on to the next stop, as before H153
+                self._between_legs(lap, leg, record)
+                return None
+            tally.failed += 1
+            if self._stop.is_set():  # (a) the run was ended in or after this leg: no line; the retry ends it STOPPED
+                continue
+            where = f"stop {stop + 1} at ({dst.minimap_position[0]}, {dst.minimap_position[1]})"
+            seconds = f"{self._config.leg_timeout_s:g} s"
+            if tally.failed < stop_after:  # (b) one line for a failed leg that sent a move, then the same stop again
+                if record.moves:
+                    sent = "1 move was" if len(record.moves) == 1 else f"{len(record.moves)} moves were"
+                    self._log_line(f"leg to {where}: not reached in {seconds} although {sent} sent "
+                                   f"(try {tally.failed} of {stop_after}); trying the same stop again")
+                self._between_legs(lap, leg, record)  # C19: this failed leg is retried; end (c) returns before the hook
+                continue
+            self._log_line(f"the character did not reach {where} in {stop_after} tries of {seconds} each; the run "  # (c)
+                           "stops here. Is the game window in front, and is the character free to move?")
+            return "unreached"
 
     def _between_legs(self, lap: int, leg: int, record: LegRecord) -> None:
         """Call the config's `between_legs` hook (Feature C, C19, R10) for the leg just written, when it is set, the leg
@@ -513,32 +595,40 @@ class RouteWalker:
         else:
             self._clock.sleep(seconds)
 
-    def _settle(self) -> tuple[tuple[int, int] | None, bool]:
+    def _settle(self, s: _Leg) -> tuple[tuple[int, int] | None, bool]:
         """Wait for the character to stop moving after a move.
 
         Sleeps `min_settle_s`, then reads until two consecutive successful reads are equal (that position is the
         result) or `settle_timeout_s` has passed since the settle began (the last successful read, or None). After a
         successful read it sleeps `poll_s`, so the two reads it compares are at least `poll_s` apart however often
         pictures arrive (WALKFIX170-D1 A); after a failed or stale read it waits for the next picture (`_wait`).
+        With the bad-picture rule on, the leg's stretch starts again at the settle's start and gets every read, with the
+        loop's own clock reading; the settle never ends the leg on it.
         Returns `(settled, stopped)`; `stopped` is True when the stop flag was set before a poll.
         """
         params = self._rg.params
         clock = self._clock
         start_ns = clock.now_ns()
+        if s.bad is not None:
+            s.bad.restart(start_ns)
         timeout_ns = params.settle_timeout_s * _NS_PER_S
         clock.sleep(params.min_settle_s)
         last: tuple[int, int] | None = None
-        while clock.now_ns() - start_ns < timeout_ns:
+        while (now := clock.now_ns()) - start_ns < timeout_ns:
             if self._stop.is_set():
                 return last, True
             read = self._positions.read()
             if is_successful(read):
+                if s.bad is not None:
+                    s.bad.good(now)
                 current = read.unwrap()
                 if current == last:
                     return current, False
                 last = current
                 clock.sleep(params.poll_s)  # WALKFIX170-D1 A: the two reads compared stay poll_s apart (item 3 replaces this)
             else:
+                if s.bad is not None:
+                    s.bad.bad(now, stale=read.failure() in _NO_NEW_PICTURE)
                 self._wait(params.poll_s)  # no new picture yet, or a miss: wake on the next picture (QB283 2a)
         return last, False
 
@@ -547,6 +637,8 @@ def _reason(record: LegRecord) -> str:
     """The `RunSummary.reason` for a leg that ends the run."""
     if record.outcome == LegOutcome.STOPPED:
         return "stopped"
+    if record.outcome == LegOutcome.BAD_MINIMAP:
+        return "bad_minimap"
     return "off_map" if record.outcome == LegOutcome.OFF_MAP else "link_down"
 
 

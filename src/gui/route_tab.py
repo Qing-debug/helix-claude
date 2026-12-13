@@ -35,6 +35,7 @@ from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
 from src.route import runtime, session
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
 from src.route.session import FrameHolder, RunEvent, RunSession, RunSettings
 from src.route.step_log import STEPS_FILE
@@ -71,6 +72,18 @@ _CANCELLED_TEXTS = {  # stop.json reason "cancelled" by source (a stop before th
     "countdown_focus": "Not started: click the game first. Press Start, then click the game before the countdown ends.",
 }
 _ALL_LAPS_DONE = "Ended: all laps done."
+_CONSOLE_BOX = "the console box on the Setup tab"  # where the details are (H71: not the terminal)
+_BAD_MINIMAP_TEXT = (f"Ended: the minimap picture was bad for {BAD_PICTURE_STOP_S:g} s in a row, so the run stopped (it "
+                     f"stopped updating, or the character's dot could not be found on it). Details: {_CONSOLE_BOX}.")
+# The walker's end line, in the console box, names the stop and its place; the `ended` event carries only
+# `<reason>/<source>`, so this sentence cannot (BADPIC240-U3-D1).
+_UNREACHED_TEXT = (f"Ended: the character did not reach its next stop in {session.FAILED_LEGS_STOP} tries of "
+                   f"{session.LEG_TIMEOUT_S:g} s each, so the run stopped. Is the game window in front, and is the "
+                   f"character free to move? Details: {_CONSOLE_BOX}.")
+_REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
+    "bad_minimap": _BAD_MINIMAP_TEXT,
+    "unreached": _UNREACHED_TEXT,
+}
 _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run folder, so they are built in endedText
     1: "Ended: the board link was lost.",
     2: "Could not start: the run folder could not be written.",
@@ -79,9 +92,10 @@ _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run fol
     5: "Could not start: the map, route or character icon did not load.",
     9: "Could not start: the F12 stop key could not be installed.",
     10: "Ended: the character was lost (exit 10).",
+    12: _BAD_MINIMAP_TEXT,  # a code with no reason to go by (walk.py's list); the reason's sentence is the same
+    13: _UNREACHED_TEXT,
 }
 _WALKER_FAILED_CODES = (6, 7)
-_CONSOLE_BOX = "the console box on the Setup tab"  # where the details are (H71: not the terminal)
 
 
 def _wholeNumber(text: str) -> int | None:
@@ -131,7 +145,8 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     """The status line for a run that has ended (spec 5.5 with plan choices 3 and 6; choice 7's folder name and
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
-    "" for none), and a non-zero code is read before `text`. With no code `text` is the exception text. `folder` is the
+    "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
+    `unreached`; BADPIC240-U3) are read first, whatever the code. With no code `text` is the exception text. `folder` is the
     run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
@@ -142,9 +157,11 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
         if folder is None:
             return f"Ended: the walker failed; see {_CONSOLE_BOX}."
         return f"Ended: the walker failed; see {folder.name}."
+    reason = text.partition("/")[0]
+    if reason in _REASON_TEXTS:
+        return _REASON_TEXTS[reason]  # before the code table, as the sentence does not depend on the code
     if code in _CODE_TEXTS:
         return _CODE_TEXTS[code]
-    reason = text.partition("/")[0]
     if code == 0:
         if reason == "max_laps":
             return _ALL_LAPS_DONE  # whatever the source: the laps were done
