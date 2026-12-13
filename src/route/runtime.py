@@ -414,14 +414,24 @@ def start_capture(shared) -> threading.Thread:
     return thread
 
 
+# The walk's refusal once Helix's screen capture gave up (CAPRST241-D7, H156): its restarts ran out and nothing starts
+# it again; `RunSession.run()` prints it after "error: " and returns 3.
+CAPTURE_GAVE_UP_TEXT = "Helix's screen capture has stopped and could not be started again; close Helix and start it again"
+
+
 def wait_first_frame(shared, timeout_s: float) -> Result[None, str]:
-    """Wait until `shared.minimap_frame` is set (read under its lock), polling; `Failure` after `timeout_s`."""
+    """Wait until `shared.minimap_frame` is set (read under its lock), polling; `Failure` after `timeout_s`, or at once
+    with `CAPTURE_GAVE_UP_TEXT` when no frame has come and the capture gave up (`capture_gave_up`, read with the frame
+    and a `getattr` default False; CAPRST241-D7): no frame will come then."""
     deadline = time.monotonic() + timeout_s
     while True:
         with shared.minimap_frame_lock:
             frame = shared.minimap_frame
+            gave_up = getattr(shared, "capture_gave_up", False)
         if frame is not None:
             return Success(None)
+        if gave_up:
+            return Failure(CAPTURE_GAVE_UP_TEXT)
         if time.monotonic() >= deadline:
             return Failure(f"no minimap frame within {timeout_s:g} s (is the game visible on the captured monitor?)")
         time.sleep(_FRAME_POLL_S)

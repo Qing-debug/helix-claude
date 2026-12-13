@@ -14,12 +14,25 @@ lock, after every new frame.
 Under the same lock `read` also takes `minimap_frame_ns`, the stamp the capture thread published with that frame, and
 after the locator succeeds it keeps it in `frame_ns` (QB283 2d; see the attribute's comment).
 
+In the same `with`, on every read, `read` also takes the capture's state, `capture_down` and `capture_restarts`
+(CAPRST241-D8, H156; read with `getattr` defaults None and 0), and after the lock is released calls `on_capture` when the
+state differs from the one it saw last (`capture_seen`). That is how a run learns that Helix's screen capture broke or
+came back, on the walker's thread and with no callback from the capture thread.
+
+The size check (CAPRST241-D2 = A, Hong's orch241-2: "Build the size check: a picture of another size counts as a bad
+picture, the 10-second rule stops the run, and the message names both sizes"): the source keeps the size of the first
+picture it copied (the run's first read); a later picture of another size is `Failure(SIZE_CHANGED)`, with no locator
+run, and `size_changed` holds both sizes until a picture of the first size comes again. The walker counts it as any
+bad read (no key; 10 s of bad reads in a row end the run `bad_minimap`), and `RunSession` names both sizes.
+
 The shared object is duck-typed, so this module imports neither src.main nor src.vision.
 
 Where the plan is silent:
 - A None read does not forget the last frame copied, so that frame would still be stale if it came back. The capture
   thread (src/vision/vision.py) publishes a new array for every frame and never sets None.
 """
+
+from collections.abc import Callable
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result
@@ -31,6 +44,9 @@ from src.route.ports import STALE
 # node sits 3 px below the dot's centre. Every position source reports that point, the reference the map's nodes use
 # (Hong's QB213, off-graph fix plan OFFP141).
 DOT_TO_FOOT_PX: int = 3
+# The `Failure` of a read whose picture is not the size of the source's first (CAPRST241-D2): the map's positions are
+# pixels of the minimap at its size when the run started, so a picture of another size gives no position.
+SIZE_CHANGED = "size"
 
 
 def foot_from_dot(dot: tuple[int, int]) -> tuple[int, int]:
@@ -54,16 +70,45 @@ class MinimapPositionSource:  # implements ports.PositionSource
         # it in `read` and the step log reads it on that same thread, so it needs no lock.
         self.frame_ns: int | None = None
 
+        # The capture's state as the last `read` saw it (CAPRST241-D8, H156): `(capture_down, capture_restarts)`, the
+        # holder's fields that `LostTracker` writes under the lock (src/vision/CLAUDE.md, the restart bullet). A holder
+        # without them reads as a working capture with no restart, `(None, 0)`.
+        self.capture_seen: tuple[str | None, int] = (None, 0)
+        # Called as `on_capture(capture_down, capture_restarts)` when a `read` sees a state other than `capture_seen`,
+        # after the lock is released and after `capture_seen` is updated, on the thread that calls `read` (the walker's).
+        # None: nobody is told. `RunSession` sets it (session.py `_on_capture`).
+        self.on_capture: Callable[[str | None, int], None] | None = None
+        # The minimap's size on the first picture this source copied, (width, height) (CAPRST241-D2); `size_changed` is
+        # `(first size, size now)` while the last picture copied had another size, else None. The walker's thread only.
+        self._first_size: tuple[int, int] | None = None
+        self.size_changed: tuple[tuple[int, int], tuple[int, int]] | None = None
+
     def read(self) -> Result[tuple[int, int], str]:
         with self._shared.minimap_frame_lock:
+            # in the same `with` as the frame, on every read (also a missing or stale frame: while the capture is down
+            # no new frame comes), so the state and the frame agree
+            capture = (getattr(self._shared, "capture_down", None), getattr(self._shared, "capture_restarts", 0))
             frame = self._shared.minimap_frame
-            if frame is None:
-                return Failure("no frame")
-            if frame is self._last_frame:
-                return Failure(STALE)
-            copy = frame.copy()
-            stamp = self._shared.minimap_frame_ns  # in the same `with`, so it is the stamp of this frame
-            self._last_frame = frame
+            copy = stamp = None
+            if frame is not None and frame is not self._last_frame:
+                copy = frame.copy()
+                stamp = self._shared.minimap_frame_ns  # in the same `with`, so it is the stamp of this frame
+                self._last_frame = frame
+        if capture != self.capture_seen:
+            self.capture_seen = capture
+            if self.on_capture is not None:
+                self.on_capture(*capture)
+        if frame is None:
+            return Failure("no frame")
+        if copy is None:
+            return Failure(STALE)
+        size = (int(copy.shape[1]), int(copy.shape[0]))
+        if self._first_size is None:
+            self._first_size = size
+        if size != self._first_size:  # a bad read: no locator, no stamp (CAPRST241-D2)
+            self.size_changed = (self._first_size, size)
+            return Failure(SIZE_CHANGED)
+        self.size_changed = None
         located = self._locator.locate(copy).map(foot_from_dot)
         if is_successful(located):
             self.frame_ns = stamp
