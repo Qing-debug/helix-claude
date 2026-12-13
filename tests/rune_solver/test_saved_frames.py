@@ -1,9 +1,14 @@
-"""Saved frames (plan task C17's `save_frames` / `load_frames`, tests 12-13, and task C21's `FrameAppender`, tests 1-3).
+"""Saved frames (plan task C17's `save_frames` / `load_frames`, tests 12-13, and task C21's `FrameAppender`, tests 1-3)
+and outcome cases (C17's `save_outcome_case` / `load_outcome_cases`, test 14).
 
-The `test_u08_*` tests are this unit's own: the write path's crash rule ("a crash leaves at most one PNG without a
-stamp", plan C21), the write failures, the frame checks, an empty folder and a folder name that is not ASCII.
+The `test_u08_*` tests are unit U08's own: the write path's crash rule ("a crash leaves at most one PNG without a
+stamp", plan C21), the write failures, the frame checks, an empty folder and a folder name that is not ASCII. The
+`test_u20_*` tests are unit U20's own (see the outcome-case section).
 """
 
+import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,8 +17,19 @@ import cv2
 import numpy as np
 import pytest
 from returns.pipeline import is_successful
+from returns.result import Success
 
-from src.rune_solver.saved_frames import FrameAppender, load_frames, save_frames
+from src.rune_solver import saved_frames
+from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.saved_frames import (
+    CASE_KEYS,
+    FrameAppender,
+    load_frames,
+    load_outcome_cases,
+    save_frames,
+    save_outcome_case,
+)
+from src.rune_solver.solve import OutcomeRead
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -453,3 +469,371 @@ def test_u08_a_folder_name_that_is_not_ascii_round_trips(tmp_path):
     directory = tmp_path / "아르카나 - X_2026-11-21"  # a map name in Korean: cv2.imread / imwrite cannot use it
     assert is_successful(save_frames(directory, frames, rgb=True))
     _same(load_frames(directory, rgb=True), frames)
+
+
+# ---- C17 test 14: outcome cases ------------------------------------------------------------------------------------
+# The `test_u20_*` tests are unit U20's own: the save's refusals (a used folder, a value `case.json` could not hold), a
+# save that stops part way leaving no case, and every bad `case.json` / `expected.txt` / frames folder on load.
+
+PANEL_FULL = _frames(1, (72, 128, 3), seed=20)[0]  # BGR, as the camera gives it
+
+
+def _read(outcome: AttemptOutcome, detail: str, minimaps, panel_frame=None) -> OutcomeRead:
+    return OutcomeRead(outcome=outcome, detail=detail, looks=len(minimaps), absent_run=0,
+                       panel_gone=None if panel_frame is None else True, minimaps=tuple(minimaps),
+                       panel_frame=panel_frame, t_end_ns=9_000_000_000)
+
+
+def _all_bytes(directory: Path) -> dict[str, bytes]:
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def _save(directory: Path, read: OutcomeRead, rune_pos=(41, 17), panel_xyxy=(400, 300, 600, 400),
+          t_keys_done_ns=5_000_000_000, t_space_ns=4_000_000_000, t_panel_ns=4_200_000_000):
+    return save_outcome_case(directory, rune_pos, panel_xyxy, t_keys_done_ns, t_space_ns, t_panel_ns, read)
+
+
+def _one_case(tmp_path: Path) -> Path:
+    directory = tmp_path / "cases" / "one"
+    assert is_successful(_save(directory, _read(AttemptOutcome.FAILED, "rune still shown, panel gone",
+                                                _frames(2, (30, 50, 3), seed=21), PANEL_FULL)))
+    return directory
+
+
+def test_c17_14_outcome_cases_round_trip_sorted_by_relative_path_one_nested_as_c18_writes_it(tmp_path):
+    root = tmp_path / "trips"
+    minimaps_b = _frames(3, (30, 50, 3), seed=11)  # RGB, as read_outcome keeps them
+    minimaps_c = _frames(4, (30, 50, 3), seed=12)
+    minimaps_e = _frames(1, (30, 50, 3), seed=13)
+    nested = root / "20261127" / "rune001_attempt001" / "outcome"  # C18's layout, beside the attempt's burst/
+    plan = [  # (folder, read, rune_pos, panel_xyxy, t_keys_done_ns, t_space_ns, t_panel_ns), saved out of order
+        (root / "b_case", _read(AttemptOutcome.SOLVED, "rune absent on 5 frames", minimaps_b),
+         (41, 17), (400, 300, 600, 400), 5_000_000_000, 4_000_000_000, 4_200_000_000),
+        (nested, _read(AttemptOutcome.FAILED, "rune still shown, panel gone", minimaps_c, PANEL_FULL),
+         (12, 30), (380, 290, 620, 410), 7_000_000_123, None, None),
+        (root / "20261127-x" / "outcome", _read(AttemptOutcome.STOPPED, "stopped in the outcome window", minimaps_e),
+         (0, 0), (0, 0, 1, 1), 1, 0, None),
+        (root / "a_case", _read(AttemptOutcome.UNKNOWN, "no new minimap frame in 3 s", [], PANEL_FULL),
+         (99, 5), (10, 20, 30, 40), 8_000_000_000, None, 8_100_000_000),
+        (root / "20261127" / "rune001_attempt002" / "outcome",
+         _read(AttemptOutcome.UNKNOWN, "panel still shown, détail ünïcode", minimaps_b, PANEL_FULL),
+         (41, 18), (401, 300, 600, 401), 9_000_000_000, 8_900_000_000, 8_950_000_000),
+    ]
+    for folder, read, rune_pos, panel_xyxy, t_keys, t_space, t_panel in plan:
+        saved = save_outcome_case(folder, rune_pos, panel_xyxy, t_keys, t_space, t_panel, read)
+        assert is_successful(saved), saved
+        assert saved.unwrap() == folder
+        assert not (folder / "expected.txt").exists()  # never written by the save (a person does, C22)
+    assert is_successful(save_frames(nested.parent / "burst", _frames(2, (72, 128, 3), seed=14), rgb=False))
+    assert json.loads((nested / "case.json").read_text(encoding="utf-8")) == {
+        "rune_pos": [12, 30], "panel_xyxy": [380, 290, 620, 410], "t_keys_done_ns": 7_000_000_123, "t_space_ns": None,
+        "t_panel_ns": None, "read_as": "failed", "detail": "rune still shown, panel gone"}
+    assert list(json.loads((nested / "case.json").read_text(encoding="utf-8"))) == list(CASE_KEYS)
+    assert sorted(p.name for p in nested.iterdir()) == ["case.json", "minimap", "panel"]
+    assert sorted(p.name for p in (root / "b_case").iterdir()) == ["case.json", "minimap"]  # no panel frame, no panel/
+
+    no_labels = load_outcome_cases(root)
+    assert is_successful(no_labels), no_labels
+    assert [case.expected for case in no_labels.unwrap()] == [None] * 5
+    (nested / "expected.txt").write_text("failed\n")  # as a person writes them
+    (root / "b_case" / "expected.txt").write_bytes(b"solved")
+    (root / "a_case" / "expected.txt").write_bytes(b"failed\r\n")
+
+    loaded = load_outcome_cases(root)
+    assert is_successful(loaded), loaded
+    cases = {case.name: case for case in loaded.unwrap()}
+    # sorted by the relative path folder by folder (a trip's cases together), not as one string ("-" < "/")
+    assert [case.name for case in loaded.unwrap()] == [
+        "20261127/rune001_attempt001/outcome", "20261127/rune001_attempt002/outcome", "20261127-x/outcome", "a_case",
+        "b_case"]
+    labels = {"20261127/rune001_attempt001/outcome": "failed", "b_case": "solved", "a_case": "failed"}
+    for folder, read, rune_pos, panel_xyxy, t_keys, t_space, t_panel in plan:
+        name = folder.relative_to(root).as_posix()
+        case = cases[name]
+        assert (case.rune_pos, case.panel_xyxy) == (rune_pos, panel_xyxy)
+        assert type(case.rune_pos) is tuple and type(case.panel_xyxy) is tuple
+        assert (case.t_keys_done_ns, case.t_space_ns, case.t_panel_ns) == (t_keys, t_space, t_panel)
+        assert (case.read_as, case.detail) == (read.outcome.value, read.detail)
+        assert case.expected == labels.get(name)
+        _same(Success(case.minimaps), list(read.minimaps))
+        if read.panel_frame is None:
+            assert case.panel_frame is None
+        else:
+            assert case.panel_frame is not None
+            assert np.array_equal(case.panel_frame[0], read.panel_frame[0])
+            assert case.panel_frame[1] == read.panel_frame[1]
+    assert cases["a_case"].minimaps == ()  # a read with no look saves (and loads) no minimap
+
+
+def test_c17_14_a_case_json_missing_panel_xyxy_is_a_failure_naming_the_file_and_the_key(tmp_path):
+    directory = _one_case(tmp_path)
+    case = json.loads((directory / "case.json").read_text(encoding="utf-8"))
+    del case["panel_xyxy"]
+    (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(directory / "case.json") in loaded.failure()
+    assert "panel_xyxy" in loaded.failure()
+
+
+def test_c17_14_expected_txt_holding_maybe_is_a_failure_naming_the_file(tmp_path):
+    directory = _one_case(tmp_path)
+    (directory / "expected.txt").write_text("maybe\n")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(directory / "expected.txt") in loaded.failure()
+
+
+def test_u20_a_save_into_a_used_folder_or_a_file_is_refused_and_nothing_is_overwritten(tmp_path):
+    directory = _one_case(tmp_path)
+    (directory / "expected.txt").write_text("failed\n")
+    before = _all_bytes(directory)
+    again = _save(directory, _read(AttemptOutcome.SOLVED, "rune absent on 5 frames", _frames(1, (30, 50, 3), seed=1)))
+    assert not is_successful(again)
+    assert str(directory) in again.failure()
+    assert _all_bytes(directory) == before
+
+    foreign = tmp_path / "foreign"
+    (foreign / "minimap").mkdir(parents=True)  # not empty, though it holds no file
+    refused = _save(foreign, _read(AttemptOutcome.SOLVED, "x", []))
+    assert not is_successful(refused)
+    assert str(foreign) in refused.failure()
+    assert [p.name for p in foreign.rglob("*")] == ["minimap"]
+
+    a_file = tmp_path / "plain.txt"
+    a_file.write_text("keep me")
+    refused = _save(a_file, _read(AttemptOutcome.SOLVED, "x", []))
+    assert not is_successful(refused)
+    assert str(a_file) in refused.failure()
+    assert a_file.read_text() == "keep me"
+
+    empty = tmp_path / "empty"  # an existing empty folder is fine
+    empty.mkdir()
+    assert is_successful(_save(empty, _read(AttemptOutcome.SOLVED, "x", [])))
+    assert [case.name for case in load_outcome_cases(empty).unwrap()] == ["."]  # the root itself can be a case
+
+
+@pytest.mark.parametrize("change", [
+    {"rune_pos": None}, {"rune_pos": (1,)}, {"rune_pos": (1, 2, 3)}, {"rune_pos": (1.5, 2)}, {"rune_pos": (True, 2)},
+    {"rune_pos": "12"}, {"panel_xyxy": None}, {"panel_xyxy": (1, 2, 3)}, {"panel_xyxy": (1, 2, 3, 4.0)},
+    {"t_keys_done_ns": None}, {"t_keys_done_ns": 1.0}, {"t_keys_done_ns": False}, {"t_space_ns": "1"},
+    {"t_space_ns": 2.5}, {"t_panel_ns": True}, {"t_panel_ns": [1]},
+], ids=lambda change: "-".join(f"{key}={value!r}" for key, value in change.items()))
+def test_u20_a_value_case_json_could_not_hold_is_refused_before_anything_is_written(tmp_path, change):
+    directory = tmp_path / "case"
+    values = {"rune_pos": (41, 17), "panel_xyxy": (400, 300, 600, 400), "t_keys_done_ns": 5, "t_space_ns": 4,
+              "t_panel_ns": None} | change
+    saved = _save(directory, _read(AttemptOutcome.SOLVED, "x", _frames(1, (30, 50, 3), seed=1)), **values)
+    assert not is_successful(saved)
+    assert str(directory / "case.json") in saved.failure()
+    assert next(iter(change)) in saved.failure()
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("outcome, detail, key", [
+    ("maybe", "x", "read_as"), (None, "x", "read_as"), (AttemptOutcome.SOLVED, None, "detail"),
+])
+def test_u20_a_read_case_json_could_not_hold_is_refused_before_anything_is_written(tmp_path, outcome, detail, key):
+    directory = tmp_path / "case"
+    read = OutcomeRead(outcome=outcome, detail=detail, looks=0, absent_run=0, panel_gone=None, minimaps=(),
+                       panel_frame=None, t_end_ns=0)
+    saved = _save(directory, read)
+    assert not is_successful(saved)
+    assert str(directory / "case.json") in saved.failure()
+    assert key in saved.failure()
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("detail", ["bad \ud800 text", "\udfff"], ids=["high-surrogate", "low-surrogate"])
+def test_u20_a_detail_that_does_not_encode_as_utf8_is_refused_before_anything_is_written(tmp_path, detail):
+    # A lone surrogate cannot be written as UTF-8: it used to raise UnicodeEncodeError out of the save after minimap/
+    # and panel/ were written (C18 step 5 needs a Failure, so the trip goes on).
+    directory = tmp_path / "case"
+    read = _read(AttemptOutcome.FAILED, detail, _frames(2, (30, 50, 3), seed=1), PANEL_FULL)
+    saved = _save(directory, read)
+    assert not is_successful(saved)
+    assert str(directory / "case.json") in saved.failure()
+    assert "detail" in saved.failure()
+    assert not directory.exists()  # nothing written: no minimap/, no panel/, no case.json.tmp
+
+
+def test_u20_numpy_integers_are_written_as_plain_integers_and_read_back(tmp_path):
+    directory = tmp_path / "case"
+    read = _read(AttemptOutcome.SOLVED, "rune absent on 5 frames", _frames(1, (30, 50, 3), seed=1))
+    saved = _save(directory, read, rune_pos=(np.int64(41), np.int32(17)),
+                  panel_xyxy=tuple(np.array([400, 300, 600, 400], dtype=np.int64)), t_keys_done_ns=np.int64(5),
+                  t_space_ns=np.int64(4), t_panel_ns=None)
+    assert is_successful(saved), saved
+    case = load_outcome_cases(directory).unwrap()[0]
+    assert (case.rune_pos, case.panel_xyxy, case.t_keys_done_ns, case.t_space_ns) == (
+        (41, 17), (400, 300, 600, 400), 5, 4)
+    assert all(type(v) is int for v in (*case.rune_pos, *case.panel_xyxy, case.t_keys_done_ns, case.t_space_ns))
+
+
+def test_u20_a_save_that_stops_part_way_leaves_a_folder_that_is_not_a_case(tmp_path, monkeypatch):
+    root = tmp_path / "cases"
+    bad_panel = (np.zeros((72, 128, 3), dtype=np.float32), 7)  # a frame save_frames refuses, after minimap/ is written
+    stopped = _save(root / "panel_failed", _read(AttemptOutcome.FAILED, "x", _frames(2, (30, 50, 3), seed=1),
+                                                  bad_panel))
+    assert not is_successful(stopped)
+    assert str(root / "panel_failed" / "panel") in stopped.failure()
+    assert not (root / "panel_failed" / "case.json").exists()
+
+    real_replace = os.replace
+
+    def no_case_json(src, dst):
+        if Path(dst).name == "case.json":
+            raise OSError("disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(saved_frames.os, "replace", no_case_json)
+    stopped = _save(root / "json_failed", _read(AttemptOutcome.SOLVED, "x", _frames(2, (30, 50, 3), seed=1),
+                                                 PANEL_FULL))
+    monkeypatch.undo()
+    assert not is_successful(stopped)
+    assert str(root / "json_failed" / "case.json") in stopped.failure()
+    assert sorted(p.name for p in (root / "json_failed").iterdir()) == ["minimap", "panel"]  # no case.json(.tmp)
+
+    assert is_successful(_save(root / "whole", _read(AttemptOutcome.SOLVED, "x", [])))
+    loaded = load_outcome_cases(root)
+    assert is_successful(loaded), loaded
+    assert [case.name for case in loaded.unwrap()] == ["whole"]  # the two stopped saves are not cases
+
+
+def _set_key(key, value):
+    def change(case: dict) -> None:
+        case[key] = value
+    change.__name__ = f"{key}={value!r}"
+    return change
+
+
+def _drop_key(key):
+    def change(case: dict) -> None:
+        del case[key]
+    change.__name__ = f"no {key}"
+    return change
+
+
+@pytest.mark.parametrize("change, key", [
+    *[(_drop_key(key), key) for key in CASE_KEYS],
+    (_set_key("extra", 1), "extra"),
+    (_set_key("rune_pos", [1, 2, 3]), "rune_pos"), (_set_key("rune_pos", "41,17"), "rune_pos"),
+    (_set_key("rune_pos", [41, True]), "rune_pos"), (_set_key("panel_xyxy", [1, 2, 3, 4.5]), "panel_xyxy"),
+    (_set_key("panel_xyxy", None), "panel_xyxy"), (_set_key("t_keys_done_ns", None), "t_keys_done_ns"),
+    (_set_key("t_keys_done_ns", 5.0), "t_keys_done_ns"), (_set_key("t_keys_done_ns", "5"), "t_keys_done_ns"),
+    (_set_key("t_space_ns", "4"), "t_space_ns"), (_set_key("t_panel_ns", False), "t_panel_ns"),
+    (_set_key("read_as", "maybe"), "read_as"), (_set_key("read_as", "SOLVED"), "read_as"),
+    (_set_key("read_as", ["solved"]), "read_as"), (_set_key("read_as", None), "read_as"),
+    (_set_key("detail", 5), "detail"), (_set_key("detail", None), "detail"),
+], ids=lambda value: getattr(value, "__name__", str(value)))
+def test_u20_a_bad_key_in_case_json_is_a_failure_naming_the_file_and_the_key(tmp_path, change, key):
+    directory = _one_case(tmp_path)
+    case = json.loads((directory / "case.json").read_text(encoding="utf-8"))
+    change(case)
+    (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(directory / "case.json") in loaded.failure()
+    assert repr(key) in loaded.failure()
+
+
+@pytest.mark.parametrize("content, named", [
+    (b'{"rune_pos": [1, 2],\n  "panel_xyxy": ', "line 2"), (b"[1, 2]", "JSON object"), (b"", "line 1"),
+    (b"\xff\xfe{}", "case.json"), (b"\xef\xbb\xbf{}", "line 1"), (b'{"rune_pos": ' + b"9" * 5000 + b"}", "case.json"),
+    (b"[" * 100_000 + b"]" * 100_000, "case.json"),
+], ids=["truncated", "a list", "empty", "not utf-8", "utf-8 bom", "a 5000-digit integer", "nested too deep"])
+def test_u20_a_case_json_that_is_not_a_json_object_is_a_failure_naming_the_file(tmp_path, content, named):
+    directory = _one_case(tmp_path)
+    (directory / "case.json").write_bytes(content)
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(directory / "case.json") in loaded.failure()
+    assert named in loaded.failure()
+
+
+@pytest.mark.parametrize("content, label", [
+    (b"solved", "solved"), (b"solved\n", "solved"), (b"failed\r\n", "failed"),
+    (b"maybe", None), (b"", None), (b"solved\n\n", None), (b" solved", None), (b"solved ", None), (b"Solved", None),
+    (b"solved\r", None), (b"solved\nfailed\n", None), (b"\xef\xbb\xbfsolved", None), (b"\xff", None),
+])
+def test_u20_expected_txt_is_one_line_solved_or_failed(tmp_path, content, label):
+    directory = _one_case(tmp_path)
+    (directory / "expected.txt").write_bytes(content)
+    loaded = load_outcome_cases(tmp_path / "cases")
+    if label is None:
+        assert not is_successful(loaded)
+        assert str(directory / "expected.txt") in loaded.failure()
+    else:
+        assert loaded.unwrap()[0].expected == label
+
+
+def _no_minimap(d: Path) -> Path:
+    shutil.rmtree(d / "minimap")
+    return d / "minimap"
+
+
+def _bad_minimap_stamps(d: Path) -> Path:
+    (d / "minimap" / "stamps.csv").write_text("index,t_ns\n0,x\n")
+    return d / "minimap" / "stamps.csv"
+
+
+def _corrupt_panel_png(d: Path) -> Path:
+    (d / "panel" / "00000.png").write_bytes(b"not a PNG")
+    return d / "panel" / "00000.png"
+
+
+def _two_panel_frames(d: Path) -> Path:
+    shutil.rmtree(d / "panel")
+    save_frames(d / "panel", [PANEL_FULL, PANEL_FULL], rgb=False)
+    return d / "panel"
+
+
+def _no_panel_frame(d: Path) -> Path:
+    shutil.rmtree(d / "panel")
+    save_frames(d / "panel", [], rgb=False)
+    return d / "panel"
+
+
+def _panel_a_file(d: Path) -> Path:
+    shutil.rmtree(d / "panel")
+    (d / "panel").write_text("x")
+    return d / "panel"
+
+
+def _expected_a_folder(d: Path) -> Path:
+    (d / "expected.txt").mkdir()
+    return d / "expected.txt"
+
+
+@pytest.mark.parametrize("break_it", [
+    _no_minimap, _bad_minimap_stamps, _corrupt_panel_png, _two_panel_frames, _no_panel_frame, _panel_a_file,
+    _expected_a_folder,
+], ids=lambda f: f.__name__.strip("_"))
+def test_u20_a_bad_frames_folder_or_label_is_a_failure_naming_the_path(tmp_path, break_it):
+    directory = _one_case(tmp_path)
+    named = break_it(directory)
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(named) in loaded.failure()
+
+
+def test_u20_one_bad_case_fails_the_whole_load_and_a_root_that_is_missing_or_a_file_is_a_failure(tmp_path):
+    _one_case(tmp_path)
+    assert is_successful(_save(tmp_path / "cases" / "two", _read(AttemptOutcome.SOLVED, "x", [])))
+    (tmp_path / "cases" / "two" / "case.json").write_text("{}")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(tmp_path / "cases" / "two" / "case.json") in loaded.failure()
+
+    missing = tmp_path / "nowhere"
+    assert str(missing) in load_outcome_cases(missing).failure()
+    a_file = tmp_path / "plain.txt"
+    a_file.write_text("x")
+    assert str(a_file) in load_outcome_cases(a_file).failure()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert load_outcome_cases(empty).unwrap() == ()
+    (empty / "deep" / "er").mkdir(parents=True)
+    (empty / "deep" / "er" / "CASE.JSON").write_text("{}")  # only `case.json` makes a case, on every platform
+    (empty / "deep" / "case.json.tmp").write_text("{}")
+    assert load_outcome_cases(empty).unwrap() == ()
