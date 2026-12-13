@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from returns.pipeline import is_successful
+from returns.result import Failure
 from rune_fakes import (
     S,
     SENT_KEYS,
@@ -571,10 +572,11 @@ def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypa
     assert rig.attempts.attempts[1]["t_arrived_ns"] > rig.layer.times[0]
 
 
-@pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed"])
+@pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed", "no_target"])
 def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
     """No layer call and record 1 as without the rope branch: the first read after attempt 1 moved; a floor read
-    outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1)."""
+    outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1); a
+    target_node Failure (the jump off needs the node's x)."""
     first = {"failed": attempt_result(detail="arrow 2: spun"),
              "space_failed": attempt_result(O.NO_PANEL, detail="no panel", space_failed=True)}.get(case, NO_PANEL)
     if case == "failed":
@@ -584,6 +586,8 @@ def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
                ropes=RopeZones.EMPTY if case == "no_zones" else zones)
     if case == "moved":
         rig.attempts.on_attempt = lambda k: rig.positions.set([(105, 45), HANGING]) if k == 1 else None
+    if case == "no_target":
+        monkeypatch.setattr(trip_module, "target_node", lambda rg, rune_pos, params: Failure("off the graph"))
     result, records = run(rig, rune)
     assert rig.layer.calls == [] and rig.walker.calls == []
     assert [rec.outcome for rec in records] == [O.FAILED if case == "failed" else O.NO_PANEL, O.SOLVED]
@@ -604,6 +608,18 @@ def test_a_stop_in_the_rope_hold_after_space_ends_the_trip(rg, monkeypatch, zone
     assert rec.detail == "no panel" and rig.layer.calls == []
     assert 0 <= rec.end_ns - rig.positions.times[2] <= POLL_NS + 3 * TICK_NS
     assert len(rig.attempts.attempts) == 1
+
+
+def test_a_stop_in_the_first_read_after_space_ends_the_trip(rg, monkeypatch, zones):
+    """leave_rope's first read (C15 step 3's reader) misses; the stop set at its second poll ends it within a poll."""
+    rig = rope_trip(rg, monkeypatch, zones)
+    rig.attempts.on_attempt = lambda k: rig.positions.set(["miss"]) if k == 1 else None
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 3 else None  # read 1: the fresh read; 2, 3: misses
+    result, records = run(rig, ROPE_RUNE)
+    assert result == TripResult(RUNE, 1, O.STOPPED, HANGING)
+    (rec,) = records
+    assert rec.detail == "no panel" and rig.layer.calls == [] and rig.positions.reads == 3
+    assert 0 <= rec.end_ns - rig.positions.times[2] <= POLL_NS + 3 * TICK_NS
 
 
 def test_a_stop_in_the_settle_after_a_rope_key_ends_the_trip(rg, monkeypatch, zones):
