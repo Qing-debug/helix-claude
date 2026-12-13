@@ -1188,3 +1188,36 @@ def test_leg_log_open_failure_exits_2_with_keys_released_and_link_closed(sim, mo
     assert sim.stops == []  # the stop control is never built
     assert sim.log[-2:] == ["release_all", "link.close"]
     assert not (sim.out / "stop.json").exists() and not (sim.out / "session.json").exists()
+
+
+def test_wait_first_frame_ends_early_once_the_capture_gave_up():
+    """CAPRST241-D7: with no frame and the capture's tries run out, no frame will come, so the wait ends at its next poll
+    with `runtime.CAPTURE_GAVE_UP_TEXT`, not after its 30 s; also when the give-up lands during the wait. A frame that is
+    there still passes (the session refuses then, test_session's `test_start_is_refused_when_the_capture_gave_up`)."""
+    assert runtime.CAPTURE_GAVE_UP_TEXT == ("Helix's screen capture has stopped and could not be started again; "
+                                            "close Helix and start it again")
+    shared = _shared()
+    shared.capture_gave_up = True
+    t0 = time.monotonic()
+    assert runtime.wait_first_frame(shared, 30.0) == Failure(runtime.CAPTURE_GAVE_UP_TEXT)
+    later = _shared()
+    later.capture_gave_up = False
+
+    def give_up() -> None:
+        time.sleep(0.1)
+        with later.minimap_frame_lock:
+            later.capture_gave_up = True
+
+    threading.Thread(target=give_up, daemon=True).start()
+    assert runtime.wait_first_frame(later, 30.0) == Failure(runtime.CAPTURE_GAVE_UP_TEXT)
+    assert time.monotonic() - t0 < 5.0
+    shared.minimap_frame = np.zeros((4, 4, 3), np.uint8)
+    assert runtime.wait_first_frame(shared, 30.0) == Success(None)
+
+
+def test_the_exit_list_names_the_screen_capture():
+    """H156: exit 3 also covers a capture that gave up (CAPRST241-D7) and exit 12 a 10 s stop with the capture down,
+    `stop.json` reason `capture_broken` (CAPRST241-D1 = A, no new code)."""
+    doc = " ".join((walk.__doc__ or "").split())
+    assert "3 no first frame or no character found, or Helix's screen capture had stopped and could not be started" in doc
+    assert "(H152); `stop.json` reason `capture_broken` when Helix's screen capture had stopped working" in doc
