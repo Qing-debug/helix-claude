@@ -55,6 +55,18 @@ Where the plan is silent:
   walker logs the stretch's end line and ends the leg `BAD_MINIMAP` instead of waiting, and the run ends as for
   `OFF_MAP` (its lap is not written). The settle never ends the leg on it: its bad tail carries into the next read.
   Nothing else changes for a failed read (the wait, `misses`, the still timer), and no line comes before the stop.
+- Failed legs (Hong's H153): with `WalkerConfig.failed_legs_stop` set (how many failed legs stop the run; None, the
+  default, keeps the rule before it: a timed-out leg goes on to the next stop and nothing is logged), each stop of the
+  rotation, the approach's included, is a slot `_run_laps` walks until a leg reaches it. A leg that ends `TIMED_OUT`,
+  with moves or not, is a failed leg: it is counted and the same stop is walked again, with the same lap and leg
+  labels, as a new leg record; a leg that reaches its stop sets the count back to zero (LEG237-D1 A: one line in
+  `_walk_slot`), so the count spans lap boundaries and a stop is tried at most `failed_legs_stop` times. The stop flag
+  is tested after the failed leg is written and before any line: when it is set (the session's sink, F12 or
+  `--minutes` ended the run) nothing is logged and the retry's first pass ends it `STOPPED`. Otherwise a failed leg
+  that sent a move logs one line, and the failed leg that brings the count to `failed_legs_stop` logs the end line
+  instead and ends the run with reason `"unreached"`, its lap not written. A lap record's `legs` is the number of leg
+  records in the lap, retries included (LEG237-D3 A): `n` when no leg was retried. `max_laps` of 0 walks the approach
+  slot only, with its retries.
 - The step observer (route view, contract V2) is optional: it is called at the V2 points of `walk_leg` on the walker's
   thread, and after its first exception it is reported once through `log` and not called again this run. With no
   observer nothing else happens: each call site is one `is not None` test.
@@ -159,13 +171,24 @@ class WalkerConfig:
     max_laps: int | None = None
     # the bad-picture rule's stop seconds (H152), None = off; repr=False keeps the repr the trace test pins
     bad_picture: float | None = field(default=None, repr=False)
+    # how many failed legs in a row stop the run (H153), None = off (a timed-out leg goes on to the next stop); repr=False
+    # keeps the repr the trace test pins
+    failed_legs_stop: int | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class RunSummary:
     laps_completed: int
     legs: int
-    reason: str  # "max_laps" | "stopped" | "link_down" | "off_map" | "bad_minimap"
+    reason: str  # "max_laps" | "stopped" | "link_down" | "off_map" | "bad_minimap" | "unreached" (H153)
+
+
+@dataclass
+class _Tally:
+    """What `_run_laps` counts across its slots: the legs walked (`RunSummary.legs`) and the failed legs in a row (H153)."""
+
+    legs: int = 0
+    failed: int = 0
 
 
 class RouteWalker:
@@ -462,29 +485,62 @@ class RouteWalker:
         rotation = self._rotation
         n = len(rotation)
         self._sink_failure_printed = False
-        legs = laps = 0
+        tally = _Tally()
+        laps = 0
 
-        record = self.walk_leg(0, 0, None, rotation[0])
-        self._log(self._sink.write_leg(record))
-        legs += 1
-        if record.outcome in _ENDS_THE_RUN:
-            return RunSummary(laps, legs, _reason(record))
+        ended = self._walk_slot(0, 0, None, 0, [], tally)
+        if ended is not None:
+            return RunSummary(laps, tally.legs, ended)
 
         lap = 1
         while self._config.max_laps is None or lap <= self._config.max_laps:
             records: list[LegRecord] = []
             for i in range(n):
-                record = self.walk_leg(lap, i, rotation[i], rotation[(i + 1) % n])
-                records.append(record)
-                self._log(self._sink.write_leg(record))
-                legs += 1
-                if record.outcome in _ENDS_THE_RUN:
-                    return RunSummary(laps, legs, _reason(record))
+                ended = self._walk_slot(lap, i, rotation[i], (i + 1) % n, records, tally)
+                if ended is not None:
+                    return RunSummary(laps, tally.legs, ended)
             all_reached = all(r.outcome == LegOutcome.REACHED for r in records)
-            self._log(self._sink.write_lap(LapRecord(lap, records[0].start_ns, records[-1].end_ns, n, all_reached)))
+            self._log(self._sink.write_lap(
+                LapRecord(lap, records[0].start_ns, records[-1].end_ns, len(records), all_reached)))
             laps += 1
             lap += 1
-        return RunSummary(laps, legs, "max_laps")
+        return RunSummary(laps, tally.legs, "max_laps")
+
+    def _walk_slot(
+        self, lap: int, leg: int, src: Node | None, stop: int, records: list[LegRecord], tally: _Tally
+    ) -> str | None:
+        """One slot of `_run_laps` (H153): walk to rotation stop `stop`, appending and writing each leg record, and with
+        `failed_legs_stop` set walk the same stop again after a failed (`TIMED_OUT`) leg. Returns the run's end reason,
+        or None to go on to the next slot (the stop was reached, or, with the rule off, any leg that does not end the
+        run)."""
+        dst = self._rotation[stop]
+        stop_after = self._config.failed_legs_stop
+        while True:
+            record = self.walk_leg(lap, leg, src, dst)
+            records.append(record)
+            self._log(self._sink.write_leg(record))
+            tally.legs += 1
+            if record.outcome in _ENDS_THE_RUN:
+                return _reason(record)
+            if record.outcome == LegOutcome.REACHED:
+                tally.failed = 0  # LEG237-D1 A: a reached stop starts the count again (the one place of the reset)
+                return None
+            if stop_after is None:  # the rule off: a timed-out leg goes on to the next stop, as before H153
+                return None
+            tally.failed += 1
+            if self._stop.is_set():  # (a) the run was ended in or after this leg: no line; the retry ends it STOPPED
+                continue
+            where = f"stop {stop + 1} at ({dst.minimap_position[0]}, {dst.minimap_position[1]})"
+            seconds = f"{self._config.leg_timeout_s:g} s"
+            if tally.failed < stop_after:  # (b) one line for a failed leg that sent a move, then the same stop again
+                if record.moves:
+                    sent = "1 move was" if len(record.moves) == 1 else f"{len(record.moves)} moves were"
+                    self._log_line(f"leg to {where}: not reached in {seconds} although {sent} sent "
+                                   f"(try {tally.failed} of {stop_after}); trying the same stop again")
+                continue
+            self._log_line(f"the character did not reach {where} in {stop_after} tries of {seconds} each; the run "  # (c)
+                           "stops here. Is the game window in front, and is the character free to move?")
+            return "unreached"
 
     def _log(self, written: Result[None, str]) -> None:
         """A sink `Failure` is reported once per run and the walk goes on."""
