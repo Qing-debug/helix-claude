@@ -3,7 +3,9 @@ unit U22: piece 1's tests 1-8, 10, 11 and 14, and a stop test for each wait the 
 and 16, the rope parts of steps 3 and 4, with a stop test for each wait they add, an approach that ends BAD_MINIMAP
 (review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A; piece 3's tests 12 and 13, end to end with the real
 attempt and outcome read and on the simulator, the two reviews' minors and the rope exit's texts, RUNE236-U22R2-D1 =
-A). The numbers are the plan's (2026-10-27-p1c-runes.md, Task C18).
+A); build unit U23a's test 9, step 5's saving, with a test for each refusal; build unit U23b's trip number in step
+5's folders (RUNE246-U23aR-D1 = A) and the failed answers passed as `avoid` (DC9). The numbers are the plan's
+(2026-10-27-p1c-runes.md, Task C18).
 
 Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
 the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own `Approach` on
@@ -61,6 +63,7 @@ from src.route.walker import RouteWalker, WalkerConfig
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
 from src.rune_solver.rune_params import RuneParams
+from src.rune_solver.saved_frames import load_frames, load_outcome_cases, save_outcome_case
 from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, in_reach
 from src.rune_solver.watch import RuneSighting
@@ -180,9 +183,9 @@ class Rig:
 
 def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.REACHED,), leg_moves: int = 0,
          off_graph: int = 0, watch_script=None, rune_pos: tuple[int, int] = RUNE_POS, sink=None,
-         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None) -> Rig:
+         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None, save_dir: Path | None = None) -> Rig:
     """A `RuneTrip` on the FF2 graph with the fakes. The watch shows `rune_pos` from the start unless `watch_script`
-    is given. `ropes` goes to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given,
+    is given. `ropes` and `save_dir` go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given,
     builds the trip's frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real
     `attempt` and `read_outcome` run on them (test 12)."""
     stop = threading.Event()
@@ -201,7 +204,8 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     frames, shared, locator, a, b, spin = built
     logged = {} if log is None else {"log": log}
     trip = RuneTrip(rg, walker, layer, positions, frames, watch, shared, locator,  # pyright: ignore[reportArgumentType]
-                    a, b, spin, clock, sink, stop, ropes=ropes, **logged)  # pyright: ignore[reportArgumentType]
+                    a, b, spin, clock, sink, stop, save_dir=save_dir, ropes=ropes,  # pyright: ignore[reportArgumentType]
+                    **logged)  # pyright: ignore[reportArgumentType]
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
 
 
@@ -602,6 +606,235 @@ def test_a_long_walk_leg_in_the_trips_approach_then_a_stale_read_does_not_stop_t
     assert (rec.outcome, rec.char_pos) == (O.SOLVED, IN)
     assert len(rig.walker.calls) == 1 and rig.positions.reads == 3 and len(rig.attempts.attempts) == 1
     assert rig.positions.times[1] - rig.walker.times[0] >= 30 * S  # the STALE read came after the 30 s walk_leg
+
+
+# ---- Test 9: saving bursts and outcome cases (C18 step 5, build unit U23a) ----
+# Every trip here runs on `make`'s AlarmClock, which fails the test after 10 fake minutes or 200 000 clock reads, so
+# a mutant that loops cannot hang it. Every file goes into pytest's tmp_path, and the tests chdir there too, so a
+# write to a relative path (a default `data/`) lands where the test sees it.
+
+def picture(seed: int, shape: tuple[int, int, int] = (6, 8, 3)) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 256, shape, dtype=np.uint8)
+
+
+BURST = ((picture(1), 11 * S), (picture(2), 12 * S), (picture(3), 13 * S))  # BGR full frames, as C16 takes them
+MINIMAPS = ((picture(4, (5, 7, 3)), 21 * S), (picture(5, (5, 7, 3)), 22 * S))  # RGB, as C17 copies them
+PANEL = (picture(6), 31 * S)  # the BGR full frame of the panel check
+PANEL_XYXY = (100, 100, 300, 140)
+
+
+def saving(outcome: AttemptOutcome = O.FAILED, **fields) -> tuple:
+    """A `ScriptedAttempts` entry: an attempt that took a burst and sent its keys, and its outcome read with minimaps
+    and a panel frame. `fields` replace any field of the attempt."""
+    values: dict = dict(detail="arrow 1: spun", burst=BURST, panel_xyxy=PANEL_XYXY, t_space_ns=5 * S,
+                        t_panel_ns=6 * S, t_keys_done_ns=7 * S)
+    values.update(fields)
+    return (attempt_result(**values),
+            outcome_read(outcome, "panel still shown", minimaps=MINIMAPS, panel_frame=PANEL))
+
+
+def same_frames(got, want) -> bool:
+    return [t for _, t in got] == [t for _, t in want] and all(np.array_equal(a, b) for (a, _), (b, _) in zip(got, want))
+
+
+def files_under(root: Path) -> list[str]:
+    """Every file under `root`, as its path relative to `root` with `/`, sorted."""
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+
+def spy_case_saves(monkeypatch) -> list[Path]:
+    """Wraps the real `save_outcome_case` in `trip`'s namespace; the list gets the folder of every call."""
+    calls: list[Path] = []
+
+    def spy(directory, *args):
+        calls.append(Path(directory))
+        return save_outcome_case(directory, *args)
+
+    monkeypatch.setattr(trip_module, "save_outcome_case", spy)
+    return calls
+
+
+def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "data" / "runes"
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)], save_dir=save_dir)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.SOLVED, IN)
+    for n, rec in enumerate(records, start=1):
+        burst = save_dir / f"rune003_trip01_attempt{n:03d}" / "burst"
+        assert rec.burst_dir == str(burst)
+        assert same_frames(load_frames(burst, rgb=False).unwrap(), BURST)
+        assert rec.detail == "arrow 1: spun; panel still shown"  # no save text: both saves worked
+    cases = load_outcome_cases(save_dir).unwrap()
+    assert [case.name for case in cases] == ["rune003_trip01_attempt001/outcome",
+                                             "rune003_trip01_attempt002/outcome"]
+    for case, read_as in zip(cases, ("failed", "solved")):
+        assert (case.rune_pos, case.panel_xyxy, case.t_keys_done_ns, case.t_space_ns, case.t_panel_ns) == (
+            RUNE_POS, PANEL_XYXY, 7 * S, 5 * S, 6 * S)
+        assert (case.read_as, case.detail, case.expected) == (read_as, "panel still shown", None)
+        assert same_frames(case.minimaps, MINIMAPS)
+        assert case.panel_frame is not None and same_frames((case.panel_frame,), (PANEL,))
+    # Nothing written anywhere but the two attempt folders under save_dir (hard rule 8: C20's save_dir is in data/).
+    written = files_under(tmp_path)
+    assert written and all(path.startswith(("data/runes/rune003_trip01_attempt001/",
+                                            "data/runes/rune003_trip01_attempt002/"))
+                           for path in written)
+    assert sorted(p.name for p in save_dir.iterdir()) == ["rune003_trip01_attempt001", "rune003_trip01_attempt002"]
+    assert all(sorted(p.name for p in (save_dir / name).iterdir()) == ["burst", "outcome"]
+               for name in ("rune003_trip01_attempt001", "rune003_trip01_attempt002"))
+
+
+def test_saves_only_what_the_attempt_made(rg, monkeypatch, tmp_path):
+    """`res.burst` only when it is not empty; the outcome case only when the outcome was read; the folder is named by
+    the cycle's number, the record's `attempt`."""
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    burst_only = attempt_result(O.BAD_READ, burst=BURST)  # a burst, no keys sent, so no outcome read
+    rig = make(rg, monkeypatch, [IN], [burst_only, O.NO_PANEL, saving(O.SOLVED)], save_dir=save_dir)
+    result, records = run(rig)
+    assert [rec.outcome for rec in records] == [O.BAD_READ, O.NO_PANEL, O.SOLVED] and result.outcome is O.SOLVED
+    assert [rec.burst_dir for rec in records] == [str(save_dir / "rune003_trip01_attempt001" / "burst"), None,
+                                                  str(save_dir / "rune003_trip01_attempt003" / "burst")]
+    assert not (save_dir / "rune003_trip01_attempt002").exists()  # no burst, no outcome read: nothing to save
+    assert not (save_dir / "rune003_trip01_attempt001" / "outcome").exists()
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt003/outcome"]
+    assert all(path.startswith("runes/rune003_trip01_attempt00") for path in files_under(tmp_path))
+
+
+def test_no_save_dir_writes_nothing(rg, monkeypatch, tmp_path):
+    """With no save_dir neither save function is called, so nothing is written anywhere, not only in the current
+    folder (review RUNE246-U23aR's minor): both are replaced by spies that write nothing."""
+    monkeypatch.chdir(tmp_path)
+    calls: list[str] = []
+
+    def spy(name: str):
+        def called(*args, **kwargs):
+            calls.append(name)
+            return Failure(f"{name} was called")
+        return called
+
+    for name in ("save_frames", "save_outcome_case"):
+        monkeypatch.setattr(trip_module, name, spy(name))
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)])
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.SOLVED, IN)
+    assert [rec.burst_dir for rec in records] == [None, None]
+    assert [rec.detail for rec in records] == ["arrow 1: spun; panel still shown"] * 2
+    assert calls == [] and list(tmp_path.iterdir()) == []
+
+
+def test_a_save_dir_that_is_a_file_is_told_and_the_trip_goes_on(rg, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    save_dir.write_text("not a folder", encoding="utf-8")
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)], save_dir=save_dir)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.SOLVED, IN)  # the trip went on to attempt 2 and ended as scripted
+    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED]  # both records written
+    for n, rec in enumerate(records, start=1):
+        folder = save_dir / f"rune003_trip01_attempt{n:03d}"
+        assert rec.burst_dir is None
+        assert rec.detail.startswith("arrow 1: spun; panel still shown; save: ")
+        texts = rec.detail.split("; ")[2:]  # one save text for the burst, one for the outcome case
+        assert [text.startswith("save: ") for text in texts] == [True, True]
+        assert str(folder / "burst") in texts[0] and str(folder / "outcome") in texts[1]
+    assert files_under(tmp_path) == ["runes"] and save_dir.read_text(encoding="utf-8") == "not a folder"
+
+
+@pytest.mark.parametrize("missing", [{"panel_xyxy": None}, {"t_keys_done_ns": None},
+                                     {"panel_xyxy": None, "t_keys_done_ns": None}], ids=["panel", "keys", "both"])
+def test_an_outcome_case_with_no_panel_box_or_keys_time_is_refused_before_the_save(rg, monkeypatch, tmp_path,
+                                                                                    missing):
+    """RUNE232-U20R's fyi: `AttemptResult` allows None where `save_outcome_case` needs a value. The trip refuses the
+    case itself, before the call, and writes no file of it; the burst is still saved, the record is still written and
+    the trip goes on to the next attempt."""
+    monkeypatch.chdir(tmp_path)
+    calls = spy_case_saves(monkeypatch)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED, **missing), saving(O.SOLVED)], save_dir=save_dir)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.SOLVED, IN)
+    first = save_dir / "rune003_trip01_attempt001"
+    names = " and ".join(name for name in ("panel_xyxy", "t_keys_done_ns") if name in missing)
+    assert records[0].detail == ("arrow 1: spun; panel still shown; save: cannot save the outcome case in "
+                                 f"{first / 'outcome'}: the attempt has no {names}")
+    assert not (first / "outcome").exists()  # nothing of the refused case written
+    assert records[0].burst_dir == str(first / "burst")  # the burst is saved all the same
+    assert calls == [save_dir / "rune003_trip01_attempt002" / "outcome"]  # save_outcome_case never saw the None
+    assert records[1].detail == "arrow 1: spun; panel still shown"
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt002/outcome"]
+
+
+def test_a_second_trip_of_the_same_rune_saves_in_its_own_folders(rg, monkeypatch, tmp_path):
+    """RUNE246-U23aR-D1 = A: a second trip of the same rune (C19's test 9: the rune still shown after SOLVED) counts
+    its attempts from 1 again; the folder names carry the trip number, so its burst and outcome case are saved and no
+    file of the first trip is touched. The records' `attempt` numbers and `TripResult.attempts` are as before."""
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED), saving(O.SOLVED)], save_dir=save_dir)
+    first, records = run(rig)
+    assert first == TripResult(RUNE, 2, O.SOLVED, IN)
+    before = {path: (save_dir / path).read_bytes() for path in files_under(save_dir)}
+    assert before and all(path.startswith("rune003_trip01_attempt00") for path in before)
+    second = rig.trip.run(sighting(), 1, 3)
+    later = list(rig.sink.attempts)[len(records):]
+    kept(second, later)
+    assert second == TripResult(RUNE, 1, O.SOLVED, IN)  # attempt 1 again, as before the fix
+    folder = save_dir / "rune003_trip02_attempt001"
+    assert later[0].burst_dir == str(folder / "burst")
+    assert later[0].detail == "arrow 1: spun; panel still shown"  # no save text: neither save was refused
+    assert same_frames(load_frames(folder / "burst", rgb=False).unwrap(), BURST)
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == [
+        "rune003_trip01_attempt001/outcome", "rune003_trip01_attempt002/outcome", "rune003_trip02_attempt001/outcome"]
+    assert all((save_dir / path).read_bytes() == data for path, data in before.items())  # the first trip's, unchanged
+    new = sorted(set(files_under(save_dir)) - set(before))
+    assert new and all(path.startswith("rune003_trip02_attempt001/") for path in new)
+    assert all(path.startswith("runes/") for path in files_under(tmp_path))
+
+
+# ---- The failed answers (DC9, PC201; C18's failed-answers bullet, build unit U23b) ----
+# Every trip here runs on `make`'s AlarmClock (10 fake minutes or 200 000 clock reads at most), so a mutant that loops
+# cannot hang a test.
+
+READ_1 = ("LEFT", "SPINNING", "UP", "DOWN")  # arrow names as read; the trip never looks inside them
+KEYS_1 = ("LEFT", "RIGHT", "UP", "DOWN")
+KEYS_2 = ("LEFT", "LEFT", "UP", "DOWN")  # another answer to the same read
+READ_3 = ("RIGHT", "SPINNING", "SPINNING", "UP")
+KEYS_3 = ("RIGHT", "UP", "DOWN", "UP")
+
+
+def tried(read: tuple[str, ...], pressed: tuple[str, ...], outcome: AttemptOutcome) -> tuple:
+    """A `ScriptedAttempts` entry: an attempt that sent `pressed` for `read`, and its outcome read of `outcome`."""
+    return attempt_result(read=read, pressed=pressed), outcome_read(outcome)
+
+
+def test_a_failed_answer_reaches_every_later_attempt_as_avoid(rg, monkeypatch):
+    """After an attempt that sent its keys and ended FAILED or UNKNOWN, every later attempt of the trip gets its
+    `(read, pressed)` in `avoid`, as a frozenset; a cycle that sent no keys adds nothing, not even a read it made."""
+    no_keys = attempt_result(O.BAD_READ, read=READ_3)  # a read (a WRONG_COUNT one, say) and no key sent
+    rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), O.NO_PANEL, no_keys,
+                                       tried(READ_1, KEYS_2, O.UNKNOWN), tried(READ_3, KEYS_3, O.SOLVED)])
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 5, O.SOLVED, IN)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.NO_PANEL, O.BAD_READ, O.UNKNOWN, O.SOLVED]
+    avoid = [call["avoid"] for call in rig.attempts.attempts]
+    assert all(isinstance(pairs, frozenset) for pairs in avoid)
+    one = frozenset({(READ_1, KEYS_1)})
+    assert avoid == [frozenset(), one, one, one, one | {(READ_1, KEYS_2)}]
+
+
+def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
+    """A new trip starts empty (C18's bullet): a second trip of the same rune, as C19's test 9 makes, gets an empty
+    `avoid` at its first attempt and then only its own failed answers."""
+    rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), tried(READ_1, KEYS_2, O.SOLVED),
+                                       tried(READ_3, KEYS_3, O.FAILED), tried(READ_1, KEYS_1, O.SOLVED)])
+    first, records = run(rig)
+    assert first == TripResult(RUNE, 2, O.SOLVED, IN)
+    second = rig.trip.run(sighting(), 1, 3)
+    kept(second, list(rig.sink.attempts)[len(records):])
+    assert second == TripResult(RUNE, 2, O.SOLVED, IN)
+    assert [call["avoid"] for call in rig.attempts.attempts] == [
+        frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
 
 
 # ---- Test 10: the sink ----
