@@ -644,6 +644,19 @@ def test_u20_a_read_case_json_could_not_hold_is_refused_before_anything_is_writt
     assert not directory.exists()
 
 
+@pytest.mark.parametrize("detail", ["bad \ud800 text", "\udfff"], ids=["high-surrogate", "low-surrogate"])
+def test_u20_a_detail_that_does_not_encode_as_utf8_is_refused_before_anything_is_written(tmp_path, detail):
+    # A lone surrogate cannot be written as UTF-8: it used to raise UnicodeEncodeError out of the save after minimap/
+    # and panel/ were written (C18 step 5 needs a Failure, so the trip goes on).
+    directory = tmp_path / "case"
+    read = _read(AttemptOutcome.FAILED, detail, _frames(2, (30, 50, 3), seed=1), PANEL_FULL)
+    saved = _save(directory, read)
+    assert not is_successful(saved)
+    assert str(directory / "case.json") in saved.failure()
+    assert "detail" in saved.failure()
+    assert not directory.exists()  # nothing written: no minimap/, no panel/, no case.json.tmp
+
+
 def test_u20_numpy_integers_are_written_as_plain_integers_and_read_back(tmp_path):
     directory = tmp_path / "case"
     read = _read(AttemptOutcome.SOLVED, "rune absent on 5 frames", _frames(1, (30, 50, 3), seed=1))

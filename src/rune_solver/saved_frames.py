@@ -39,7 +39,8 @@ An outcome case is a folder holding what one `read_outcome` saw, so it can be re
 
 - `case.json`, UTF-8, one JSON object with exactly the keys `CASE_KEYS`: `rune_pos` (2 integers) and `panel_xyxy`
   (4 integers) as lists, `t_keys_done_ns` an integer, `t_space_ns` and `t_panel_ns` an integer or `null`, `read_as`
-  an `AttemptOutcome` value (`"solved"`, ...) and `detail` a string (the read's).
+  an `AttemptOutcome` value (`"solved"`, ...) and `detail` a string (the read's) that encodes as UTF-8 (no lone
+  surrogate).
 - `minimap/`: the read's minimap looks, a frames folder (above) written from RGB, so loaded with `rgb=True`; it is
   there even when the read had no look (a `stamps.csv` with only its header).
 - `panel/`: the panel check's full frame, a frames folder with one frame, written from BGR; only when the read has one.
@@ -270,8 +271,13 @@ def _case_problem(case: Mapping[str, object]) -> str:
     read_as = case["read_as"]
     if not isinstance(read_as, str) or read_as not in _OUTCOMES:
         return f"key 'read_as' must be one of {', '.join(sorted(_OUTCOMES))}, got {read_as!r}"
-    if not isinstance(case["detail"], str):
-        return f"key 'detail' must be a string, got {case['detail']!r}"
+    detail = case["detail"]
+    if not isinstance(detail, str):
+        return f"key 'detail' must be a string, got {detail!r}"
+    try:
+        detail.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate: `case.json` is UTF-8 and could not hold it
+        return f"key 'detail' must be text that encodes as UTF-8, got {detail!r}"
     return ""
 
 
