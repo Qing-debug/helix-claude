@@ -58,14 +58,14 @@ class SlowLayer(RecordingLayer):
 
 
 def _rig(world, source_of, *, bad_picture=BAD_PICTURE_STOP_S, leg_timeout_s=None, layer_of=RecordingLayer,
-         clock=None):
+         clock=None, max_laps=None):
     """A walker over `world` with the rule at `bad_picture` seconds (None: off); `source_of(clock, layer)` builds the
     position source, so a script can look at the keys already played."""
     clock = SimClock() if clock is None else clock
     layer = layer_of(clock)
     source = source_of(clock, layer)
     rec, lines, sink = Rec(), [], MemorySink()
-    config = WalkerConfig(use_stimulus=False, leg_timeout_s=leg_timeout_s, bad_picture=bad_picture)
+    config = WalkerConfig(use_stimulus=False, leg_timeout_s=leg_timeout_s, max_laps=max_laps, bad_picture=bad_picture)
     walker = RouteWalker(world.rg, world.rotation, layer, source, clock, sink, np.random.default_rng(0), config,
                          observer=rec, log=lines.append)
     return SimpleNamespace(walker=walker, clock=clock, source=source, layer=layer, rec=rec, lines=lines, sink=sink)
@@ -119,8 +119,9 @@ def test_stale_then_missed_stops_at_10_s_and_names_both(floor):
 def test_the_run_ends_bad_minimap_with_no_key_after_the_last_good_read(floor):
     """`run`: good reads for 1 s (the walker sends keys toward the first node), then no new picture for ever. The leg
     ends `BAD_MINIMAP` 10 s after the last good read, the run ends with reason `bad_minimap` and its keys released, the
-    leg is written and no lap, and the only line is the end line."""
-    rig = _rig(floor, _scripted(steps((0, Success(FLOOR[1])), (1, Failure(STALE)))))
+    leg is written and no lap, and the only line is the end line. `max_laps` 1 bounds the run: were `BAD_MINIMAP` not
+    to end it, it would walk lap 1 and end `max_laps` rather than run for ever."""
+    rig = _rig(floor, _scripted(steps((0, Success(FLOOR[1])), (1, Failure(STALE)))), max_laps=1)
     result = rig.walker.run()
 
     assert result.unwrap().reason == "bad_minimap"
