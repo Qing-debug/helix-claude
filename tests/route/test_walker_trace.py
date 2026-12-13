@@ -20,7 +20,7 @@ The scenarios: seed 1 and seed 2 on Fossil Foundry 2 (seed 1 with and without an
 `wait_frame` waiter, seed 2 with faults (an observer that raises once, stale reads, a refused send, a lost link), reads
 held still where the map places them through the first 20 s try of one leg (a stall, a leg timeout, the retry at the
 same stop and the leg then reached) and, later, just off a platform (the still rule's snap, `attach_standing`), with
-three injected "no path" plans (the third in a recovery replay), the same held reads kept up for 700 reads
+three injected "no path" plans (the third in a recovery replay), the same held reads held from read 100 on
 (`unreached_seed1`: the leg fails 3 times in a row and the run ends `unreached`, the failed-leg stop), a read far
 off the map (`off_map`), and a stop seen at each of the loop's three stop checks.
 """
@@ -115,7 +115,7 @@ _SCENARIOS = {
 # name: (trace lines, sha-256 of the lines joined by "\n"), first taken on f65ab67, before the split. Re-taken at
 # LEG239-L2b (d5dae66) for H153's simulator knobs: the simulator's walker has `_LEG_TIMEOUT_S` 20.0 (the `built`
 # line's `leg_timeout_s`; nine traces differ from 90d8c78's in those lines only) and `failed_legs_stop=3` (the old
-# `held_seed1`, its reads held for 700 reads, retried the leg and ended `unreached` after 3 tries: 1661 lines, not
+# `held_seed1`, its reads held from read 100 on, retried the leg and ended `unreached` after 3 tries: 1661 lines, not
 # 10443). Re-taken again at LEG240-L2bF: that run, kept as `unreached_seed1` (the same lines and digest, so the
 # 3-failed-legs stop stays pinned), no longer reached the 2nd held window, the still rule's snap or the 405th plan,
 # so `held_seed1` now holds its first window only through the first 20 s try of leg 5 (that leg fails once, is

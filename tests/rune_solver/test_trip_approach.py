@@ -1061,8 +1061,8 @@ def test_a_stop_at_leave_ropes_first_read_while_the_picture_is_bad_has_no_detail
     assert f.lines == [] and f.layer.calls == []
 
 
-WALK_LEG_LONGEST_S = 11.48  # LEG238-RM1: the longest of 5880 sim trip walks (all reached); a slower real character
-#   may take longer, up to the 20 s leg limit (H153)
+WALK_LEG_LONGEST_S = 11.48  # LEG238-RM1: the longest of 5880 sim trip walks, all reached; a slower real character
+#   may reach the 20 s limit (H153)
 
 
 def test_a_long_walk_leg_then_one_stale_read_does_not_stop_the_run(rg: RouteGraph):
