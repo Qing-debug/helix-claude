@@ -237,6 +237,13 @@ refuses while Helix is not running as administrator (RT-FIX-1, H82): "Not starte
 MapleStory is in front, because Helix is not running as administrator. Close Helix and start it again and answer Yes
 if Windows asks, or start it from an administrator terminal." It goes to the status line and the console box, and nothing else changes.
 
+Right after it, a Start after Helix's own screen capture gave up (`capture_gave_up`, read under the frame lock with a
+default False; CAPRST241-D7, H156) is refused the same way: "Not started: Helix's screen capture has stopped and could
+not be started again; close Helix and start it again." (`runtime.CAPTURE_GAVE_UP_TEXT`, which the walk CLI prints after
+"error: " with exit 3). Status line and console box, nothing else changes. Nothing in this window can start the capture
+again, and a Start that went on would only connect the board and count down for a run that ends 10 s later. A holder with
+no such field (the simulator tool's) is never refused.
+
 1. A map is loaded and a class is chosen ("Load a map on the Setup tab first." / "Choose a character on the Setup
    tab first.").
 2. The map editor is closed ("Close the map editor before Start."). This also covers unsaved editor changes and the
@@ -274,6 +281,7 @@ Ways a run ends, each a `StopControl.trigger(source)` except the natural end:
 | Character lost (B19-D1) | `off_graph` / `no_position` / `off_map` | "Ended: the character was lost (exit 10)." |
 | Bad minimap pictures for 10 s in a row (H152), exit 12 | reason `bad_minimap` (no trigger) | "Ended: the minimap picture was bad for 10 s in a row, so the run stopped (it stopped updating, or the character's dot could not be found on it). Details: the console box on the Setup tab." Keyed on the reason, before the code table, so any run that ends this way gets it; code 12 with no such reason reads the same (BADPIC240-U3) |
 | 3 failed legs in a row at one stop (H153), exit 13 | reason `unreached` (no trigger) | "Ended: the character did not reach its next stop in 3 tries of 20 s each, so the run stopped. Is the game window in front, and is the character free to move? Details: the console box on the Setup tab." Keyed on the reason like the row above, code 13 reads the same. It names no stop number: the `ended` event carries only `<reason>/<source>`, so the walker's end line in the console box (which does name the stop and its place) is where the number is. The 3 and the 20 s are `session.FAILED_LEGS_STOP` and `session.LEG_TIMEOUT_S` (BADPIC240-U3) |
+| Bad minimap pictures for 10 s in a row while Helix's own screen capture was down (H156, CAPRST241-D1 = A), exit 12 | reason `capture_broken` and an `error` (the break's error text) in `stop.json` (no trigger) | "Ended: Helix's screen capture stopped working (<error>) and starting it again kept failing, so the run stopped. No key was sent while it was down. If the minimap here does not come back, close Helix and start it again. Details: the console box on the Setup tab." Keyed on the reason, whatever the code, like the two rows above. The ` (<error>)` is read from the run folder's `stop.json` (`endedText`'s `folder`; the `ended` event has no room for it) and left out when the folder, the file or the key is missing |
 | App window closed | `window_close` (new) | none (the app closes after the cleanup) |
 | App got the keyboard while walking (section 9), a press on Stop while walking included (H73) | `app_focus` (new) | "Stopped: you clicked the app. Press Start to run again." |
 | Stop before the walk (route load, connect or countdown) | `button`, `window_close` or `app_focus`, reason `cancelled` (5.6) | "Ended: cancelled before the walk (you pressed Stop)." (`app_focus`: "Stopped: you clicked the app. Press Start to run again."; a press on Stop after he clicked the game shows it too, H73) |
@@ -283,7 +291,7 @@ Other exit codes (same numbers as `walk.py:6-9`): 1 "Ended: the board link was l
 folder could not be written." (on the worker this is the leg log failing to open, `walk.py:381-384`), 3 "Could not
 start: no minimap frame or character found.", 4 "Could not start: the board did not connect.", 5 "Could not start:
 the map, route or character icon did not load.", 6 and 7 "Ended: the walker failed; see <run folder>.", 9 "Could not
-start: the F12 stop key could not be installed.", 12 and 13 the two sentences of the table above. An `ended` event with `code=None` (an exception left `run()`, 5.6)
+start: the F12 stop key could not be installed.", 12 the sentence of its reason (`bad_minimap` or `capture_broken`), 13 the sentence of the table above. An `ended` event with `code=None` (an exception left `run()`, 5.6)
 shows "Ended: the run stopped unexpectedly: <error>. See the console box on the Setup tab and <run folder>." A run
 that got as far as the leg log (after connect) leaves its folder, as `walk` does; a cancel always leaves one with its
 `stop.json` (5.6). In both "stopped unexpectedly" texts (this one and the next paragraph's) the words "and <run
@@ -296,6 +304,13 @@ The tab never stays in Running or Stopping without a live worker: its 100 ms que
 `worker.is_alive()`; a worker that has ended with no `ended` event seen (after one more drain of the queue) is treated
 as ended with the text "Ended: the run stopped unexpectedly; see the console box on the Setup tab and <run folder>.",
 and the controls come back as for any end.
+
+While a run is live the screen capture may stop and be started again (H156, Hong's orch230-1 = B). The console box gets
+the session's lines (`screen capture: it stopped working (...)`, `screen capture: working again ...`), and the status line
+gets one `warning` per run, `session.CAPTURE_RESTARTED_WARNING` ("The screen capture stopped and was started again."), after
+the first restart that worked; the tab only appends it like any `warning` (choice 5), so removing it is one call in
+`RunSession._on_capture` (Hong's open orch230-3 may do that). Outside a run the minimap areas and the console box say it
+(`src/gui/CLAUDE.md`, the minimap-lost message).
 
 Where the details go (H71): error details go to the app's console box (the Setup tab's `gui_console`, written by
 `MapleGUI._printToGUIConsole`, `gui.py:455-461`), not the terminal. That is the traceback of an exception that leaves
