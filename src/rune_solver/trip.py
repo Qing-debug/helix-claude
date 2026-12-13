@@ -4,9 +4,10 @@
 approach walks to; `in_reach` says whether a read is close enough to press Space. `Approach.run` takes the character
 there: B's `walk_leg` to the target node, then short final walks (C15 steps 1-6); after each final walk,
 `Approach.leave_rope` (C15 step 7) gets the character off a rope when the walk left a read the map places, inside a
-marked rope's zone, exactly unchanged. While the minimap picture is bad in leave_rope's hold, no key is sent, and
-once it has been bad for `bad_minimap_stop_s` (10 s) in a row the approach ends with `BAD_MINIMAP`, which ends the run
-(H150); both the start of the problem and the end are told in plain words through `log` (H151).
+marked rope's zone, exactly unchanged. While the minimap picture is bad, no key is sent, and once it has been bad
+for `bad_minimap_stop_s` (10 s) in a row in any of the approach's reads (`bad_picture.BadStretch`, the walker's
+rule, H152) the approach ends with `BAD_MINIMAP`, which ends the run (H150); the end line says why in plain words
+through `log` (H151), and leave_rope's hold also tells the start of the problem (H150).
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
 approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
@@ -30,6 +31,7 @@ from src.controller.node import Node
 from src.input.input_layer import InputLayer
 from src.input.link import InputError
 from src.input.protocol import Key
+from src.route.bad_picture import BadStretch
 from src.route.leg_log import LegOutcome, LegRecord
 from src.route.locate import attach, attach_standing
 from src.route.moves import execute
@@ -110,25 +112,24 @@ def _print_error(text: str) -> None:
     print(text, file=sys.stderr)
 
 
-def _bad_minimap_text(held: tuple[int, int], stale_ns: int, missed_ns: int, limit_s: float) -> str:
-    """The end of the rope hold on a bad minimap (H150), in plain words (H151): what was wrong, for how long, and
-    that the run stops because of it."""
-    parts = []
-    if stale_ns:
-        parts.append(f"it stopped updating for {stale_ns / _NS_PER_S:.1f} s")
-    if missed_ns:
-        parts.append(f"the character's dot could not be found on it for {missed_ns / _NS_PER_S:.1f} s")
-    return (f"minimap problem: the minimap picture was bad for {limit_s:g} s in a row while the bot waited to get the "
-            f"character off the rope at {_xy(held)} ({' and '.join(parts)}); the run stops here, and no key was sent "
-            f"while the picture was bad")
+def _walking_to(rune_pos: tuple[int, int]) -> str:
+    """The place in a bad-picture end line (`BadStretch.end_text`, after "while the bot") for the walk to a rune:
+    step 3's read and the step-5 hold."""
+    return f"was walking to the rune at {_xy(rune_pos)} on the minimap"
+
+
+def _off_the_rope(held: tuple[int, int]) -> str:
+    """The place in a bad-picture end line for leave_rope's reads (read b and the rope hold)."""
+    return f"waited to get the character off the rope at {_xy(held)}"
 
 
 @dataclass(frozen=True)
 class ApproachResult:
     """How `Approach.run` ended (R9)."""
 
-    outcome: AttemptOutcome | None  # None: in reach; else UNREACHED, STOPPED, LINK_DOWN or BAD_MINIMAP (H150: the
-    #   rope hold's minimap picture stayed bad; it ends the run, and `detail` says why in plain words, H151)
+    outcome: AttemptOutcome | None  # None: in reach; else UNREACHED, STOPPED, LINK_DOWN or BAD_MINIMAP (H150, H152:
+    #   the minimap picture was bad for 10 s in a row in the approach's reads or the walker's leg; it ends the run, and
+    #   `detail` says why in plain words, H151)
     char_pos: tuple[int, int] | None  # the last position read (leave_rope's reads included)
     target: tuple[int, int] | None  # the target node's minimap position; None if the rune did not attach
     legs: int  # walk_leg calls
@@ -136,7 +137,7 @@ class ApproachResult:
     t_arrived_ns: int | None  # clock time of the read that found the character in reach (Space's stimulus, DC6)
     detail: str
     lost: bool  # the character is lost: walk_leg TIMED_OUT with no move (the 20 s leg timeout, H153), or walk_leg
-    #   OFF_MAP (H85, H88; RUNE222-U03-D2 = A). A 2 s no-position read is not lost (Hong, QB98, H44)
+    #   OFF_MAP (H85, H88; RUNE222-U03-D2 = A). Bad pictures are not lost (Hong, QB98, H44): BAD_MINIMAP (H152)
     lost_source: str | None  # why `lost` (RUNE224-U04-D1 = A): "no_position" or "off_graph" for the no-move
     #   TIMED_OUT, by session._LostLegSink's rule ("off_graph" when the record's off_graph count is not 0), "off_map"
     #   for OFF_MAP; None when `lost` is False
@@ -164,14 +165,24 @@ class _Run:
 class RopeExit:
     """What `Approach.leave_rope` did (R9, RUNE225-U05-D1 = A)."""
 
-    outcome: AttemptOutcome | None  # None: the caller goes on (no trigger, the read moved, no read, or the order is
-    #   used up); else STOPPED, LINK_DOWN or BAD_MINIMAP (H150: the hold's minimap picture stayed bad; ends the run)
+    outcome: AttemptOutcome | None  # None: the caller goes on (no trigger, the read moved, or the order is used up);
+    #   else STOPPED, LINK_DOWN or BAD_MINIMAP (H150, H152: the picture of read b or the hold stayed bad; ends the run)
     keys: tuple[str, ...]  # the rope keys sent, in order, as "<MoveKind value> <Key name>", e.g. "teleport UP"
     detail: str = ""  # for BAD_MINIMAP, what was wrong with the picture, for how long, and that the run stops (H151)
 
 
-def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
-    """C15 step 2: the result a `walk_leg` record ends the run with, or None to go on (REACHED)."""
+@dataclass(frozen=True)
+class _Stop:
+    """Why one of the approach's reads ended with no position (BADPIC235 PLANR I2): STOPPED with "stopped", or
+    BAD_MINIMAP with the end line the approach logged (H151, H152)."""
+
+    outcome: AttemptOutcome
+    detail: str
+
+
+def _leg_end(record: LegRecord, r: _Run, stop_s: float) -> ApproachResult | None:
+    """C15 step 2: the result a `walk_leg` record ends the run with, or None to go on (REACHED). `stop_s` is the
+    bad-picture stop seconds, for BAD_MINIMAP's detail."""
     where = f"walk to {_xy(r.target)}" if r.target is not None else "walk"
     outcome = record.outcome
     if outcome is LegOutcome.REACHED:
@@ -184,6 +195,9 @@ def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
         # The walker's still rule found no platform within 6 px, or its rope rule could not get the character off a
         # rope; it printed its one line. C18 ends the trip; the next rotation leg ends the run off_map (U03-D2 = A).
         return r.end(AttemptOutcome.UNREACHED, f"{where} ended off the map", lost=True, lost_source="off_map")
+    if outcome is LegOutcome.BAD_MINIMAP:
+        # The walker's leg saw only bad pictures for stop_s and logged its end line (H152); not lost, ends the run.
+        return r.end(AttemptOutcome.BAD_MINIMAP, f"{where}: the minimap picture was bad for {stop_s:g} s in a row")
     # TIMED_OUT: lost only with no move (the 20 s leg timeout, H153; B19-D1's lost character, N4 B6)
     lost = not record.moves
     source = ("off_graph" if record.off_graph != 0 else "no_position") if lost else None
@@ -192,8 +206,15 @@ def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
 
 class Approach:
     """Walks the character to within reach of a rune (C15). Every wait is `clock.sleep(poll_s)`: there is no frame
-    waiter (R9; C20 passes none). `log` takes the approach's console lines: only the rope hold's minimap notices
-    (H150, H151); `RuneTrip` hands it its own `log`, which C20 sets to the session's (RUNE235-U22R1-D1 = A)."""
+    waiter (R9; C20 passes none). `log` takes the approach's console lines: only its minimap problem lines, the end
+    line of a bad stretch (H152) and the rope hold's start notice (H150, H151); `RuneTrip` hands it its own `log`,
+    which C20 sets to the session's (RUNE235-U22R1-D1 = A).
+
+    One bad-picture count (`BadStretch`) lives through the approach, so its reads stop only after
+    bad_minimap_stop_s of bad pictures in a row. It counts from the last good read or the start of the wait:
+    `restart_wait()` starts a new wait, and is called where reads resume after a key or other code's work (`run`'s
+    start and every `walk_leg` return, each settle's start; `RuneTrip` before its step-3 read and its post-solve
+    leave_rope), never inside a wait (BADPIC235 PLANR C1)."""
 
     def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
                  clock: Clock, stop: threading.Event, params: RuneParams = RuneParams(),
@@ -210,6 +231,11 @@ class Approach:
         self._ropes = ropes  # the map's zones, the walker's own (RUNE222-U03-D3 = C')
         self._log = log
         self._last_pos: tuple[int, int] | None = None  # the last successful read, whoever read it (`_read_position`)
+        self._bad = BadStretch(params.bad_minimap_stop_s)  # the approach's bad stretch (H152)
+
+    def restart_wait(self) -> None:
+        """A new wait starts now: the bad stretch counts from here (H152; BADPIC235 PLANR C1)."""
+        self._bad.restart(self._clock.now_ns())
 
     def run(self, rune_pos: tuple[int, int], lap: int, leg: int) -> ApproachResult:
         """C15 steps 1-6. `lap` and `leg` are the rotation leg that just ended, passed to `walk_leg` as labels only;
@@ -222,7 +248,9 @@ class Approach:
         node, platform = found.unwrap()
         r = _Run(node.minimap_position)
         gx, gy = ground_point(rune_pos, params)
+        where = _walking_to(rune_pos)
         walk_needed = True  # every run starts with a walk_leg
+        self.restart_wait()
         while True:
             # Step 2.
             if self._stop.is_set():
@@ -232,16 +260,16 @@ class Approach:
                     return r.end(AttemptOutcome.UNREACHED,
                                  f"off the rune's platform after {r.legs} walks to {_xy(node.minimap_position)}")
                 r.legs += 1
-                ended = _leg_end(self._walker.walk_leg(lap, leg, None, node), r)
+                record = self._walker.walk_leg(lap, leg, None, node)
+                self.restart_wait()  # the walker's reads are its own: the approach's wait starts again
+                ended = _leg_end(record, r, self._bad.stop_s)
                 if ended is not None:
                     return ended
                 walk_needed = False
             # Step 3.
-            read = self._read()
-            if read is None:
-                return r.end(AttemptOutcome.UNREACHED, "no position read")
-            if isinstance(read, AttemptOutcome):
-                return r.end(read, "stopped")
+            read = self._read(where)
+            if isinstance(read, _Stop):
+                return r.end(read.outcome, read.detail)
             pos, t = read
             r.char_pos = pos
             # Step 4: on a rope (back to walk_leg, whose rope rule gets the character off it), then in reach.
@@ -253,11 +281,9 @@ class Approach:
             # Step 5: off the rune's platform (the knock-off case) goes back to walk_leg, never a final walk across.
             on = self._platform(pos)
             if on is None:  # the strict attach cannot place it: the still check (H85)
-                held = self._hold(pos, t, r)
-                if held is None:
-                    return r.end(AttemptOutcome.UNREACHED, "no position read")
-                if isinstance(held, AttemptOutcome):
-                    return r.end(held, "stopped")
+                held = self._hold(pos, t, r, where)
+                if isinstance(held, _Stop):
+                    return r.end(held.outcome, held.detail)
                 on = self._standing_platform(pos) if held else None
             if on != platform:
                 walk_needed = True
@@ -302,8 +328,9 @@ class Approach:
         reads equal it for rope_still_s, it sends `planner.rope_move`'s order through `moves.execute`, one key per
         hold, the settle after each; otherwise it sends nothing. The order goes toward `target`'s x. The trigger, the
         hold and the counter are written out because they live inside the frozen `walk_leg` (hard rule 6, H140); test
-        14f compares them with the walker's. Writes no console line but the hold's two minimap notices (H150, H151),
-        touches no run's count. Never raises."""
+        14f compares them with the walker's. Writes no console line but the minimap problem lines (H150-H152),
+        touches no run's count. Never raises. It does not restart the bad-picture wait: from `run` it follows the
+        settle, whose bad tail carries into read b; `RuneTrip` restarts it before its own call."""
         rope = self._ropes.at(sent_from)
         if rope is None or not is_successful(attach(self._rg, sent_from)):  # a: an unplaced zone read is step 4's
             return RopeExit(None, ())
@@ -312,10 +339,11 @@ class Approach:
         tries = 0
         keys: tuple[str, ...] = ()
         while True:
-            read = self._read()  # b: the stop event, then a read as step 3's
-            if isinstance(read, AttemptOutcome):
-                return RopeExit(read, keys)
-            if read is None or read[0] != sent_from:  # no read (H44), or the key moved the character
+            read = self._read(_off_the_rope(sent_from))  # b: the stop event, then a read as step 3's
+            if isinstance(read, _Stop):  # STOPPED (no detail, as before), or BAD_MINIMAP with its end line
+                return RopeExit(read.outcome, keys,
+                                read.detail if read.outcome is AttemptOutcome.BAD_MINIMAP else "")
+            if read[0] != sent_from:  # the key moved the character
                 return RopeExit(None, keys)
             held = self._rope_hold(sent_from, read[1], keys)  # c
             if isinstance(held, RopeExit):
@@ -345,18 +373,16 @@ class Approach:
 
         A bad picture (a STALE read: the minimap stopped updating; a miss: the character's dot was not found) sends no
         key (H150, Hong: "the bot should not move until we can ascertain the capture is correctly readin the
-        minimap"). Each bad read adds the time since the read before it to the hold's bad time, and a good read of
-        `held` sets it back to 0, so only bad reads in a row count (H152, Hong: "Yes the rope co8unting should"). The
-        hold's first bad read logs one notice, once per hold even after a good read (`noticed`); once the bad time
-        reaches bad_minimap_stop_s (10 s) the hold logs the end line and returns BAD_MINIMAP with it as `detail`, which
-        ends the run (H151: both name the problem in plain words)."""
+        minimap"). Each read goes to the approach's bad stretch (`BadStretch`, whose last read is read b at `t0`): a
+        bad read adds the time since the read before it, and a good read sets it back to 0, so only bad reads in a
+        row count (H152, Hong: "Yes the rope co8unting should"). The hold's first bad read logs one notice, once per
+        hold even after a good read (`noticed`); once the stretch reaches bad_minimap_stop_s (10 s) the hold logs the
+        end line and returns BAD_MINIMAP with it as `detail`, which ends the run (H151: both name the problem in
+        plain words)."""
         moves = self._rg.params
         clock = self._clock
-        limit_s = self._params.bad_minimap_stop_s
         start: int | None = t0  # the read the hold counts from; None after a miss, until the next read
         seen = t0  # the clock time of the last read of `held`
-        last = t0  # the clock time of the read before this one
-        stale_ns = missed_ns = 0  # the hold's bad time since its last good read, by kind
         noticed = False  # the hold has logged its one notice (H150; once per hold, BADPIC236 PLANR I1)
         while start is None or seen - start < moves.rope_still_s * _NS_PER_S:
             clock.sleep(moves.poll_s)
@@ -364,7 +390,6 @@ class Approach:
                 return RopeExit(AttemptOutcome.STOPPED, keys)
             read = self._read_position()
             t = clock.now_ns()
-            since, last = t - last, t
             if not is_successful(read):
                 stale = read.failure() == STALE
                 if not noticed:  # the first bad read of this hold: one notice (H150)
@@ -373,20 +398,16 @@ class Approach:
                             else "the character's dot could not be found on the minimap")
                     self._log(f"minimap problem: {what}, while the bot waited to get the character off the rope at "
                               f"{_xy(held)}; it sends no key until the minimap shows the character again, and stops "
-                              f"the run if the picture stays bad for {limit_s:g} s in a row")
-                if stale:
-                    stale_ns += since
-                else:
-                    missed_ns += since
+                              f"the run if the picture stays bad for {self._bad.stop_s:g} s in a row")
+                if not stale:
                     start = None
-                if stale_ns + missed_ns >= limit_s * _NS_PER_S:
-                    text = _bad_minimap_text(held, stale_ns, missed_ns, limit_s)
-                    self._log(text)
-                    return RopeExit(AttemptOutcome.BAD_MINIMAP, keys, text)
+                if self._bad.bad(t, stale):
+                    stop = self._bad_stop(_off_the_rope(held))
+                    return RopeExit(stop.outcome, keys, stop.detail)
                 continue
+            self._bad.good(t)  # a good read ends the bad stretch (H152: in a row)
             if read.unwrap() != held:
                 return RopeExit(None, keys)
-            stale_ns = missed_ns = 0  # a good read ends the bad stretch (H152: in a row)
             seen = t
             if start is None:
                 start = t
@@ -411,72 +432,96 @@ class Approach:
         snapped = attach_standing(self._rg, pos)
         return self._platform(snapped.unwrap()) if is_successful(snapped) else None
 
-    def _read(self) -> tuple[tuple[int, int], int] | AttemptOutcome | None:
-        """C15 step 3: `positions.read()` every poll_s until a Success, for at most settle_timeout_s (a STALE read or a
-        miss is skipped), the stop event checked before each poll. Returns the read and the clock time right after
-        it; STOPPED; or None when no read came (not a lost character: Hong, QB98, H44)."""
-        moves = self._rg.params
+    def _bad_stop(self, where: str) -> _Stop:
+        """The bad stretch reached bad_minimap_stop_s: logs its end line, `where` being the place (H151), and
+        returns BAD_MINIMAP with that line as the detail."""
+        text = self._bad.end_text(where)
+        self._log(text)
+        return _Stop(AttemptOutcome.BAD_MINIMAP, text)
+
+    def _read(self, where: str) -> tuple[tuple[int, int], int] | _Stop:
+        """C15 step 3: `positions.read()` every poll_s until a Success, the stop event checked before each poll; each
+        read goes to the bad stretch. Returns the read and the clock time right after it; `_Stop` STOPPED; or
+        `_Stop` BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row, with the end line, whose
+        place is `where` (H152, which replaced the 2 s give-up: a bad picture is never a lost character, Hong, QB98,
+        H44)."""
         clock = self._clock
-        start_ns = clock.now_ns()
+        poll_s = self._rg.params.poll_s
         while True:
             if self._stop.is_set():
-                return AttemptOutcome.STOPPED
+                return _Stop(AttemptOutcome.STOPPED, "stopped")
             read = self._read_position()
             t = clock.now_ns()
             if is_successful(read):
+                self._bad.good(t)
                 return read.unwrap(), t
-            if t - start_ns >= moves.settle_timeout_s * _NS_PER_S:
-                return None
-            clock.sleep(moves.poll_s)
+            if self._bad.bad(t, read.failure() == STALE):
+                return self._bad_stop(where)
+            clock.sleep(poll_s)
 
-    def _hold(self, held: tuple[int, int], t0: int, r: _Run) -> bool | AttemptOutcome | None:
+    def _hold(self, held: tuple[int, int], t0: int, r: _Run, where: str) -> bool | _Stop:
         """C15 step 5's still check, H85's rule as the walker's still rule applies it: from the step-3 read `held` at
-        `t0`, re-read every poll_s, the stop event checked before each poll. True once `held` is read again at least
-        standing_s after `t0`; False when a different read or a miss ends the hold (the walker restarts its timer on
-        both); a STALE read neither restarts nor ends it. STOPPED; or None when no successful read came for
-        settle_timeout_s."""
+        `t0`, re-read every poll_s, the stop event checked before each poll; each read goes to the bad stretch. True
+        once `held` is read again at least standing_s after `t0`; False when a different read or a miss ends the
+        hold (the walker restarts its timer on both); a STALE read neither restarts nor ends it. `_Stop` STOPPED, or
+        `_Stop` BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row (H152; `where` is the end
+        line's place).
+
+        After a miss it waits, as step 3's read, for a good read or the stop before it returns False: `run` then
+        goes back to `walk_leg`, whose leg restarts its own count, so a bad tail handed over there would let the stop
+        come up to 20 s after the picture went bad (Hong, orch236-1 = A, QB432: close this gap)."""
         moves = self._rg.params
         clock = self._clock
-        last_ok_ns = t0
         while True:
             clock.sleep(moves.poll_s)
             if self._stop.is_set():
-                return AttemptOutcome.STOPPED
+                return _Stop(AttemptOutcome.STOPPED, "stopped")
             read = self._read_position()
             t = clock.now_ns()
             if not is_successful(read):
-                if read.failure() != STALE:
-                    return False
-                if t - last_ok_ns >= moves.settle_timeout_s * _NS_PER_S:
-                    return None
-                continue
+                stale = read.failure() == STALE
+                if self._bad.bad(t, stale):
+                    return self._bad_stop(where)
+                if stale:
+                    continue
+                waited = self._read(where)  # the miss ends the hold; no walk_leg until a good read (orch236-1 = A)
+                if isinstance(waited, _Stop):
+                    return waited
+                r.char_pos = waited[0]
+                return False
+            self._bad.good(t)
             r.char_pos = read.unwrap()
             if r.char_pos != held:
                 return False
             if t - t0 >= moves.standing_s * _NS_PER_S:
                 return True
-            last_ok_ns = t
 
     def _settle(self) -> tuple[tuple[int, int] | None, bool]:
         """After a final walk, the walker's settle rule (`RouteWalker._settle`) as it runs with no frame waiter,
         written out because the walker's is private: sleep min_settle_s, then read until two consecutive successful
         reads are equal or settle_timeout_s has passed since the settle began, sleeping poll_s after every read,
         failed or not; the stop event checked before each poll. Returns `(the last successful read or None,
-        stopped)`."""
+        stopped)`. The settle is a new wait (it follows a key): it restarts the bad stretch at its start and hands it
+        every read, stamped with the loop's own clock reading, but never ends on it (H152; the read after it
+        carries the bad tail on)."""
         moves = self._rg.params
         clock = self._clock
         start_ns = clock.now_ns()
+        self._bad.restart(start_ns)
         clock.sleep(moves.min_settle_s)
         last: tuple[int, int] | None = None
-        while clock.now_ns() - start_ns < moves.settle_timeout_s * _NS_PER_S:
+        while (now := clock.now_ns()) - start_ns < moves.settle_timeout_s * _NS_PER_S:
             if self._stop.is_set():
                 return last, True
             read = self._read_position()
             if is_successful(read):
+                self._bad.good(now)
                 current = read.unwrap()
                 if current == last:
                     return current, False
                 last = current
+            else:
+                self._bad.bad(now, read.failure() == STALE)
             clock.sleep(moves.poll_s)
         return last, False
 
@@ -516,7 +561,7 @@ class RuneTrip:
     `walker.stop_now()`, so the trip also sees a stop outside `walk_leg`; every wait of the cycle checks it at least
     every `poll_s` (the retry wait, the fresh read; the approach, the attempt and the outcome read check it in theirs).
     `use_stimulus` is for the approach's walks only (the attempt's keys always carry theirs, DC6); `ropes` and `log`
-    go to the trip's `Approach`: `log` takes its console lines, only the rope hold's two minimap notices (H150, H151);
+    go to the trip's `Approach`: `log` takes its console lines, only the approach's minimap problem lines (H150-H152);
     C20 passes the session's console line, and the default writes the line on stderr (RUNE235-U22R1-D1 = A).
     `save_dir` is C18 step 5's folder (U23)."""
 
@@ -573,23 +618,24 @@ class RuneTrip:
                 return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE,
                                  "rune gone before the attempt")
             trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
-            # Step 3: the fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, at most
-            # settle_timeout_s, the stop event checked before each poll (the approach's own reader, so the two
-            # cannot differ).
+            # Step 3: the fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, the stop event
+            # checked before each poll, BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row
+            # (H152; the approach's own reader, so the two cannot differ). A new wait: the hook, the attempt and the
+            # retry wait before it read nothing (BADPIC235 PLANR C1).
             char_pos: tuple[int, int] | None = None
             t_arrived_ns: int | None = None
-            read = approach._read()
-            if isinstance(read, AttemptOutcome):  # STOPPED
-                return self._end(trip, start_ns, clock.now_ns(), None, read, "stopped")
-            if read is not None:
-                char_pos, t = read
-                trip.end_pos = char_pos
-                # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
-                # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
-                on_rope = _unplaced_on_rope(self._rg, self._ropes, char_pos)
-                if not on_rope and in_reach(char_pos, trip.rune_pos, params):
-                    t_arrived_ns = t
-            if t_arrived_ns is None:  # out of reach, or no read: the approach
+            approach.restart_wait()
+            read = approach._read(_walking_to(trip.rune_pos))
+            if isinstance(read, _Stop):  # STOPPED, or BAD_MINIMAP with its end line (H151)
+                return self._end(trip, start_ns, clock.now_ns(), None, read.outcome, read.detail)
+            char_pos, t = read
+            trip.end_pos = char_pos
+            # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
+            # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
+            on_rope = _unplaced_on_rope(self._rg, self._ropes, char_pos)
+            if not on_rope and in_reach(char_pos, trip.rune_pos, params):
+                t_arrived_ns = t
+            if t_arrived_ns is None:  # out of reach, or on a rope: the approach
                 approached = approach.run(trip.rune_pos, lap, leg)
                 if approached.char_pos is not None:
                     char_pos = trip.end_pos = approached.char_pos
@@ -598,10 +644,10 @@ class RuneTrip:
                     outcome = approached.outcome
                     if outcome is not AttemptOutcome.UNREACHED or approached.target is None or approached.lost:
                         # STOPPED, LINK_DOWN, BAD_MINIMAP; UNREACHED with no target (the rune does not attach, DC2);
-                        # UNREACHED with `lost` (N4 B6; H44: not a 2 s no-position read), the approach's lost_source
+                        # UNREACHED with `lost` (N4 B6), the approach's lost_source
                         return self._end(trip, start_ns, end_ns, char_pos, outcome, approached.detail,
                                          lost=approached.lost_source if approached.lost else None)
-                    # any other UNREACHED with a target (a 2 s no-position read included): the next cycle (DC5)
+                    # any other UNREACHED with a target: the next cycle (DC5)
                     self._record(trip, start_ns, end_ns, char_pos, outcome, approached.detail)
                     prev_end_ns = end_ns
                     continue
@@ -627,6 +673,7 @@ class RuneTrip:
                 found = target_node(self._rg, trip.rune_pos, params)
                 if is_successful(found):
                     assert char_pos is not None  # Space was sent from a read (step 3's or the approach's)
+                    approach.restart_wait()  # a new wait: the attempt read no position (BADPIC235 PLANR C1)
                     left = approach.leave_rope(char_pos, found.unwrap()[0])
                     trip.end_pos = approach._last_pos  # leave_rope's reads come last (the approach's, U16R m2)
                     if left.keys:

@@ -6,6 +6,8 @@ session (C22). C17 (build unit U19) added `outcome_poll_s` and `outcome_spot_px`
 
 from dataclasses import dataclass
 
+from src.route.bad_picture import BAD_PICTURE_STOP_S
+
 
 @dataclass(frozen=True)
 class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are measured in C22
@@ -22,8 +24,9 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     #   the dot overlaps the icon whenever Space works, QB99, so those frames are such positions)
     approach_walks: int = 5  # guess: final-approach walks per approach before UNREACHED
     approach_legs: int = 2  # guess: walk_leg calls to the target node per approach (a knock-off re-walks)
-    bad_minimap_stop_s: float = 10.0  # H150 (Hong): how long in a row the minimap picture may be bad (not updating,
-    #   or the character's dot not found) in C15 step 7c's rope hold before the approach ends the run (BAD_MINIMAP)
+    bad_minimap_stop_s: float = BAD_PICTURE_STOP_S  # H150, H152 (Hong): how long in a row the minimap picture may
+    #   be bad (not updating, or the character's dot not found) in the walk to a rune before the approach ends the
+    #   run (BAD_MINIMAP); the walker's constant, so the 10 s lives in one place (BADPIC235 PLANR m5)
     outcome_poll_s: float = 0.02  # piece 3c: minimap poll period in C17's outcome window (repeats are dropped)
     outcome_spot_px: int = 4  # piece 3c: a match farther than this (either axis) from the rune is another
     #   icon in C17's outcome read (RuneWatch's moved_px default)

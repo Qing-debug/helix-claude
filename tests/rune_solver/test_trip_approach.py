@@ -28,6 +28,7 @@ from src.input.input_layer import InputLayer
 from src.input.link import InputError
 from src.input.protocol import Key
 from src.input.timing import TimingModel
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.leg_log import LegOutcome, MemorySink
 from src.route.locate import attach
 from src.route.params import MovementParams
@@ -391,17 +392,19 @@ def test_walk_leg_timed_out_is_unreached_and_lost_only_with_no_move(rg: RouteGra
     assert result.legs == 1 and f.layer.calls == []
 
 
-@pytest.mark.parametrize("failed", [STALE, "miss"])
-def test_no_position_read_within_settle_timeout_is_unreached_and_not_lost(rg: RouteGraph, failed):
-    f = _fakes(rg, [failed])
+@pytest.mark.parametrize(("bad", "kinds"), [(STALE, "it stopped updating for 10.0 s"),
+                                            ("miss", "the character's dot could not be found on it for 10.0 s")])
+def test_bad_pictures_for_10_s_in_a_row_at_step_3_end_the_run_bad_minimap(rg: RouteGraph, bad, kinds):
+    # H152 replaced H44's 2 s give-up: step 3 reads until a good read, or until the picture has been bad for 10 s in a
+    # row, counted from walk_leg's return; the end line is logged once and is the detail. Not lost, no key.
+    f = _fakes(rg, [bad])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
     result = _run(f.approach, FLOOR_RUNE)
-    assert result.outcome is UNREACHED
-    assert result.detail == "no position read"
-    assert result.target == (82, 60)
-    assert result.lost is False and result.lost_source is None
-    assert f.layer.calls == []
-    # polled for settle_timeout_s (2 s) at poll_s, not given up early
-    assert f.positions.times[-1] - f.positions.times[0] >= (MovementParams().settle_timeout_s - 0.1) * S
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP
+    assert result.detail == _walk_end(kinds) and f.lines == [result.detail]
+    assert result.target == (82, 60) and result.lost is False and result.lost_source is None
+    assert f.layer.calls == [] and len(f.walker.calls) == 1
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.walker.times[0] < BAD_LIMIT_NS + POLL_NS
 
 
 def test_walk_leg_off_map_is_unreached_lost_off_map_with_no_final_walk(rg: RouteGraph):
@@ -522,9 +525,10 @@ def test_a_still_unplaced_read_is_walked_from_after_standing_s(rg: RouteGraph, r
     assert result.outcome is None and result.legs == 1 and result.walks == 1
 
 
-@pytest.mark.parametrize("second", [(81, 65), "miss"])
-def test_the_hold_ends_on_a_moving_read_or_a_miss(rg: RouteGraph, second):
-    f = _fakes(rg, [(80, 65), second])
+@pytest.mark.parametrize("then", [[(81, 65)], ["miss", (80, 65)]], ids=["moved", "miss"])
+def test_the_hold_ends_on_a_moving_read_or_a_miss(rg: RouteGraph, then):
+    # After the miss a good read comes before the walk_leg (orch236-1 = A: the test below).
+    f = _fakes(rg, [(80, 65), *then])
     f.walker.on_call = lambda k: f.positions.set([(90, 60)]) if k == 2 else None
     result = _run(f.approach, FLOOR_RUNE)
     assert len(f.walker.calls) == 2 and f.layer.calls == []
@@ -551,13 +555,42 @@ def test_a_still_read_that_snaps_onto_another_platform_walks_again(rg: RouteGrap
     assert result.outcome is None
 
 
-def test_no_successful_read_in_the_hold_is_unreached_and_not_lost(rg: RouteGraph):
+def test_bad_pictures_for_10_s_in_the_hold_end_the_run_bad_minimap(rg: RouteGraph):
+    # H152 replaced the hold's 2 s give-up: STALE reads count from the step-3 read, the hold's last good read.
     f = _fakes(rg, [(80, 65), STALE])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
     result = _run(f.approach, FLOOR_RUNE)
-    assert result.outcome is UNREACHED
-    assert result.detail == "no position read"
-    assert result.target == (82, 60) and result.lost is False
-    assert f.layer.calls == []
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP and result.lost is False
+    assert result.detail == _walk_end("it stopped updating for 10.0 s") and f.lines == [result.detail]
+    assert result.target == (82, 60) and result.char_pos == (80, 65)
+    assert f.layer.calls == [] and len(f.walker.calls) == 1
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[0] < BAD_LIMIT_NS + POLL_NS
+
+
+def test_a_miss_that_ends_the_hold_waits_for_a_good_read_before_walking_again(rg: RouteGraph):
+    # Hong, orch236-1 = A (QB432): after 9.9 s of STALE reads in the hold a miss ends it, and the approach reads on
+    # (step 3's read, the same count) instead of going back to walk_leg, whose leg restarts its own count: the stop
+    # comes 10 s after the last good read, not up to 20 s, with no second walk_leg; the end line names the miss too
+    # (the hold hands it to the count, PLANR m6).
+    stale_reads = round(9.9 / MovementParams().poll_s)
+    f = _fakes(rg, [(80, 65)] + [STALE] * stale_reads + ["miss", STALE])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP
+    assert len(f.walker.calls) == 1 and f.layer.calls == []
+    assert "it stopped updating for " in result.detail
+    assert "the character's dot could not be found on it for 0.1 s" in result.detail
+    assert f.lines == [result.detail]
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[0] < BAD_LIMIT_NS + POLL_NS
+
+
+@pytest.mark.parametrize("reads", [[STALE], [(80, 65), STALE]], ids=["step_3", "hold"])
+def test_a_stop_while_the_picture_is_bad_is_stopped_with_detail_stopped(rg: RouteGraph, reads):
+    f = _fakes(rg, reads)
+    f.positions.on_read = lambda k: f.stop.set() if k == 5 else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert (result.outcome, result.detail) == (AttemptOutcome.STOPPED, "stopped")
+    assert f.lines == [] and f.layer.calls == [] and len(f.walker.calls) == 1
 
 
 def test_a_stop_in_the_hold_is_stopped_with_no_walk(rg: RouteGraph):
@@ -787,6 +820,7 @@ def test_the_rope_key_count_is_per_run(rg: RouteGraph, zones: RopeZones):
 
 def _leave(rg: RouteGraph, reads, *, ropes: RopeZones, sent_from=(106, 45), use_stimulus: bool = False):
     f = _fakes(rg, reads, ropes=ropes, use_stimulus=use_stimulus)
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None  # a broken limit fails, not hangs (BADPIC244)
     node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]  # (105, 42): the jump off goes left
     return f, f.approach.leave_rope(sent_from, node)
 
@@ -799,10 +833,10 @@ def test_leave_rope_with_no_trigger_returns_at_once_and_reads_nothing(rg, zones,
     assert f.positions.reads == 0 and f.layer.calls == []
 
 
-@pytest.mark.parametrize("reads", [[(106, 46)], [(106, 45), (106, 46)], [STALE]])
-def test_leave_rope_ends_with_no_key_on_a_read_that_moved_or_no_read(rg: RouteGraph, zones: RopeZones, reads):
-    # A different first read, a different read in the hold, no read for settle_timeout_s at the start (b, step 3's
-    # read). No read in the hold is H150's (the tests below).
+@pytest.mark.parametrize("reads", [[(106, 46)], [(106, 45), (106, 46)]])
+def test_leave_rope_ends_with_no_key_on_a_read_that_moved(rg: RouteGraph, zones: RopeZones, reads):
+    # A different first read (b, step 3's read), a different read in the hold. Bad pictures at b or in the hold are
+    # H150's and H152's (the tests below).
     f, left = _leave(rg, reads, ropes=zones)
     assert (left.outcome, left.keys) == (None, ())
     assert f.layer.calls == []
@@ -884,13 +918,27 @@ def _notice(what: str) -> str:
             "in a row")
 
 
+CHECK = ("Check that the game is shown on the captured monitor (the second monitor, not the main display) with its "
+         "minimap open")
+
+
 def _end_line(kinds: str) -> str:
+    """The rope's end line: `BadStretch.end_text` with leave_rope's place (BADPIC235 R2a)."""
     return ("minimap problem: the minimap picture was bad for 10 s in a row while the bot waited to get the character off "
-            f"the rope at (106, 45) ({kinds}); the run stops here, and no key was sent while the picture was bad")
+            f"the rope at (106, 45) ({kinds}); the run stops here, and no key was sent while the picture was bad. "
+            + CHECK)
+
+
+def _walk_end(kinds: str, rune: tuple[int, int] = FLOOR_RUNE) -> str:
+    """The end line of the walk to a rune: step 3's read and the step-5 hold."""
+    return ("minimap problem: the minimap picture was bad for 10 s in a row while the bot was walking to the rune at "
+            f"({rune[0]}, {rune[1]}) on the minimap ({kinds}); the run stops here, and no key was sent while the "
+            "picture was bad. " + CHECK)
 
 
 def test_bad_minimap_stop_s_default_is_the_h150_ruling():
-    assert RuneParams().bad_minimap_stop_s == 10.0
+    # H150's 10 s, and the walker's constant (BADPIC235 PLANR m5: one place for it).
+    assert RuneParams().bad_minimap_stop_s == 10.0 == BAD_PICTURE_STOP_S
 
 
 @pytest.mark.parametrize(("bad", "what", "kinds"),
@@ -974,3 +1022,110 @@ def test_a_good_read_before_10_s_of_bad_pictures_ends_the_rope_hold_as_before(rg
     assert len(f.lines) == 1 and f.lines[0].startswith("minimap problem: ")
     first_key = f.layer.times[0] - f.positions.times[0]
     assert bad_reads * POLL_NS <= first_key < (bad_reads + polls + 1) * POLL_NS
+
+
+# ---- H152 on the whole approach (BADPIC235 row R2a): one bad-picture count, restarted where a new wait starts ----
+
+
+def test_a_walk_leg_that_ends_bad_minimap_ends_the_run_bad_minimap_and_not_lost(rg: RouteGraph):
+    # The walker logged its own end line (H152); the approach logs none and reads nothing after it.
+    f = _fakes(rg, [(90, 60)], outcomes=(LegOutcome.BAD_MINIMAP,))
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP
+    assert result.detail == "walk to (82, 60): the minimap picture was bad for 10 s in a row"
+    assert result.lost is False and result.lost_source is None
+    assert f.positions.reads == 0 and f.layer.calls == [] and f.lines == []
+
+
+@pytest.mark.parametrize(("bad", "kinds"), [(STALE, "it stopped updating for 10.0 s"),
+                                            ("miss", "the character's dot could not be found on it for 10.0 s")])
+def test_bad_pictures_for_10_s_at_leave_ropes_first_read_end_the_run_bad_minimap(rg, zones, bad, kinds):
+    # U16FR fyi: no good read at b used to end leave_rope with nothing after 2 s; now the run stops at 10 s in a row
+    # (H152), counted on from the settle's last good read (read 3), with the rope's place in the end line; no hold ran,
+    # so no start notice.
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.positions.on_read = lambda k: f.positions.set([bad]) if k == 4 else f.stop.set() if k == CAP else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert _keys(f) == [WALK_320]
+    assert f.exits == [RopeExit(AttemptOutcome.BAD_MINIMAP, (), _end_line(kinds))]
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP and result.detail == _end_line(kinds)
+    assert f.lines == [_end_line(kinds)]
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[2] < BAD_LIMIT_NS + POLL_NS
+
+
+def test_a_stop_at_leave_ropes_first_read_while_the_picture_is_bad_has_no_detail(rg, zones):
+    f = _fakes(rg, [STALE], ropes=zones)
+    f.positions.on_read = lambda k: f.stop.set() if k == 3 else None
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    assert f.approach.leave_rope((106, 45), node) == RopeExit(AttemptOutcome.STOPPED, (), "")
+    assert f.lines == [] and f.layer.calls == []
+
+
+WALK_LEG_LONGEST_S = 11.48  # LEG238-RM1: the longest of 5880 sim trip walks (all reached); a slower real character
+#   may take longer, up to the 20 s leg limit (H153)
+
+
+def test_a_long_walk_leg_then_one_stale_read_does_not_stop_the_run(rg: RouteGraph):
+    # PLANR C1: the walker's reads are its own, so the approach's wait starts again when walk_leg returns; a STALE read
+    # right after an 11.48 s walk_leg adds microseconds, not the walk, and the good read after it goes on.
+    f = _fakes(rg, [STALE, (90, 60)])
+    f.walker.on_call = lambda k: f.clock.sleep(WALK_LEG_LONGEST_S)
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is None and result.detail == "in reach at (90, 60)"
+    assert f.positions.reads == 2 and f.lines == []
+
+
+def test_a_settle_of_misses_then_stale_reads_stop_10_s_after_the_settles_start(rg, zones):
+    # The settle is a new wait: it restarts the count at its start (after the final walk, which takes 1 s here) and
+    # hands on its bad reads, by kind, without ending on them; leave_rope's read b carries the count on and stops the run
+    # 10 s after the settle's start, naming both kinds (the settle's misses, read b's STALE reads).
+    settle_reads = 37  # min_settle_s 0.15 s, then a read every 0.05 s until settle_timeout_s 2 s
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.on_call = lambda name, args: (f.clock.sleep(1.0), f.positions.set(["miss"] * settle_reads + [STALE]))
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP and _keys(f) == [WALK_320]
+    assert "it stopped updating for " in result.detail and "could not be found on it for " in result.detail
+    assert "off the rope at (106, 45)" in result.detail and f.lines == [result.detail]
+    settle_start = f.layer.times[0] + 1 * S
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - settle_start < BAD_LIMIT_NS + POLL_NS
+
+
+def test_a_good_read_in_the_settle_starts_the_count_again(rg, zones):
+    # One good read 1.5 s into the settle (no second one, so the settle runs its 2 s), then only STALE reads: the stop
+    # comes 10 s after that read, not after the settle's start.
+    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f.layer.on_call = lambda name, args: f.positions.set([STALE] * 27 + [(106, 45), STALE])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, MID_RIGHT_RUNE)
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP
+    good = 1 + 27  # the index in positions.times of the settle's good read
+    assert 1.5 * S <= f.positions.times[good] - f.layer.times[0] < 1.5 * S + POLL_NS
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[good] < BAD_LIMIT_NS + POLL_NS
+
+
+@pytest.mark.parametrize("case", ["step_3", "hold"])
+def test_good_reads_end_the_count_at_step_3_and_in_the_hold(rg: RouteGraph, case):
+    # 12 s of STALE reads around one good read never stop the run: 6 s before the step-3 read and 6 s in the hold; or,
+    # in the hold, 0.25 s, a good read of the held place before standing_s, then 9.8 s. Then the walk as with good
+    # pictures.
+    if case == "step_3":
+        reads = [STALE] * 120 + [(80, 65)] + [STALE] * 120 + [(80, 65)]
+    else:
+        reads = [(80, 65)] + [STALE] * 5 + [(80, 65)] + [STALE] * 196 + [(80, 65)]
+    f = _fakes(rg, reads)
+    f.layer.on_call = lambda name, args: f.positions.set([(90, 60)])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is None and f.lines == []
+    assert _keys(f) == [("walk", (Key.RIGHT, 800.0))]
+
+
+def test_bad_pictures_on_both_sides_of_a_walk_leg_return_never_stop_the_run(rg: RouteGraph):
+    # 6 s of STALE reads, a good read on another platform (back to walk_leg), 6 s of STALE reads after it: 12 s, never
+    # 10 s in a row.
+    f = _fakes(rg, [STALE] * 120 + [(106, 45)])
+    f.walker.on_call = lambda k: f.positions.set([STALE] * 120 + [(90, 60)]) if k == 2 else None
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is None and len(f.walker.calls) == 2 and f.lines == []
