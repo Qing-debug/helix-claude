@@ -72,7 +72,10 @@ def sighting(rune: int = RUNE, pos: tuple[int, int] = RUNE_POS, *, present: bool
 
 class AlarmClock(FakeClock):
     """A `FakeClock` that keeps every sleep in `sleeps` and sets `stop` once a sleep takes its time to `alarm_ns` or
-    past it (a test sets `alarm_ns`, e.g. from a sink callback)."""
+    past it (a test sets `alarm_ns`, e.g. from a sink callback). A trip that has not ended after `LIMIT_NS` of fake
+    time fails its test (every retry waits retry_wait_s, so a cycle that never ends shows up here, not as a hang)."""
+
+    LIMIT_NS = 600 * S
 
     def __init__(self, stop: threading.Event) -> None:
         super().__init__()
@@ -85,6 +88,7 @@ class AlarmClock(FakeClock):
         super().sleep(seconds)
         if self.alarm_ns is not None and self.now >= self.alarm_ns:
             self.stop.set()
+        assert self.now < S + self.LIMIT_NS, "the trip ran for 10 fake minutes without ending"
 
 
 class HookSink(MemoryRuneSink):
@@ -211,6 +215,14 @@ def test_three_failures_then_solved(rg, monkeypatch):
     assert result.attempts == 4 and result.outcome is O.SOLVED
     for before, after in zip(records, records[1:]):
         assert WAIT_NS <= after.start_ns - before.end_ns < WAIT_NS + POLL_NS
+
+
+def test_retry_wait_last_slice_is_the_time_left(rg, monkeypatch):
+    """Step 1's slices are min(poll_s, time left): the wait ends at its deadline, not up to a poll later (mutant M3)."""
+    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED])
+    _, records = run(rig)
+    assert records[1].start_ns - records[0].end_ns <= WAIT_NS + 5 * TICK_NS
+    assert rig.clock.sleeps[-1] < MovementParams().poll_s
 
 
 def test_retry_wait_counts_from_the_end_of_the_last_cycle(rg, monkeypatch):
