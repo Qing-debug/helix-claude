@@ -283,3 +283,17 @@ def test_a_retry_starts_the_bad_picture_stretch_again(ff2):
     assert (retry.lap, retry.leg, retry.dst) == (first.lap, first.leg, first.dst)
     assert 10 * S <= retry.end_ns - retry.start_ns < 11 * S
     assert len(rig.lines) == 2 and rig.lines[0].startswith("leg to stop 2 ") and "15 s" in rig.lines[0]
+
+
+def test_the_between_legs_hook_runs_after_the_approach_and_tries_1_and_2_but_not_after_the_try_that_ends_the_run(ff2):
+    # the merged walker's hook (LEG237-PLAN 2.3): after each leg that goes on, not after the third failed leg (the end)
+    calls = []
+    rig = Rig(ff2, FLOOR_RIGHT, config=replace(H153, between_legs=calls.append), no_op_legs=range(100))
+
+    result = rig.walker.run()
+
+    assert result == Success(RunSummary(0, 4, "unreached"))
+    legs = rig.sink.legs
+    assert [c.record for c in calls] == legs[:3]
+    assert [(c.lap, c.leg) for c in calls] == [(0, 0), (1, 0), (1, 0)]
+    assert legs[3].outcome == LegOutcome.TIMED_OUT
