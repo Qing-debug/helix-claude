@@ -937,10 +937,10 @@ def test_lost_leg_sink_triggers_then_stops_the_walker(rec, expected):
 
 def test_misses_from_the_approach_leg_exit_12_bad_minimap(sim, capsys):
     """H152 (plan BADPIC235 row U2; it replaces B19-D1's `no_position` timeout, then 60 s, 20 s since H153, for a leg
-    with only bad pictures): the
-    pre-check read succeeds, then the character's dot is never found. The first leg ends `bad_minimap` 10 s after its
-    start with no key, the run exits 12 with `stop.json` reason `bad_minimap` and nothing triggers the stop control.
-    The walker's end line is the only line on stderr; `stopped: bad_minimap` follows on stdout."""
+    with only bad pictures): the pre-check read succeeds, then the character's dot is never found. The first leg ends
+    `bad_minimap` 10 s after its start with no key, the run exits 12 with `stop.json` reason `bad_minimap` and nothing
+    triggers the stop control. The walker's end line is the only line on stderr; `stopped: bad_minimap` follows on
+    stdout."""
     sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
     sim.positions = LostAfter(sim.positions, Failure("miss"), reads=1)  # main's pre-check read succeeds
     assert sim.main("--laps", "1") == 12
@@ -1003,7 +1003,8 @@ def test_lost_off_graph_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatc
     off the graph from the last leg on (never still, so not `off_map`; good reads, so not `bad_minimap`): that leg
     times out with no move, `_LostLegSink` triggers `off_graph`, `stop.json` reason is `off_graph`. Since H153 the
     walker retries the stop after a timed-out leg, and the sink's stop makes that retry end `stopped` at once, before
-    the lap is written: `legs.jsonl` ends with the `stopped` retry and `laps.jsonl` is empty (plan LEG237 2.1 step 8)."""
+    the lap is written: `legs.jsonl` ends with the `stopped` retry and `laps.jsonl` is empty (plan LEG237 2.1
+    step 8)."""
     positions = LostAfter(sim.positions, _drifting_off_graph())
     sim.positions = positions
     last = len(sim.rotation) - 1
@@ -1057,7 +1058,8 @@ def test_three_failed_legs_at_one_stop_exit_13_unreached(sim, monkeypatch, capsy
     assert len(errors) == 3
     assert [line.endswith(f"(try {j} of 3); trying the same stop again") for j, line in enumerate(errors[:2], 1)] == [
         True, True]
-    assert all(line.startswith("leg to stop 2 at ") and ": not reached in 20 s although " in line for line in errors[:2])
+    assert all(line.startswith("leg to stop 2 at ") and ": not reached in 20 s although " in line
+               for line in errors[:2])
     assert errors[2].startswith("the character did not reach stop 2 at ")
     assert " in 3 tries of 20 s each; the run stops here." in errors[2]
     assert out.splitlines()[-1] == "stopped: unreached"

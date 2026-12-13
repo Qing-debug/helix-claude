@@ -608,8 +608,8 @@ def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, mon
                                                                         stop_reason):
     """The end mapping is keyed on the walker's reason, in order: `link_down`, `off_map`, `bad_minimap` (H152),
     `unreached` (H153), then a lost trigger (`off_graph` or `no_position`, both of `_LOST_SOURCES`), then any other
-    reason. A run whose stop control also holds a lost trigger keeps the walker's reason for the first four. (`no_position` is a guard no
-    RunSession reaches with the rule on; this case keeps it pinned.)"""
+    reason. A run whose stop control also holds a lost trigger keeps the walker's reason for the first four.
+    (`no_position` is a guard no RunSession reaches with the rule on; this case keeps it pinned.)"""
     def run(self):
         env.stops[0].trigger_source = source
         return Success(RunSummary(0, 1, reason))
@@ -620,7 +620,7 @@ def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, mon
     assert _ended(env.events).text == f"{stop_reason}/{source}"
 
 
-@pytest.mark.parametrize("source", ["hotkey", "timer", "sigint"])
+@pytest.mark.parametrize("source", ["hotkey", "timer", "sigint", "button", "app_focus"])
 def test_a_users_stop_wins_over_unreached(env, monkeypatch, source):
     """LEG238-L1R f-4: a user's stop that lands after the walker's last stop-flag check on its third failed leg leaves
     the walker's reason `unreached` with the stop control's source set. The user's stop wins: `stop.json` reason
@@ -636,8 +636,8 @@ def test_a_users_stop_wins_over_unreached(env, monkeypatch, source):
 
 
 def test_the_leg_limit_is_longer_than_the_bad_picture_stop():
-    """H153 with H152 (LEG237 2.2, BADPIC237-U1R (b)): at a leg limit of 10 s or less, steady bad pictures would end each
-    leg `timed_out` first and the run would stop `unreached` instead of `bad_minimap`."""
+    """H153 with H152 (LEG237 2.2, BADPIC237-U1R (b)): at a leg limit of 10 s or less, steady bad pictures would end
+    each leg `timed_out` first and the run would stop `unreached` instead of `bad_minimap`."""
     assert session.LEG_TIMEOUT_S == 20.0 and session.FAILED_LEGS_STOP == 3
     assert session.LEG_TIMEOUT_S > session.BAD_PICTURE_STOP_S
 
