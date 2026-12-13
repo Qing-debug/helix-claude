@@ -52,7 +52,8 @@ writes `minimap/`, then `panel/`, then `case.json` last (to `case.json.tmp`, ren
 case only when it holds `case.json`, so a save that stops part way (a write error, or the process dying) leaves a
 folder that `load_outcome_cases` does not take for a case, never a case with missing parts. `load_outcome_cases`
 checks every key of every `case.json`, and a bad file anywhere is a `Failure` naming it (and the key or line), not a
-case left out.
+case left out. A folder that holds an `expected.txt` but no `case.json` is a `Failure` naming the folder too: its label
+would otherwise drop out unseen (a folder with no `expected.txt` is skipped, RUNE233-U20ADJ-D1 = B).
 """
 
 import contextlib
@@ -385,15 +386,22 @@ def _load_case(root: Path, folder: Path) -> Result[OutcomeCase, str]:
 def load_outcome_cases(root: Path) -> Result[tuple[OutcomeCase, ...], str]:
     """Every folder at any depth under `root` (`root` too) that holds a `case.json`, sorted by its path relative to
     `root` (folder by folder, so a trip's cases stay together). A `Failure` names the file and the bad key or line; one
-    bad case fails the whole load, so no case is left out unseen."""
+    bad case fails the whole load, so no case is left out unseen. A folder that holds an `expected.txt` but no
+    `case.json` is a `Failure` naming the folder (RUNE233-U20ADJ-D1 = B): a label a person gave is never dropped unseen
+    (a save cut part way, or the label put in the wrong folder). One with no `expected.txt` is skipped."""
     root = Path(root)
     if not root.is_dir():
         return Failure(f"outcome cases folder not found: {root}")
     try:
-        folders = sorted((path.parent for path in root.rglob(CASE_FILE, case_sensitive=True)),
-                         key=lambda folder: folder.relative_to(root).parts)
+        case_folders = {path.parent for path in root.rglob(CASE_FILE, case_sensitive=True)}
+        labelled = [path.parent for path in root.rglob(EXPECTED_FILE) if path.is_file()]
     except OSError as error:
         return Failure(f"cannot search {root} for outcome cases: {error}")
+    for folder in sorted(labelled, key=lambda folder: folder.relative_to(root).parts):
+        if folder not in case_folders:
+            return Failure(f"{folder}: labelled, but not a whole outcome case (it holds {EXPECTED_FILE} but no "
+                           f"{CASE_FILE}): its save was cut part way, or the label is in the wrong folder")
+    folders = sorted(case_folders, key=lambda folder: folder.relative_to(root).parts)
     cases: list[OutcomeCase] = []
     for folder in folders:
         case = _load_case(root, folder)
