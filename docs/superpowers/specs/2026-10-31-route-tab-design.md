@@ -272,6 +272,8 @@ Ways a run ends, each a `StopControl.trigger(source)` except the natural end:
 | Minutes reached | as `walk` today (the timer) | "Ended: the time limit was reached." |
 | Laps done | none (natural end, exit 0; `stop.json` reason `max_laps`, also when a stop lands as the last lap ends) | "Ended: all laps done." |
 | Character lost (B19-D1) | `off_graph` / `no_position` / `off_map` | "Ended: the character was lost (exit 10)." |
+| Bad minimap pictures for 10 s in a row (H152), exit 12 | reason `bad_minimap` (no trigger) | "Ended: the minimap picture was bad for 10 s in a row, so the run stopped (it stopped updating, or the character's dot could not be found on it). Details: the console box on the Setup tab." Keyed on the reason, before the code table, so any run that ends this way gets it; code 12 with no such reason reads the same (BADPIC240-U3) |
+| 3 failed legs in a row at one stop (H153), exit 13 | reason `unreached` (no trigger) | "Ended: the character did not reach its next stop in 3 tries of 20 s each, so the run stopped. Is the game window in front, and is the character free to move? Details: the console box on the Setup tab." Keyed on the reason like the row above, code 13 reads the same. It names no stop number: the `ended` event carries only `<reason>/<source>`, so the walker's end line in the console box (which does name the stop and its place) is where the number is. The 3 and the 20 s are `session.FAILED_LEGS_STOP` and `session.LEG_TIMEOUT_S` (BADPIC240-U3) |
 | App window closed | `window_close` (new) | none (the app closes after the cleanup) |
 | App got the keyboard while walking (section 9), a press on Stop while walking included (H73) | `app_focus` (new) | "Stopped: you clicked the app. Press Start to run again." |
 | Stop before the walk (route load, connect or countdown) | `button`, `window_close` or `app_focus`, reason `cancelled` (5.6) | "Ended: cancelled before the walk (you pressed Stop)." (`app_focus`: "Stopped: you clicked the app. Press Start to run again."; a press on Stop after he clicked the game shows it too, H73) |
@@ -281,7 +283,7 @@ Other exit codes (same numbers as `walk.py:6-9`): 1 "Ended: the board link was l
 folder could not be written." (on the worker this is the leg log failing to open, `walk.py:381-384`), 3 "Could not
 start: no minimap frame or character found.", 4 "Could not start: the board did not connect.", 5 "Could not start:
 the map, route or character icon did not load.", 6 and 7 "Ended: the walker failed; see <run folder>.", 9 "Could not
-start: the F12 stop key could not be installed." An `ended` event with `code=None` (an exception left `run()`, 5.6)
+start: the F12 stop key could not be installed.", 12 and 13 the two sentences of the table above. An `ended` event with `code=None` (an exception left `run()`, 5.6)
 shows "Ended: the run stopped unexpectedly: <error>. See the console box on the Setup tab and <run folder>." A run
 that got as far as the leg log (after connect) leaves its folder, as `walk` does; a cancel always leaves one with its
 `stop.json` (5.6). In both "stopped unexpectedly" texts (this one and the next paragraph's) the words "and <run
