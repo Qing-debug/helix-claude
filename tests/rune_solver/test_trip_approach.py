@@ -871,7 +871,7 @@ def test_a_stop_after_a_rope_key_that_moved_the_character_returns_the_moved_read
 
 
 # H150: the rope hold on a bad minimap picture (a STALE read or a miss) sends no key and ends the run once the picture
-# has been bad for bad_minimap_stop_s in all; H151: the notice at its start and the end line say what is wrong.
+# has been bad for bad_minimap_stop_s in a row (H152); H151: the notice at its start and the end line say what is wrong.
 
 BAD_LIMIT_NS = int(RuneParams().bad_minimap_stop_s * S)
 POLL_NS = int(MovementParams().poll_s * S)
@@ -881,11 +881,11 @@ CAP = 1000  # at this read a stop is set, so a hold that never ends fails as STO
 def _notice(what: str) -> str:
     return (f"minimap problem: {what}, while the bot waited to get the character off the rope at (106, 45); it sends "
             "no key until the minimap shows the character again, and stops the run if the picture stays bad for 10 s "
-            "in all")
+            "in a row")
 
 
 def _end_line(kinds: str) -> str:
-    return ("minimap problem: the minimap picture was bad for 10 s in all while the bot waited to get the character off "
+    return ("minimap problem: the minimap picture was bad for 10 s in a row while the bot waited to get the character off "
             f"the rope at (106, 45) ({kinds}); the run stops here, and no key was sent while the picture was bad")
 
 
@@ -910,18 +910,57 @@ def test_a_bad_picture_for_10_s_in_the_rope_hold_ends_the_run_with_no_rope_key(r
     assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[3] < BAD_LIMIT_NS + POLL_NS
 
 
-def test_good_and_bad_reads_that_alternate_in_the_rope_hold_end_it_after_10_s_of_bad_pictures(rg, zones):
-    # RUNE229-U16R I1's demo (20000 reads, ended only by the stop): each miss restarts the hold and each good read
-    # keeps it alive. Bad time adds up over the misses, so the hold ends after 200 misses, 20 s, with one notice.
+def test_good_reads_and_misses_that_alternate_in_the_rope_hold_never_end_the_run(rg, zones):
+    # RUNE229-U16R I1's demo (each miss restarts the hold and each good read keeps it alive), now under H152: a good
+    # read sets the bad time back to 0, so no stretch of bad pictures builds and only the stop (read CAP, 50 s) ends the
+    # hold, with one notice for the whole hold (BADPIC236 PLANR I1: not one per miss).
     f = _fakes(rg, [(106, 45), "miss"] * CAP, ropes=zones)
     f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
     node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
     left = f.approach.leave_rope((106, 45), node)
-    end = _end_line("the character's dot could not be found on it for 10.0 s")
+    assert left == RopeExit(AttemptOutcome.STOPPED, ())
+    assert f.layer.calls == [] and f.positions.reads == CAP
+    assert f.lines == [_notice("the character's dot could not be found on the minimap")]
+    assert f.clock.now - f.positions.times[0] >= 3 * BAD_LIMIT_NS  # bad pictures well past 10 s in all, never in a row
+
+
+def test_stale_and_good_reads_that_alternate_end_the_rope_hold_as_with_no_bad_picture(rg, zones):
+    # A STALE read does not restart the hold (PLANR m1), so the hold ends at the first read of the held position at
+    # least rope_still_s after its start and sends the order's first key; one notice. Then only good reads.
+    f = _fakes(rg, [(106, 45)] + [STALE, (106, 45)] * CAP, ropes=zones)
+    f.layer.on_call = lambda name, args: f.positions.set([(106, 45)]) if len(f.layer.calls) == 1 else None
+    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    left = f.approach.leave_rope((106, 45), node)
+    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_LEFT_KEYS, "")
+    assert f.lines == [_notice("the minimap picture stopped updating")]
+    assert f.layer.times[0] - f.positions.times[2] < POLL_NS  # the key follows read 3, the hold's second poll
+    assert ROPE_STILL_NS <= f.positions.times[2] - f.positions.times[0] < ROPE_STILL_NS + POLL_NS
+
+
+def test_a_good_read_at_9_95_s_starts_the_count_again(rg, zones):
+    # 9.9 s of bad pictures ending in a miss (a STALE run would let the good read end the hold), the held read at
+    # 9.95 s, then only STALE reads: the stop comes 10 s after that good read, and the end line names only the bad
+    # pictures after it (the misses before it are gone); one notice for the hold.
+    bad_reads = round(9.9 / MovementParams().poll_s)
+    f, left = _leave(rg, [(106, 45)] + [STALE] * (bad_reads - 1) + ["miss", (106, 45), STALE], ropes=zones)
+    good = bad_reads + 1  # the index in positions.times of the good read at 9.95 s
+    end = _end_line("it stopped updating for 10.0 s")
     assert left == RopeExit(AttemptOutcome.BAD_MINIMAP, (), end)
-    assert f.layer.calls == [] and f.positions.reads < CAP
-    assert f.lines == [_notice("the character's dot could not be found on the minimap"), end]
-    assert 2 * BAD_LIMIT_NS - POLL_NS <= f.positions.times[-1] - f.positions.times[0] < 2 * BAD_LIMIT_NS + POLL_NS
+    assert f.lines == [_notice("the minimap picture stopped updating"), end]
+    assert f.layer.calls == []
+    assert 9.95 * S <= f.positions.times[good] - f.positions.times[0] < 9.95 * S + POLL_NS
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[good] < BAD_LIMIT_NS + POLL_NS
+
+
+def test_stale_reads_then_misses_in_a_row_end_the_rope_hold_naming_both(rg, zones):
+    # 6 s of STALE reads, then misses: 10 s in a row stops the run, and the end line names both kinds.
+    stale_reads = round(6.0 / MovementParams().poll_s)
+    f, left = _leave(rg, [(106, 45)] + [STALE] * stale_reads + ["miss"], ropes=zones)
+    end = _end_line("it stopped updating for 6.0 s and the character's dot could not be found on it for 4.0 s")
+    assert left == RopeExit(AttemptOutcome.BAD_MINIMAP, (), end)
+    assert f.lines == [_notice("the minimap picture stopped updating"), end]
+    assert f.layer.calls == []
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[0] < BAD_LIMIT_NS + POLL_NS
 
 
 @pytest.mark.parametrize(("bad", "polls"), [(STALE, 1), ("miss", 3)])

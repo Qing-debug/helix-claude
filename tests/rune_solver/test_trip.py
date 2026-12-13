@@ -603,7 +603,7 @@ def test_importing_trip_imports_no_model_capture_or_vision_module():
 
 def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
     """One record with the approach's detail, the trip BAD_MINIMAP, no attempt and no sleep (no retry wait)."""
-    text = "minimap problem: the minimap picture was bad for 10 s in all; the run stops here"
+    text = "minimap problem: the minimap picture was bad for 10 s in a row; the run stops here"
     calls = []
 
     def bad_minimap(self, rune_pos, lap, leg):
@@ -762,7 +762,7 @@ def test_the_rope_holds_minimap_notices_go_to_the_trips_log(rg, monkeypatch, zon
     lines = logged if given else capsys.readouterr().err.splitlines()
     assert len(lines) == 2
     assert lines[0].startswith("minimap problem: the minimap picture stopped updating")
-    assert lines[1].startswith("minimap problem: the minimap picture was bad for 10 s in all")
+    assert lines[1].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
     (rec,) = records
     assert rec.outcome is O.BAD_MINIMAP and rec.detail == f"no panel; {lines[1]}"
     assert rig.layer.calls == [] and len(rig.attempts.attempts) == 1
