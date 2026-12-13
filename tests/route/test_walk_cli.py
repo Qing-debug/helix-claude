@@ -995,6 +995,28 @@ def test_bad_pictures_on_the_last_leg_of_the_last_lap_exit_12(sim, monkeypatch):
     assert _json(sim.out / "stop.json")["reason"] == "bad_minimap"
 
 
+def test_lost_off_graph_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatch):
+    """B19-D1: a lost leg ends the run with exit 10 also when it was the last leg of the last lap. The character drifts
+    off the graph from the last leg on (never still, so not `off_map`; good reads, so not `bad_minimap`): that leg
+    times out with no move, `_LostLegSink` triggers `off_graph`, `stop.json` reason is `off_graph`."""
+    positions = LostAfter(sim.positions, _drifting_off_graph())
+    sim.positions = positions
+    last = len(sim.rotation) - 1
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, last):
+            positions.lost = True
+
+    _patch_walk_leg(monkeypatch, before)
+    assert sim.main("--laps", "1") == 10
+    legs = _lines(sim.out / "legs.jsonl")
+    assert len(legs) == 1 + len(sim.rotation)
+    assert legs[-1]["outcome"] == "timed_out" and legs[-1]["moves"] == [] and legs[-1]["off_graph"] > 0
+    assert sim.stops[0].triggers == ["off_graph"]
+    assert _lines(sim.out / "laps.jsonl")[0]["all_reached"] is False
+    assert _json(sim.out / "stop.json")["reason"] == "off_graph"
+
+
 def test_a_leg_with_moves_that_times_out_does_not_end_the_run(sim, monkeypatch):
     def before(lap: int, leg: int) -> None:
         sim.link.reject = (lap, leg) == (1, 0)

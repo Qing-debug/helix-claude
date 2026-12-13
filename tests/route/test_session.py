@@ -594,24 +594,27 @@ def test_a_minimap_that_stops_updating_mid_run_exits_12_bad_minimap(env, monkeyp
     assert _no_run_thread_left()
 
 
-@pytest.mark.parametrize(("reason", "code", "stop_reason"), [
-    ("link_down", 1, "link_down"),
-    ("off_map", 10, "off_map"),
-    ("bad_minimap", 12, "bad_minimap"),
-    ("stopped", 10, "off_graph"),
+@pytest.mark.parametrize(("reason", "source", "code", "stop_reason"), [
+    ("link_down", "off_graph", 1, "link_down"),
+    ("off_map", "off_graph", 10, "off_map"),
+    ("bad_minimap", "off_graph", 12, "bad_minimap"),
+    ("stopped", "off_graph", 10, "off_graph"),
+    ("stopped", "no_position", 10, "no_position"),
 ])
-def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, monkeypatch, reason, code, stop_reason):
+def test_the_end_mapping_keeps_its_order_when_a_lost_trigger_also_fired(env, monkeypatch, reason, source, code,
+                                                                        stop_reason):
     """The end mapping is keyed on the walker's reason, in order: `link_down`, `off_map`, `bad_minimap` (H152), then a
-    lost trigger (`off_graph` here), then any other reason. A run whose stop control also holds a lost trigger keeps
-    the walker's reason for the first three."""
+    lost trigger (`off_graph` or `no_position`, both of `_LOST_SOURCES`), then any other reason. A run whose stop
+    control also holds a lost trigger keeps the walker's reason for the first three. (`no_position` is a guard no
+    RunSession reaches with the rule on; this case keeps it pinned.)"""
     def run(self):
-        env.stops[0].trigger_source = "off_graph"
+        env.stops[0].trigger_source = source
         return Success(RunSummary(0, 1, reason))
 
     monkeypatch.setattr(RouteWalker, "run", run)
     assert env.run() == code
     assert _json(env.out / "stop.json")["reason"] == stop_reason
-    assert _ended(env.events).text == f"{stop_reason}/off_graph"
+    assert _ended(env.events).text == f"{stop_reason}/{source}"
 
 
 def test_recording_always_on(env):
