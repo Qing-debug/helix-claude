@@ -413,7 +413,7 @@ def _fake_app(monkeypatch):
             app.events.append("start")
             app.start_notices.append(startup_notice)
 
-    monkeypatch.setattr(main_module, "capture_and_process_minimap", capture)
+    monkeypatch.setattr(main_module, "capture_with_restarts", capture)
     monkeypatch.setattr(main_module, "Controller", FakeController)
     monkeypatch.setattr(main_module, "MapleGUI", FakeGui)
     return app

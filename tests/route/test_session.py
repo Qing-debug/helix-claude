@@ -6,6 +6,7 @@ The small fakes are imported flat from test_walk_cli.py (RTB-PF m8)."""
 
 import inspect
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,7 @@ from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.harness import record_minimap
 from src.route.harness.record_minimap import INDEX_NAME
+from src.route.position import SIZE_CHANGED
 from src.route.session import RunEvent, RunSession, RunSettings
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
@@ -891,3 +893,291 @@ def test_the_walker_gets_the_zones_of_the_rope_file(env, monkeypatch):
 
     assert env.run() == 0
     assert [seen[0].at((106, 49)), seen[0].at((46, 35)), seen[0].at((90, 35))] == [1, 0, None]   # FF2's two ropes
+
+
+# ---- Helix's screen capture (H156; CAPRST241-D1, D3, D4, D7) and the minimap's size (CAPRST241-D2) -----------------
+
+BROKE = "ValueError: Invalid Region: Region should be in 1920x1080"
+R1 = (f"screen capture: it stopped working ({BROKE}); Helix is starting it again, and no key is sent until a new "
+      "picture comes")
+R2_AFTER = re.compile(r"screen capture: working again after \d+\.\d s; the walk goes on from the next good picture")
+R2_UNSEEN = "screen capture: it stopped and was started again; the walk goes on from the next good picture"
+
+
+class CaptureScript:
+    """The simulator's source (or a wrapper of it) plus a screen capture on cue, as `MinimapPositionSource` shows one to
+    the run (position.py): every read takes `state`, `(capture_down, capture_restarts)`, and when it differs from
+    `capture_seen` updates it and calls `on_capture`. While the capture is down no new picture comes, so every read but
+    the run's first (which copies whatever frame is there, as the real source does) is STALE. `down(text, reads)` breaks
+    it; after `reads` STALE reads (None: never) the restart delivers: `capture_restarts` one up, the capture works."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.state: tuple[str | None, int] = (None, 0)
+        self.capture_seen: tuple[str | None, int] = (None, 0)
+        self.on_capture: Callable[[str | None, int], None] | None = None
+        self.reads = 0
+        self.back_after: int | None = None
+        self.on_read: Callable[[int], None] | None = None  # called with the read's number before it reads
+
+    def down(self, text: str, reads: int | None) -> None:
+        self.state = (text, self.state[1])
+        self.back_after = reads
+
+    def read(self):
+        self.reads += 1
+        if self.on_read is not None:
+            self.on_read(self.reads)
+        if self.state[0] is not None and self.back_after == 0:
+            self.state = (None, self.state[1] + 1)
+        if self.state != self.capture_seen:
+            self.capture_seen = self.state
+            if self.on_capture is not None:
+                self.on_capture(*self.state)
+        if self.state[0] is not None and self.reads > 1:
+            if self.back_after is not None:
+                self.back_after -= 1
+            return Failure(STALE)
+        return self.inner.read()
+
+
+def _capture_lines(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    return [(text, error) for text, error in lines if text.startswith("screen capture")]
+
+
+def test_a_restart_mid_run_is_logged_and_warned_once(env, monkeypatch):
+    """CAPRST241-D3 = A, D4 = A: the capture breaks at the start of legs 1 and 2 of lap 1 and its restart delivers after
+    three reads each time. Each break logs its error line and each return a line with how long the run saw it down; the
+    first return also posts the run's one `warning`. The run goes on and ends as it would have (max_laps, exit 0)."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    env.positions = script
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) in ((1, 1), (1, 2)):
+            script.down(BROKE, 3)
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    said = _capture_lines(env.lines)
+    assert len(said) == 4 and [error for _, error in said] == [True, False, True, False]
+    assert [line for line, _ in said[0::2]] == [R1, R1] and all(R2_AFTER.fullmatch(line) for line, _ in said[1::2])
+    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+    assert _json(env.out / "stop.json")["reason"] == "max_laps" and _ended(env.events).text == "max_laps/"
+
+
+def test_ten_seconds_down_ends_capture_broken_exit_12(env, monkeypatch):
+    """CAPRST241-D1 = A: from leg 2 of lap 1 the capture is down and never comes back. The walker's 10 s rule ends the
+    run (no key after the break); the session adds its line after the walker's end line and records `stop.json` reason
+    `capture_broken` with the break's error, exit 12, `ended` text `capture_broken/`. The leg outcome stays
+    `bad_minimap`; the step log's end line has the stop.json reason. No warning: the capture never came back."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    env.positions = script
+    plays_at_break: list[int] = []
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 2):
+            script.down(BROKE, None)
+            plays_at_break.append(env.link.plays)
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 12
+    ended = _ended(env.events)
+    assert ended.code == 12 and ended.text == "capture_broken/"
+    assert _json(env.out / "stop.json") == {"reason": "capture_broken", "error": BROKE, "trigger_ns": None,
+                                            "trigger_source": None}
+    assert plays_at_break and env.link.plays == plays_at_break[0]
+    r3 = (f"screen capture: it stopped working ({BROKE}) and was still not working when the minimap picture had been "
+          "bad for 10 s in a row, so the run stops here; no key was sent while it was down. If the minimap does not "
+          "come back, close Helix and start it again.")  # C2R m3: no "in the app", the walk CLI prints it too
+    errors = [text for text, error in env.lines if error]
+    assert len(errors) == 3 and errors[0] == R1 and errors[2] == r3
+    assert errors[1].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
+    assert env.lines[-3:] == [(errors[1], True), (r3, True), ("stopped: capture_broken", False)]
+    assert _lines(env.out / "legs.jsonl")[-1]["outcome"] == "bad_minimap"
+    end = _lines(env.out / "steps.jsonl")[-1]
+    assert (end["ev"], end["reason"], end["code"]) == ("end", "capture_broken", 12)
+    assert _warnings(env.events) == []
+    assert _no_run_thread_left()
+
+
+def test_bad_minimap_with_the_capture_up_is_unchanged(env, monkeypatch):
+    """A capture that broke and came back on leg 1, then a dot that cannot be found from leg 2: the 10 s rule ends the
+    run as plain `bad_minimap` (no `error`, no capture line at the end), with the break's two lines and one warning."""
+    env.lines = []
+    lost = LostAfter(env.positions, Failure("miss"))
+    script = CaptureScript(lost)
+    env.positions = script
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            script.down(BROKE, 3)
+        elif (lap, leg) == (1, 2):
+            lost.lost = True
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 12
+    assert _json(env.out / "stop.json") == {"reason": "bad_minimap", "trigger_ns": None, "trigger_source": None}
+    assert _ended(env.events).text == "bad_minimap/"
+    said = _capture_lines(env.lines)
+    assert len(said) == 2 and said[0] == (R1, True) and R2_AFTER.fullmatch(said[1][0])
+    assert env.lines[-1] == ("stopped: bad_minimap", False)
+    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+
+
+@pytest.mark.parametrize(("reason", "code", "stop_reason"), [
+    ("bad_minimap", 12, "capture_broken"),
+    ("link_down", 1, "link_down"),
+    ("off_map", 10, "off_map"),
+    ("unreached", 13, "unreached"),
+    ("max_laps", 0, "max_laps"),
+])
+def test_only_a_bad_minimap_end_with_the_capture_down_becomes_capture_broken(env, monkeypatch, reason, code,
+                                                                             stop_reason):
+    """The capture rewrite comes after the whole end mapping and keys on its `bad_minimap`: every other end keeps its
+    reason and code with the capture down (as the walker's source last saw it)."""
+    script = CaptureScript(env.positions)
+    env.positions = script
+
+    def run(self):
+        script.down(BROKE, None)
+        script.read()  # the walker's source sees the break
+        return Success(RunSummary(0, 1, reason))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == code
+    payload = _json(env.out / "stop.json")
+    assert payload["reason"] == stop_reason and payload.get("error") == (BROKE if code == 12 else None)
+
+
+@pytest.mark.parametrize("first", [Success(None), Failure("no minimap frame within 30 s")],
+                         ids=["frozen-frame", "wait-failed"])
+def test_start_is_refused_when_the_capture_gave_up(env, first):
+    """CAPRST241-D7: after the capture's tries ran out, `run()` refuses right after the first-frame wait, whether a
+    frozen frame is there or the wait failed (it ends early then): one error line, exit 3, no connect, no stop control,
+    no key, no stop.json."""
+    env.lines = []
+    env.first = first
+    env.shared.capture_gave_up = True
+    assert env.run() == 3
+    assert env.lines == [(f"error: {runtime.CAPTURE_GAVE_UP_TEXT}", True)]
+    assert env.calls == ["make_positions", "start_capture", "wait_first_frame"]
+    assert _kinds(env.events) == ["ended"] and _ended(env.events).text == "none/"
+    assert env.link.plays == 0 and env.stops == [] and not (env.out / "stop.json").exists()
+
+
+def test_a_run_that_starts_with_the_capture_down_says_so_and_walks_once_it_is_back(env):
+    """A capture down but still trying is not refused (a try may work): the run says so when the walk starts, and the
+    restart's return is said and warned as mid-run."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    script.down(BROKE, 3)
+    env.positions = script
+    assert env.run() == 0
+    said = _capture_lines(env.lines)
+    assert len(said) == 2 and said[0] == (R1, True) and R2_AFTER.fullmatch(said[1][0])
+    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+
+
+def test_a_capture_that_restarted_before_the_run_says_nothing_at_the_start(env):
+    """C2R m1: in the app `capture_restarts` counts since Helix started, so every run after the first restart starts with
+    a count above 0. The run's own count starts from the first read's, so no restart line and no warning at its start."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    script.state = script.capture_seen = (None, 2)
+    env.positions = script
+    assert env.run() == 0
+    assert _capture_lines(env.lines) == [] and _warnings(env.events) == []
+
+
+@pytest.mark.parametrize(("reason", "code", "down", "stop_reason"), [
+    ("bad_minimap", 12, False, "bad_minimap"),  # the size line's own end (test_a_size_change_end_adds_the_size_line)
+    ("bad_minimap", 12, True, "capture_broken"),  # the capture's end wins over the size line
+    ("link_down", 1, False, "link_down"),
+    ("off_map", 10, False, "off_map"),
+    ("unreached", 13, False, "unreached"),
+    ("max_laps", 0, False, "max_laps"),
+])
+def test_only_a_bad_minimap_end_gets_the_size_rewrite(env, monkeypatch, reason, code, down, stop_reason):
+    """C2R m2: with the source's `size_changed` set, the size line and its `error` come only to an end that is
+    `bad_minimap` with the capture up. Every other end keeps its reason and has no `error`, and capture down plus a size
+    change is `capture_broken` with no size line."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    script.size_changed = ((162, 82), (170, 90))  # type: ignore[attr-defined]
+    env.positions = script
+
+    def run(self):
+        if down:
+            script.down(BROKE, None)
+            script.read()  # the walker's source sees the break
+        return Success(RunSummary(0, 1, reason))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == code
+    payload = _json(env.out / "stop.json")
+    sized = reason == "bad_minimap" and not down
+    assert payload["reason"] == stop_reason
+    assert payload.get("error") == ("the minimap picture changed size during the run: it was 162x82 pixels, it is now "
+                                    "170x90" if sized else BROKE if down else None)
+    assert any(text.startswith("minimap problem: the minimap picture changed size") for text, _ in env.lines) == sized
+
+
+def test_a_restart_seen_only_by_its_count_is_said(env, monkeypatch):
+    """A break and its restart both between two reads show only as `capture_restarts` one up: the return is said
+    without a time. A restart and a new break between two reads of a capture seen down (its error changes and the
+    count goes up): the return, with its time, then the new break with its error."""
+    env.lines = []
+    script = CaptureScript(env.positions)
+    env.positions = script
+    cue: list[int] = []
+
+    def again(n: int) -> None:
+        if cue and n == cue[0]:
+            script.state, script.back_after = ("COMError: again", 2), 2
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            script.state = (None, 1)
+        elif (lap, leg) == (1, 2):
+            script.down(BROKE, None)
+            cue.append(script.reads + 3)
+            script.on_read = again
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    said = [line for line, _ in _capture_lines(env.lines)]
+    assert len(said) == 5 and said[:2] == [R2_UNSEEN, R1] and R2_AFTER.fullmatch(said[2])
+    assert said[3] == ("screen capture: it stopped working (COMError: again); Helix is starting it again, and no key "
+                       "is sent until a new picture comes")
+    assert R2_AFTER.fullmatch(said[4])
+    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+
+
+def test_a_size_change_end_adds_the_size_line(env, monkeypatch):
+    """CAPRST241-D2 = A (Hong's orch241-2): from leg 2 of lap 1 every picture is of another size (`Failure(SIZE_CHANGED)`
+    with `size_changed` set, as position.py does). The walker counts it as a bad read and its 10 s rule ends the run
+    `bad_minimap`, exit 12; the session adds one line naming both sizes after the walker's end line, and stop.json keeps
+    reason `bad_minimap` with an `error` naming both sizes."""
+    env.lines = []
+    positions = LostAfter(env.positions, Failure(SIZE_CHANGED))
+    env.positions = positions
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 2):
+            positions.lost = True
+            positions.size_changed = ((162, 82), (170, 90))
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 12
+    size_text = "the minimap picture changed size during the run: it was 162x82 pixels, it is now 170x90"
+    assert _json(env.out / "stop.json") == {"reason": "bad_minimap", "error": size_text, "trigger_ns": None,
+                                            "trigger_source": None}
+    assert _ended(env.events).text == "bad_minimap/"
+    r4 = ("minimap problem: the minimap picture changed size during the run (it was 162x82 pixels, it is now 170x90), "
+          "and the map's positions are measured on the old size. Check that the game window and its minimap are the "
+          "size they were, then start again.")
+    errors = [text for text, error in env.lines if error]
+    assert len(errors) == 2 and errors[0].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
+    assert env.lines[-3:] == [(errors[0], True), (r4, True), ("stopped: bad_minimap", False)]

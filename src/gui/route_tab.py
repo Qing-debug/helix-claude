@@ -80,10 +80,17 @@ _BAD_MINIMAP_TEXT = (f"Ended: the minimap picture was bad for {BAD_PICTURE_STOP_
 _UNREACHED_TEXT = (f"Ended: the character did not reach its next stop in {session.FAILED_LEGS_STOP} tries of "
                    f"{session.LEG_TIMEOUT_S:g} s each, so the run stopped. Is the game window in front, and is the "
                    f"character free to move? Details: {_CONSOLE_BOX}.")
+# H156: the 10 s rule fired while Helix's own screen capture was down (reason `capture_broken`, exit 12; CAPRST241-D1 = A).
+# `{error}` is " (<the break's error>)" when stop.json has it, else empty (`_captureError`).
+_CAPTURE_BROKEN_TEXT = ("Ended: Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
+                        "stopped. No key was sent while it was down. If the minimap here does not come back, close Helix "
+                        f"and start it again. Details: {_CONSOLE_BOX}.")
 _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
     "bad_minimap": _BAD_MINIMAP_TEXT,
     "unreached": _UNREACHED_TEXT,
+    "capture_broken": _CAPTURE_BROKEN_TEXT.format(error=""),  # endedText adds the error when the folder has it
 }
+_STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
 _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run folder, so they are built in endedText
     1: "Ended: the board link was lost.",
     2: "Could not start: the run folder could not be written.",
@@ -141,12 +148,25 @@ def classKey(instance: object) -> str | None:
     return None
 
 
+def _captureError(folder: Path | None) -> str:
+    """` (<error>)` from the run folder's stop.json (the error of the capture's break, written with reason
+    `capture_broken`), or "" when there is no folder, no such file, or no error in it: the sentence then stands without it."""
+    if folder is None:
+        return ""
+    try:
+        error = json.loads((folder / _STOP_FILE).read_text(encoding="utf-8")).get("error")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return f" ({error})" if isinstance(error, str) and error else ""
+
+
 def endedText(code: int | None, text: str, folder: Path | None) -> str:
     """The status line for a run that has ended (spec 5.5 with plan choices 3 and 6; choice 7's folder name and
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`; BADPIC240-U3) are read first, whatever the code. With no code `text` is the exception text. `folder` is the
+    `unreached`, `capture_broken`; BADPIC240-U3, H156) are read first, whatever the code. `capture_broken`'s sentence also
+    carries the break's error, read from the run folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ). With no code `text` is the exception text. `folder` is the
     run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
@@ -158,6 +178,8 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
             return f"Ended: the walker failed; see {_CONSOLE_BOX}."
         return f"Ended: the walker failed; see {folder.name}."
     reason = text.partition("/")[0]
+    if reason == "capture_broken":
+        return _CAPTURE_BROKEN_TEXT.format(error=_captureError(folder))  # H156; the error is the one text that needs the folder
     if reason in _REASON_TEXTS:
         return _REASON_TEXTS[reason]  # before the code table, as the sentence does not depend on the code
     if code in _CODE_TEXTS:
@@ -304,6 +326,9 @@ NO_CHARACTER_TEXT = ("The character was not found on the minimap. Check that the
 RUN_FOLDER_EXISTS_TEXT = "A run folder for this second already exists. Press Start again."
 # RT-FIX-1 (H82): a walk that sends keys is refused while Helix is not elevated, because F12 would not stop it
 NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
+# CAPRST241-D7: a Start after Helix's screen capture gave up is refused as the elevation one is (its CLI twin is `session.py`'s
+# exit 3 with `runtime.CAPTURE_GAVE_UP_TEXT`)
+CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
@@ -507,6 +532,15 @@ class RouteTab:
         assert controller is not None  # the app always has one (the default None is for tests)
         agent = controller.agent
         return agent.CSVParser.CSV_file, agent.characterClass
+
+    def _captureGaveUp(self) -> bool:
+        """The capture's tries ran out (`capture_gave_up`, read under the frame lock with a `getattr` default False: a
+        holder without the field, such as the simulator tool's, has a working capture)."""
+        shared = self._gui.sharedInfo
+        if shared is None:
+            return False
+        with shared.minimap_frame_lock:
+            return bool(getattr(shared, "capture_gave_up", False))
 
     def _minimapFound(self) -> bool:
         """Check 3 without the console line `MapleGUI._minimapReady()` prints (plan choice 8)."""
@@ -885,6 +919,10 @@ class RouteTab:
         if self._sends_keys and not self._elevated():
             self.status_var.set(NOT_ELEVATED_START_TEXT)
             self._errorToConsole(NOT_ELEVATED_START_TEXT)
+            return
+        if self._captureGaveUp():  # CAPRST241-D7: nothing in this window can start the capture again
+            self.status_var.set(CAPTURE_GAVE_UP_START_TEXT)
+            self._errorToConsole(CAPTURE_GAVE_UP_START_TEXT)
             return
         settings, error = validateSettings(self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
         if settings is None:

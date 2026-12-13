@@ -19,7 +19,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Success
 
 from src.route.character import CharacterLocator
-from src.route.position import MinimapPositionSource, foot_from_dot
+from src.route.position import SIZE_CHANGED, MinimapPositionSource, foot_from_dot
 from src.route.walker import STALE
 
 ASSETS = Path(__file__).resolve().parent.parent.parent / "assets" / "chr"
@@ -216,3 +216,71 @@ def test_8_a_none_read_does_not_forget_the_last_frame():
     shared.minimap_frame = _frame(9)
     assert source.read() == FOOT_OF_SPY_ANSWER
     assert len(spy.frames) == 2
+
+
+# ---- the capture's state (CAPRST241-D8, H156): what a run learns about Helix's screen capture -----------------------
+
+class CaptureShared(FakeShared):
+    """`FakeShared` plus the two capture fields the position source reads (`LostTracker` writes them under the lock)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.capture_down: str | None = None
+        self.capture_restarts = 0
+
+
+def test_on_capture_is_called_once_per_change_and_outside_the_lock():
+    """Every read takes the capture's state in the same `with` as the frame (one acquire per read), also when there is no
+    frame or no new one (while the capture is down none comes), and calls `on_capture(down, restarts)` once per change,
+    after the lock is released and after `capture_seen` is updated."""
+    shared = CaptureShared()
+    lock = shared.minimap_frame_lock
+    source = MinimapPositionSource(shared, SpyLocator(lock))
+    calls = []
+    source.on_capture = lambda down, restarts: calls.append((down, restarts, lock.held(), source.capture_seen))
+    first, second = _frame(1), _frame(2)
+    steps = [  # (frame, capture_down, capture_restarts, what read() gives)
+        (None, None, 0, Failure("no frame")),
+        (None, "ValueError: x", 0, Failure("no frame")),     # it broke before the first frame (case 4)
+        (None, "ValueError: x", 0, Failure("no frame")),     # the same state: no second call
+        (first, None, 1, FOOT_OF_SPY_ANSWER),                # the restart delivered a picture
+        (first, None, 1, Failure(STALE)),
+        (first, "COMError: y", 1, Failure(STALE)),           # it broke again: no new frame, the state is still read
+        (first, "COMError: y", 1, Failure(STALE)),
+        (second, None, 2, FOOT_OF_SPY_ANSWER),
+    ]
+    for n, (frame, down, restarts, expected) in enumerate(steps, start=1):
+        shared.minimap_frame, shared.capture_down, shared.capture_restarts = frame, down, restarts
+        assert source.read() == expected, n
+        assert lock.acquires == n
+    assert calls == [("ValueError: x", 0, False, ("ValueError: x", 0)), (None, 1, False, (None, 1)),
+                     ("COMError: y", 1, False, ("COMError: y", 1)), (None, 2, False, (None, 2))]
+
+
+def test_a_holder_without_the_capture_fields_reads_as_working():
+    """A holder that does not declare the fields (the simulator's, the recorder's, older fakes) reads as a working
+    capture with no restart: `capture_seen` stays `(None, 0)` and `on_capture` is never called."""
+    shared, spy, source = _source()
+    calls = []
+    source.on_capture = lambda down, restarts: calls.append((down, restarts))
+    for frame in (None, _frame(1), _frame(2)):
+        shared.minimap_frame = frame
+        source.read()
+    assert calls == [] and source.capture_seen == (None, 0) and len(spy.frames) == 2
+
+
+
+def test_a_picture_of_another_size_is_a_failed_read():
+    """CAPRST241-D2 = A (Hong's orch241-2): the source keeps the size of the first picture it copied; a later picture of
+    another size is `Failure(SIZE_CHANGED)` with no locator run and no stamp kept, and `size_changed` holds both sizes,
+    each (width, height); a picture of the first size again reads and clears it."""
+    shared, spy, source = _source()
+    shared.minimap_frame, shared.minimap_frame_ns = _frame(1), 100
+    assert source.read() == FOOT_OF_SPY_ANSWER and source.size_changed is None and source.frame_ns == 100
+    shared.minimap_frame, shared.minimap_frame_ns = np.zeros((FRAME_H + 8, FRAME_W + 6, 3), np.uint8), 200
+    assert SIZE_CHANGED == "size" and source.read() == Failure(SIZE_CHANGED)
+    assert source.size_changed == ((FRAME_W, FRAME_H), (FRAME_W + 6, FRAME_H + 8))
+    assert len(spy.frames) == 1 and source.frame_ns == 100
+    assert source.read() == Failure(STALE)  # the same picture again
+    shared.minimap_frame, shared.minimap_frame_ns = _frame(2), 300
+    assert source.read() == FOOT_OF_SPY_ANSWER and source.size_changed is None and source.frame_ns == 300

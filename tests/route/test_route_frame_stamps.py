@@ -268,7 +268,7 @@ def test_session_wires_the_stamp_source(env, monkeypatch):  # noqa: F811
 
     def run(self):
         # a newer picture arrives and the walker reads it: the step log must follow that read, not the one before it
-        _publish(env.shared, _rgb(9), 5555)
+        _publish(env.shared, np.full_like(env.shared.minimap_frame, 9), 5555)  # the first picture's size (D2)
         assert self._positions.read() == Success(foot_from_dot((40, 50)))
         seen.append(self._positions)
         self._observer.planned(1, (1, 2), "walk", "LEFT", 10.0, 1.0, None)

@@ -27,7 +27,7 @@ def _grab_stamped(camera, region):
             return got
 
 #could convert to a class if it makes more sense later on.
-def capture_and_process_minimap(sharedInfo):
+def capture_and_process_minimap(sharedInfo, tracker=None):
     # Get the project root directory
     project_root = Path(__file__).parent.parent.parent
 
@@ -50,7 +50,7 @@ def capture_and_process_minimap(sharedInfo):
         minimap_border_masks[corner] = cv2.imread(str(minimap_paths[corner]["mask"]), cv2.IMREAD_GRAYSCALE)
 
     print("Beginning minimap capture process...")
-    tracker = follow.LostTracker(sharedInfo)
+    tracker = tracker or follow.LostTracker(sharedInfo)  # capture_with_restarts passes one tracker for every restart
     while True:
         entire_monitor_frame = vision.cameraGrab(camera)
         screen_height, screen_width = entire_monitor_frame.shape[:2]
@@ -96,3 +96,12 @@ def capture_and_process_minimap(sharedInfo):
 
             tracker.publish(cv2.cvtColor(minimap_frame, cv2.COLOR_BGR2RGB), frame_ns)  # the one writer of minimap_frame and minimap_lost, under the lock
             time.sleep(THREAD_SLEEP_DURATION_S)  # pause between pictures: none (QB283 2b, the setting); _grab_stamped itself waits in Windows for a new image (H77)
+
+
+def capture_with_restarts(sharedInfo):
+    """The capture thread's target (CAPRST241-C1, H156): the loop above, started again by `capture_restart.run` when it
+    breaks (4 tries, then the thread ends). `src/route/harness/record_minimap.py` keeps the bare loop: a recording ends
+    when the capture breaks."""
+    import src.vision.capture_restart as capture_restart
+
+    capture_restart.run(sharedInfo, capture_and_process_minimap)

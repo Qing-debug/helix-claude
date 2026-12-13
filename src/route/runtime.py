@@ -373,6 +373,9 @@ class SharedFrame:
         self.minimap_frame = None
         self.minimap_frame_ns = None  # stamp of minimap_frame: time.perf_counter_ns() when Windows handed the picture over (QB283 2d)
         self.minimap_frame_new = threading.Condition(self.minimap_frame_lock)  # notified by LostTracker.publish (QB283 2a)
+        self.capture_down = None  # None while the capture works, else its break's error text (CAPRST241; LostTracker)
+        self.capture_gave_up = False  # True once the capture's restarts ran out; never cleared
+        self.capture_restarts = 0  # restarts of the capture that delivered a picture
 
 
 def make_positions(shared) -> PositionSource | Failure[str]:
@@ -402,22 +405,33 @@ def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]], *,
 
 
 def start_capture(shared) -> threading.Thread:
-    """Start the minimap capture thread (`src.vision`'s loop) writing into `shared`, as `src/main.py` does."""
-    from src.vision.vision import capture_and_process_minimap
+    """Start the minimap capture thread (`src.vision`'s loop, started again when it breaks: `capture_with_restarts`,
+    CAPRST241) writing into `shared`, as `src/main.py` does."""
+    from src.vision.vision import capture_with_restarts
 
-    thread = threading.Thread(target=capture_and_process_minimap, args=(shared,), name="minimap-capture", daemon=True)
+    thread = threading.Thread(target=capture_with_restarts, args=(shared,), name="minimap-capture", daemon=True)
     thread.start()
     return thread
 
 
+# The walk's refusal once Helix's screen capture gave up (CAPRST241-D7, H156): its restarts ran out and nothing starts
+# it again; `RunSession.run()` prints it after "error: " and returns 3.
+CAPTURE_GAVE_UP_TEXT = "Helix's screen capture has stopped and could not be started again; close Helix and start it again"
+
+
 def wait_first_frame(shared, timeout_s: float) -> Result[None, str]:
-    """Wait until `shared.minimap_frame` is set (read under its lock), polling; `Failure` after `timeout_s`."""
+    """Wait until `shared.minimap_frame` is set (read under its lock), polling; `Failure` after `timeout_s`, or at once
+    with `CAPTURE_GAVE_UP_TEXT` when no frame has come and the capture gave up (`capture_gave_up`, read with the frame
+    and a `getattr` default False; CAPRST241-D7): no frame will come then."""
     deadline = time.monotonic() + timeout_s
     while True:
         with shared.minimap_frame_lock:
             frame = shared.minimap_frame
+            gave_up = getattr(shared, "capture_gave_up", False)
         if frame is not None:
             return Success(None)
+        if gave_up:
+            return Failure(CAPTURE_GAVE_UP_TEXT)
         if time.monotonic() >= deadline:
             return Failure(f"no minimap frame within {timeout_s:g} s (is the game visible on the captured monitor?)")
         time.sleep(_FRAME_POLL_S)

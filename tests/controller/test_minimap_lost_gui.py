@@ -10,9 +10,11 @@ import test_live_minimap
 from test_gui_character_buttons import _with_icons
 from test_gui_startup import FRAME_H, FRAME_W, _frame, _lock_is_free
 
-from src.gui.live_minimap import NOT_FOUND_TEXT
+from src.gui.gui import MINIMAP_NOT_FOUND_LABEL
+from src.gui.live_minimap import NOT_FOUND_PX, NOT_FOUND_TEXT
 from src.gui.map_editor import MapEditor
-from src.gui.minimap_lost import LOST_TAG, LOST_TEXT, read_minimap
+from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_TAG, LOST_TEXT, capture_gave_up_line,
+                                  read_minimap)
 
 make_gui = test_gui_startup.make_gui  # the fixture, shared (no conftest.py under tests/)
 make_minimap = test_live_minimap.make_minimap  # likewise
@@ -34,12 +36,32 @@ def _editor(gui, shared, canvas_class=tk.Canvas):
     return editor, canvas, scheduled
 
 
-def test_read_minimap_reads_both_under_the_lock_and_defaults_to_not_lost():
+def test_read_minimap_reads_all_under_the_lock_and_defaults_to_a_working_capture():
+    """The message in place of the picture: None, the lost text, the capture's G1 or G2 (CAPRST241 C3). A holder without
+    the fields has a working capture; the capture's text wins over the lost text; nothing is lost before a frame."""
     shared = SimpleNamespace(minimap_frame_lock=threading.Lock(), minimap_frame=_frame())
-    frame, lost = read_minimap(shared)
-    assert frame is shared.minimap_frame and lost is False and _lock_is_free(shared)  # no flag on the holder: not lost
+    frame, message = read_minimap(shared)
+    assert frame is shared.minimap_frame and message is None and _lock_is_free(shared)  # no fields on the holder
     shared.minimap_lost = True
-    assert read_minimap(shared)[1] is True and _lock_is_free(shared)
+    assert read_minimap(shared)[1] == LOST_TEXT and _lock_is_free(shared)
+    shared.capture_down = "ValueError: Invalid Region"  # G1 wins over the lost text
+    assert read_minimap(shared)[1] == CAPTURE_DOWN_TEXT and _lock_is_free(shared)
+    shared.capture_gave_up = True  # G2 wins over G1 (a give-up leaves `capture_down` set)
+    assert read_minimap(shared)[1] == CAPTURE_GAVE_UP_TEXT and _lock_is_free(shared)
+    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False
+    assert read_minimap(shared)[1] is None
+    shared.minimap_frame, shared.minimap_lost = None, True
+    assert read_minimap(shared) == (None, None)  # lost needs a frame; G1 and G2 do not:
+    shared.capture_down = "x"
+    assert read_minimap(shared) == (None, CAPTURE_DOWN_TEXT)
+
+
+def test_the_capture_texts_are_these_words():
+    assert CAPTURE_DOWN_TEXT == "Screen capture stopped: starting it again"
+    assert CAPTURE_GAVE_UP_TEXT == "Screen capture stopped. Close Helix and start it again."
+    shared = SimpleNamespace(minimap_frame_lock=threading.Lock(), capture_down="COMError: lost")
+    assert capture_gave_up_line(shared) == ("Screen capture could not be started again (COMError: lost). Helix no longer "
+                                            "sees the screen: close Helix and start it again.") and _lock_is_free(shared)
 
 
 def test_main_window_shows_lost_in_place_of_the_frozen_picture_and_gets_the_picture_back(make_gui):
@@ -165,3 +187,115 @@ def test_map_editor_redraw_that_raises_frees_the_lock_and_schedules_the_next_pas
     except RuntimeError:
         pass
     assert [ms for ms, _ in scheduled] == [10] and _lock_is_free(shared)
+
+
+# ---- CAPRST241 C3: the capture's own texts (H156) -------------------------------------------------------------------
+
+def test_main_window_shows_the_capture_texts_over_the_picture_and_clears_them_with_the_next_picture(make_gui):
+    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
+    gui._updateCanvas()
+    canvas, first_image = gui.minimap_canvas, gui.minimap_canvas.image
+    shared.minimap_lost = True
+    gui._updateCanvas()
+    assert _texts(canvas, LOST_TAG) == [LOST_TEXT]
+
+    shared.capture_down = "ValueError: Invalid Region"  # G1 wins over the lost text, in place
+    gui._updateCanvas()
+    assert _texts(canvas, LOST_TAG) == [CAPTURE_DOWN_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
+    shared.capture_gave_up = True  # G2 after the tries ran out
+    gui._updateCanvas()
+    assert _texts(canvas, LOST_TAG) == [CAPTURE_GAVE_UP_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
+    assert canvas.image is first_image and _lock_is_free(shared)  # the frozen picture is not redrawn
+
+    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False  # the next picture
+    shared.minimap_frame = _frame(200)
+    gui._updateCanvas()
+    assert not canvas.find_withtag(LOST_TAG) and canvas.image is not first_image
+
+
+def test_main_window_before_the_first_frame_says_the_capture_state_on_its_label(make_gui):
+    gui, shared, _ = make_gui(route_tab_factory=None)
+    label = gui.minimap_status_label
+    assert label.cget("text") == MINIMAP_NOT_FOUND_LABEL
+    shared.capture_down = "COMError: x"
+    gui._updateCanvas()
+    assert label.cget("text") == CAPTURE_DOWN_TEXT and gui.minimap_canvas is None
+    shared.capture_gave_up = True
+    gui._updateCanvas()
+    assert label.cget("text") == CAPTURE_GAVE_UP_TEXT
+    shared.capture_down, shared.capture_gave_up = None, False  # working again, still no minimap found
+    gui._updateCanvas()
+    assert label.cget("text") == MINIMAP_NOT_FOUND_LABEL
+
+
+def test_the_console_box_says_once_outside_a_run_that_the_capture_gave_up(make_gui):
+    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
+    sentence = ("Screen capture could not be started again (COMError: lost). Helix no longer sees the screen: close "
+                "Helix and start it again.")
+    shared.capture_down = "COMError: lost"
+    gui._updateCanvas()
+    assert sentence not in gui.gui_console.get("1.0", "end")  # restarting: the minimap area says it, the box waits
+    shared.capture_gave_up = True
+    gui._updateCanvas()
+    gui._updateCanvas()
+    assert gui.gui_console.get("1.0", "end").count(sentence) == 1
+
+
+def test_the_console_box_waits_for_the_run_to_end_before_saying_the_give_up(make_gui):
+    """During a run its own lines say it (`RunSession`); the box's sentence comes once the run is not live."""
+    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
+    live = [True]
+    gui.route_tab = SimpleNamespace(isRunLive=lambda: live[0])  # type: ignore[assignment]
+    shared.capture_down, shared.capture_gave_up = "COMError: lost", True
+    gui._updateCanvas()
+    assert "Helix no longer sees the screen" not in gui.gui_console.get("1.0", "end")
+    live[0] = False
+    gui._updateCanvas()
+    gui._updateCanvas()
+    assert gui.gui_console.get("1.0", "end").count("Helix no longer sees the screen") == 1
+
+
+def test_live_minimap_shows_the_capture_texts_and_the_picture_comes_back(make_minimap):
+    gui, shared, minimap = make_minimap(_with_icons(ICON_AT))
+    canvas = minimap.canvas
+    minimap.draw()
+    shared.capture_down = "ValueError: Invalid Region"
+    minimap.draw()
+    (text,) = canvas.find_all()
+    assert canvas.gettags(text) == ("lost",) and canvas.itemcget(text, "text") == CAPTURE_DOWN_TEXT
+    shared.capture_gave_up = True
+    minimap.draw()
+    (text,) = canvas.find_all()
+    assert canvas.itemcget(text, "text") == CAPTURE_GAVE_UP_TEXT and _lock_is_free(shared)
+    shared.capture_down, shared.capture_gave_up = None, False
+    minimap.draw()
+    assert not canvas.find_withtag("lost") and canvas.find_withtag("bg") and canvas.find_withtag("character")
+
+
+def test_live_minimap_before_the_first_frame_says_the_capture_text_not_found_yet(make_minimap):
+    gui, shared, minimap = make_minimap(None)
+    minimap.draw()
+    (text,) = minimap.canvas.find_all()
+    assert minimap.canvas.itemcget(text, "text") == NOT_FOUND_TEXT
+    shared.capture_gave_up = True
+    minimap.draw()
+    (text,) = minimap.canvas.find_all()
+    assert minimap.canvas.itemcget(text, "text") == CAPTURE_GAVE_UP_TEXT
+    assert (int(minimap.canvas.cget("width")), int(minimap.canvas.cget("height"))) == NOT_FOUND_PX
+
+
+def test_map_editor_shows_the_capture_texts_over_the_frozen_picture(make_gui):
+    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
+    editor, canvas, _ = _editor(gui, shared)
+    MapEditor._updateCanvas(editor)  # type: ignore[arg-type]
+    first_image = canvas.image  # type: ignore[attr-defined]
+    shared.minimap_lost, shared.capture_down = True, "COMError: x"
+    MapEditor._updateCanvas(editor)  # type: ignore[arg-type]
+    assert _texts(canvas, LOST_TAG) == [CAPTURE_DOWN_TEXT] and canvas.image is first_image  # type: ignore[attr-defined]
+    shared.capture_gave_up = True
+    MapEditor._updateCanvas(editor)  # type: ignore[arg-type]
+    assert _texts(canvas, LOST_TAG) == [CAPTURE_GAVE_UP_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
+    shared.minimap_lost, shared.capture_down, shared.capture_gave_up = False, None, False
+    shared.minimap_frame = _frame(200)
+    MapEditor._updateCanvas(editor)  # type: ignore[arg-type]
+    assert not canvas.find_withtag(LOST_TAG) and canvas.image is not first_image  # type: ignore[attr-defined]

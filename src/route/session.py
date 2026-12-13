@@ -31,6 +31,23 @@ Rulings this builds on top of the plan text:
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
   platform of the map) makes `stop.json` reason `off_map` and exit 10. The walker has already printed its one line, so
   the session adds none; the Route tab keeps its exit-10 text.
+- Helix's screen capture (H156, Hong's orch230-1 = B: "Restart the capture by itself and carry on, as you suggested;
+  say it and stop only if restarting keeps failing"; CAPRST241-D1, D3, D4, D7, D8). The capture thread restarts itself
+  when it breaks (src/vision/CLAUDE.md, the restart bullet). The run learns of it through the position source's
+  `on_capture` (position.py), which `_on_capture` turns into lines on the walker's thread: one error line each time the
+  capture stops working (with its error), one line each time it works again, and, the first time in the run it works
+  again, one `warning` event (`CAPTURE_RESTARTED_WARNING`, D3). A run that starts with the capture down says so the same
+  way. The capture never stops the run (D4): while it is down no new picture comes and the walker sends no key, and the
+  walker's 10 s rule (H152) is the only stop. When that rule ends the run (`stop.json` reason `bad_minimap` after the
+  end mapping) while the capture is down as the walker's source last saw it, the session adds one error line after the
+  walker's end line and records `stop.json` reason `capture_broken` with the capture's `error` text, exit 12 (D1 = A);
+  the walker's leg outcome and `RunSummary.reason` stay `bad_minimap`. After the capture gave up (its tries ran out),
+  `run()` refuses to start right after the first-frame wait (which ends early then): exit 3 with
+  `runtime.CAPTURE_GAVE_UP_TEXT` (D7), before connect.
+- The minimap's size (CAPRST241-D2 = A, Hong's orch241-2): a picture of another size than the run's first is a bad read
+  (position.py, `size_changed`). When the 10 s rule ends the run while the source still holds a size change (and the
+  capture is up), the session adds one error line naming both sizes after the walker's end line, and `stop.json` keeps
+  reason `bad_minimap` with an `error` text naming both sizes (exit 12).
 - B19-D2 (re-run into a used --out): the CLI refuses with exit 2, before capture starts or any file is written, when
   `--out` is an existing file or holds any of `OUT_FILES`'s eight names (`check_out`).
 
@@ -114,11 +131,20 @@ _FRAMES = "frames"
 # map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
+# The one `warning` event a run posts the first time Helix's screen capture works again after it broke (CAPRST241-D3)
+CAPTURE_RESTARTED_WARNING = "The screen capture stopped and was started again."
 
 
 def _user_stopped(source: str | None) -> bool:
     """True when the stop control holds a stop that is not the lost-leg sink's own: F12, Ctrl+C, the timer, a cancel."""
     return source is not None and source not in _LOST_SOURCES
+
+
+def _capture_gave_up(shared: "FrameHolder") -> bool:
+    """The capture's tries ran out (`capture_gave_up`, written by `LostTracker` under the lock; a holder without the
+    field has a working capture). CAPRST241-D7."""
+    with shared.minimap_frame_lock:
+        return bool(getattr(shared, "capture_gave_up", False))
 
 
 class RunLink(Link, Protocol):
@@ -372,6 +398,12 @@ class RunSession:
         self._walking: RouteWalker | None = None           # the walker, once the walk begins
         # stop.json's reason and trigger source, once the cleanup's stop.json step ran (even if its write failed)
         self._stopped: tuple[str, str | None] | None = None
+        # The screen capture as the walker's position source last saw it (`_on_capture`, H156): `(capture_down,
+        # capture_restarts)`; when the run saw it go down (its clock's ns, None while it works or when the run did not
+        # see the break); whether the run's one warning was posted (CAPRST241-D3). Only the walker's thread uses them.
+        self._capture: tuple[str | None, int] = (None, 0)
+        self._capture_down_ns: int | None = None
+        self._capture_warned = False
 
     def stop(self, source: str) -> None:
         """Ask the run to stop; any thread, returns at once (spec 5.6). Before `StopControl.start()` has succeeded
@@ -419,6 +451,31 @@ class RunSession:
             asked = self._stop_asked
         if asked:
             walker.stop_now()
+
+    def _on_capture(self, clock: Clock, down: str | None, restarts: int) -> None:
+        """The position source's `on_capture` (position.py; H156, CAPRST241-D3): called on the walker's thread when a
+        read sees the capture's state change, and once by `run()` with the state the run's first read saw. A restart
+        that delivered (`restarts` went up) logs that the capture works again and, the first time in the run, posts
+        the one `warning` event; a break (`down` set where it was not, or set again after a restart) logs it with its
+        error. Durations are on the run's `clock`."""
+        prev_down, prev_restarts = self._capture
+        self._capture = (down, restarts)
+        now = clock.now_ns()
+        came_back = restarts > prev_restarts
+        if came_back:
+            if self._capture_down_ns is not None:
+                after = f"working again after {(now - self._capture_down_ns) / 1e9:.1f} s"
+            else:  # the break and the restart both fell between two reads
+                after = "it stopped and was started again"
+            self._log(f"screen capture: {after}; the walk goes on from the next good picture", False)
+            self._capture_down_ns = None
+            if not self._capture_warned:
+                self._capture_warned = True
+                self._on_event(RunEvent("warning", CAPTURE_RESTARTED_WARNING))
+        if down is not None and (prev_down is None or came_back):
+            self._capture_down_ns = now
+            self._log(f"screen capture: it stopped working ({down}); Helix is starting it again, and no key is sent "
+                      "until a new picture comes", True)
 
     def _stop_stamp(self, stop: runtime.StopControl | None) -> tuple[int | None, str | None]:
         """stop.json's `trigger_ns` and `trigger_source`: the cancel flag's if it was set (spec 5.6), else the stop
@@ -484,6 +541,9 @@ class RunSession:
             if self._start_capture is not None:
                 self._start_capture(shared)
             first = self._wait_first_frame(shared, FIRST_FRAME_S)
+            if _capture_gave_up(shared):  # CAPRST241-D7: also when the wait ended early on it
+                self._log(f"error: {runtime.CAPTURE_GAVE_UP_TEXT}", True)
+                return 3
             if not is_successful(first):
                 self._log(f"error: no first frame: {first.failure()}", True)
                 return 3
@@ -523,6 +583,11 @@ class RunSession:
             config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
                                   bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP)
             clock = self._make_clock()
+            if hasattr(positions, "on_capture"):  # a minimap source (H156); the simulator's has no capture
+                seen_down, seen_restarts = getattr(positions, "capture_seen", (None, 0))  # what the first read saw
+                self._capture = (None, seen_restarts)
+                self._on_capture(clock, seen_down, seen_restarts)  # a run that starts with the capture down says so
+                setattr(positions, "on_capture", lambda down, restarts: self._on_capture(clock, down, restarts))
             # no I/O; every walk passes it (V7 step 3). A minimap position source has the stamp of its last good read
             # (QB283 2d): the log asks it live, on the walker's thread. Another source (the simulator's) has none.
             stamp = (lambda: positions.frame_ns) if isinstance(positions, MinimapPositionSource) else None
@@ -642,6 +707,22 @@ class RunSession:
                 # `unreached` (LEG238-L1R f-4): the run ends as stopped, exit 0
                 stop_payload = {"reason": "stopped" if summary.reason == "unreached" else summary.reason}
                 code = 0
+            if stop_payload is not None and stop_payload["reason"] == "bad_minimap" and self._capture[0] is not None:
+                # H156, CAPRST241-D1 = A: the 10 s rule fired while the capture was down, as the walker's source last
+                # saw it. Exit 12 stays; stop.json names the capture and its error.
+                self._log(f"screen capture: it stopped working ({self._capture[0]}) and was still not working when "
+                          f"the minimap picture had been bad for {BAD_PICTURE_STOP_S:g} s in a row, so the run stops "
+                          "here; no key was sent while it was down. If the minimap does not come back, close Helix "
+                          "and start it again.", True)
+                stop_payload = {"reason": "capture_broken", "error": self._capture[0]}
+            size_changed = getattr(positions, "size_changed", None)  # CAPRST241-D2: the source's, as its last read saw
+            if stop_payload is not None and stop_payload["reason"] == "bad_minimap" and size_changed is not None:
+                (was_w, was_h), (now_w, now_h) = size_changed
+                self._log(f"minimap problem: the minimap picture changed size during the run (it was {was_w}x{was_h} "
+                          f"pixels, it is now {now_w}x{now_h}), and the map's positions are measured on the old size. "
+                          "Check that the game window and its minimap are the size they were, then start again.", True)
+                stop_payload = {"reason": "bad_minimap", "error": "the minimap picture changed size during the run: "
+                                f"it was {was_w}x{was_h} pixels, it is now {now_w}x{now_h}"}
         except BaseException:
             raised = True
             raise

@@ -28,7 +28,7 @@ import test_gui_startup
 import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
-from src.gui.route_tab import (NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
+from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -3159,3 +3159,80 @@ def test_saved_runs_are_not_read_again_while_the_window_closes(make_rig, monkeyp
     tab.drainEvents()
 
     assert tab.worker is None and refreshes == []
+
+
+# ---- CAPRST241 C3 (H156): the capture broke, and the Start refusal after it gave up -------------------------------------
+
+CAPTURE_BROKEN_SENTENCE = ("Ended: Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
+                           "stopped. No key was sent while it was down. If the minimap here does not come back, close Helix "
+                           "and start it again. Details: the console box on the Setup tab.")
+
+
+@pytest.mark.parametrize("code", [12, 0, 11, 13])
+def test_ended_text_for_capture_broken_goes_by_the_reason_under_any_code(code, folder):
+    """Keyed on the reason, as `bad_minimap` and `unreached`: the sentence says what the stop is (H151), what to do and
+    where the details are, and carries no folder name. With no `error` in stop.json it stands without one."""
+    plain = CAPTURE_BROKEN_SENTENCE.format(error="")
+    assert endedText(code, "capture_broken/", folder) == endedText(code, "capture_broken/", None) == plain
+    assert folder.name not in plain and "Ended (exit" not in plain
+
+
+def test_ended_text_for_capture_broken_carries_the_error_from_stop_json(folder):
+    (folder / "stop.json").write_text('{"reason": "capture_broken", "error": "ValueError: Invalid Region", '
+                                      '"trigger_ns": null, "trigger_source": null}', encoding="utf-8")
+    assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error=" (ValueError: Invalid Region)")
+    assert endedText(12, "capture_broken/", None) == CAPTURE_BROKEN_SENTENCE.format(error="")  # no folder: no error
+    for broken in ("not json", "[1]", '{"error": 5}', '{"error": ""}', "{}"):  # unreadable or no text: the plain sentence
+        (folder / "stop.json").write_text(broken, encoding="utf-8")
+        assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error="")
+    (folder / "stop.json").unlink()
+    assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error="")
+
+
+def test_a_capture_broken_end_shows_its_sentence_on_the_status_line(make_rig):
+    rig = make_rig()
+    made, _ = _start(rig)
+    made.on_event(_event("running", "Running."))
+    made.on_event(_event("ended", "capture_broken/", code=12))
+    rig.tab.drainEvents()
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", CAPTURE_BROKEN_SENTENCE.format(error=""))
+
+
+def test_the_capture_restarted_warning_is_appended_to_the_status_line_once(make_rig):
+    """D3: the session posts it once per run; the tab only appends a `warning` event after one space."""
+    rig = make_rig()
+    made, _ = _start(rig)
+    made.on_event(_event("running", "Running."))
+    rig.tab.drainEvents()
+    running = rig.tab.status_var.get()
+    made.on_event(_event("warning", session.CAPTURE_RESTARTED_WARNING))
+    rig.tab.drainEvents()
+    assert rig.tab.status_var.get() == f"{running} {session.CAPTURE_RESTARTED_WARNING}"
+    assert rig.tab.status_var.get().count(session.CAPTURE_RESTARTED_WARNING) == 1
+
+
+def test_start_is_refused_after_the_capture_gave_up(make_rig):
+    """CAPRST241-D7: status line and console box, the H82 pattern; no session, no worker; the elevation refusal still
+    comes first; a holder with a working capture (or no fields) starts as before."""
+    rig = make_rig()
+    tab = rig.tab
+    rig.gui.sharedInfo.capture_gave_up = True
+    tab.startRun()
+    assert tab.status_var.get() == CAPTURE_GAVE_UP_START_TEXT
+    assert CAPTURE_GAVE_UP_START_TEXT in _console(rig.gui)
+    assert CAPTURE_GAVE_UP_START_TEXT == ("Not started: Helix's screen capture has stopped and could not be started again; "
+                                          "close Helix and start it again.")
+    assert rig.sessions == [] and rig.threads == [] and tab.worker is None and tab.state == "ready"
+    assert str(tab.start_button.cget("state")) == "normal" and _toplevels(rig.gui) == []
+    tab.startRun()  # every press, and a bad field does not hide it
+    assert _console(rig.gui).count(CAPTURE_GAVE_UP_START_TEXT) == 2
+    rig.gui.sharedInfo.capture_gave_up = False
+    tab.startRun()
+    assert len(rig.sessions) == 1
+
+
+def test_the_elevation_refusal_comes_before_the_capture_refusal(make_rig):
+    rig = make_rig(elevated=lambda: False)
+    rig.gui.sharedInfo.capture_gave_up = True
+    rig.tab.startRun()
+    assert rig.tab.status_var.get() == NOT_ELEVATED_START_TEXT

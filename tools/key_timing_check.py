@@ -28,7 +28,7 @@ smallest arm that was not later is the result, and if 10 is later too the result
 arm that fails Delivery, loses the listener or has no residual makes the result "inconclusive" (its figures cannot say
 "later" or "not later"). Every arm, the first three and the search arms, must also have had its load all through: an
 arm at whose end the test window's process had ended, or during which the capture lost the test window's minimap at any
-point (`minimap_lost` raised, `minimap_follow.py`), measured some other load, and makes the result "inconclusive" too
+point (`minimap_lost` raised, `minimap_follow.py`) or broke (`capture_down` set, CAPRST241), measured some other load, and makes the result "inconclusive" too
 (review I1). A search arm also lost its load if its capture rate fell under B1's (every search pause is shorter than B1's,
 so a live load is at least as fast; the test window stopped redrawing): "inconclusive" as well. The search arms' rates are
 written to `arm.json` too.
@@ -106,7 +106,7 @@ _clock = time.monotonic  # a seam: the tests give each arm a fake length
 
 class CountingFrame(runtime.SharedFrame):
     """The shared frame the capture writes into, counting the pictures published (each one is a new array) and noting
-    whether the capture lost the minimap since the last `reset` (`was_lost`). The capture raises `minimap_lost` once per
+    whether the capture lost the minimap, or broke (`capture_down`, CAPRST241), since the last `reset` (`was_lost`). The capture raises `minimap_lost` once per
     failed stretch (`minimap_follow.LostTracker.search_failed`) and clears it with the next picture, both under the lock."""
 
     def __init__(self) -> None:
@@ -114,7 +114,8 @@ class CountingFrame(runtime.SharedFrame):
         self._frame = None
         self._lost = False
         self.was_lost = False
-        super().__init__()  # sets minimap_frame = None, through the property below
+        self._down = None
+        super().__init__()  # sets minimap_frame and capture_down to None, through the properties below
 
     @property
     def minimap_lost(self) -> bool:
@@ -127,6 +128,16 @@ class CountingFrame(runtime.SharedFrame):
             self.was_lost = True
 
     @property
+    def capture_down(self) -> str | None:
+        return self._down
+
+    @capture_down.setter
+    def capture_down(self, value: str | None) -> None:
+        self._down = value
+        if value is not None:
+            self.was_lost = True  # the capture broke: no picture came for a while, as while the minimap is lost
+
+    @property
     def minimap_frame(self):
         return self._frame
 
@@ -137,11 +148,11 @@ class CountingFrame(runtime.SharedFrame):
             self.pictures += 1
 
     def reset(self) -> None:
-        """Restart the count and the lost note; the last picture stays. A minimap still lost now counts as lost: the arm
+        """Restart the count and the lost note; the last picture stays. A minimap still lost, or a capture still down, now counts as lost: the arm
         that starts has no load from its start."""
         with self.minimap_frame_lock:
             self.pictures = 0
-            self.was_lost = self._lost
+            self.was_lost = self._lost or self._down is not None
 
 
 class WalkerStandIn:

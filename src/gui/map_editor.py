@@ -1835,8 +1835,8 @@ class MapEditor:
                 return  # the finally below still schedules the next pass
             # Read the reference under the lock and draw outside it: the lock is never held across a Tk call (G9-217).
             # The vision thread stores a new array for every frame (src/vision/vision.py:87), so this one is not mutated.
-            frame, lost = read_minimap(self.sharedInfo)
-            if frame is not None and not lost:
+            frame, message = read_minimap(self.sharedInfo)
+            if frame is not None and not message:
                 pil_minimap = Image.fromarray(frame)
                 if RENDER_SCALE != 1:
                     pil_minimap = pil_minimap.resize(
@@ -1853,8 +1853,8 @@ class MapEditor:
                     self.minimap_canvas.itemconfig(
                         self.minimap_canvas_bg_img_id, image=minimap_img
                     )
-            if frame is not None and lost:  # the capture lost the minimap: the message over the frozen picture (VIS162-FIX)
-                show_lost(self.minimap_canvas, self.minimap_canvas_width, self.minimap_canvas_height)
+            if frame is not None and message:  # the capture lost the minimap or stopped: the message over the frozen picture (VIS162-FIX, H156)
+                show_lost(self.minimap_canvas, self.minimap_canvas_width, self.minimap_canvas_height, message)
             else:
                 clear_lost(self.minimap_canvas)
         finally:

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from PIL import Image, ImageTk
 from returns.pipeline import is_successful
 
-from src.gui.minimap_lost import LOST_TEXT, read_minimap
+from src.gui.minimap_lost import read_minimap
 from src.controller.map_csv import read_editor_nodes
 from src.controller.map_format import BLUE_NODE
 from src.route.character import CharacterLocator
@@ -96,12 +96,15 @@ class LiveMinimap:
 
     def _draw(self) -> None:
         shared = self._gui.sharedInfo
-        frame, lost = (None, False) if shared is None else read_minimap(shared)  # the reference only: no Tk call or match under the lock
+        frame, message = (None, None) if shared is None else read_minimap(shared)  # the reference only: no Tk call or match under the lock
         canvas = self.canvas
-        if frame is not None and lost:  # the capture lost the minimap: the message in place of its frozen picture (VIS162-FIX)
+        if message is not None:  # the capture lost the minimap or stopped: the message in place of its frozen picture (VIS162-FIX, H156)
+            if frame is None:  # the capture stopped before the first frame: the "not found yet" canvas, with the message
+                canvas.configure(width=NOT_FOUND_PX[0], height=NOT_FOUND_PX[1])
             w, h = int(canvas.cget("width")), int(canvas.cget("height"))
             canvas.delete("all")
-            canvas.create_text(w // 2, h // 2, text=LOST_TEXT, fill=LABEL_FG, tags="lost")
+            canvas.create_text(w // 2, h // 2, text=message, fill=LABEL_FG, width=max(w - 8, 20), justify="center",
+                               tags="lost")
             self._photo = None
             return
         if frame is None:

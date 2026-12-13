@@ -216,6 +216,21 @@ def test_2_a_leg_that_ends_on_bad_pictures_says_so(tmp_path):
     assert model.ended and model.end_reason == "bad_minimap"
 
 
+def test_2_a_run_that_ends_with_the_capture_down_says_so(tmp_path):
+    """H156: the leg ends `bad_minimap` as before (the walker's own words), and the run's end line names the capture's
+    reason in plain words, with the exit code."""
+    events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("read_failed", 2.0, "stale"),
+              ("leg_end", 11.0, "bad_minimap", 0, 0, 0), ("end", 11.0, "capture_broken", 12)]
+    model = _load(make_folder(tmp_path, events))
+    assert model.why[-2:] == [
+        "00:10.000 leg ended: the minimap picture was bad for 10 s in a row; the run stops (0 misses, 0 off-graph, "
+        "0 stalls)",
+        "00:10.000 run ended: capture_broken (exit code 12): Helix's screen capture stopped working and starting it "
+        "again kept failing, so the run stopped",
+    ]
+    assert model.ended and model.end_reason == "capture_broken"
+
+
 def test_2_times_from_one_hour_have_hours(tmp_path):
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("reached", 3601.5, (101, 24)), ("end", 3725.25, None, None)]
     model = _load(make_folder(tmp_path, events))

@@ -8,7 +8,7 @@ import networkx as nx
 import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
 import tkinter.ttk as ttk
-from src.gui.minimap_lost import clear_lost, read_minimap, show_lost
+from src.gui.minimap_lost import CAPTURE_GAVE_UP_TEXT, capture_gave_up_line, clear_lost, read_minimap, show_lost
 from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
 from src.classes.classes import CharacterClass
@@ -52,6 +52,7 @@ class MapleGUI:
         self.minimap_canvas = None
         self.minimap_canvas_bg_img_id = None #new
         self.minimap_status_label = None #placeholder shown until the first minimap frame creates minimap_canvas
+        self._capture_gave_up_said = False  # the console box has said once, outside a run, that the capture gave up (H156)
         self.gui = tk.Tk()
         self.gui_console = None #created in _setupGUI so it can be parented to the scrollable inner frame
         self.scrollable_frame = None #inner frame inside the scrolling canvas; parent for all content widgets
@@ -511,6 +512,27 @@ class MapleGUI:
         self.minimap_canvas.pack(side=tk.LEFT)
         return self.minimap_canvas
 
+    def _sayCaptureGaveUp(self, message):
+        """Outside a run, write once in the console box that the capture gave up (CAPRST241 C3, H156): the minimap area
+        shows the short text, this one says what to do and why. During a run its own lines say it (`RunSession`), so a
+        give-up first seen then waits until the run is not live."""
+        if message != CAPTURE_GAVE_UP_TEXT or self._capture_gave_up_said:
+            return
+        if self.route_tab is not None and self.route_tab.isRunLive():
+            return
+        self._capture_gave_up_said = True
+        self._printToGUIConsole(capture_gave_up_line(self.sharedInfo))
+
+    def _showNoFrameText(self, message):
+        """Before the first frame the minimap area is the placeholder label (there is no picture to cover): it says the
+        capture's state while the capture is down or gave up, and "not found yet" again when it works."""
+        label = self.minimap_status_label
+        if label is None:
+            return
+        wanted = message or MINIMAP_NOT_FOUND_LABEL
+        if label.cget("text") != wanted:
+            label.configure(text=wanted)
+
     #draws minimap on GUI
     def _updateCanvas(self):
         try:
@@ -520,13 +542,16 @@ class MapleGUI:
                               and not self.isSetupTabShown())
             # Read the reference under the lock and draw outside it: the lock is never held across a Tk call.
             # The vision thread stores a new array for every frame (`LostTracker.publish`, src/vision/minimap_follow.py), so the array read here is not mutated.
-            frame, lost = read_minimap(self.sharedInfo)
+            frame, message = read_minimap(self.sharedInfo)
+            self._sayCaptureGaveUp(message)
+            if frame is None:
+                self._showNoFrameText(message)
             if frame is not None and not picture_unseen:
                 canvas = self.minimap_canvas
                 if canvas is None:
                     canvas = self._createMinimapCanvas(frame)
-                if lost:  # the capture lost the minimap: say so in place of the frozen picture (VIS162-FIX)
-                    show_lost(canvas, self.minimap_canvas_width, self.minimap_canvas_height)
+                if message:  # the capture lost the minimap or stopped: say so in place of the frozen picture (VIS162-FIX, H156)
+                    show_lost(canvas, self.minimap_canvas_width, self.minimap_canvas_height, message)
                     return  # the finally below still schedules the next pass
                 clear_lost(canvas)
 
