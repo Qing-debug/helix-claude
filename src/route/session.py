@@ -8,13 +8,26 @@ release_all, recorder, stop.json, step log, leg log, link.close, stop control cl
 failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
 
 Rulings this builds on top of the plan text:
-- B19-D1 (lost character): every leg has a `LEG_TIMEOUT_S` (60 s) timeout, written into `session.json`. A leg that
-  times out with no move ends the run: the leg-log wrapper `_LostLegSink` calls `trigger("off_graph")` when the leg
-  counted an off-graph position (the walker's `off_graph` counter also counts "no path to the target",
-  `plan_move` in planner.py), else `trigger("no_position")` (only misses, or no new frame at all), and then calls
-  `walker.stop_now()` itself on the walker thread, so no move follows the lost leg (`trigger` only sets an event,
-  runtime.py:90-98). `stop.json` reason is that source and the exit is 10, also when the lost leg was the last leg of
-  the last lap. A leg that sent moves and then timed out does not end the run (the walker goes on to the next leg).
+- B19-D1 (lost character), amended by H153: every leg has a `LEG_TIMEOUT_S` (20 s since H153; 60 s before) timeout,
+  written into `session.json`. A leg that times out with no move ends the run: the leg-log wrapper `_LostLegSink`
+  calls `trigger("off_graph")` when the leg counted an off-graph position (the walker's `off_graph` counter also
+  counts "no path to the target", `plan_move` in planner.py), else `trigger("no_position")` (only misses, or no new
+  frame at all), and then calls `walker.stop_now()` itself on the walker thread, so no move follows the lost leg
+  (`trigger` only sets an event, runtime.py:90-98): the walker's retry of that stop ends `stopped` at once, before any
+  read or key. `stop.json` reason is that source and the exit is 10, also when the lost leg was the last leg of the
+  last lap (that lap then has no record in `laps.jsonl`, and `legs.jsonl` ends with the retry's `stopped` record).
+  With the bad-picture rule on (H152, `WalkerConfig.bad_picture=BAD_PICTURE_STOP_S`) a leg can no longer end lost
+  `no_position`: a timed-out leg with no move and no off-graph count has only bad reads (every good read sends a move,
+  ends the leg reached or counts off-graph, walker.py `_pass`), and 10 s of those in a row end the run first, with the
+  walker's one end line, `stop.json` reason `bad_minimap` and exit 12 (the session adds none); `off_graph` stays, and
+  `no_position` stays in `_LostLegSink` as a guard no RunSession reaches (the simulator has no lost-leg sink).
+- H153 (failed legs; LEG237-D1 = A, LEG237-D2 = A): a leg that sent moves and then timed out is retried at the same
+  stop (`WalkerConfig.failed_legs_stop=FAILED_LEGS_STOP`, the walker's rule); a leg that reaches its stop starts the
+  count again, so a stop is tried at most 3 times. The third failed leg in a row ends the run with the walker's one end
+  line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `session.json`
+  records `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
+  that lands after the walker's last stop-flag check on that third leg wins: `stop.json` reason `stopped`, exit 0
+  (the end line has already printed).
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
   platform of the map) makes `stop.json` reason `off_map` and exit 10. The walker has already printed its one line, so
   the session adds none; the Route tab keeps its exit-10 text.
@@ -26,8 +39,9 @@ Where the plan is silent:
 - Without a seed one is drawn from the OS (`secrets.randbits(64)`) and written into `session.json`; the timing and
   planner generators are `SeedSequence(seed).spawn(2)`.
 - A leg log that cannot be opened (a permission error, say) returns 2, like the other bad-`--out` cases.
-- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62) and the
-  walker's leg timeout.
+- `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62), the
+  walker's leg timeout, the failed legs that stop the run (`failed_legs_stop`, H153) and the bad-picture stop seconds
+  (`bad_minimap_stop_s`).
 - Every walk writes `map.csv` (a byte copy of the map), `minimap.png` (the first frame it waited for) and
   `steps.jsonl` (the step log, the walker's observer) once the stop control has started (spec 5.9 step 1).
 - A step-1 failure prints one line (`step log unavailable: ...; walking without the route view`) and walks on with
@@ -71,6 +85,7 @@ from src.input.input_layer import InputLayer, Link
 from src.input.link import BleLink
 from src.input.timing import TimingModel
 from src.route import runtime
+from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import MovementParams
@@ -83,7 +98,8 @@ from src.route.walker import Clock, PositionSource, RealClock, RouteWalker, RunS
 _REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = _REPO / "data" / "route"
 CLASSES: dict[str, type[CharacterClass]] = {"kanna": Kanna}
-LEG_TIMEOUT_S = 60.0      # B19-D1; the same as the simulator's (sim/run.py:63)
+LEG_TIMEOUT_S = 20.0      # H153 (B19-D1's 60 s before); the simulator's is `sim/recovery.py`'s `_LEG_TIMEOUT_S`
+FAILED_LEGS_STOP = 3      # H153: failed legs in a row that end the run (`WalkerConfig.failed_legs_stop`)
 FIRST_FRAME_S = 30.0
 RECORD_FPS = 10.0
 RECORD_JOIN_S = 2.0
@@ -98,6 +114,11 @@ _FRAMES = "frames"
 # map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
+
+
+def _user_stopped(source: str | None) -> bool:
+    """True when the stop control holds a stop that is not the lost-leg sink's own: F12, Ctrl+C, the timer, a cancel."""
+    return source is not None and source not in _LOST_SOURCES
 
 
 class RunLink(Link, Protocol):
@@ -499,7 +520,8 @@ class RunSession:
                 stop_payload = {"reason": "cancelled"}
                 return 0
             sink = _LostLegSink(log, self._log)
-            config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps)
+            config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
+                                  bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP)
             clock = self._make_clock()
             # no I/O; every walk passes it (V7 step 3). A minimap position source has the stamp of its last good read
             # (QB283 2d): the log asks it live, on the walker's thread. Another source (the simulator's) has none.
@@ -541,6 +563,8 @@ class RunSession:
                 "seed": seed,
                 "params": asdict(rg.params),
                 "leg_timeout_s": LEG_TIMEOUT_S,
+                "failed_legs_stop": FAILED_LEGS_STOP,
+                "bad_minimap_stop_s": BAD_PICTURE_STOP_S,
                 "map": str(s.map_csv),
                 "map_sha256": _sha256(s.map_csv),
                 "git_head": head,
@@ -604,11 +628,19 @@ class RunSession:
             elif summary is not None and summary.reason == "off_map":  # QB213: stood more than 6 px from every platform
                 stop_payload = {"reason": "off_map"}
                 code = 10  # the walker's own log line is the console line (QB215); this adds none
+            elif summary is not None and summary.reason == "bad_minimap":  # H152: 10 s of bad pictures in a row
+                stop_payload = {"reason": "bad_minimap"}
+                code = 12  # the walker's end line is the console line; this adds none
+            elif summary is not None and summary.reason == "unreached" and not _user_stopped(stop.trigger_source):
+                stop_payload = {"reason": "unreached"}  # H153: the third failed leg in a row (LEG237-D2 = A)
+                code = 13  # the walker's end line is the console line; this adds none
             elif summary is not None and stop.trigger_source in _LOST_SOURCES:
                 stop_payload = {"reason": stop.trigger_source}
                 code = 10
             elif summary is not None:
-                stop_payload = {"reason": summary.reason}
+                # a user's stop that landed after the walker's last stop-flag check on its third failed leg wins over
+                # `unreached` (LEG238-L1R f-4): the run ends as stopped, exit 0
+                stop_payload = {"reason": "stopped" if summary.reason == "unreached" else summary.reason}
                 code = 0
         except BaseException:
             raised = True

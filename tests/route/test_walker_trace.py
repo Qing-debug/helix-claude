@@ -1,7 +1,9 @@
 """Every call the walker makes, in order, on the simulator's legs (cleanup piece W1-7, R20; Hong's H140 and H141).
 
 W1-7 splits `RouteWalker.walk_leg` into private helpers inside walker.py, extract-method only. This test was written
-and its digests pinned on the code before the split (f65ab67), so it shows the split changed no call. Each scenario runs
+and its digests first pinned on the code before the split (f65ab67), so they showed the split changed no call. They
+were re-taken at LEG239-L2b and again at LEG240-L2bF for H153 (the simulator's legs are 20 s and its run stops after 3
+failed legs in a row), as the comment above `_PINS` tells. Each scenario runs
 `run_sim` with recording fakes around what every walker gets (the run's walker and each recovery replay's, built through
 `sim_run.RouteWalker` and `sim_recovery.RouteWalker`): the clock (each `now_ns` and the value it gave, each `sleep` and
 its seconds), the position source (each read and its result), the rope zones (each `at` and `mark`), the `SimLink` under
@@ -16,8 +18,11 @@ to get the old traces, then diff the two.
 The scenarios: seed 1 and seed 2 on Fossil Foundry 2 (seed 1 with and without an observer), seed 2 on its real ground
 (the root CLAUDE.md smoke, with the rope file's marks), seed 1 with many no-ops and rope grabs (the rope rule) and a
 `wait_frame` waiter, seed 2 with faults (an observer that raises once, stale reads, a refused send, a lost link), reads
-held still where the map places them (stalls, a leg timeout) and just off a platform (the still rule's snap) with two
-injected "no path" plans, a read far off the map (`off_map`), and a stop seen at each of the loop's three stop checks.
+held still where the map places them through the first 20 s try of one leg (a stall, a leg timeout, the retry at the
+same stop and the leg then reached) and, later, just off a platform (the still rule's snap, `attach_standing`), with
+three injected "no path" plans (the third in a recovery replay), the same held reads kept up for 700 reads
+(`unreached_seed1`: the leg fails 3 times in a row and the run ends `unreached`, the failed-leg stop), a read far
+off the map (`off_map`), and a stop seen at each of the loop's three stop checks.
 """
 
 import hashlib
@@ -98,26 +103,36 @@ _SCENARIOS = {
     "faults_seed2": _Case(seed=2, observer_fails_at=300, stale_every=23,
                           link_faults=((40, InputError.REJECTED), (41, InputError.ACK_TIMEOUT),
                                        (120, InputError.LINK_LOST))),
-    "held_seed1": _Case(laps=10, waiter=True, held_reads=((100, 800, (90, 60)), (1200, 1260, (95, 55))),
+    "held_seed1": _Case(laps=10, waiter=True, held_reads=((100, 143, (90, 60)), (500, 560, (95, 55))),
                         no_path_at=(60, 61, 405)),
     "off_map_seed2": _Case(seed=2, held_reads=((300, 10**9, (5, 5)),)),
+    "unreached_seed1": _Case(laps=10, waiter=True, held_reads=((100, 800, (90, 60)),), no_path_at=(60, 61)),
     "stop_at_top_seed1": _Case(stop_on=("settled", 30)),
     "stop_in_settle_seed1": _Case(stop_on=("sent", 40)),
     "stop_before_send_seed2": _Case(seed=2, stop_on=("next_move", 60)),
 }
 
-# name: (trace lines, sha-256 of the lines joined by "\n"), taken on f65ab67, before the split
+# name: (trace lines, sha-256 of the lines joined by "\n"), first taken on f65ab67, before the split. Re-taken at
+# LEG239-L2b (d5dae66) for H153's simulator knobs: the simulator's walker has `_LEG_TIMEOUT_S` 20.0 (the `built`
+# line's `leg_timeout_s`; nine traces differ from 90d8c78's in those lines only) and `failed_legs_stop=3` (the old
+# `held_seed1`, its reads held for 700 reads, retried the leg and ended `unreached` after 3 tries: 1661 lines, not
+# 10443). Re-taken again at LEG240-L2bF: that run, kept as `unreached_seed1` (the same lines and digest, so the
+# 3-failed-legs stop stays pinned), no longer reached the 2nd held window, the still rule's snap or the 405th plan,
+# so `held_seed1` now holds its first window only through the first 20 s try of leg 5 (that leg fails once, is
+# retried and reached) and its 2nd window sits at reads 500-560 (4 `attach_standing` calls, all `Success`; 6551
+# lines).
 _PINS: dict[str, tuple[int, str]] = {
-    "faults_seed2": (3417, "09c7d5b18b0c31c6bf89187f2fb4d04fec6bfc15678e22820abe3276317092a8"),
-    "ff2_seed1": (10751, "cb3a8702046d34e663f9364735f489b846a78958713d3a9e7f82a810900debed"),
-    "ff2_seed1_no_observer": (8582, "48287c81c5958a954ef8a2be23df40119b481fd81340fca96566f1bbd3799c8b"),
-    "held_seed1": (10443, "ba3d3243de0b999d049f8cfcd3c1aa3b5487febe5c22b26d43a96259df2ca3e8"),
-    "off_map_seed2": (2196, "0b5b793eef261077f3b4300e38ff7740d50ed639606abafded8bf76dc18482ad"),
-    "real_ground_seed2": (11277, "e86849c6f0b40589f0d9e6ed05141b88ddaeb26f323ac7d61cda6379baad49c2"),
-    "ropes_seed1_waiter": (9183, "6756b13e5bddbfd1167a77892772fde0677068a521ac7e2dcc9612acdb8a8120"),
-    "stop_at_top_seed1": (985, "945f02e875e4d3671fb000fc2dbcd565d9f8b8cf662e8c8e41cf35077f61b5f0"),
-    "stop_before_send_seed2": (1671, "8e61950d5d5060dcfc28ad1c2b82d1bc530e2d5bf74734f10e676c876a8b6478"),
-    "stop_in_settle_seed1": (1335, "b995c66b1246a324ef8b571e102b5e1f8d807e161c84fc8cd643cba0c810f411"),
+    "faults_seed2": (3417, "64d124dcf25c1b05ae75fa4e141f0b97956d4dff2ff6129093bda36a9eadf462"),
+    "ff2_seed1": (10751, "9e799eab70062b58b3f1166f6141c87d500f83192438f05089efe3d2509d675f"),
+    "ff2_seed1_no_observer": (8582, "57f176992dfacc69658526ae8fc1bb18fb234bc0469aafc0f336b640bdcfff07"),
+    "held_seed1": (6551, "67b57dd3cc44a44a7f3214a06e4b6fac9ab3291dcd9cf0d1ebb1be228b014ef7"),
+    "off_map_seed2": (2196, "aaf5c96f54a283eda4bab42d96323b8156fd42edf39948caef380eeed195ba15"),
+    "real_ground_seed2": (11277, "67375b94f00610038334c9e3061d41d1666c9a11489d4ec104f7f70f53c62a3f"),
+    "ropes_seed1_waiter": (9183, "5aeb0aa810a150d5c1049054b6a23ebc0a6077b1515b602d2eca20bd3649b80d"),
+    "stop_at_top_seed1": (985, "525ce46feeb9e385c22d35bc2c92cc6797aba05ee1f1ef1e39a12a37611746fe"),
+    "stop_before_send_seed2": (1671, "5cdb1a3463f112817e3e92f6c064cdc21f7609cad83e262df8ee25b9eb3f00e7"),
+    "stop_in_settle_seed1": (1335, "4ec1740825faebd426e59ea22d169ffadde38e8321bd523d3d1e3da5be202d33"),
+    "unreached_seed1": (1661, "cb9e46f659d4663758739d7b2721cdd815dd6c44d32fb7f9d80b5e64be389a5a"),
 }
 
 

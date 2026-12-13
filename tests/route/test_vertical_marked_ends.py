@@ -96,7 +96,7 @@ def test_hongs_map_other_up_and_down_moves_are_unchanged(hong, read, target, mov
 def test_hongs_world_reaches_the_marked_end_with_one_walk_and_one_teleport(hong, start, target):
     """In the simulated world of Hong's map (platforms end exactly at their marks), with no noise: the walker walks onto
     the launch and teleports up once. Before the fix it sent TELEPORT UP from `start` onto nothing, the world put the
-    character back where it was, and the same move went out again until the 60 s leg timeout."""
+    character back where it was, and the same move went out again until the leg timeout (then 60 s; 20 s since H153)."""
     terrain = load_terrain(MARKED_TERRAIN).unwrap()
     surface = terrain.surface_below(start[0], start[1] - 3)
     assert surface is not None and surface[1] == start[1]
