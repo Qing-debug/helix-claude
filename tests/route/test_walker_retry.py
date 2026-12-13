@@ -74,8 +74,32 @@ class Misses:
         return Failure("miss") if self.clock.now_ns() >= self.from_ns else self.source.read()
 
 
+class MissesAfterTheFirstMove:
+    """A position source that, in every leg after the first (the one that reaches the first stop), reads the world until
+    the leg's first move changes the world's position, then misses to the end of the leg: each such leg sends exactly 1
+    move and times out."""
+
+    def __init__(self, source, world, sink):
+        self.source, self.world, self.sink = source, world, sink
+        self.written = 0
+        self.before = None
+
+    def read(self):
+        if len(self.sink.legs) != self.written:  # a new leg began: note where the world stands before its first move
+            self.written = len(self.sink.legs)
+            self.before = self.world.pos if self.written >= 1 else None
+        if self.before is not None and self.world.pos != self.before:
+            return Failure("miss")
+        return self.source.read()
+
+
+class TooManyLegs(AssertionError):
+    pass
+
+
 class Rig:
-    def __init__(self, ff2, start, config=H153, no_op_legs=(), on_leg=None, misses_from_s=None):
+    def __init__(self, ff2, start, config=H153, no_op_legs=(), on_leg=None, misses_from_s=None, one_move_only=False,
+                 leg_cap=None):
         self.lines = []
         self.world = _world(ff2, start)
         self.clock = SimClock()
@@ -85,7 +109,18 @@ class Rig:
             positions = Misses(positions, self.clock, misses_from_s)
         self.layer = InputLayer(link, TimingModel(np.random.default_rng(3)))
         self.releases = Releases(self.layer)
-        self.sink = NoOpSink(self.world, no_op_legs, on_leg)
+        hook = on_leg
+        if leg_cap is not None:  # fail fast: a walker that never stops raises here instead of hanging pytest
+
+            def hook(rec, index):
+                if index >= leg_cap:
+                    raise TooManyLegs(f"{index + 1} legs written: the walker did not stop")
+                if on_leg is not None:
+                    on_leg(rec, index)
+
+        self.sink = NoOpSink(self.world, no_op_legs, hook)
+        if one_move_only:
+            positions = MissesAfterTheFirstMove(positions, self.world, self.sink)
         self.rotation = [node.minimap_position for node in ff2.rotation]
         self.walker = RouteWalker(ff2.rg, ff2.rotation, self.layer, positions, self.clock, self.sink,
                                   np.random.default_rng(0), config, log=self.lines.append)
@@ -193,8 +228,27 @@ def test_a_sink_that_stops_the_run_on_a_failure_gets_no_line_from_the_walker(ff2
     assert rig.lines == [_failed_line(legs[i], 1, i) for i in range(1, at)] + ["character lost"]
 
 
+def test_a_failed_leg_with_one_move_says_1_move_was_sent(ff2):
+    # the leg sends 1 move, then every read misses: 20 s on, TIMED_OUT with 1 move. The second try's leg ends the run
+    # from the sink (a third try would read the world where the move left the character and be reached)
+    def stop_after_second_try(rec, index):
+        if index == 2:
+            rig.walker.stop_now()
+
+    rig = Rig(ff2, FLOOR_RIGHT, one_move_only=True, on_leg=stop_after_second_try, leg_cap=10)
+
+    result = rig.walker.run()
+
+    assert result == Success(RunSummary(0, 4, "stopped"))
+    first = rig.sink.legs[1]
+    assert (first.outcome, len(first.moves)) == (LegOutcome.TIMED_OUT, 1)
+    assert rig.lines == [f"leg to stop 2 at ({first.dst[0]}, {first.dst[1]}): not reached in 20 s although 1 move was "
+                         "sent (try 1 of 3); trying the same stop again"]
+
+
 def test_a_failed_leg_with_no_move_is_counted_and_retried_with_only_the_end_line(ff2):
-    rig = Rig(ff2, FLOOR_MID, misses_from_s=0.0)
+    # leg_cap: if the walker stopped counting no-move legs it would retry forever; this fails at the 10th leg instead
+    rig = Rig(ff2, FLOOR_MID, misses_from_s=0.0, leg_cap=10)
 
     result = rig.walker.run()
 
