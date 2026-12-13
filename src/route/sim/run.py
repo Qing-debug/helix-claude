@@ -268,7 +268,8 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
             return Failure(opened.failure())
         log, step_log = opened.unwrap()
     sink = _MarkingSink(MemorySink() if log is None else log, world)
-    config = WalkerConfig(use_stimulus=False, leg_timeout_s=_LEG_TIMEOUT_S, max_laps=laps)
+    config = WalkerConfig(use_stimulus=False, leg_timeout_s=_LEG_TIMEOUT_S, max_laps=laps,
+                          failed_legs_stop=3)  # H153: as session.FAILED_LEGS_STOP
     walker = RouteWalker(rg, rotation, layer, positions, clock, sink, rng_planner, config,
                          observer=observer if step_log is None else step_log,
                          ropes=RopeZones.build(ropes, params))
