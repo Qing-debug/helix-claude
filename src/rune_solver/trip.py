@@ -193,7 +193,7 @@ def _leg_end(record: LegRecord, r: _Run) -> ApproachResult | None:
 class Approach:
     """Walks the character to within reach of a rune (C15). Every wait is `clock.sleep(poll_s)`: there is no frame
     waiter (R9; C20 passes none). `log` takes the approach's console lines: only the rope hold's minimap notices
-    (H150, H151); the session passes its `_error_line`, as to the walker."""
+    (H150, H151); `RuneTrip` hands it its own `log`, which C20 sets to the session's (RUNE235-U22R1-D1 = A)."""
 
     def __init__(self, rg: RouteGraph, walker: RouteWalker, layer: InputLayer, positions: PositionSource,
                  clock: Clock, stop: threading.Event, params: RuneParams = RuneParams(),
