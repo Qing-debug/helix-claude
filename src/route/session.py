@@ -18,8 +18,8 @@ Rulings this builds on top of the plan text:
   With the bad-picture rule on (H152, `WalkerConfig.bad_picture=BAD_PICTURE_STOP_S`) a leg can no longer end lost
   `no_position`: a timed-out leg with no move and no off-graph count has only bad reads (every good read sends a move,
   ends the leg reached or counts off-graph, walker.py `_pass`), and 10 s of those in a row end the run first, with the
-  walker's one end line, `stop.json` reason `bad_minimap` and exit 12 (the session adds no line of its own); `off_graph`
-  stays, and `no_position` stays in the code for the simulator, which runs with the rule off.
+  walker's one end line, `stop.json` reason `bad_minimap` and exit 12 (the session adds none); `off_graph` stays, and
+  `no_position` stays in `_LostLegSink` as a guard no RunSession reaches (the simulator has no lost-leg sink).
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
   platform of the map) makes `stop.json` reason `off_map` and exit 10. The walker has already printed its one line, so
   the session adds none; the Route tab keeps its exit-10 text.
