@@ -12,7 +12,8 @@ once it has been bad for `bad_minimap_stop_s` (10 s) in all the approach ends wi
 approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
 link down, a bad minimap, or an approach that cannot reach it. Build unit U22 made the cycle and the rope parts of
 steps 3 and 4 (a fresh read on a rope goes to the approach, RUNE225-F1R-D1 = A; a Space that opened no panel on a rope
-gets the walker's rope order, RUNE225-U05-ADJ-D1 = A); saving bursts and outcome cases (C18 step 5) and the rune's
+gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its stop or link down is told as `Approach.run` tells it,
+RUNE236-U22R2-D1 = A); saving bursts and outcome cases (C18 step 5) and the rune's
 failed answers (DC9) are U23's, each with a marked place in `run`.
 """
 
@@ -628,7 +629,10 @@ class RuneTrip:
                         rope_texts += (f"off the rope: {', '.join(left.keys)}",)
                     if left.outcome is not None:  # STOPPED, LINK_DOWN or BAD_MINIMAP (H150): step 7 ends the trip
                         outcome = left.outcome
-                        rope_texts += (left.detail,)
+                        # The text Approach.run gives for the same exit (RUNE236-U22R2-D1 = A)
+                        rope_texts += ("stopped" if outcome is AttemptOutcome.STOPPED
+                                       else "rope key: link down" if outcome is AttemptOutcome.LINK_DOWN
+                                       else left.detail,)
             end_ns = clock.now_ns()  # after the rope keys, so the retry wait starts when they are done
             # (U23, step 5: save the burst and the outcome case under save_dir; burst_dir and a "save: ..." text.)
             detail = "; ".join(text for text in (res.detail, outcome_detail, *rope_texts) if text)

@@ -1,13 +1,16 @@
 """Tests for the rune trip's cycle, `RuneTrip.run` and `TripResult` in src/rune_solver/trip.py (plan task C18, build
 unit U22: piece 1's tests 1-8, 10, 11 and 14, and a stop test for each wait the trip runs itself; piece 2's tests 15
 and 16, the rope parts of steps 3 and 4, with a stop test for each wait they add, an approach that ends BAD_MINIMAP
-(review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A). The numbers are the plan's (2026-10-27-p1c-runes.md,
-Task C18).
+(review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A; piece 3's tests 12 and 13, end to end with the real
+attempt and outcome read and on the simulator, the two reviews' minors and the rope exit's texts, RUNE236-U22R2-D1 =
+A). The numbers are the plan's (2026-10-27-p1c-runes.md, Task C18).
 
 Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
 the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own `Approach` on
 the real FF2 route graph over rune_fakes' `FakeWalker`, `ScriptedPositions` and `SpyLayer`; `ScriptedAttempts` stands
-in for `attempt` and `read_outcome`; the clock is a `FakeClock`, so no test sleeps. No test sends a key to the board.
+in for `attempt` and `read_outcome` (test 12 runs the real ones over C16's and C17's fakes; test 13 runs the trip on
+the simulator rig of C15's sim tests, on a `SimClock`); the clock is a `FakeClock`, so no test sleeps. No test sends a
+key to the board.
 """
 
 import subprocess
@@ -16,19 +19,25 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pytest
 from returns.pipeline import is_successful
-from returns.result import Failure
+from returns.result import Failure, Success
 from rune_fakes import (
     S,
     SENT_KEYS,
     FailingSink,
+    FakeArrowDetector,
     FakeClock,
+    FakeFrames,
+    FakePanelDetector,
+    FakeSpin,
     FakeWalker,
     FakeWatch,
     ScriptedAttempts,
     ScriptedPositions,
     SpyLayer,
+    TimedShared,
     attempt_result,
     outcome_read,
 )
@@ -37,21 +46,29 @@ import src.rune_solver.trip as trip_module
 from src.classes.classes import Kanna
 from src.controller.controller import MapleAgent
 from src.controller.rope_file import read_ropes
+from src.input.input_layer import InputLayer
 from src.input.link import InputError
 from src.input.protocol import Key
-from src.route.leg_log import LegOutcome
+from src.input.timing import TimingModel
+from src.route.leg_log import LegOutcome, MemorySink
 from src.route.params import MovementParams
 from src.route.ports import STALE
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
+from src.route.sim.link import SimClock, SimLink, SimPositionSource
+from src.route.sim.world import MoveEffect, NoiseConfig, SimParams, SimTerrain, SimWorld, load_terrain
+from src.route.walker import RouteWalker, WalkerConfig
+from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
 from src.rune_solver.rune_params import RuneParams
+from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, in_reach
 from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parent.parent.parent
 CSV = REPO / "tests" / "fixtures" / "fossil_foundry_2.csv"
 ROPES = REPO / "tests" / "fixtures" / "fossil_foundry_2.ropes.json"
+TERRAIN = REPO / "tests" / "fixtures" / "ff2_terrain.json"
 
 RUNE = 3
 RUNE_POS = (90, 60)  # ground (90, 63); target node (82, 60) on the floor
@@ -64,14 +81,29 @@ TICK_NS = 1_000  # FakeClock moves on 1 µs at every now_ns() read
 O = AttemptOutcome
 
 
+@dataclass
+class FF2:
+    rg: RouteGraph
+    terrain: SimTerrain
+    rotation: list
+
+
 @pytest.fixture(scope="module")
-def rg() -> RouteGraph:
+def ff2() -> FF2:
+    """FF2's route graph, its sim terrain and its rotation, from one agent (the rotation's nodes are the graph's)."""
     agent = MapleAgent(characterClass=Kanna())
     assert is_successful(agent.loadMap(CSV))
     assert agent.pathGraph is not None
     result = RouteGraph.build(agent.pathGraph, MovementParams())
     assert is_successful(result)
-    return result.unwrap()
+    terrain = load_terrain(TERRAIN)
+    assert is_successful(terrain)
+    return FF2(result.unwrap(), terrain.unwrap(), list(agent.map_rotation_order))
+
+
+@pytest.fixture(scope="module")
+def rg(ff2: FF2) -> RouteGraph:
+    return ff2.rg
 
 
 @pytest.fixture(scope="module")
@@ -88,15 +120,19 @@ def sighting(rune: int = RUNE, pos: tuple[int, int] = RUNE_POS, *, present: bool
 class AlarmClock(FakeClock):
     """A `FakeClock` that keeps every sleep in `sleeps` and sets `stop` once a sleep takes its time to `alarm_ns` or
     past it (a test sets `alarm_ns`, e.g. from a sink callback). A trip that has not ended after `LIMIT_NS` of fake
-    time fails its test (every retry waits retry_wait_s, so a cycle that never ends shows up here, not as a hang)."""
+    time, checked at every sleep and every clock read, or after `LIMIT_READS` clock reads, fails its test: a cycle that
+    never ends shows up here, not as a hang, whether it sleeps or not (review RUNE235-U22R1 m3; a loop that never
+    sleeps moves the time on only 1 µs a read, so the read count is what stops it in seconds)."""
 
     LIMIT_NS = 600 * S
+    LIMIT_READS = 200_000
 
     def __init__(self, stop: threading.Event) -> None:
         super().__init__()
         self.stop = stop
         self.alarm_ns: int | None = None
         self.sleeps: list[float] = []
+        self.reads = 0
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
@@ -104,6 +140,13 @@ class AlarmClock(FakeClock):
         if self.alarm_ns is not None and self.now >= self.alarm_ns:
             self.stop.set()
         assert self.now < S + self.LIMIT_NS, "the trip ran for 10 fake minutes without ending"
+
+    def now_ns(self) -> int:
+        stamp = super().now_ns()
+        self.reads += 1
+        assert stamp < S + self.LIMIT_NS, "the trip ran for 10 fake minutes without ending"
+        assert self.reads < self.LIMIT_READS, f"the trip read the clock {self.reads} times without ending"
+        return stamp
 
 
 class HookSink(MemoryRuneSink):
@@ -132,13 +175,16 @@ class Rig:
     sink: HookSink | FailingSink
     attempts: ScriptedAttempts
     reads: list
+    parts: tuple = ()  # what the trip got as frames, shared, locator, a, b, spin
 
 
 def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.REACHED,), leg_moves: int = 0,
          off_graph: int = 0, watch_script=None, rune_pos: tuple[int, int] = RUNE_POS, sink=None,
-         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None) -> Rig:
+         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None) -> Rig:
     """A `RuneTrip` on the FF2 graph with the fakes. The watch shows `rune_pos` from the start unless `watch_script`
-    is given. `ropes` goes to the trip; `log` too when given (else the trip's default)."""
+    is given. `ropes` goes to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given,
+    builds the trip's frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real
+    `attempt` and `read_outcome` run on them (test 12)."""
     stop = threading.Event()
     clock = AlarmClock(stop)
     positions = ScriptedPositions(reads, clock=clock)
@@ -146,19 +192,32 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     layer = SpyLayer(clock=clock)
     watch = FakeWatch(clock, [(0, sighting(pos=rune_pos))] if watch_script is None else watch_script)
     sink = HookSink(on_write) if sink is None else sink
-    scripted = ScriptedAttempts(attempts, clock=clock).install(monkeypatch, trip_module)
+    scripted = ScriptedAttempts(attempts, clock=clock)
+    if parts is None:
+        scripted.install(monkeypatch, trip_module)
+        built = (object(),) * 6
+    else:
+        built = tuple(parts(clock))
+    frames, shared, locator, a, b, spin = built
     logged = {} if log is None else {"log": log}
-    trip = RuneTrip(rg, walker, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
-                    object(), object(), object(), clock, sink, stop, ropes=ropes, **logged)  # pyright: ignore[reportArgumentType]
-    return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads))
+    trip = RuneTrip(rg, walker, layer, positions, frames, watch, shared, locator,  # pyright: ignore[reportArgumentType]
+                    a, b, spin, clock, sink, stop, ropes=ropes, **logged)  # pyright: ignore[reportArgumentType]
+    return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
 
 
 def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = None) -> tuple[TripResult, list]:
-    """Runs the trip and checks what every trip keeps (tests 11 and 14): a `TripResult` back (no raise), records that
-    keep R3, the last record's outcome as the trip's, `attempts == len(records)`, attempt numbers 1, 2, ..., no
-    `release_all`, and `lost` as expected (None on every trip but test 8's lost ones)."""
+    """Runs the trip and checks what every trip keeps (`kept`) and that no path called `release_all`."""
     result = rig.trip.run(sighting(pos=rune_pos), 1, 2)
     records = list(rig.sink.attempts)
+    kept(result, records, lost)
+    assert rig.layer.released == 0
+    return result, records
+
+
+def kept(result, records: list, lost: str | None = None) -> None:
+    """What every trip keeps (tests 11 and 14): a `TripResult` back (no raise), records that keep R3, the last
+    record's outcome as the trip's, `attempts == len(records)`, attempt numbers 1, 2, ..., and `lost` as expected
+    (None on every trip but test 8's lost ones)."""
     assert isinstance(result, TripResult)
     assert result.rune == RUNE
     assert result.attempts == len(records)
@@ -167,8 +226,6 @@ def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = No
     for rec in records:
         assert set(attempt_to_json(rec)) == ATTEMPT_KEYS
     assert result.lost == lost
-    assert rig.layer.released == 0
-    return result, records
 
 
 def read_value(rig: Rig, stamp_ns: int):
@@ -272,12 +329,22 @@ def test_in_reach_fresh_read_needs_no_approach(rg, monkeypatch):
 
 
 def test_rune_position_follows_the_watch(rg, monkeypatch):
-    """Step 2: rune_pos is the watch's latest position of the same rune number (it moved 1 px, inside moved_px)."""
-    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED])
+    """Step 2: rune_pos is the watch's latest position of the same rune number (it moved 1 px, inside moved_px); cycle
+    2's fresh read is out of reach, so its approach gets that position too (review RUNE235-U22R1 m1)."""
+    approached = []
+    real_run = trip_module.Approach.run
+
+    def spy(self, rune_pos, lap, leg):
+        approached.append(rune_pos)
+        return real_run(self, rune_pos, lap, leg)
+
+    monkeypatch.setattr(trip_module.Approach, "run", spy)
+    rig = make(rg, monkeypatch, [IN, OUT, IN], [O.FAILED, O.SOLVED])
     rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=(91, 60)))  # pyright: ignore
     _, records = run(rig, RUNE_POS)
     assert records[0].rune_pos == RUNE_POS and records[1].rune_pos == (91, 60)
     assert rig.attempts.outcomes[1]["rune_pos"] == (91, 60)
+    assert approached == [(91, 60)] and len(rig.walker.calls) == 1
 
 
 # ---- Test 4: gone in the wait ----
@@ -355,6 +422,23 @@ def test_stop_in_the_retry_wait(rg, monkeypatch):
     assert rig.clock.alarm_ns is not None
     assert 0 <= rec.start_ns - rig.clock.alarm_ns <= POLL_NS + TICK_NS
     assert len(rig.attempts.attempts) == 1
+
+
+def test_stop_and_gone_before_the_same_retry_slice_is_stopped(rg, monkeypatch):
+    """The stop is checked before the gone rune (C18 step 1's order; review RUNE235-U22R1 m2)."""
+    def on_write(rec):
+        if rec.attempt == 1:
+            rig.clock.alarm_ns = rec.end_ns + 2 * S
+            rig.watch.add(rec.end_ns + 2 * S, sighting(present=False, looks_absent=rig.watch.absent_looks))
+
+    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.STOPPED, IN)
+    rec = records[1]
+    assert rec.detail == "stopped in the retry wait" and rec.start_ns == rec.end_ns
+    assert rig.clock.alarm_ns is not None and 0 <= rec.start_ns - rig.clock.alarm_ns <= POLL_NS + TICK_NS
+    seen = rig.watch.latest()
+    assert seen is not None and seen.present is False  # the rune was gone by then too
 
 
 def test_stop_before_the_first_cycle(rg, monkeypatch):
@@ -555,6 +639,14 @@ def layer_calls(rig: Rig) -> list[tuple]:
 
 
 def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypatch, zones):
+    targets = []
+    real_target_node = trip_module.target_node
+
+    def spy(rg, rune_pos, params):
+        targets.append(rune_pos)
+        return real_target_node(rg, rune_pos, params)
+
+    monkeypatch.setattr(trip_module, "target_node", spy)
     rig = rope_trip(rg, monkeypatch, zones)
     rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
     result, records = run(rig, ROPE_RUNE)
@@ -570,6 +662,18 @@ def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypa
     assert second.outcome is O.SOLVED and second.char_pos == UP_THERE
     assert result == TripResult(RUNE, 2, O.SOLVED, UP_THERE)
     assert rig.attempts.attempts[1]["t_arrived_ns"] > rig.layer.times[0]
+    assert targets == [ROPE_RUNE]  # the rune's position, not the read Space was sent from (review RUNE236-U22R2 m2)
+
+
+def test_rope_keys_that_move_nothing_are_all_in_the_detail(rg, monkeypatch, zones):
+    """The reads stay HANGING through every rope key, so the order runs out: C15's order from (106, 45) toward the node
+    (105, 42), the keys joined by ", " (review RUNE236-U22R2 m1). Cycle 2's fresh read takes the shortcut again."""
+    rig = rope_trip(rg, monkeypatch, zones)
+    result, records = run(rig, ROPE_RUNE)
+    assert layer_calls(rig) == [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.LEFT,))]
+    assert records[0].detail == "no panel; off the rope: teleport UP, teleport UP, jump_off LEFT"
+    assert [rec.outcome for rec in records] == [O.NO_PANEL, O.SOLVED]
+    assert result == TripResult(RUNE, 2, O.SOLVED, HANGING)
 
 
 @pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed", "no_target"])
@@ -605,7 +709,7 @@ def test_a_stop_in_the_rope_hold_after_space_ends_the_trip(rg, monkeypatch, zone
     result, records = run(rig, ROPE_RUNE)
     assert result == TripResult(RUNE, 1, O.STOPPED, HANGING)
     (rec,) = records
-    assert rec.detail == "no panel" and rig.layer.calls == []
+    assert rec.detail == "no panel; stopped" and rig.layer.calls == []  # Approach.run's text (RUNE236-U22R2-D1 = A)
     assert 0 <= rec.end_ns - rig.positions.times[2] <= POLL_NS + 3 * TICK_NS
     assert len(rig.attempts.attempts) == 1
 
@@ -618,7 +722,7 @@ def test_a_stop_in_the_first_read_after_space_ends_the_trip(rg, monkeypatch, zon
     result, records = run(rig, ROPE_RUNE)
     assert result == TripResult(RUNE, 1, O.STOPPED, HANGING)
     (rec,) = records
-    assert rec.detail == "no panel" and rig.layer.calls == [] and rig.positions.reads == 3
+    assert rec.detail == "no panel; stopped" and rig.layer.calls == [] and rig.positions.reads == 3
     assert 0 <= rec.end_ns - rig.positions.times[2] <= POLL_NS + 3 * TICK_NS
 
 
@@ -630,7 +734,7 @@ def test_a_stop_in_the_settle_after_a_rope_key_ends_the_trip(rg, monkeypatch, zo
     result, records = run(rig, ROPE_RUNE)
     assert result == TripResult(RUNE, 1, O.STOPPED, UP_THERE)  # end_pos: leave_rope's last read
     (rec,) = records
-    assert rec.detail == "no panel; off the rope: teleport UP" and rec.char_pos == HANGING
+    assert rec.detail == "no panel; off the rope: teleport UP; stopped" and rec.char_pos == HANGING
     assert layer_calls(rig) == [("teleport", (Key.UP,))]
     assert MIN_SETTLE_NS <= rig.positions.times[-1] - rig.layer.times[0] < MIN_SETTLE_NS + POLL_NS
     assert 0 <= rec.end_ns - rig.positions.times[-1] <= POLL_NS + 3 * TICK_NS
@@ -642,7 +746,7 @@ def test_a_rope_key_on_a_link_down_ends_the_trip(rg, monkeypatch, zones):
     rig.layer.fail_next["teleport"] = [InputError.LINK_LOST]
     result, records = run(rig, ROPE_RUNE)
     assert result == TripResult(RUNE, 1, O.LINK_DOWN, HANGING)
-    assert records[0].detail == "no panel"  # no key was sent
+    assert records[0].detail == "no panel; rope key: link down"  # no key was sent; Approach.run's text (U22R2-D1)
     assert layer_calls(rig) == [("teleport", (Key.UP,))] and len(rig.attempts.attempts) == 1
 
 
@@ -685,3 +789,109 @@ def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, wit
         assert rig.walker.calls == [] and rig.layer.calls == []
         assert call["t_arrived_ns"] == rig.positions.times[0] + TICK_NS
         assert result == TripResult(RUNE, 1, O.SOLVED, hanging)
+
+
+# ---- Test 12: end to end with the real attempt and outcome read (C16's and C17's fakes) ----
+
+E2E_PANEL = (40, 20, 160, 60)  # full-frame px on a 200 x 100 frame, as C16's tests
+E2E_ARROWS = (Arrow.UP, Arrow.LEFT, Arrow.DOWN, Arrow.RIGHT)
+GONE_NS = S + S // 2  # the minimap shows the rune until here, after the keys (asserted), then no more
+
+
+class MinimapLocator:
+    """A `RuneLocator` stand-in for the outcome read: the rune at RUNE_POS on a minimap that is not all zeros, nothing
+    on one that is (the read hands the locator a copy, so it goes by content)."""
+
+    def locate_all(self, minimap_rgb):
+        return Success((RuneMatch(RUNE_POS, 1.0),) if minimap_rgb.any() else ())
+
+
+def real_parts(clock):
+    """C16's static panel on the second frame (FakeFrames, FakePanelDetector, four arrows from FakeArrowDetector,
+    FakeSpin unused) and C17's TimedShared: the rune on the minimap from the start, then from GONE_NS a new minimap
+    without it every 30 ms."""
+    boxes = tuple(ArrowBox(cls=c, conf=0.9, xyxy=(10.0 + 25 * i, 10.0, 30.0 + 25 * i, 30.0))
+                  for i, c in enumerate(E2E_ARROWS))
+    timeline = [(0, np.ones((8, 8, 3), np.uint8))]
+    timeline += [(GONE_NS + k * 30_000_000, np.zeros((8, 8, 3), np.uint8)) for k in range(10)]
+    return (FakeFrames([np.zeros((100, 200, 3), np.uint8)], clock=clock), TimedShared(clock, timeline),
+            MinimapLocator(), FakePanelDetector([None, E2E_PANEL]), FakeArrowDetector([boxes]), FakeSpin())
+
+
+def test_end_to_end_with_the_real_attempt_and_outcome_read(rg, monkeypatch):
+    rig = make(rg, monkeypatch, [IN], parts=real_parts)
+    result, records = run(rig)
+    frames, shared = rig.parts[0], rig.parts[1]
+    assert result == TripResult(RUNE, 1, O.SOLVED, IN)
+    space_from = rig.positions.times[0] + TICK_NS  # the fresh read, in reach: no approach
+    assert rig.layer.calls == [("tap", (Key.SPACE,), space_from),
+                               ("sequence", ((Key.UP, Key.LEFT, Key.DOWN, Key.RIGHT),), frames.stamps[1])]
+    assert rig.layer.times[1] < GONE_NS  # the keys came before the rune left the minimap
+    (rec,) = records
+    names = ("UP", "LEFT", "DOWN", "RIGHT")
+    assert (rec.outcome, rec.read, rec.pressed, rec.detail) == (O.SOLVED, names, names, "rune absent on 5 frames")
+    assert (rec.char_pos, rec.spinning_method, rec.accuracy_unverified) == (IN, None, False)
+    assert rec.end_ns > GONE_NS + 4 * 30_000_000  # the fifth minimap without the rune was read
+    assert rig.walker.calls == [] and frames.burst_calls == [] and shared.reads > 0
+    assert rig.attempts.attempts == []  # ScriptedAttempts was not installed: the real ones ran
+
+
+# ---- Test 13: the sim, the rig of C15's sim tests: a knock-off between the attempts ----
+
+FLOOR_RUNE = (90, 57)  # C15's floor rune: ground (90, 60) on the floor line; target node (82, 60)
+TOP = (101.0, 24.0)  # on the top platform (C15 test 5 starts there)
+
+
+def knock_off(world: SimWorld, clock: SimClock) -> None:
+    """Moves the character to TOP at once: `world.pos`, and a "knockback" effect ending there, because the sim's reads
+    follow the last effect (`SimWorld.position_at`), not `pos`."""
+    world.effects.append(MoveEffect("knockback", world.pos, TOP, clock.now_ns(), 0.0, ()))
+    world.pos = TOP
+
+
+def test_sim_a_knock_off_between_attempts_walks_to_the_node_again(ff2, monkeypatch):
+    """NoiseConfig.off(), use_stimulus=False, ScriptedAttempts FAILED then SOLVED; once record 1 is written the test
+    knocks the character to the top platform, so cycle 2's fresh read is out of reach: one more walk_leg, and in reach
+    before attempt 2."""
+    params = SimParams()
+    world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, params, NoiseConfig.off(), np.random.default_rng(1),
+                     ff2.rotation[0].minimap_position)
+    clock = SimClock()
+    layer = InputLayer(SimLink(world, clock, params), TimingModel(np.random.default_rng(2001)))
+    positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1001))
+    walker = RouteWalker(ff2.rg, ff2.rotation, layer, positions, clock, MemorySink(), np.random.default_rng(3001),
+                         WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
+    legs: list[int] = []
+    walk_leg = walker.walk_leg
+
+    def counted(lap, leg, src, dst):
+        legs.append(clock.now_ns())
+        return walk_leg(lap, leg, src, dst)
+
+    released: list[int] = []
+    monkeypatch.setattr(walker, "walk_leg", counted)
+    monkeypatch.setattr(layer, "release_all", lambda: released.append(1))
+    at_attempt: list[tuple[int, tuple[float, float]]] = []
+    scripted = ScriptedAttempts([O.FAILED, O.SOLVED]).install(monkeypatch, trip_module)
+    scripted.on_attempt = lambda k: at_attempt.append((clock.now_ns(), world.pos))
+
+    def on_write(rec):
+        assert rec.attempt <= 4, "the sim trip did not end"
+        if rec.attempt == 1:
+            knock_off(world, clock)
+
+    sink = HookSink(on_write)
+    watch = FakeWatch(FakeClock(), [(0, sighting(pos=FLOOR_RUNE))])  # its own clock: the one entry is always due
+    trip = RuneTrip(ff2.rg, walker, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
+                    object(), object(), object(), clock, sink, threading.Event(), use_stimulus=False)  # pyright: ignore[reportArgumentType]
+    result = trip.run(sighting(pos=FLOOR_RUNE), 1, 2)
+    records = list(sink.attempts)
+    kept(result, records)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED]
+    (t1, pos1), (t2, pos2) = at_attempt
+    assert len(legs) == 2 and legs[0] < t1 < legs[1] < t2  # cycle 2 walked to the node again
+    for pos in (pos1, pos2):
+        assert in_reach((round(pos[0]), round(pos[1])), FLOOR_RUNE, RuneParams()), pos
+    assert records[1].char_pos is not None and in_reach(records[1].char_pos, FLOOR_RUNE, RuneParams())
+    assert scripted.attempts[1]["t_arrived_ns"] > legs[1]
+    assert result.end_pos == records[1].char_pos and released == []
