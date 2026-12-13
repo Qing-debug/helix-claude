@@ -647,6 +647,9 @@ class RunModel:
         d = event.data
         self.ended, self.end_reason = True, d["reason"]
         code = "" if d["code"] is None else f" (exit code {d['code']})"
+        if d["reason"] == "capture_broken":  # H156: the 10 s rule fired with Helix's own screen capture down
+            return [f"{stamp} run ended: capture_broken{code}: Helix's screen capture stopped working and starting it "
+                    "again kept failing, so the run stopped"]
         return [f"{stamp} run ended: {d['reason'] or 'no reason'}{code}"]
 
     # -----------------------------------------------------------------------------------------------------------
