@@ -52,7 +52,7 @@ from src.rune_solver.saved_frames import save_frames, save_outcome_case
 from src.rune_solver.solve import AttemptResult, OutcomeRead, attempt, read_outcome
 from src.rune_solver.spawn import RuneLocator
 from src.rune_solver.spinning import SpinSolver
-from src.rune_solver.trip_graph import TripMap, TripWalker, build_trip_graph
+from src.rune_solver.trip_graph import TripMap, TripWalker, back_node, build_trip_graph
 from src.rune_solver.watch import RuneSighting, RuneWatch
 
 _NS_PER_S = 1_000_000_000
@@ -556,6 +556,8 @@ class Approach:
 # Step 7: the outcomes of an attempt cycle that end the trip (BAD_MINIMAP and NO_ROUTE end the run too, H150, H157)
 _TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.STOPPED, AttemptOutcome.LINK_DOWN,
                         AttemptOutcome.BAD_MINIMAP, AttemptOutcome.NO_ROUTE})
+# C18b rule 6: the trip's ends after which the run goes on, so the trip walks back onto the map from ground it lacks
+_WALK_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE})
 
 
 @dataclass(frozen=True)
@@ -633,7 +635,8 @@ class RuneTrip:
         """The trip of `sighting`'s rune (C18): cycles until it ends (step 7, R9). `lap` and `leg` are the rotation
         leg that just ended, for the approach's `walk_leg` labels only. Never raises: `Approach.run`, `attempt` and
         `read_outcome` never raise (C15-C17), so there is no `try`. Never calls `release_all` (R7: `stop_now` does)
-        and writes no `walk_leg` record (hard rule 6)."""
+        and writes no `walk_leg` record (hard rule 6). A trip that ends SOLVED or RUNE_GONE on ground the map lacks
+        walks back onto the map first (`_back_onto_the_map`, C18b rule 6)."""
         params = self._params
         clock = self._clock
         trip_no = self._trips.get(sighting.rune, 0) + 1  # this rune's trip number, for step 5's folders
@@ -646,16 +649,16 @@ class RuneTrip:
             trip.n += 1
             if prev_end_ns is not None:
                 ended = self._retry_wait(trip, prev_end_ns)
-                if ended is not None:
-                    return ended
+                if ended is not None:  # STOPPED, or RUNE_GONE and then rule 6
+                    return self._back_onto_the_map(ended, built, lap, leg)
             # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked).
             start_ns = clock.now_ns()
             if self._stop.is_set():
                 return self._end(trip, start_ns, start_ns, None, AttemptOutcome.STOPPED, "stopped before the attempt")
             seen = self._sighting(trip.rune)
-            if seen is None:
-                return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE,
-                                 "rune gone before the attempt")
+            if seen is None:  # rule 6 from the second cycle on (the first has built no trip graph yet)
+                return self._back_onto_the_map(self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE,
+                                                         "rune gone before the attempt"), built, lap, leg)
             trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
             # C18b rule 2: the trip graph, its walker and its approach, built in the first cycle after the gone check
             # and again only when the rune's ground point moved (the watch may move the rune by up to moved_px). A
@@ -759,8 +762,8 @@ class RuneTrip:
                     and res.read is not None and res.pressed is not None):
                 trip.failed |= {(res.read, res.pressed)}
             # Step 7: the end, or the next cycle.
-            if outcome in _TRIP_ENDS:
-                return TripResult(trip.rune, trip.n, outcome, trip.end_pos)
+            if outcome in _TRIP_ENDS:  # after SOLVED, rule 6
+                return self._back_onto_the_map(TripResult(trip.rune, trip.n, outcome, trip.end_pos), built, lap, leg)
             prev_end_ns = end_ns
 
     def _build(self, point: tuple[int, int]) -> tuple[TripWalker, Approach] | str:
@@ -775,6 +778,28 @@ class RuneTrip:
         approach = Approach(walker, self._layer, self._positions, self._clock, self._stop, self._params,
                             self._use_stimulus, self._ropes, self._log)
         return walker, approach
+
+    def _back_onto_the_map(self, result: TripResult, built: tuple[TripWalker, Approach] | None, lap: int,
+                           leg: int) -> TripResult:
+        """C18b rule 6: `result` unchanged, after one `walk_leg` of the trip walker to `back_node` (the map node the
+        trip graph reaches most cheaply from the rune's node) when all hold: the trip ends SOLVED or RUNE_GONE (the run
+        goes on), its trip graph has the rune's own node (`added`), its last read (`result.end_pos`) exists, and the
+        map's own graph places that read by neither `attach` nor `attach_standing` (the two tests the rotation walker
+        will apply, H85). `back_node` None: no walk. The walk writes no record and no line, and its outcome changes
+        nothing (a stop is seen by the rotation walker too; a failed walk back leaves the next rotation leg to H85,
+        H149 and H153). Every other end returns `result` with no walk: the run ends."""
+        if result.outcome not in _WALK_BACK or built is None:
+            return result
+        walker = built[0]
+        pos = result.end_pos
+        rg = self._trip_map.rg  # the map's own graph, not the trip graph
+        if (not walker.tg.added or pos is None
+                or is_successful(attach(rg, pos)) or is_successful(attach_standing(rg, pos))):
+            return result
+        node = back_node(walker.tg, self._trip_map)
+        if node is not None:
+            walker.walk_leg(lap, leg, None, node)
+        return result
 
     def _retry_wait(self, trip: _Trip, prev_end_ns: int) -> TripResult | None:
         """C18 step 1 (DC5): wait until `prev_end_ns + retry_wait_s` in slices of min(poll_s, the time left), each

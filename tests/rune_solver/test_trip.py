@@ -59,8 +59,10 @@ from src.input.link import InputError
 from src.input.protocol import Key
 from src.input.timing import TimingModel
 from src.route.leg_log import LegOutcome
+from src.route.locate import attach, attach_standing
 from src.route.params import MovementParams
 from src.route.ports import STALE
+from src.route.position import DOT_TO_FOOT_PX
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
@@ -72,7 +74,7 @@ from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.saved_frames import load_frames, load_outcome_cases, save_outcome_case
 from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, ground_point, in_reach
-from src.rune_solver.trip_graph import TripMap, TripWalker
+from src.rune_solver.trip_graph import TripMap, TripWalker, back_node
 from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -770,6 +772,23 @@ def test_no_route_in_a_later_cycle_drops_the_no_key_claim(rg, monkeypatch, first
     assert len(rig.walker.calls) == walks and len(rig.attempts.attempts) == tries
 
 
+def test_an_approach_that_made_no_walk_keeps_the_no_key_claim(rg, monkeypatch):
+    """C18b rule 4's flag (review of RUNE247-C18bB3a2): with approach_legs 0 the approach ends UNREACHED (not lost)
+    before any walk_leg, so in cycle 2, after the retry wait, rule 3a's no route still gives line 4a: the trip has
+    made no walk_leg and no attempt, and no key went out."""
+    text = "no path from (70, 60) to (90, 63)"
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], no_route=[None, text], sink=sink, log=log,
+               params=RuneParams(approach_legs=0))
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.NO_ROUTE, OUT)
+    assert [rec.outcome for rec in records] == [O.UNREACHED, O.NO_ROUTE]
+    assert records[0].detail == "off the rune's platform after 0 walks to (90, 63)"
+    assert logged == [(line_4ab(RUNE_POS, (90, 63), OUT, no_key=True), 1)]
+    assert rig.walker.calls == [] and rig.attempts.attempts == [] and rig.layer.calls == []
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
@@ -820,6 +839,103 @@ def test_graph_kept_and_rebuilt(rg, monkeypatch, moved):
     tg = rig.walker.tg
     assert tg is not None and dsts[0] is dsts[1] and dsts[0] is tg.node
     assert rig.walker.route_checks == [OUT, OUT]  # rule 3a in cycles 2 and 3, on the graph of that cycle
+
+
+# ---- T7: the walk back onto the map (C18b rule 6) ----
+
+@functools.cache
+def _ledge() -> tuple[tuple[int, int], tuple[int, int]]:
+    """G7's ledge point and the floor node under it, computed from the map as test_trip_graph.py's `ledge` does:
+    straight above the first floor node (node_map order) by half the class's vertical reach, where the map's `attach`
+    places no read."""
+    ff2 = _ff2()
+    nodes = list(ff2.agent.node_map.values())
+    floor_y = max(node.minimap_position[1] for node in nodes)
+    for node in nodes:
+        x, y = node.minimap_position
+        point = (x, y - ff2.rg.reach_v // 2)
+        if y == floor_y and not is_successful(attach(ff2.rg, point)):
+            return point, node.minimap_position
+    pytest.fail("no floor node has a point above it that the map cannot place")
+
+
+def _icon(ground: tuple[int, int]) -> tuple[int, int]:
+    """The rune whose ground point is `ground` (rune_dy_px 0)."""
+    return ground[0], ground[1] - DOT_TO_FOOT_PX
+
+
+BACK, NODE = "back_node", "the rune's node"  # where a walk_leg went: rule 6's walk back, or the approach's walk
+
+
+@pytest.mark.parametrize("case", ["solved_off_the_map", "solved_where_the_standing_rule_places",
+                                  "solved_where_attach_places", "gone_in_the_retry_wait", "stopped_in_the_retry_wait",
+                                  "link_down", "no_route", "lost", "walk_back_timed_out", "rune_node_is_a_map_node",
+                                  "no_back_node"])
+def test_walk_back_onto_the_map(rg, monkeypatch, case):
+    """T7 (C18b rule 6): a trip at G7's ledge that ends SOLVED, or RUNE_GONE in the retry wait, from a last read the
+    map's own graph places by neither `attach` nor `attach_standing` makes one more walk_leg, to `back_node`, with no
+    record and no line; its result stays as it was, also when that walk times out with no move. No walk back from a
+    read one of the two places (G7's point itself, which the standing rule snaps onto the platform above it; a read
+    just beyond a platform's end, which `attach` places), after STOPPED, LINK_DOWN, NO_ROUTE or a lost end, for a rune
+    whose ground point is a map node (`added` False), or when `back_node` finds no map node."""
+    ledge, floor = _ledge()
+    lx, ly = ledge
+    off_map = (lx - RuneParams().reach_px, ly)  # in reach of the ledge rune, at the reach_px edge
+    beyond_end = (lx - 1, ly - 3)
+    for read, by_attach, by_standing in ((off_map, False, False), (ledge, False, True), (beyond_end, True, False)):
+        assert in_reach(read, _icon(ledge), RuneParams())
+        assert (is_successful(attach(rg, read)), is_successful(attach_standing(rg, read))) == (by_attach, by_standing)
+    unlinked = (150, 13)  # UNLINKED_RUNE's ground point: no link reaches it, and the map places no read there
+    assert not is_successful(attach(rg, unlinked)) and not is_successful(attach_standing(rg, unlinked))
+    timed_out = {"legs": (LegOutcome.TIMED_OUT,), "leg_moves": 1}  # rule 3c's read after a walk with a move
+    # case: (ground point, reads, attempts, make's kwargs, then, (attempts, outcome, end_pos, lost), walks)
+    table = {
+        "solved_off_the_map": (ledge, [off_map], [O.SOLVED], {}, None, (1, O.SOLVED, off_map, None), [BACK]),
+        "solved_where_the_standing_rule_places": (ledge, [ledge], [O.SOLVED], {}, None, (1, O.SOLVED, ledge, None),
+                                                  []),
+        "solved_where_attach_places": (ledge, [beyond_end], [O.SOLVED], {}, None, (1, O.SOLVED, beyond_end, None), []),
+        "gone_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "gone",
+                                   (2, O.RUNE_GONE, off_map, None), [BACK]),
+        "stopped_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "stop",
+                                      (2, O.STOPPED, off_map, None), []),
+        "link_down": (ledge, [off_map], [O.LINK_DOWN, O.SOLVED], {}, None, (1, O.LINK_DOWN, off_map, None), []),
+        "no_route": (ledge, [OUT, off_map], [O.SOLVED], {**timed_out, "no_route": [None, "no path"]}, None,
+                     (1, O.NO_ROUTE, off_map, None), [NODE]),
+        "lost": (ledge, [OUT, off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
+                 (1, O.UNREACHED, off_map, "no_position"), [NODE]),
+        "walk_back_timed_out": (ledge, [off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
+                                (1, O.SOLVED, off_map, None), [BACK]),
+        "rune_node_is_a_map_node": (floor, [OUT, off_map], [O.SOLVED], timed_out, "gone",
+                                    (2, O.RUNE_GONE, off_map, None), [NODE]),
+        "no_back_node": (unlinked, [unlinked], [O.SOLVED], {}, None, (1, O.SOLVED, unlinked, None), []),
+    }
+    ground, reads, attempts, kwargs, then, (n, outcome, end_pos, lost), walks = table[case]
+    rune = _icon(ground)
+    sink, logged, log = logging_sink()
+
+    def on_write(rec):  # 2 s into the retry wait after cycle 1: the rune goes, or the stop comes
+        if rec.attempt == 1 and then == "gone":
+            rig.watch.add(rec.end_ns + 2 * S, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
+        elif rec.attempt == 1 and then == "stop":
+            rig.clock.alarm_ns = rec.end_ns + 2 * S
+
+    sink.on_write = on_write
+    rig = make(rg, monkeypatch, reads, attempts, rune_pos=rune, sink=sink, log=log, **kwargs)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig, rune, lost=lost)
+    assert result == TripResult(RUNE, n, outcome, end_pos, lost)  # the walk back changes nothing in the result
+    assert len(records) == n and records[-1].outcome is outcome  # and writes no record
+    tg = rig.walker.tg
+    assert tg is not None and tg.added is (case != "rune_node_is_a_map_node")
+    back = back_node(tg, trip_map(rg))
+    assert (back is None) is (case == "no_back_node")
+    if BACK in walks:
+        assert back is not None and back is not tg.node and any(back is node for node in _ff2().agent.node_map.values())
+    want = [back if walk == BACK else tg.node for walk in walks]
+    assert [call[:3] for call in rig.walker.calls] == [(1, 2, None)] * len(want)
+    assert len(rig.walker.calls) == len(want) and all(call[3] is node for call, node in zip(rig.walker.calls, want))
+    assert [line for line, _ in logged] == ([line_4ab(rune, ground, off_map, no_key=False)] if case == "no_route"
+                                            else [])  # no line of the walk back's own
 
 
 def test_unreached_with_a_target_retries(rg, monkeypatch):
