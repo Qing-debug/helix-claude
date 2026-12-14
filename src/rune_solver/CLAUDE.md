@@ -105,7 +105,7 @@ Run from the repo root with the venv; `--help` of each was run at the commit nam
 - `python -m src.rune_solver.harness.spin_truth init|ingest|check-answers` makes the spinning clips from Hong's videos and checks his answers file; exit 0, 2 could not run or bad lines. Not run here: it needs his videos.
 - `python -m src.rune_solver.harness.eval_spin consistency|judge --data data/runes ...` runs every spinning candidate and judges them against his answers; exit 0, 2 could not run. Not run here: it needs `spin_truth/` and his `answers.csv`.
 - `python -m src.rune_solver.harness.eval_outcome --cases DIR [--report PATH]` replays saved outcome cases through `read_outcome`; exit 0 every labelled case read right, 1 any wrong, 2 could not run. It sends no key and starts no capture. Not run here: it needs saved cases.
-- `python -m pytest -q tests/rune_solver -m "not slow" -p no:cacheprovider`: 1183 passed, 36 deselected in 50.51 s (measured at the commit named above, Python 3.14.0, `HELIX_NO_ELEVATE=1`). `-m slow`: 36 passed in 30.10 s. `python tools/check.py --full` is the whole check.
+- `python -m pytest -q tests/rune_solver -m "not slow" -p no:cacheprovider`: 1189 tests (1225 with the slow ones, 36 of them slow), counted with `--collect-only` at 9349b95; the whole `--full` at 9349b95 passed (4779 passed, 10 skipped). The run times were measured earlier, at the commit named above, when it was 1183 passed, 36 deselected in 50.51 s (Python 3.14.0, `HELIX_NO_ELEVATE=1`) and `-m slow` 36 passed in 30.10 s. `python tools/check.py --full` is the whole check.
 
 ## Safety
 
