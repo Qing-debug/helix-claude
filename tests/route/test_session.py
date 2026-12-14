@@ -1433,6 +1433,22 @@ def test_an_untagged_link_record_posts_no_warning(env, monkeypatch):
                                       True), ("Bluetooth: the link reported a problem (link fault: LINK_LOST)", True)]
 
 
+def test_a_quiet_link_record_writes_no_line_and_posts_no_warning(env, monkeypatch):
+    """STATUS263-R I-1 (ruling STATUS263-R-D1 = A): the link's "PONG log full" WARNING is tagged quiet; the run shows
+    nothing for it, while a refused and a missed record around it still write their lines and post their warnings."""
+    def quiet() -> None:
+        LINK_LOG.warning("PONG log full (%d entries): dropping the oldest until take_pongs()", 4096,
+                         extra={link.WARNING_KIND: link.QUIET})
+
+    env.lines = []
+    _walk_logs(monkeypatch, quiet, _refused, quiet, _missed, quiet)
+    assert env.run() == 0
+    assert _warnings(env.events) == [session.REFUSED_WARNING, session.MISSED_WARNING]
+    assert _kinds(env.events)[-4:] == ["running", "warning", "warning", "ended"]
+    assert _bluetooth(env.lines) == [(REFUSED_LINE, True), (MISSED_LINE, True)]
+    assert not any("PONG" in text for text, _ in env.lines)
+
+
 @pytest.mark.parametrize("how", ["ends", "exception", "connect refused", "route refused", "cleanup KeyboardInterrupt",
                                  "walk KeyboardInterrupt"])
 def test_the_handler_is_removed_when_the_run_ends(env, monkeypatch, how):

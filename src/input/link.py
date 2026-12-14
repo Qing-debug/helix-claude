@@ -23,13 +23,16 @@ from src.input.protocol import (MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, Acce
 
 log = logging.getLogger("src.input.link")
 
-# The kind of the link warnings the app shows beside "Running" (H160, STATUS261-T2b): a record that means a key press
-# went wrong carries `extra={WARNING_KIND: REFUSED or MISSED}`, which `RunSession` reads off the record. The key is no
-# LogRecord attribute, "message", "asctime" (`Logger.makeRecord` raises KeyError for those) or "perf_ns" (the soak's
-# filter writes that one). The tag does not change a record's text, so the harness tools' log files read as before.
+# A tag on some WARNING records, `extra={WARNING_KIND: ...}`, that tells the app's run what to show (H160,
+# STATUS261-T2b): REFUSED or MISSED gets a warning beside "Running" (a refused command; an answer from the board that
+# did not come, which for a keepalive soft miss is no key press at all, A-FCdbg-D1); QUIET gets nothing shown
+# (STATUS263-R-D1). `RunSession` reads it off the record. The key is no LogRecord attribute, "message", "asctime"
+# (`Logger.makeRecord` raises KeyError for those) or "perf_ns" (the soak's filter writes that one). The tag does not
+# change a record's text, so the harness tools' log files read as before.
 WARNING_KIND = "helix_warning"
 REFUSED = "refused"  # the board refused a command (REJECTED)
 MISSED = "missed"    # an ACCEPTED, DONE or keepalive PONG did not come (or a DONE came with a status we cannot use)
+QUIET = "quiet"      # harmless bookkeeping (the PONG log is full): logged, not shown in the app
 
 # The board's advertised name and its two characteristics (Helix_BLE.ino setName and the *CHARACTERISTIC_UUID defines;
 # tests/input/test_firmware_constants.py checks they match).
@@ -265,7 +268,8 @@ class BleLink:
             dropped += 1
         if dropped and not self._pong_overflow_warned:
             self._pong_overflow_warned = True
-            log.warning("PONG log full (%d entries): dropping the oldest until take_pongs()", PONG_BUFFER_MAX)
+            log.warning("PONG log full (%d entries): dropping the oldest until take_pongs()", PONG_BUFFER_MAX,
+                        extra={WARNING_KIND: QUIET})
 
     def _drain_pongs(self) -> list[tuple[int, Pong]]:
         out = list(self._pongs)

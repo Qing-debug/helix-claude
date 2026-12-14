@@ -1237,7 +1237,24 @@ def test_the_tag_key_is_safe_on_a_record():
     filter writes `perf_ns`."""
     record = logging.LogRecord(LOGGER, logging.WARNING, __file__, 1, "x", None, None)
     assert L.WARNING_KIND not in vars(record) and L.WARNING_KIND not in ("message", "asctime", "perf_ns")
-    assert (L.REFUSED, L.MISSED) == ("refused", "missed")
+    assert (L.REFUSED, L.MISSED, L.QUIET) == ("refused", "missed", "quiet")
+
+
+def test_a_full_pong_log_logs_one_quiet_record(board, monkeypatch, caplog):
+    """STATUS263-R I-1: the PONG log filling up is bookkeeping, not a problem; its WARNING is tagged quiet so the app
+    shows no line for it (the record and its text are as before: test_pong_buffer_bound)."""
+    monkeypatch.setattr(L, "PONG_BUFFER_MAX", 3)
+    monkeypatch.setattr(L, "KEEPALIVE_PERIOD_S", 100.0)  # keep keepalive PONGs out of the count
+    lk = connected_link(board)  # 1 PONG
+    try:
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            for _ in range(4):
+                assert is_successful(lk.ping())
+        records = link_warnings(caplog)
+        assert tags(records) == [L.QUIET]
+        assert records[0].getMessage() == "PONG log full (3 entries): dropping the oldest until take_pongs()"
+    finally:
+        lk.close()
 
 
 def test_a_rejected_command_logs_a_refused_record(link, board, caplog):

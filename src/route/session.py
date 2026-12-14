@@ -56,8 +56,9 @@ Rulings this builds on top of the plan text:
   ran out of `LEG_TIMEOUT_S`, and the link's `refused` and `missed` (STATUS261-T2b): for the length of `run()`
   (installed before connect, removed after the cleanup's last step) `_LinkWarnings` sits on the `src.input.link` logger
   at level WARNING, writes every link warning as one `Bluetooth: ...` console line and asks `_warn` for a record that
-  `link.py` tagged (`link.WARNING_KIND`: a REJECTED, a missed ACCEPTED or DONE, a DONE with a status it cannot use, a
-  keepalive soft miss). The recorder's "Recording stopped" warning does not go through `_warn`.
+  `link.py` tagged `refused` or `missed` (`link.WARNING_KIND`: a REJECTED, a missed ACCEPTED or DONE, a DONE with a
+  status it cannot use, a keepalive soft miss). A record tagged `quiet` (the PONG log is full, harmless) gets no line
+  and no warning (STATUS263-R-D1). The recorder's "Recording stopped" warning does not go through `_warn`.
 - B19-D2 (re-run into a used --out): the CLI refuses with exit 2, before capture starts or any file is written, when
   `--out` is an existing file or holds any of `OUT_FILES`'s eight names (`check_out`).
 
@@ -110,7 +111,7 @@ from src.classes.classes import CharacterClass, Kanna
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.rope_file import read_ropes, rope_file_for
 from src.input.input_layer import InputLayer, Link
-from src.input.link import MISSED, REFUSED, WARNING_KIND, BleLink
+from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink
 from src.input.timing import TimingModel
 from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -151,7 +152,8 @@ STUCK_WARNING = f"The character did not reach a stop in {LEG_TIMEOUT_S:g} s and 
 # and W4 of STATUS261; W3 is the example Hong read in the question).
 REFUSED_WARNING = "The board refused a key press."
 MISSED_WARNING = "The Bluetooth link missed an answer from the board."
-# Every WARNING (or worse) record of the link gets one console line: "Bluetooth: <sentence> (<the record's text>)".
+# Every WARNING (or worse) record of the link gets one console line: "Bluetooth: <sentence> (<the record's text>)",
+# except one tagged `QUIET` (the PONG log is full), which gets none (STATUS263-R-D1).
 _LINK_SENTENCES = {REFUSED: "the board refused a key press", MISSED: "the link missed an answer from the board"}
 _LINK_OTHER = "the link reported a problem"
 _LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
@@ -290,9 +292,10 @@ class _LinkWarnings(logging.Handler):
     """The link's warnings for one run (H160, STATUS261-T2b): installed on the `src.input.link` logger for the length
     of `RunSession.run()`, at level WARNING (the logger's own level is left alone: the harness tools set it). Each
     record is one console line through the session's `log`, as an error; a record tagged `refused` or `missed`
-    (`link.WARNING_KIND`) also asks `RunSession._warn` for its warning beside "Running". It runs on the link's thread,
-    only when the link logs a warning; `log` and `on_event` are queue puts in the app. With this handler on the logger,
-    Python's last-resort handler no longer prints the record to the terminal, so the CLI shows each line once."""
+    (`link.WARNING_KIND`) also asks `RunSession._warn` for its warning beside "Running", and one tagged `quiet` gets
+    no line and no warning (STATUS263-R-D1). It runs on the link's thread, only when the link logs a warning; `log`
+    and `on_event` are queue puts in the app. With this handler on the logger, Python's last-resort handler no longer
+    prints the record to the terminal, so the CLI shows each line once."""
 
     def __init__(self, log: Callable[[str, bool], None], warn: Callable[[str, str], None]) -> None:
         super().__init__()
@@ -303,6 +306,8 @@ class _LinkWarnings(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             kind = str(getattr(record, WARNING_KIND, ""))
+            if kind == QUIET:
+                return
             self._line(f"Bluetooth: {_LINK_SENTENCES.get(kind, _LINK_OTHER)} ({record.getMessage()})", True)
             if kind in _LINK_WARNINGS:
                 self._warn(kind, _LINK_WARNINGS[kind])
