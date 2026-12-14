@@ -37,6 +37,7 @@ from src.route.leg_log import LegOutcome
 from src.route.locate import attach
 from src.route.params import MovementParams
 from src.route.ports import STALE
+from src.route.position import DOT_TO_FOOT_PX
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
@@ -100,6 +101,30 @@ def _trip_graph(point: tuple[int, int]) -> TripGraph:
 def _rune_node(rune: tuple[int, int], params: RuneParams = RuneParams()) -> Node:
     """The rune's node: the trip graph's node at the rune's ground point (C18b rule 1)."""
     return _trip_graph(ground_point(rune, params)).node
+
+
+@functools.cache
+def _ledge_rune() -> tuple[int, int]:
+    """The rune whose ground point is G7's ledge point, computed from the map as test_trip_graph.py's `ledge` does:
+    straight above the first floor node (node_map order) by half the class's vertical reach, where the map's own graph
+    places no read. The icon centre is DOT_TO_FOOT_PX above that point (rune_dy_px 0)."""
+    ff2 = _ff2()
+    nodes = list(ff2.agent.node_map.values())
+    floor_y = max(node.minimap_position[1] for node in nodes)
+    for node in nodes:
+        x, y = node.minimap_position
+        point = (x, y - ff2.rg.reach_v // 2)
+        if y == floor_y and not is_successful(attach(ff2.rg, point)):
+            return (point[0], point[1] - DOT_TO_FOOT_PX)
+    pytest.fail("no floor node has a point above it that the map cannot place")
+
+
+LEDGE = "ledge"  # stands for _ledge_rune() in a parametrize list (the point is computed from the map, not typed in)
+
+
+def _fixture_rune(rune: tuple[int, int] | str) -> tuple[int, int]:
+    assert isinstance(rune, tuple) or rune == LEDGE, rune
+    return rune if isinstance(rune, tuple) else _ledge_rune()
 
 
 @pytest.fixture(scope="module")
@@ -189,23 +214,39 @@ class Sim:
 
 
 REACH_1 = RuneParams(reach_px=1)  # tests 8 and 10: a reach smaller than the walker's arrive_px (2)
+SIM_CAP_NS = 300 * S  # a sim run's simulated-time cap (two 60 s legs and their settles take far less)
+
+
+class _CappedSimClock(SimClock):
+    """A `SimClock` that sets the run's `stop` once SIM_CAP_NS of simulated time has passed, so a sim run that never
+    ends fails as STOPPED instead of hanging."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        super().__init__()
+        self._start_ns = self.now_ns()
+        self._stop = stop
+
+    def advance(self, ns: int) -> None:
+        super().advance(ns)
+        if self.now_ns() - self._start_ns >= SIM_CAP_NS:
+            self._stop.set()
 
 
 def _sim(ff2: FF2, start: tuple[int, int], noise: NoiseConfig | None = None, seed: int = 1, *,
          rune: tuple[int, int] = FLOOR_RUNE, rune_params: RuneParams = RuneParams()) -> Sim:
     """tests/route/test_walker_leg.py's rig (SimWorld, SimLink, SimPositionSource under one SimClock, a real
     InputLayer), with the trip's own walker: a `TripWalker` on `rune`'s trip graph with a 60 s leg timeout (C18b), and
-    one seed for every random draw."""
+    one seed for every random draw. The clock caps the run (`_CappedSimClock`)."""
     noise = NoiseConfig.off() if noise is None else noise
     params = SimParams()
     world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, params, noise, np.random.default_rng(seed), start)
-    clock = SimClock()
+    stop = threading.Event()
+    clock = _CappedSimClock(stop)
     link = SimLink(world, clock, params)
     positions = SimPositionSource(world, clock, noise.miss_p, np.random.default_rng(seed + 1000))
     layer = InputLayer(link, TimingModel(np.random.default_rng(seed + 2000)))
     tm = ff2_trip_map(ff2.agent, ff2.rg, rng=np.random.default_rng(seed + 3000),
                       config=WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
-    stop = threading.Event()
     walker = TripWalker(_trip_graph(ground_point(rune, rune_params)), tm, layer, positions, clock, stop,
                         log=print, ropes=RopeZones.EMPTY)
     approach = Approach(walker, layer, positions, clock, stop, rune_params, use_stimulus=False)
@@ -271,11 +312,13 @@ def _keys(f: Fakes) -> list[tuple]:
     return [(name, args) for name, args, _ in f.layer.calls]
 
 
-# ---- Test 3: in reach on every rune position, noise off ----
+# ---- Test A1 (C18b; C15 tests 3 and 4 on the trip graph): in reach on every fixture rune ----
 
 
 @pytest.mark.parametrize("rune", RUNE_POSITIONS)
-def test_sim_noise_off_reaches_every_rune_position(ff2: FF2, rune):
+def test_in_reach_on_every_fixture_rune(ff2: FF2, rune):
+    # Noise off, from the first rotation node: every RUNE_POSITIONS entry ends in reach. G7's ledge point is not run
+    # here: the sim terrain has no ground at it (RUNE247-C18bB2p2a-D1).
     sim = _sim(ff2, ff2.rotation[0].minimap_position, rune=rune)
     result = _run(sim.approach, rune)
     assert result.outcome is None, result
@@ -286,23 +329,45 @@ def test_sim_noise_off_reaches_every_rune_position(ff2: FF2, rune):
     assert in_reach((round(x), round(y)), rune, RuneParams()), sim.world.pos
 
 
-# ---- Test 4: B's default noise ----
-
-
-def test_sim_with_b_noise_ends_in_reach_at_least_95_percent_of_the_time(ff2: FF2):
+def test_in_reach_on_every_fixture_rune_in_95_of_100_runs_with_b_noise(ff2: FF2):
+    # B's default noise (no-ops, overshoots, landing offsets, misses), 100 seeded runs: seed k walks to the fixture
+    # runes of the test above in turn. At least 95 end in reach, every other one UNREACHED (never STOPPED, which the
+    # sim cap would give, LINK_DOWN or NO_ROUTE); a run is the same on its seed again.
     start = ff2.rotation[0].minimap_position
+    runes = RUNE_POSITIONS
 
-    def seed_results(seed: int) -> list[ApproachResult]:
-        return [_run(_sim(ff2, start, NoiseConfig(), seed, rune=rune).approach, rune) for rune in RUNE_POSITIONS]
+    def seeded(seed: int) -> ApproachResult:
+        rune = runes[(seed - 1) % len(runes)]
+        return _run(_sim(ff2, start, NoiseConfig(), seed, rune=rune).approach, rune)
 
-    by_seed = {seed: seed_results(seed) for seed in range(1, 21)}
-    results = [r for rs in by_seed.values() for r in rs]
+    results = [seeded(seed) for seed in range(1, 101)]
     reached = sum(r.outcome is None for r in results)
-    print(f"C15 test 4: {reached}/{len(results)} approaches in reach with B's default noise (seeds 1-20)")
+    print(f"C18b A1: {reached}/100 approaches in reach with B's default noise (seeds 1-100, the fixture runes in turn)")
     for r in results:
         assert r.outcome in (None, UNREACHED), r
-    assert reached >= 0.95 * len(results)
-    assert seed_results(1) == by_seed[1]  # deterministic per seed
+    assert reached >= 95
+    assert [seeded(seed) for seed in range(1, len(runes) + 1)] == results[:len(runes)]  # deterministic per seed
+
+
+# ---- Test A2 (C18b): the target is the rune's node ----
+
+
+@pytest.mark.parametrize("rune", [*RUNE_POSITIONS, LEDGE])
+def test_target_is_the_rune_node(rg: RouteGraph, rune):
+    # ApproachResult.target is the rune's ground point, and the first walk_leg goes to the trip graph's node there
+    # (C18b rule 1; (65, 57)'s ground point (65, 60) is a map node's own, which is then the rune's node).
+    rune = _fixture_rune(rune)
+    point = ground_point(rune, RuneParams())
+    f = _fakes(rg, [point], rune=rune)  # in reach at the ground point after the walk_leg
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, rune)
+    assert result.outcome is None, result
+    assert result.target == point
+    tg = f.walker.tg
+    assert tg.point == point and tg.node.minimap_position == point
+    assert len(f.walker.calls) == 1
+    _, _, src, dst = f.walker.calls[0]
+    assert src is None and dst is tg.node
 
 
 # ---- Test 5: knock-off ----

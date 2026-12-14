@@ -49,6 +49,7 @@ RUNE_POSITIONS = ((90, 57), (52, 42), (95, 21), (110, 39), (34, 57), (65, 57))
 ON_LINE = (90, 60)  # on the floor's line, between the map nodes (82, 60) and (99, 60)
 UNLINKED = (150, 13)  # a point no link reaches (the plan's G2 and G5)
 MAP_NODE = (65, 60)  # a map node's own position (G3)
+NEAR_MAP_NODE = (66, 60)  # 1 px right of MAP_NODE: a new node exactly here, never the map node (orch240-1, G1)
 FLOOR_READ = (82, 60)  # a map node on the floor
 OFF_GRAPH = (5, 5)  # a read neither graph places
 S = 1_000_000_000
@@ -150,9 +151,9 @@ def ledge(ff2: FF2) -> tuple[Node, tuple[int, int]]:
 # ---- G1: the rune's node ----
 
 
-@pytest.mark.parametrize("dy", [0, -5, 6], ids=["on the line", "5 px above", "6 px below"])
-def test_rune_node_sits_exactly_at_the_point(ff2: FF2, dy: int):
-    point = (ON_LINE[0], ON_LINE[1] + dy)
+@pytest.mark.parametrize("point", [ON_LINE, (ON_LINE[0], ON_LINE[1] - 5), (ON_LINE[0], ON_LINE[1] + 6), NEAR_MAP_NODE],
+                         ids=["on the line", "5 px above", "6 px below", "1 px from a map node"])
+def test_rune_node_sits_exactly_at_the_point(ff2: FF2, point: tuple[int, int]):
     tg = built(trip_map(ff2), point)
     node = tg.node
     assert tg.added is True and tg.point == point
