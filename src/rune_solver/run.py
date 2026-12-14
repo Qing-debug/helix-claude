@@ -57,7 +57,7 @@ walker's line from the trip's leg), no `character lost: ...` line shows (the tri
 sink), and the one end line is the session's `stopped: no_position` (or `stopped: off_graph`, or `stopped: off_map`).
 
 What goes where (R11). The run folder holds what a walk writes (`legs.jsonl`, `laps.jsonl`, `steps.jsonl`, `map.csv`,
-`minimap.png`, `session.json`, `stop.json`) plus `rune_attempts.jsonl` (one record per attempt, R3); a trip's saved
+`minimap.png`, `session.json`, `stop.json`, `frames/`) plus `rune_attempts.jsonl` (one per attempt, R3); a trip's saved
 bursts go under the trips folder. `session.json` is the walk's keys plus six rune keys (`session_keys`, none a walk
 key): `rune_params` (the run's `RuneParams`), `rune_param_overrides` (the `--param` names and values), `spinning_method`,
 `accuracy_unverified`, `rune_min_score` (the rune icon's match bar) and `trips_dir`. `stop.json` is the session's
@@ -201,9 +201,9 @@ class RuneRunExtras:
     The keyword arguments are the module's seams, handed in when `main` runs. `params`, `overrides` and `trips` are the
     run's: `attach`'s trip gets `params` and saves under `trips`; `session_keys` writes them and `overrides`;
     `stop_keys` writes `watch_period_s`.
-    `between_legs` runs on the walker's thread and `on_stop` on any thread that stops the run; every other method on
-    the session's own. `after_walk`, `end_reason`, `stop_keys` and the cleanup list never raise (a raise there would
-    lose `stop.json`).
+    Every method runs on `run()`'s thread, `between_legs` too (the walker runs inline in `run()`), except `on_stop` (any
+    thread that stops the run). `after_walk`, `end_reason`, `stop_keys` and the cleanup list never raise (a raise there
+    would lose `stop.json`).
     """
 
     def __init__(self, params: RuneParams, overrides: Mapping[str, int | float], trips: Path, *,
