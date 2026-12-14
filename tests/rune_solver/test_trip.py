@@ -536,7 +536,7 @@ def test_attempt_link_down_ends_the_trip(rg, monkeypatch):
     assert len(rig.attempts.attempts) == 1 and rig.attempts.outcomes == [] and rig.clock.sleeps == []
 
 
-# ---- Test 8: UNREACHED; C18b piece B2: a trip graph that cannot be built ----
+# ---- Test 8: UNREACHED; C18b piece B2: a trip graph that cannot be built, and a NO_ROUTE ends the trip ----
 
 def test_a_trip_graph_that_cannot_be_built_is_one_no_route_record_and_ends_the_trip(rg, monkeypatch):
     """C18b rule 4 as piece B2 builds it (T1 and T2 take this case over in B3, with the console line): the trip's one
@@ -556,6 +556,32 @@ def test_a_trip_graph_that_cannot_be_built_is_one_no_route_record_and_ends_the_t
     assert built == [len(_ff2().agent.node_map) + 1]  # one build, with the rune's node added
     assert rig.positions.reads == 0 and rig.walker.calls == [] and rig.walker.tg is None
     assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
+
+
+def test_an_approach_that_ends_no_route_ends_the_trip(rg, monkeypatch):
+    """Step 3's end test (C18b rule 4, piece B2): the approach's NO_ROUTE (here rule 3c's: the read after a TIMED_OUT
+    walk has no route to the rune's node) ends the trip with its one record, the planner's text as the detail, lost
+    None, no attempt, no key and no retry wait."""
+    text = "no route from (70, 60) to (90, 63)"
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, no_route=[text])
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+    (rec,) = records
+    assert (rec.outcome, rec.detail, rec.char_pos) == (O.NO_ROUTE, text, OUT)
+    assert len(rig.walker.calls) == 1 and rig.walker.route_checks == [OUT]
+    assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
+
+
+def test_an_attempt_cycle_that_ends_no_route_ends_the_trip(rg, monkeypatch):
+    """Step 7's end list (C18 step 7 with H157's NO_ROUTE, C18b rule 4; `_TRIP_ENDS`): a cycle whose outcome is
+    NO_ROUTE ends the trip, with no retry wait. No attempt, outcome read or rope key gives NO_ROUTE in piece B2 (the
+    approach's ends the trip at step 3, a build failure before the first cycle), so the attempt's outcome is scripted."""
+    rig = make(rg, monkeypatch, [IN], [O.NO_ROUTE, O.SOLVED])
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, IN)
+    assert len(rig.attempts.attempts) == 1 and rig.attempts.outcomes == [] and rig.clock.sleeps == []
 
 
 def test_unreached_with_a_target_retries(rg, monkeypatch):
