@@ -153,11 +153,14 @@ def test_9a_a_present_rune_runs_one_trip_with_the_events_lap_and_leg():
 
 
 def test_9b_after_solved_a_larger_last_seen_ns_runs_a_second_trip():
-    """N4 B2: the icon is still there after a SOLVED, so the read was wrong."""
+    """N4 B2: the icon is still there after a SOLVED, so the read was wrong. The second SOLVED replaces the kept value
+    (3 s, read as trip 2 returns), so a look at that value runs no third trip; the first kept value (2 s) would run one.
+    A third result is scripted, so a rotation that runs it fails the assert below, not `FakeTrip`'s cap."""
     rig = Rig([(S, sighting(last=S)), (2 * S, sighting(last=2 * S)), (3 * S, sighting(last=3 * S))],
-              [result(O.SOLVED), result(O.SOLVED)], trip_ends_at=2 * S)
+              [result(O.SOLVED), result(O.SOLVED), result(O.SOLVED)], trip_ends_at=2 * S)
     rig.call_at(S, lap=1, leg=2)
     rig.call_at(3 * S, lap=1, leg=3)
+    rig.call_at(4 * S, lap=1, leg=4)  # latest() is still the 3 s look: the value kept at trip 2's end
     assert [(s.rune, s.last_seen_ns, lap, leg) for s, lap, leg in rig.trip.calls] == [(1, S, 1, 2), (1, 3 * S, 1, 3)]
 
 
@@ -172,13 +175,14 @@ def test_9c_after_solved_the_kept_last_seen_ns_or_an_absent_look_runs_no_trip():
 
 
 def test_9d_after_solved_with_latest_none_as_the_trip_returns_the_sightings_own_last_seen_ns_is_kept():
-    watch = SeqWatch([sighting(last=S), None, sighting(last=S), sighting(last=2 * S), None])
-    rig = Rig([], [result(O.SOLVED), result(O.UNREACHED)], watch=watch)
+    watch = SeqWatch([sighting(last=S), None, sighting(last=S), sighting(last=2 * S), sighting(last=3 * S)])
+    rig = Rig([], [result(O.SOLVED), result(O.UNREACHED), result(O.UNREACHED)], watch=watch)  # 3rd: see 9b's note
     rig.call_at(S)  # reads 1 and 2: the trip, then None as it returns, so S is kept
     rig.call_at(2 * S, leg=3)  # read 3: last_seen_ns S, the kept value: no trip
     rig.call_at(3 * S, leg=4)  # read 4: 2 s > S: the second trip (UNREACHED, so no read as it returns)
+    rig.call_at(4 * S, leg=5)  # read 5: 3 s, larger still: that UNREACHED trip dropped the kept S, so no third trip
     assert [s.last_seen_ns for s, _, _ in rig.trip.calls] == [S, 2 * S]
-    assert watch.looks == 4
+    assert watch.looks == 5
 
 
 def test_9e_after_solved_a_new_rune_number_runs_a_trip():
