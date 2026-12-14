@@ -12,8 +12,9 @@ and not scored (nor replayed). Relative paths are taken from the repo root. The 
 Exit 0 when every labelled case is read correctly, 1 when any is wrong, 2 when the tool could not run: a missing or bad
 `--cases` folder (a bad `case.json` or `expected.txt`, a `case.json` without `read_params`, which is a case saved before
 cases recorded their settings, or a folder holding an `expected.txt` but no `case.json`; `load_outcome_cases` refuses
-each), no labelled case at all, a model that does not load, or a `--report` that exists already or cannot be written. The message goes to stderr and names the path; the tool never ends in a traceback. The totals and
-one line per case go to stdout. `--report` writes the same as JSON (the `--report` path's parent folders are made).
+each), no labelled case at all, a model that does not load, or a `--report` that exists already or cannot be written.
+The message goes to stderr and names the path; the tool never ends in a traceback. The totals and one line per case go
+to stdout. `--report` writes the same as JSON (the `--report` path's parent folders are made).
 
 The replay is `read_outcome` itself, over three stand-ins built from the saved case:
 - `ReplayClock` starts at the case's `t_keys_done_ns`, and its `sleep` moves time on, so the window of the live read
