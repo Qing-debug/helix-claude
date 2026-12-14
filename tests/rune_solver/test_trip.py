@@ -962,6 +962,31 @@ def test_unreached_with_a_target_retries(rg, monkeypatch):
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
 
 
+def test_unreached_is_retried_with_no_limit(rg, monkeypatch):
+    """C18b test T5 (DC5, orch240-3: "Keep trying every 8 seconds with no limit"): every walk_leg times out after a
+    move and every read is OUT, which the route check passes (rule 3c), so each cycle ends UNREACHED, not lost. Twelve
+    such records, 8 s apart, and the trip still runs: record 12's write sets the alarm, so cycle 13's retry wait is
+    the one that ends it, STOPPED. Read cap: a stop at read 40 (the 12 cycles read 24 times)."""
+    def on_write(rec):
+        if rec.attempt == 12:
+            rig.clock.alarm_ns = rec.end_ns + 2 * S
+
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, on_write=on_write)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 40 else None
+    result, records = run(rig)
+    unreached, last = records[:12], records[12]
+    assert [(rec.outcome, rec.detail, rec.char_pos, rec.read) for rec in unreached] == (
+        [(O.UNREACHED, "walk to (90, 63) timed out", OUT, None)] * 12)
+    for before, after in zip(unreached, unreached[1:]):
+        assert WAIT_NS <= after.start_ns - before.end_ns < WAIT_NS + POLL_NS
+    assert (last.outcome, last.detail) == (O.STOPPED, "stopped in the retry wait")
+    assert rig.clock.alarm_ns == unreached[-1].end_ns + 2 * S <= last.start_ns  # in cycle 13's wait, before its 8 s
+    assert result == TripResult(RUNE, 13, O.STOPPED, OUT)
+    assert len(rig.walker.calls) == 12 and all(call[3] is rig.walker.tg.node for call in rig.walker.calls)
+    assert rig.walker.route_checks == [OUT] * 24  # the fresh read (3a) and the read after the timed-out walk (3c)
+    assert rig.positions.reads == 24 and not rig.attempts.attempts and rig.layer.calls == []
+
+
 @pytest.mark.parametrize("legs, moves, off_graph, source", [
     ((LegOutcome.TIMED_OUT,), 0, 0, "no_position"),
     ((LegOutcome.TIMED_OUT,), 0, 1, "off_graph"),
@@ -1589,6 +1614,40 @@ def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, wit
         assert result == TripResult(RUNE, 1, O.SOLVED, hanging)
 
 
+# ---- C18b test T10: the rope branch aims at the rune's node ----
+
+def test_rope_branch_aims_at_the_rune_node(rg, monkeypatch, zones):
+    """C18b test T10 (rule 5, C18 step 3's rope read and step 4). The rope-branch tests of C18 step 4 already take the
+    rune's node: `test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order` (leave_rope gets `tg.node`, at the
+    ground point) and `test_rope_keys_that_move_nothing_are_all_in_the_detail` (the jump off goes right, toward it).
+    This one completes them with the trip walker's own rope rule, the real `TripWalker` the trip builds: test 16's rope
+    read (unplaced, inside the x-107 zone, in reach) goes to the approach, and its walk_leg to the rune's node (108, 43),
+    right of the rope, finds every read unchanged; the rope rule's last key, the jump off, goes right, toward the rune's
+    node (the map's node (105, 42) is left of the rope), and then the leg ends OFF_MAP, which ends the trip lost
+    `off_map` (H149), with the walker's own line in the trip's log. Read cap: a stop at read 400."""
+    rune = (108, 40)  # ground (108, 43) beside mid-right: the rune's node
+    hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune, ropes=zones, log=logged.append)
+    walkers: list[TripWalker] = []
+
+    def kept_walker(*args, **kwargs) -> TripWalker:
+        walkers.append(TripWalker(*args, **kwargs))
+        return walkers[-1]
+
+    monkeypatch.setattr(trip_module, "TripWalker", kept_walker)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 400 else None
+    result, records = run(rig, rune, lost="off_map")
+    (walker,) = walkers
+    assert walker.tg.added and walker.tg.node.minimap_position == ground_point(rune, RuneParams()) == (108, 43)
+    assert result == TripResult(RUNE, 1, O.UNREACHED, hanging, "off_map")
+    (rec,) = records
+    assert (rec.outcome, rec.detail, rec.char_pos) == (O.UNREACHED, "walk to (108, 43) ended off the map", hanging)
+    assert layer_calls(rig) == [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.RIGHT,))]
+    assert not rig.attempts.attempts  # never Space from a rope read
+    assert logged == ["the character is on the rope at x 107, at (106, 46), and could not get off it; ending the run"]
+
+
 # ---- Test 12: end to end with the real attempt and outcome read (C16's and C17's fakes) ----
 
 E2E_PANEL = (40, 20, 160, 60)  # full-frame px on a 200 x 100 frame, as C16's tests
@@ -1706,3 +1765,86 @@ def test_sim_a_knock_off_between_attempts_walks_to_the_node_again(ff2, monkeypat
     assert records[1].char_pos is not None and in_reach(records[1].char_pos, FLOOR_RUNE, RuneParams())
     assert scripted.attempts[1]["t_arrived_ns"] > legs[1]
     assert result.end_pos == records[1].char_pos and released == []
+
+
+# ---- C18b test T8: a stop inside a trip walk (rule 7) ----
+
+class StopClock(SimClock):
+    """A `SimClock` that sets `stop` once its time reaches `at_ns` (None: not yet) and fails the test after 120 s of
+    simulated time."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        super().__init__()
+        self.stop = stop
+        self.at_ns: int | None = None
+
+    def advance(self, ns: int) -> None:
+        super().advance(ns)
+        now = self.now_ns()
+        assert now < S + 120 * S, "the trip did not end"
+        if self.at_ns is not None and now >= self.at_ns:
+            self.stop.set()
+
+
+def test_stop_in_a_trip_walk(ff2, monkeypatch):
+    """C18b test T8 (rule 7): the trip's `stop` event is its walker's stop flag. On the sim (test 13's rig, from the top
+    platform to the floor rune), the event is set 0.5 s into the trip walker's walk_leg, by the clock, as F12 or the
+    timer would set it: the leg ends STOPPED with keys sent before the stop and none after it, the trip writes one
+    `stopped` record with the approach's text and ends, with no attempt, no walk back (rule 6) and no `release_all`
+    of its own (R7: the rotation walker's `stop_now` releases the keys). The trip's other stops stay test 6's: in the
+    retry wait `test_stop_in_the_retry_wait` and `test_stop_and_gone_before_the_same_retry_slice_is_stopped`, before
+    the attempt `test_stop_before_the_first_cycle`, in the fresh read `test_stop_in_the_fresh_read`, and a walk_leg
+    that returns STOPPED `test_approach_stopped`. Time cap: the clock's 120 s."""
+    params = SimParams()
+    stop = threading.Event()
+    clock = StopClock(stop)
+    world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, params, NoiseConfig.off(), np.random.default_rng(1),
+                     TOP)
+    link = SimLink(world, clock, params)
+    plays: list[int] = []
+    real_play = link.play
+
+    def play(steps):
+        plays.append(clock.now_ns())
+        return real_play(steps)
+
+    monkeypatch.setattr(link, "play", play)
+    layer = InputLayer(link, TimingModel(np.random.default_rng(2001)))
+    positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1001))
+    tm = trip_map(ff2.rg, rng=np.random.default_rng(3001), config=WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
+    dsts: list = []
+    walkers: list[TripWalker] = []
+
+    def stopping(*args, **kwargs) -> TripWalker:
+        """The trip's real `TripWalker`; its walk_leg sets the clock's alarm 0.5 s after it starts."""
+        walker = TripWalker(*args, **kwargs)
+        walkers.append(walker)
+        walk_leg = walker.walk_leg
+
+        def alarmed(lap, leg, src, dst):
+            dsts.append(dst)
+            clock.at_ns = clock.now_ns() + S // 2
+            return walk_leg(lap, leg, src, dst)
+
+        walker.walk_leg = alarmed
+        return walker
+
+    released: list[int] = []
+    monkeypatch.setattr(trip_module, "TripWalker", stopping)
+    monkeypatch.setattr(layer, "release_all", lambda: released.append(1))
+    scripted = ScriptedAttempts([O.SOLVED]).install(monkeypatch, trip_module)
+    sink = MemoryRuneSink()
+    watch = FakeWatch(FakeClock(), [(0, sighting(pos=FLOOR_RUNE))])  # its own clock: the one entry is always due
+    trip = RuneTrip(tm, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
+                    object(), object(), object(), clock, sink, stop, use_stimulus=False)  # pyright: ignore[reportArgumentType]
+    result = trip.run(sighting(pos=FLOOR_RUNE), 1, 2)
+    records = list(sink.attempts)
+    kept(result, records)
+    (walker,) = walkers
+    assert dsts == [walker.tg.node]  # one walk_leg, to the rune's node; no walk back after a stop (rule 6)
+    assert stop.is_set() and clock.at_ns is not None
+    (rec,) = records
+    assert (rec.outcome, rec.detail) == (O.STOPPED, "walk to (90, 60) stopped")
+    assert result.outcome is O.STOPPED and result.end_pos == rec.char_pos
+    assert plays and all(t < clock.at_ns for t in plays)  # the walk sent keys, and none after the stop
+    assert scripted.attempts == [] and released == []
