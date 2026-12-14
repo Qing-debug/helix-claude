@@ -41,7 +41,22 @@ Cleanup is the session's one list: timer, `release_all`, `watch.stop` (once the 
 `stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `stop.close`. Keys go first, and the
 watch stops before the link closes, so nothing reads a frame for a dead run.
 
-State of the build (C20 piece d, RUNE251-U28): everything above. `session_keys` and `stop_keys` give no key yet: the
+What the console shows when a trip loses the character (plan C20; RUNE222-U03-D2 = A, `walker.py` is frozen). A trip
+`walk_leg` that ends `OFF_MAP` prints the walker's line, `the character is ...; ending the run` (or, on a marked rope
+whose order is used up, `the character is on the rope at x ..., and could not get off it; ending the run`), but the run
+does not end there: the trip ends `UNREACHED` with `lost`, and the next rotation leg, if the character is still off the
+map, prints the line again and ends the run `off_map` (exit 10); on a rope that leg runs the rope order again from its
+start (up to `rope_blink_tries` teleports and one Alt+arrow jump-off more, keys the operator sees). A trip `walk_leg`
+that times out with no move prints nothing (a trip writes no leg record, hard rule 6); the next rotation leg times out
+too and the session's lost-leg sink prints `character lost: ...; ending the run`, exit 10. In both cases the trip's
+attempt line, `rune <n> attempt <k>: unreached (walk to (x, y) timed out)` or `(... ended off the map)`
+(`PrintingRuneSink`; `(x, y)` is the rune's ground point, the trip graph's node), shows when the trip ends, after the
+walker's line in the off-map case. When the lost trip ran in the hook after the last leg of a `--laps` run, no leg
+follows and the run ends then, exit 10 (U04-D1 = A): the attempt line shows as above (in the off-map case after the
+walker's line from the trip's leg), no `character lost: ...` line shows (the trip's record never reaches the session's
+sink), and the one end line is the session's `stopped: no_position` (or `stopped: off_graph`, or `stopped: off_map`).
+
+State of the build (C20 piece d, RUNE251-U28 and RUNE251-U28b): everything above. `session_keys` and `stop_keys` give no key yet: the
 rune keys of `session.json` and `stop.json` are piece e's (RUNE251-U29).
 
 Where the plan is silent:
