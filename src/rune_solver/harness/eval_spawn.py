@@ -32,7 +32,7 @@ listed. Rune-free: *false* is any position. The result is PASS when the held-out
 `GATE.min_present` from at least `min_sightings` sightings on at least `min_map_keys` map keys, found is at least
 `found_percent`, rune-free crops number at least `min_free` on at least `min_free_map_keys` map keys (3: a floor added
 in review, the plan's text has none) and false is at most `false_per_mille` per mille (the plan's 100 / 20 / 3 / 1,000,
-99% and 0.1%, specC:L62); any count below its floor is INSUFFICIENT whatever the rates, with
+99% and 0.1%, specC:L63); any count below its floor is INSUFFICIENT whatever the rates, with
 what is missing; otherwise FAIL. The report also gives the overlap rate (found on the crops where the character's dot is
 within the icon's longer side of the rune, an input to DC4; unmeasured below 20 such crops), the counts per set, per
 map key and per sighting, the ten highest rune-free scores with ids (from the low-threshold locator, so the nearest

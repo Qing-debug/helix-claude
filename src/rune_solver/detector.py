@@ -25,8 +25,8 @@ from returns.result import Failure, Result, Success
 
 from src.rune_solver.arrows import PANEL_ARROWS, Arrow, ArrowBox, PanelRead, order_left_to_right
 
-CONF = 0.25  # specC:L42
-NMS_IOU = 0.5  # specC:L42; yolo26 is NMS-free, so torchvision.ops.nms is applied after predict
+CONF = 0.25  # specC:L43
+NMS_IOU = 0.5  # specC:L43; yolo26 is NMS-free, so torchvision.ops.nms is applied after predict
 _REPO_ROOT = Path(__file__).resolve().parents[2]  # src/rune_solver/detector.py -> repo root
 WEIGHTS_A = Path("assets/models/stage_a_panel.pt")  # repo-relative (plan R4); `_load` resolves it from the package's
 WEIGHTS_B = Path("assets/models/stage_b_arrows.pt")  # location, so `load()` works from any working directory
