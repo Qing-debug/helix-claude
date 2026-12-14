@@ -11,6 +11,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -21,6 +23,7 @@ from returns.result import Success
 
 from src.rune_solver import saved_frames
 from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.rune_params import OUTCOME_READ_FIELDS, RuneParams
 from src.rune_solver.saved_frames import (
     CASE_KEYS,
     FrameAppender,
@@ -489,8 +492,9 @@ def _all_bytes(directory: Path) -> dict[str, bytes]:
 
 
 def _save(directory: Path, read: OutcomeRead, rune_pos=(41, 17), panel_xyxy=(400, 300, 600, 400),
-          t_keys_done_ns=5_000_000_000, t_space_ns=4_000_000_000, t_panel_ns=4_200_000_000):
-    return save_outcome_case(directory, rune_pos, panel_xyxy, t_keys_done_ns, t_space_ns, t_panel_ns, read)
+          t_keys_done_ns=5_000_000_000, t_space_ns=4_000_000_000, t_panel_ns=4_200_000_000,
+          params: RuneParams = RuneParams()):
+    return save_outcome_case(directory, rune_pos, panel_xyxy, t_keys_done_ns, t_space_ns, t_panel_ns, read, params)
 
 
 def _one_case(tmp_path: Path) -> Path:
@@ -520,14 +524,15 @@ def test_c17_14_outcome_cases_round_trip_sorted_by_relative_path_one_nested_as_c
          (41, 18), (401, 300, 600, 401), 9_000_000_000, 8_900_000_000, 8_950_000_000),
     ]
     for folder, read, rune_pos, panel_xyxy, t_keys, t_space, t_panel in plan:
-        saved = save_outcome_case(folder, rune_pos, panel_xyxy, t_keys, t_space, t_panel, read)
+        saved = save_outcome_case(folder, rune_pos, panel_xyxy, t_keys, t_space, t_panel, read, RuneParams())
         assert is_successful(saved), saved
         assert saved.unwrap() == folder
         assert not (folder / "expected.txt").exists()  # never written by the save (a person does, C22)
     assert is_successful(save_frames(nested.parent / "burst", _frames(2, (72, 128, 3), seed=14), rgb=False))
     assert json.loads((nested / "case.json").read_text(encoding="utf-8")) == {
         "rune_pos": [12, 30], "panel_xyxy": [380, 290, 620, 410], "t_keys_done_ns": 7_000_000_123, "t_space_ns": None,
-        "t_panel_ns": None, "read_as": "failed", "detail": "rune still shown, panel gone"}
+        "t_panel_ns": None, "read_as": "failed", "detail": "rune still shown, panel gone",
+        "read_params": {"outcome_window_s": 3.0, "gone_frames": 5, "outcome_poll_s": 0.02, "outcome_spot_px": 4}}
     assert list(json.loads((nested / "case.json").read_text(encoding="utf-8"))) == list(CASE_KEYS)
     assert sorted(p.name for p in nested.iterdir()) == ["case.json", "minimap", "panel"]
     assert sorted(p.name for p in (root / "b_case").iterdir()) == ["case.json", "minimap"]  # no panel frame, no panel/
@@ -771,6 +776,118 @@ def test_u20_a_bad_key_in_case_json_is_a_failure_naming_the_file_and_the_key(tmp
     assert not is_successful(loaded)
     assert str(directory / "case.json") in loaded.failure()
     assert repr(key) in loaded.failure()
+
+
+# ---- M1254A (ADJ254-M1-D1 = A1): a case records the four outcome-reader settings its trip used ----------------------
+
+AWKWARD_FLOAT = 0.1 + 0.2  # 0.30000000000000004: the JSON text must give back this very float
+DEFAULTS = {"outcome_window_s": 3.0, "gone_frames": 5, "outcome_poll_s": 0.02, "outcome_spot_px": 4}
+CHANGED = replace(RuneParams(), outcome_window_s=4.5, gone_frames=3, outcome_poll_s=AWKWARD_FLOAT, outcome_spot_px=0,
+                  reach_px=9, burst_s=2.5)  # reach_px and burst_s are not outcome-reader settings: not written
+
+
+def test_m1254a_case_json_holds_the_four_outcome_reader_settings_the_trip_used(tmp_path):
+    assert OUTCOME_READ_FIELDS == ("outcome_window_s", "gone_frames", "outcome_poll_s", "outcome_spot_px")
+    assert CASE_KEYS[-1] == "read_params"
+    read = _read(AttemptOutcome.SOLVED, "rune absent on 5 frames", _frames(1, (30, 50, 3), seed=1))
+    cases = (
+        ("default", RuneParams(), DEFAULTS),
+        ("changed", CHANGED, {"outcome_window_s": 4.5, "gone_frames": 3, "outcome_poll_s": AWKWARD_FLOAT,
+                              "outcome_spot_px": 0}),
+        ("whole", replace(RuneParams(), outcome_window_s=4.0), DEFAULTS | {"outcome_window_s": 4.0}),
+    )
+    for name, params, want in cases:
+        directory = tmp_path / name
+        saved = _save(directory, read, params=params)
+        assert is_successful(saved), saved
+        text = (directory / "case.json").read_text(encoding="utf-8")
+        written = json.loads(text)["read_params"]
+        assert written == want
+        assert list(written) == list(OUTCOME_READ_FIELDS)  # these four, in this order, and no other setting
+        if name == "whole":
+            assert '"outcome_window_s": 4.0' in text  # a float that is a whole number is written as 4.0, not 4
+        loaded = load_outcome_cases(directory)
+        assert is_successful(loaded), loaded
+        case = loaded.unwrap()[0]
+        assert case.read_params == want and list(case.read_params) == list(OUTCOME_READ_FIELDS)
+        assert [type(value) for value in case.read_params.values()] == [float, int, float, int]
+
+
+def test_m1254a_a_case_saved_without_read_params_is_refused_naming_the_file_and_the_key(tmp_path):
+    directory = _one_case(tmp_path)
+    case = json.loads((directory / "case.json").read_text(encoding="utf-8"))
+    del case["read_params"]  # the seven keys a case had before this change
+    assert list(case) == list(CASE_KEYS[:-1])
+    (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert loaded.failure() == f"{directory / 'case.json'}: missing key 'read_params'"
+
+
+def test_m1254a_a_whole_number_in_a_float_setting_is_read_as_a_float(tmp_path):
+    directory = _one_case(tmp_path)
+    case = json.loads((directory / "case.json").read_text(encoding="utf-8"))
+    case["read_params"]["outcome_window_s"] = 4
+    case["read_params"]["outcome_poll_s"] = 1
+    (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert is_successful(loaded), loaded
+    read_params = loaded.unwrap()[0].read_params
+    assert read_params == DEFAULTS | {"outcome_window_s": 4.0, "outcome_poll_s": 1.0}
+    assert type(read_params["outcome_window_s"]) is float and type(read_params["outcome_poll_s"]) is float
+
+
+@pytest.mark.parametrize("field, value", [
+    ("outcome_window_s", float("nan")), ("outcome_window_s", float("inf")), ("outcome_window_s", 0.0),
+    ("outcome_window_s", "3"), ("outcome_window_s", True), ("outcome_poll_s", -0.02), ("outcome_poll_s", None),
+    ("gone_frames", 0), ("gone_frames", 5.0), ("gone_frames", True), ("outcome_spot_px", -1),
+    ("outcome_spot_px", 4.5),
+], ids=lambda value: repr(value))
+def test_m1254a_a_setting_case_json_could_not_hold_is_refused_before_anything_is_written(tmp_path, field, value):
+    params = RuneParams()
+    object.__setattr__(params, field, value)  # the dataclass is frozen and does not check its values
+    directory = tmp_path / "case"
+    saved = _save(directory, _read(AttemptOutcome.SOLVED, "x", _frames(1, (30, 50, 3), seed=1)), params=params)
+    assert not is_successful(saved)
+    assert str(directory / "case.json") in saved.failure()
+    assert "'read_params'" in saved.failure() and repr(field) in saved.failure()
+    assert not directory.exists()
+
+
+def _read_params_change(label: str, change: Callable[[dict[str, object]], object]):
+    def mutate(case: dict) -> None:
+        change(case["read_params"])
+    mutate.__name__ = label
+    return mutate
+
+
+@pytest.mark.parametrize("change, field", [
+    (_set_key("read_params", None), None), (_set_key("read_params", [3.0, 5, 0.02, 4]), None),
+    (_read_params_change("no gone_frames", lambda p: p.pop("gone_frames")), "gone_frames"),
+    (_read_params_change("extra reach_px", lambda p: p.update(reach_px=3)), "reach_px"),
+    (_read_params_change("window is text", lambda p: p.update(outcome_window_s="3")), "outcome_window_s"),
+    (_read_params_change("window is true", lambda p: p.update(outcome_window_s=True)), "outcome_window_s"),
+    (_read_params_change("window is zero", lambda p: p.update(outcome_window_s=0)), "outcome_window_s"),
+    (_read_params_change("window is nan", lambda p: p.update(outcome_window_s=float("nan"))), "outcome_window_s"),
+    (_read_params_change("poll is negative", lambda p: p.update(outcome_poll_s=-0.02)), "outcome_poll_s"),
+    (_read_params_change("poll is too big for a float", lambda p: p.update(outcome_poll_s=10**400)),
+     "outcome_poll_s"),
+    (_read_params_change("gone_frames is a float", lambda p: p.update(gone_frames=5.0)), "gone_frames"),
+    (_read_params_change("gone_frames is zero", lambda p: p.update(gone_frames=0)), "gone_frames"),
+    (_read_params_change("spot is negative", lambda p: p.update(outcome_spot_px=-1)), "outcome_spot_px"),
+    (_read_params_change("spot is a float", lambda p: p.update(outcome_spot_px=4.5)), "outcome_spot_px"),
+], ids=lambda value: getattr(value, "__name__", str(value)))
+def test_m1254a_a_bad_read_params_is_a_failure_naming_the_file_the_key_and_the_field(tmp_path, change, field):
+    directory = _one_case(tmp_path)
+    case = json.loads((directory / "case.json").read_text(encoding="utf-8"))
+    change(case)
+    (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
+    loaded = load_outcome_cases(tmp_path / "cases")
+    assert not is_successful(loaded)
+    assert str(directory / "case.json") in loaded.failure()
+    assert "'read_params'" in loaded.failure()
+    if field is not None:
+        assert repr(field) in loaded.failure()
 
 
 @pytest.mark.parametrize("content, named", [

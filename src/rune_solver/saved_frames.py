@@ -39,8 +39,12 @@ An outcome case is a folder holding what one `read_outcome` saw, so it can be re
 
 - `case.json`, UTF-8, one JSON object with exactly the keys `CASE_KEYS`: `rune_pos` (2 integers) and `panel_xyxy`
   (4 integers) as lists, `t_keys_done_ns` an integer, `t_space_ns` and `t_panel_ns` an integer or `null`, `read_as`
-  an `AttemptOutcome` value (`"solved"`, ...) and `detail` a string (the read's) that encodes as UTF-8 (no lone
-  surrogate).
+  an `AttemptOutcome` value (`"solved"`, ...), `detail` a string (the read's) that encodes as UTF-8 (no lone
+  surrogate), and `read_params` (M1254A, ADJ254-M1-D1 = A1) an object holding the four settings of the trip's
+  `RuneParams` that its `read_outcome` used, the fields `OUTCOME_READ_FIELDS` in that order: `outcome_window_s` and
+  `outcome_poll_s` finite numbers above 0 (written from a float, so `4.0`, and read back as floats), `gone_frames` an
+  integer above 0 and `outcome_spot_px` an integer of at least 0. A replay uses them; a `case.json` without them is
+  not read.
 - `minimap/`: the read's minimap looks, a frames folder (above) written from RGB, so loaded with `rgb=True`; it is
   there even when the read had no look (a `stamps.csv` with only its header).
 - `panel/`: the panel check's full frame, a frames folder with one frame, written from BGR; only when the read has one.
@@ -58,6 +62,7 @@ would otherwise drop out unseen (a folder with no `expected.txt` is skipped, RUN
 
 import contextlib
 import json
+import math
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -72,6 +77,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.rune_params import OUTCOME_READ_FIELDS, RuneParams
 
 if TYPE_CHECKING:  # solve.py imports the input layer and the detectors; saving a case needs none of them
     from src.rune_solver.solve import OutcomeRead
@@ -81,12 +87,14 @@ STAMPS_HEADER = "index,t_ns"
 _INTEGER = re.compile(r"-?[0-9]+")
 
 CASE_FILE = "case.json"
-CASE_KEYS = ("rune_pos", "panel_xyxy", "t_keys_done_ns", "t_space_ns", "t_panel_ns", "read_as", "detail")
+CASE_KEYS = ("rune_pos", "panel_xyxy", "t_keys_done_ns", "t_space_ns", "t_panel_ns", "read_as", "detail",
+             "read_params")
 EXPECTED_FILE = "expected.txt"
 EXPECTED_LABELS = ("solved", "failed")
 MINIMAP_DIR = "minimap"
 PANEL_DIR = "panel"
 _OUTCOMES = frozenset(outcome.value for outcome in AttemptOutcome)
+_READ_PARAM_KINDS = {name: type(getattr(RuneParams(), name)) for name in OUTCOME_READ_FIELDS}  # float or int
 
 
 def _png_name(index: int) -> str:
@@ -245,6 +253,7 @@ class OutcomeCase:
     read_as: str  # the outcome read_outcome gave at the time ("solved", ...)
     detail: str  # the read's detail at the time (C22 step O reports a wrong case with its read_as and detail)
     expected: str | None  # expected.txt: "solved" or "failed"; None = not labelled yet
+    read_params: dict[str, int | float]  # the outcome-reader settings the trip used, `OUTCOME_READ_FIELDS` order
 
 
 def _is_int(value: object) -> bool:
@@ -279,6 +288,34 @@ def _case_problem(case: Mapping[str, object]) -> str:
         detail.encode("utf-8")
     except UnicodeEncodeError:  # a lone surrogate: `case.json` is UTF-8 and could not hold it
         return f"key 'detail' must be text that encodes as UTF-8, got {detail!r}"
+    return _read_params_problem(case["read_params"])
+
+
+def _read_params_problem(value: object) -> str:
+    """'' when `value` is an object with exactly the `OUTCOME_READ_FIELDS`, each with the type and limit of the module
+    docstring, else the problem, naming 'read_params' and the field."""
+    if not isinstance(value, Mapping):
+        return f"key 'read_params' must be an object with the fields {', '.join(OUTCOME_READ_FIELDS)}, got {value!r}"
+    fields: Mapping[str, object] = value
+    for name in OUTCOME_READ_FIELDS:
+        if name not in fields:
+            return f"key 'read_params' is missing the field {name!r}"
+    for name in fields:
+        if name not in OUTCOME_READ_FIELDS:
+            return f"key 'read_params' has the unexpected field {name!r}"
+    for name, kind in _READ_PARAM_KINDS.items():
+        got = fields[name]
+        if kind is int:
+            least = 0 if name == "outcome_spot_px" else 1
+            if not (isinstance(got, Integral) and not isinstance(got, bool) and not got < least):
+                return f"key 'read_params' field {name!r} must be an integer of at least {least}, got {got!r}"
+            continue
+        try:
+            number = float(got) if isinstance(got, (int, float)) and not isinstance(got, bool) else math.nan
+        except OverflowError:  # a whole number too big for a float
+            number = math.nan
+        if not (math.isfinite(number) and number > 0):
+            return f"key 'read_params' field {name!r} must be a finite number above 0, got {got!r}"
     return ""
 
 
@@ -288,16 +325,18 @@ def _optional_int(value: int | None) -> int | None:
 
 def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tuple[int, int, int, int],
                       t_keys_done_ns: int, t_space_ns: int | None, t_panel_ns: int | None,
-                      read: OutcomeRead) -> Result[Path, str]:
+                      read: OutcomeRead, params: RuneParams) -> Result[Path, str]:
     """Write one outcome case into a new folder (layout in the module docstring); `Success` holds the folder.
 
     The folder and its parents are made. A value `case.json` could not hold, or a folder that exists and is not empty,
     is a `Failure` before anything is written; a write error is a `Failure` naming the path, and leaves a folder with
-    no `case.json` (not a case). Never writes `expected.txt` (a person does, C22)."""
+    no `case.json` (not a case). Never writes `expected.txt` (a person does, C22). `params` is the `RuneParams` the
+    trip's `read_outcome` ran with: only its `OUTCOME_READ_FIELDS` are written, as `read_params`."""
     directory = Path(directory)
     case_path = directory / CASE_FILE
     case = {"rune_pos": rune_pos, "panel_xyxy": panel_xyxy, "t_keys_done_ns": t_keys_done_ns,
-            "t_space_ns": t_space_ns, "t_panel_ns": t_panel_ns, "read_as": read.outcome, "detail": read.detail}
+            "t_space_ns": t_space_ns, "t_panel_ns": t_panel_ns, "read_as": read.outcome, "detail": read.detail,
+            "read_params": {name: getattr(params, name) for name in OUTCOME_READ_FIELDS}}
     problem = _case_problem(case)
     if problem:
         return Failure(f"cannot write {case_path}: {problem}")
@@ -319,7 +358,8 @@ def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tu
     written = {"rune_pos": [int(v) for v in rune_pos], "panel_xyxy": [int(v) for v in panel_xyxy],
                "t_keys_done_ns": int(t_keys_done_ns), "t_space_ns": _optional_int(t_space_ns),
                "t_panel_ns": _optional_int(t_panel_ns), "read_as": AttemptOutcome(read.outcome).value,
-               "detail": read.detail}
+               "detail": read.detail,
+               "read_params": {name: _READ_PARAM_KINDS[name](getattr(params, name)) for name in OUTCOME_READ_FIELDS}}
     partial = case_path.with_name(CASE_FILE + ".tmp")
     try:
         partial.write_bytes((json.dumps(written, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
@@ -380,7 +420,8 @@ def _load_case(root: Path, folder: Path) -> Result[OutcomeCase, str]:
         name=folder.relative_to(root).as_posix(), rune_pos=tuple(case["rune_pos"]),
         panel_xyxy=tuple(case["panel_xyxy"]), t_keys_done_ns=case["t_keys_done_ns"], t_space_ns=case["t_space_ns"],
         t_panel_ns=case["t_panel_ns"], minimaps=minimaps.unwrap(), panel_frame=panel_frame, read_as=case["read_as"],
-        detail=case["detail"], expected=expected.unwrap()))
+        detail=case["detail"], expected=expected.unwrap(),
+        read_params={name: _READ_PARAM_KINDS[name](case["read_params"][name]) for name in OUTCOME_READ_FIELDS}))
 
 
 def load_outcome_cases(root: Path) -> Result[tuple[OutcomeCase, ...], str]:

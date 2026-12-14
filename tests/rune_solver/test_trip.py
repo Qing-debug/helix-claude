@@ -23,7 +23,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -1214,6 +1214,8 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
         assert (case.rune_pos, case.panel_xyxy, case.t_keys_done_ns, case.t_space_ns, case.t_panel_ns) == (
             RUNE_POS, PANEL_XYXY, 7 * S, 5 * S, 6 * S)
         assert (case.read_as, case.detail, case.expected) == (read_as, "panel still shown", None)
+        assert case.read_params == {"outcome_window_s": 3.0, "gone_frames": 5, "outcome_poll_s": 0.02,
+                                    "outcome_spot_px": 4}  # the defaults: this trip ran with them
         assert same_frames(case.minimaps, MINIMAPS)
         assert case.panel_frame is not None and same_frames((case.panel_frame,), (PANEL,))
     # Nothing written anywhere but the two attempt folders under save_dir (hard rule 8: C20's save_dir is in data/).
@@ -1224,6 +1226,20 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
     assert sorted(p.name for p in save_dir.iterdir()) == ["rune003_trip01_attempt001", "rune003_trip01_attempt002"]
     assert all(sorted(p.name for p in (save_dir / name).iterdir()) == ["burst", "outcome"]
                for name in ("rune003_trip01_attempt001", "rune003_trip01_attempt002"))
+
+
+def test_the_outcome_case_records_the_outcome_settings_the_trip_ran_with(rg, monkeypatch, tmp_path):
+    """M1254A (ADJ254-M1-D1 = A1): `case.json` holds the four settings `read_outcome` reads, taken from the trip's own
+    params as a `--param` run gives them (run.py builds them with `dataclasses.replace(RuneParams(), **overrides)`)."""
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    params = replace(RuneParams(), outcome_window_s=4.5, gone_frames=3, outcome_poll_s=0.04, outcome_spot_px=6)
+    rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)], save_dir=save_dir, params=params)
+    result, _ = run(rig)
+    assert result == TripResult(RUNE, 2, O.SOLVED, IN)
+    cases = load_outcome_cases(save_dir).unwrap()
+    assert [case.read_params for case in cases] == [
+        {"outcome_window_s": 4.5, "gone_frames": 3, "outcome_poll_s": 0.04, "outcome_spot_px": 6}] * 2
 
 
 def test_saves_only_what_the_attempt_made(rg, monkeypatch, tmp_path):

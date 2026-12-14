@@ -864,7 +864,8 @@ class RuneTrip:
         `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the trip number keeps a second trip of the rune,
         whose attempts count from 1 again, out of the first one's folders: RUNE246-U23aR-D1 = A),
         the burst in `burst/` when the attempt took one (BGR, `save_frames`) and the outcome case in `outcome/` when
-        the outcome was read (`save_outcome_case`). Returns the record's `burst_dir` (the burst folder, None when no
+        the outcome was read (`save_outcome_case`, with the trip's `params`: its four outcome-reader settings go into
+        `case.json`, M1254A). Returns the record's `burst_dir` (the burst folder, None when no
         burst was saved) and a "save: ..." text for each save that failed; the record is still written and the trip
         goes on. An outcome read whose attempt has no `panel_xyxy` or no `t_keys_done_ns` is refused here, before
         `save_outcome_case` is called, and no file of that case is written: a case needs both to be replayed (R7), and
@@ -889,7 +890,7 @@ class RuneTrip:
                 texts.append(f"save: cannot save the outcome case in {case_dir}: the attempt has no {missing}")
             else:
                 saved = save_outcome_case(case_dir, trip.rune_pos, res.panel_xyxy, res.t_keys_done_ns,
-                                          res.t_space_ns, res.t_panel_ns, read_back)
+                                          res.t_space_ns, res.t_panel_ns, read_back, self._params)
                 if not is_successful(saved):
                     texts.append(f"save: {saved.failure()}")
         return burst_dir, tuple(texts)

@@ -30,3 +30,8 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     outcome_poll_s: float = 0.02  # piece 3c: minimap poll period in C17's outcome window (repeats are dropped)
     outcome_spot_px: int = 4  # piece 3c: a match farther than this (either axis) from the rune is another
     #   icon in C17's outcome read (RuneWatch's moved_px default)
+
+# The `RuneParams` fields `solve.read_outcome` reads (the outcome reader's settings), in the class's order. A saved
+# outcome case records them (`saved_frames`, `case.json`'s `read_params`, M1254A) so a replay can use the ones its
+# trip used.
+OUTCOME_READ_FIELDS = ("outcome_window_s", "gone_frames", "outcome_poll_s", "outcome_spot_px")

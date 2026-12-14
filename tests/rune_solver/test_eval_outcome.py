@@ -63,7 +63,7 @@ def _collect(root: Path, scripts=SCRIPTS, params=SHORT):
     live = {}
     for name, (kinds, label) in scripts.items():
         read = _Rig(_maps(kinds)).run(params=params)
-        saved = save_outcome_case(root / name, RUNE_POS, PANEL, T_KEYS, SENT.t_space_ns, SENT.t_panel_ns, read)
+        saved = save_outcome_case(root / name, RUNE_POS, PANEL, T_KEYS, SENT.t_space_ns, SENT.t_panel_ns, read, params)
         assert is_successful(saved), saved
         _label(root / name, label)
         live[name] = read
@@ -112,7 +112,7 @@ def test_u21_unknown_is_wrong_for_both_labels_and_so_is_a_panel_still_shown_or_n
     frozen = _Rig(_maps("H", n=1)).run(params=SHORT)  # one minimap frame all window: no new frame
     assert frozen.outcome.value == "unknown"
     for name, label in (("frozen_solved", "solved"), ("frozen_failed", "failed")):
-        assert is_successful(save_outcome_case(root / name, RUNE_POS, PANEL, T_KEYS, 1, 2, frozen))
+        assert is_successful(save_outcome_case(root / name, RUNE_POS, PANEL, T_KEYS, 1, 2, frozen, SHORT))
         _label(root / name, label)
     report = _evaluate(root)
     assert (report.correct, report.wrong) == (0, 2)
