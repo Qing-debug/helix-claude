@@ -31,6 +31,7 @@ from src.rune_solver.harness.eval_outcome import (
     evaluate,
     main,
 )
+from src.rune_solver.rune_params import OUTCOME_READ_FIELDS
 from src.rune_solver.saved_frames import load_outcome_cases, save_outcome_case
 
 REPO = Path(__file__).resolve().parents[2]
@@ -38,6 +39,7 @@ REPO = Path(__file__).resolve().parents[2]
 # live and again in the replay, so most tests here use it; the live read and the replay use the same params. The
 # default params are used by `test_u21_the_report_is_written_as_json_...` (solved cases only), the plan's own window.
 SHORT = replace(PARAMS, outcome_window_s=0.6)
+DEFAULT_READ = {name: getattr(PARAMS, name) for name in OUTCOME_READ_FIELDS}  # the four settings a default case holds
 
 # The six examples of test 15, in the layout C18 writes (a trip folder, one case per attempt) and flat: name ->
 # (minimap script as in test_solve_outcome._maps: H the rune here, A absent; what the panel check sees; the label).
@@ -70,10 +72,10 @@ def _collect(root: Path, scripts=SCRIPTS, params=SHORT):
     return live
 
 
-def _evaluate(root: Path, detector=None, params=SHORT):
+def _evaluate(root: Path, detector=None):
     loaded = load_outcome_cases(root)
     assert is_successful(loaded), loaded
-    return evaluate(loaded.unwrap(), LOCATOR, detector or FakePanelDetector([None]), params)
+    return evaluate(loaded.unwrap(), LOCATOR, detector or FakePanelDetector([None]))
 
 
 def test_15_collected_examples_replay_to_the_same_read_and_the_labels_match(tmp_path):
@@ -138,7 +140,7 @@ def test_u21_only_labelled_cases_are_replayed(tmp_path):
     _label(root / "flat_case", None)
     detector = FakePanelDetector([None])
     loaded = load_outcome_cases(root).unwrap()
-    evaluate(loaded, LOCATOR, detector, SHORT)
+    evaluate(loaded, LOCATOR, detector)
     assert detector.calls == 2  # the two labelled FAILED cases with the rune still shown; "flat_case" was not replayed
 
 
@@ -184,19 +186,13 @@ def models(monkeypatch):
     monkeypatch.setattr(eval_outcome.PanelDetector, "load", classmethod(lambda cls: Success(FakePanelDetector([None]))))
 
 
-@pytest.fixture
-def short_window(models, monkeypatch):
-    """`main` replays with the short window (it builds `RuneParams()` itself), as the cases were collected."""
-    monkeypatch.setattr(eval_outcome, "RuneParams", lambda: SHORT)
-
-
 def _run(capsys, *argv):
     code = main([str(a) for a in argv])
     captured = capsys.readouterr()
     return code, captured.out, captured.err
 
 
-def test_16_every_labelled_case_correct_exits_0_and_a_wrong_one_exits_1(tmp_path, capsys, short_window):
+def test_16_every_labelled_case_correct_exits_0_and_a_wrong_one_exits_1(tmp_path, capsys, models):
     root = tmp_path / "cases"
     _collect(root)
     code, out, err = _run(capsys, "--cases", root)
@@ -232,7 +228,7 @@ def test_16_every_labelled_case_correct_exits_0_and_a_wrong_one_exits_1(tmp_path
     ("bad_expected", "expected.txt"),
 ])
 def test_16_a_missing_folder_a_bad_case_or_no_labelled_case_exits_2_naming_the_path_with_no_traceback(
-        tmp_path, capsys, short_window, break_it, named):
+        tmp_path, capsys, models, break_it, named):
     root = tmp_path / "cases"
     _collect(root, {"one": ("HHA", "solved"), "two": ("H", "failed")})
     if break_it == "missing_folder":
@@ -301,15 +297,13 @@ def test_u21_the_report_is_written_as_json_with_parent_folders_made(tmp_path, ca
     assert (data["cases"], data["labelled"], data["correct"], data["wrong"], data["unlabelled"], data["pass"]) == (
         str(root), 3, 2, 1, 1, False)
     assert data["panel_same_iou"] == 0.5
-    assert data["params"] == {"retry_wait_s": 8.0, "panel_wait_s": 2.0, "panel_poll_s": 0.05, "burst_s": 1.2,
-                              "outcome_window_s": 3.0, "gone_frames": 5, "reach_px": 3, "same_platform_px": 3,
-                              "rune_dy_px": 0, "approach_walks": 5, "approach_legs": 2, "bad_minimap_stop_s": 10.0,
-                              "outcome_poll_s": 0.02, "outcome_spot_px": 4}
+    assert "params" not in data  # no one set for the whole report: each result holds its own case's settings
+    assert [row["read_params"] for row in data["results"]] == [DEFAULT_READ] * 4  # these four were saved on the defaults
     results = {row["name"]: row for row in data["results"]}
     assert list(results) == [row["name"] for row in data["results"]] == names
     assert results["b_solved"] == {
         "name": "b_solved", "expected": "failed", "read": "solved", "detail": "rune absent on 5 frames",
-        "correct": False, "read_as": "solved", "saved_detail": "rune absent on 5 frames"}
+        "correct": False, "read_as": "solved", "saved_detail": "rune absent on 5 frames", "read_params": DEFAULT_READ}
     assert results["a_solved"]["correct"] is True and results["a_solved"]["expected"] == "solved"
     assert results["d_unlabelled"]["expected"] is None and results["d_unlabelled"]["read"] is None
     assert results["d_unlabelled"]["correct"] is None and results["d_unlabelled"]["read_as"] == "solved"
@@ -344,7 +338,7 @@ def test_u21_a_report_that_exists_or_cannot_be_written_exits_2_and_no_report_mea
 
 
 def test_u21_a_report_file_that_appears_during_the_replay_is_kept_and_the_run_exits_2(
-        tmp_path, capsys, short_window, monkeypatch):
+        tmp_path, capsys, models, monkeypatch):
     root = tmp_path / "cases"
     _collect(root, {"one": ("HHA", "solved")})
     report = tmp_path / "report.json"
@@ -375,6 +369,114 @@ def test_u21_relative_paths_are_taken_from_the_repo_root_and_a_missing_cases_arg
     assert main([]) == 2  # argparse's own usage error, as the other harness tools
     assert "--cases" in capsys.readouterr().err
     assert main(["--help"]) == 0
+
+
+# ---- M1254B: each case is replayed with the settings its trip recorded (ADJ254-M1-D1 = A1) -----------------------------
+
+def _save_one(root: Path, name: str, kinds: str, label: str, params, n: int | None = None):
+    """Run `read_outcome` live on `kinds` (`n` minimaps, the last one repeated: the `_maps` rule) with `params`, save the
+    case with them, and label it; returns the live OutcomeRead."""
+    read = _Rig(_maps(kinds) if n is None else _maps(kinds, n=n)).run(params=params)
+    saved = save_outcome_case(root / name, RUNE_POS, PANEL, T_KEYS, SENT.t_space_ns, SENT.t_panel_ns, read, params)
+    assert is_successful(saved), saved
+    _label(root / name, label)
+    return read
+
+
+def _replay_with_defaults(root: Path):
+    """The replay the tool made before M1254B: every case read again with the default settings."""
+    cases = load_outcome_cases(root).unwrap()
+    return evaluate([replace(case, read_params=dict(DEFAULT_READ)) for case in cases], LOCATOR, FakePanelDetector([None]))
+
+
+def test_m1254b_a_case_whose_trip_read_gone_after_3_looks_replays_solved_where_the_defaults_give_a_false_fail(tmp_path):
+    root = tmp_path / "cases"  # gone_frames 3: the live read ended SOLVED on the 3rd absent look and saved no look after it
+    live = _save_one(root, "quick", "HAAA", "solved", replace(PARAMS, gone_frames=3), n=4)
+    assert (live.outcome.value, live.detail, live.looks) == ("solved", "rune absent on 3 frames", 4)
+    own = _evaluate(root)
+    assert (own.correct, own.wrong) == (1, 0)
+    assert (own.rows[0].read, own.rows[0].detail) == ("solved", "rune absent on 3 frames")
+    assert own.rows[0].read_params == {**DEFAULT_READ, "gone_frames": 3}
+    old = _replay_with_defaults(root)  # the default 5 wants two more absent looks than the case holds
+    assert (old.correct, old.wrong) == (0, 1)
+    assert (old.rows[0].read, old.rows[0].detail) == ("unknown", "rune absent on the last 3 frames only")
+
+
+def test_m1254b_a_case_whose_trip_wanted_8_absent_looks_stays_wrong_where_the_defaults_give_a_false_pass(tmp_path):
+    root = tmp_path / "cases"  # gone_frames 8, the rune absent on 6 looks: the live read ran out of window as UNKNOWN
+    live = _save_one(root, "slow", "HAAAAAA", "solved", replace(PARAMS, gone_frames=8), n=7)
+    assert (live.outcome.value, live.detail) == ("unknown", "rune absent on the last 6 frames only")
+    own = _evaluate(root)  # a person labelled it solved (it was): the reader the trip used misread it, and the replay says so
+    assert (own.correct, own.wrong) == (0, 1)
+    assert (own.rows[0].read, own.rows[0].detail) == ("unknown", "rune absent on the last 6 frames only")
+    old = _replay_with_defaults(root)  # the default 5 would read SOLVED on the 5th absent look: a pass of a reader nobody used
+    assert (old.correct, old.wrong) == (1, 0)
+    assert (old.rows[0].read, old.rows[0].detail) == ("solved", "rune absent on 5 frames")
+
+
+def test_m1254b_read_outcome_gets_the_four_recorded_settings_and_the_default_for_every_other_field(tmp_path, monkeypatch):
+    root = tmp_path / "cases"
+    recorded = dict(outcome_window_s=0.6, gone_frames=4, outcome_poll_s=0.03, outcome_spot_px=6)
+    _save_one(root, "one", "HHAAAA", "solved", replace(PARAMS, reach_px=9, burst_s=0.5, **recorded))
+    seen = []
+    real = eval_outcome.read_outcome
+
+    def spy(*args):  # `params` is the last argument
+        seen.append(args[-1])
+        return real(*args)
+
+    monkeypatch.setattr(eval_outcome, "read_outcome", spy)
+    _evaluate(root)
+    assert seen == [replace(PARAMS, **recorded)]  # reach_px and burst_s are not recorded in a case: the defaults
+
+
+def test_m1254b_the_cases_of_one_folder_are_each_replayed_with_their_own_settings_and_the_report_says_which(
+        tmp_path, capsys, models):
+    root = tmp_path / "cases"
+    _save_one(root, "quick", "HAAA", "solved", replace(PARAMS, gone_frames=3), n=4)
+    _save_one(root, "usual", "HHA", "solved", PARAMS)
+    _save_one(root, "slow", "HAAAAAA", "solved", replace(PARAMS, gone_frames=8), n=7)
+    report = tmp_path / "report.json"
+    code, out, err = _run(capsys, "--cases", root, "--report", report)
+    assert (code, err) == (1, "")
+    lines = out.splitlines()  # the cases come sorted by name: quick, slow, usual
+    assert lines[0].startswith("ok ") and "quick: expected solved, read solved (rune absent on 3 frames)" in lines[0]
+    assert lines[1].startswith("WRONG") and "slow: expected solved, read unknown (rune absent on the last 6 frames only)" in lines[1]
+    assert lines[2].startswith("ok ") and "usual: expected solved, read solved (rune absent on 5 frames)" in lines[2]
+    assert lines[3] == "3 labelled: 2 correct, 1 wrong; 0 not labelled (not scored)"
+    rows = {row["name"]: row for row in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert rows["quick"]["read_params"] == {**DEFAULT_READ, "gone_frames": 3}
+    assert rows["usual"]["read_params"] == DEFAULT_READ
+    assert rows["slow"]["read_params"] == {**DEFAULT_READ, "gone_frames": 8}
+
+
+@pytest.mark.parametrize("break_it, named", [
+    ("no_read_params", "missing key 'read_params'"),
+    ("a_field_missing", "'gone_frames'"),
+    ("a_field_of_the_wrong_type", "'gone_frames'"),
+    ("a_field_not_above_zero", "'outcome_window_s'"),
+])
+def test_m1254b_a_case_without_its_settings_or_with_bad_ones_exits_2_naming_the_file(
+        tmp_path, capsys, models, break_it, named):
+    root = tmp_path / "cases"
+    _collect(root, {"one": ("HHA", "solved"), "two": ("H", "failed")})
+    path = root / "two" / "case.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if break_it == "no_read_params":  # a case saved before cases recorded their settings
+        del data["read_params"]
+    elif break_it == "a_field_missing":
+        del data["read_params"]["gone_frames"]
+    elif break_it == "a_field_of_the_wrong_type":
+        data["read_params"]["gone_frames"] = 5.0
+    else:
+        data["read_params"]["outcome_window_s"] = 0
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, out, err = _run(capsys, "--cases", root)
+    assert code == 2 and out == ""
+    assert str(path) in err and named in err and "Traceback" not in err
+    if break_it == "no_read_params":  # says plainly what is missing and why
+        assert "outcome_window_s, gone_frames, outcome_poll_s, outcome_spot_px" in err
+        assert "saved before cases recorded their settings" in err
 
 
 # ---- test 17: imports ---------------------------------------------------------------------------------------------------

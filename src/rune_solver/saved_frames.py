@@ -260,12 +260,16 @@ def _is_int(value: object) -> bool:
     return isinstance(value, Integral) and not isinstance(value, bool)
 
 
+_NO_READ_PARAMS = (f": it holds the settings the trip's outcome reader ran with ({', '.join(OUTCOME_READ_FIELDS)}), so this "
+                   "case was saved before cases recorded their settings and cannot be replayed")
+
+
 def _case_problem(case: Mapping[str, object]) -> str:
     """'' when `case` has exactly `CASE_KEYS` with the types of the module docstring, else the problem, naming the key.
     Lists and tuples are both taken (`case.json` holds lists, a caller passes tuples)."""
     for key in CASE_KEYS:
         if key not in case:
-            return f"missing key {key!r}"
+            return f"missing key {key!r}" + (_NO_READ_PARAMS if key == "read_params" else "")
     for key in case:
         if key not in CASE_KEYS:
             return f"unexpected key {key!r}"

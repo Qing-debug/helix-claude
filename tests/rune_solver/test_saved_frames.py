@@ -821,7 +821,9 @@ def test_m1254a_a_case_saved_without_read_params_is_refused_naming_the_file_and_
     (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
     loaded = load_outcome_cases(tmp_path / "cases")
     assert not is_successful(loaded)
-    assert loaded.failure() == f"{directory / 'case.json'}: missing key 'read_params'"
+    assert loaded.failure().startswith(f"{directory / 'case.json'}: missing key 'read_params': ")
+    assert "outcome_window_s, gone_frames, outcome_poll_s, outcome_spot_px" in loaded.failure()  # M1254B: what is missing
+    assert "saved before cases recorded their settings" in loaded.failure()  # and why
 
 
 def test_m1254a_a_whole_number_in_a_float_setting_is_read_as_a_float(tmp_path):
