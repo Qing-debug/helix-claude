@@ -84,6 +84,8 @@ STATE_WORDS = {
 
 Pos = tuple[int, int]
 _CLASSES: dict[str, type[CharacterClass]] = {"kanna": Kanna}  # the model's own copy: it may not import session.py (5.8)
+_SIZE_WHY = "size"  # position.py SIZE_CHANGED (the model may not import it, 5.8); a test holds the two equal
+_SIZE_TEXT = "the minimap picture is not the size it was at the start"  # a read that failed because of the picture's size
 _NO_GRAPH = ": route not shown"
 _LEAVE_ROPE = " to leave the rope"  # where a plan or route-changed line names the target of a planner move
 _PLAY_DEFAULT_MS = 100
@@ -610,7 +612,12 @@ class RunModel:
 
     def _on_read_failed(self, i: int, event: StepEvent, stamp: str) -> list[str]:
         why = event.data["why"]
-        text = "no new frame yet" if why == "stale" else f"no character on the minimap ({why})"
+        if why == "stale":
+            text = "no new frame yet"
+        elif why == _SIZE_WHY:
+            text = _SIZE_TEXT
+        else:
+            text = f"no character on the minimap ({why})"
         if self._collapse is not None and self._collapse[0] == why:
             count = self._collapse[1] + 1
             self._collapse = (why, count)

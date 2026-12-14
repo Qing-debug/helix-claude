@@ -231,6 +231,22 @@ def test_2_a_run_that_ends_with_the_capture_down_says_so(tmp_path):
     assert model.ended and model.end_reason == "capture_broken"
 
 
+def test_a_size_read_says_the_picture_changed_size(tmp_path):
+    """STATUS262-T1, m-b: a read that failed because the picture is another size than at the start has its own words, not
+    "no character on the minimap (size)"; a repeat collapses into the one line with "x2", as the other reasons do."""
+    events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("read_failed", 2.0, "size"), ("read_failed", 3.0, "size")]
+    model = _load(make_folder(tmp_path, events))
+    assert model.why[-1] == "00:02.000 the minimap picture is not the size it was at the start x2"
+    assert not any("no character on the minimap (size)" in line for line in model.why)
+
+
+def test_the_models_size_word_is_the_position_sources():
+    """The model may not import `src.route.position` (5.8), so it keeps its own copy of the word; this test may."""
+    from src.route import position
+    from src.route_view import model as model_module
+    assert model_module._SIZE_WHY == position.SIZE_CHANGED
+
+
 def test_2_times_from_one_hour_have_hours(tmp_path):
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("reached", 3601.5, (101, 24)), ("end", 3725.25, None, None)]
     model = _load(make_folder(tmp_path, events))
