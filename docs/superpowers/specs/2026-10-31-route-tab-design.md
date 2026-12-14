@@ -306,12 +306,20 @@ The tab never stays in Running or Stopping without a live worker: its 100 ms que
 as ended with the text "Ended: the run stopped unexpectedly; see the console box on the Setup tab and <run folder>.",
 and the controls come back as for any end.
 
-While a run is live the screen capture may stop and be started again (H156, Hong's orch230-1 = B). The console box gets
-the session's lines (`screen capture: it stopped working (...)`, `screen capture: working again ...`), and the status line
-gets one `warning` per run, `session.CAPTURE_RESTARTED_WARNING` ("The screen capture stopped and was started again."), after
-the first restart that worked; the tab only appends it like any `warning` (choice 5), so removing it is one call in
-`RunSession._on_capture` (Hong's open orch230-3 may do that). Outside a run the minimap areas and the console box say it
+While a run is live the screen capture may stop and be started again (H156). The console box gets the session's lines
+(`screen capture: it stopped working (...)`, `screen capture: working again ...`). The status line gets no sentence for
+it: Hong's orch230-3 = B (H160) keeps beside "Running..." only the warnings that mean the bot is not doing its job, and
+the one `warning` of CAPRST241-D3 is removed. Outside a run the minimap areas and the console box say it
 (`src/gui/CLAUDE.md`, the minimap-lost message).
+
+Warnings beside "Running..." (H160). From the `running` event on, the session posts a `warning` event at most once per
+run for each kind. Built so far: the character is stuck (a leg that sent keys ran out of its 20 s; "The character did
+not reach a stop in 20 s and tried the same stop again."). The kinds the Bluetooth link adds (a refused key press, a
+missed answer; STATUS261-T2b) come in the same way. One asked for before `running` is not shown and does not use up its
+kind. The tab appends each after the status text (choice 5) and it stays until the run ends or Stop is pressed (Stop
+writes its "Stopping: ..." text over the line). A stuck character also has its line in the console box, the walker's
+per-leg line. A leg log or step log that cannot be written, and a route view that fails, write their console line and
+post no event. "Recording stopped: ..." (5.6) is unchanged.
 
 Where the details go (H71): error details go to the app's console box (the Setup tab's `gui_console`, written by
 `MapleGUI._printToGUIConsole`, `gui.py:455-461`), not the terminal. That is the traceback of an exception that leaves
@@ -381,6 +389,11 @@ class RunEvent:                 # posted by the worker; the tab drains a queue.S
     text: str
     seconds_left: int | None = None
     code: int | None = None     # set on "ended": the walk exit code; None when an exception ended run()
+
+# A "warning" is posted by `RunSession._warn(kind, text)` (H160): at most once per kind per run, and only after the
+# "running" event has been posted (the tab rewrites its whole line at "running"; a warning asked for earlier is dropped
+# and does not use up its kind). The recorder's "Recording stopped: ..." warning is the one other poster; it does not go
+# through `_warn`. Today's kind is "stuck": `_LostLegSink` asks for it for a leg that sent moves and ran out of its time.
 
 class RunSession:
     def __init__(self, settings: RunSettings, shared: SharedFrame, *,
@@ -609,7 +622,7 @@ today's elapsed form (`_stamp`'s fallback, `model.py:425-429`). No format change
    `resizable`, `transient`, `attributes` with `-toolwindow`, `-topmost` or `-fullscreen`, `iconbitmap`, `iconphoto`).
    Hong kept this rule (RVT94-2 A, H65); its reason is in section 2 (some of these reach Tk's own `GetForegroundWindow`
    call on an already-shown window; `-topmost` and the icon calls do not, and are banned anyway so the rule stays one
-   plain line; a new window can take the keyboard). Errors and warnings go to the Route tab's status line. One
+   plain line; a new window can take the keyboard). Errors and warnings go to the Route tab's status line (which warnings: 5.5, H160). One
    exception, by Hong's decision (H79): the "Close anyway?" box of 5.5, asked only on a second press of the close button
    10 s or more into a cleanup that has not ended. This is why the map editor and Load Map are disabled during a run,
    and why the Route tab uses no other dialog, even outside a run (the game is usually open then too).

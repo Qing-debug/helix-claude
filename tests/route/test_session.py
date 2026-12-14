@@ -29,6 +29,7 @@ from test_walk_cli import (
     _alive_names,
     _drifting_off_graph,
     _json,
+    _leg,
     _lines,
     _patch_walk_leg,
     _raise_kaboom,
@@ -41,10 +42,12 @@ from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.harness import record_minimap
 from src.route.harness.record_minimap import INDEX_NAME
+from src.route.leg_log import LegOutcome, MemorySink
 from src.route.position import SIZE_CHANGED
 from src.route.session import RunEvent, RunSession, RunSettings
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
+from src.route.step_log import StepLog
 from src.route.walker import STALE, RouteWalker, RunSummary
 
 
@@ -945,10 +948,11 @@ def _capture_lines(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     return [(text, error) for text, error in lines if text.startswith("screen capture")]
 
 
-def test_a_restart_mid_run_is_logged_and_warned_once(env, monkeypatch):
-    """CAPRST241-D3 = A, D4 = A: the capture breaks at the start of legs 1 and 2 of lap 1 and its restart delivers after
-    three reads each time. Each break logs its error line and each return a line with how long the run saw it down; the
-    first return also posts the run's one `warning`. The run goes on and ends as it would have (max_laps, exit 0)."""
+def test_a_capture_restart_posts_no_warning_and_keeps_its_console_lines(env, monkeypatch):
+    """CAPRST241-D4 = A: the capture breaks at the start of legs 1 and 2 of lap 1 and its restart delivers after three
+    reads each time. Each break logs its error line and each return a line with how long the run saw it down. No
+    `warning` event: CAPRST241-D3's one warning is gone (H160, Hong's orch230-3 = B). The run goes on and ends as it
+    would have (max_laps, exit 0)."""
     env.lines = []
     script = CaptureScript(env.positions)
     env.positions = script
@@ -962,7 +966,7 @@ def test_a_restart_mid_run_is_logged_and_warned_once(env, monkeypatch):
     said = _capture_lines(env.lines)
     assert len(said) == 4 and [error for _, error in said] == [True, False, True, False]
     assert [line for line, _ in said[0::2]] == [R1, R1] and all(R2_AFTER.fullmatch(line) for line, _ in said[1::2])
-    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+    assert _warnings(env.events) == []  # H160: the capture's restart has its console lines and no status sentence
     assert _json(env.out / "stop.json")["reason"] == "max_laps" and _ended(env.events).text == "max_laps/"
 
 
@@ -1004,7 +1008,7 @@ def test_ten_seconds_down_ends_capture_broken_exit_12(env, monkeypatch):
 
 def test_bad_minimap_with_the_capture_up_is_unchanged(env, monkeypatch):
     """A capture that broke and came back on leg 1, then a dot that cannot be found from leg 2: the 10 s rule ends the
-    run as plain `bad_minimap` (no `error`, no capture line at the end), with the break's two lines and one warning."""
+    run as plain `bad_minimap` (no `error`, no capture line at the end), with the break's two lines and no warning."""
     env.lines = []
     lost = LostAfter(env.positions, Failure("miss"))
     script = CaptureScript(lost)
@@ -1023,7 +1027,7 @@ def test_bad_minimap_with_the_capture_up_is_unchanged(env, monkeypatch):
     said = _capture_lines(env.lines)
     assert len(said) == 2 and said[0] == (R1, True) and R2_AFTER.fullmatch(said[1][0])
     assert env.lines[-1] == ("stopped: bad_minimap", False)
-    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+    assert _warnings(env.events) == []  # H160: the capture's restart has its console lines and no status sentence
 
 
 @pytest.mark.parametrize(("reason", "code", "stop_reason"), [
@@ -1069,7 +1073,7 @@ def test_start_is_refused_when_the_capture_gave_up(env, first):
 
 def test_a_run_that_starts_with_the_capture_down_says_so_and_walks_once_it_is_back(env):
     """A capture down but still trying is not refused (a try may work): the run says so when the walk starts, and the
-    restart's return is said and warned as mid-run."""
+    restart's return is said as mid-run (no warning, H160)."""
     env.lines = []
     script = CaptureScript(env.positions)
     script.down(BROKE, 3)
@@ -1077,7 +1081,7 @@ def test_a_run_that_starts_with_the_capture_down_says_so_and_walks_once_it_is_ba
     assert env.run() == 0
     said = _capture_lines(env.lines)
     assert len(said) == 2 and said[0] == (R1, True) and R2_AFTER.fullmatch(said[1][0])
-    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+    assert _warnings(env.events) == []  # H160: the capture's restart has its console lines and no status sentence
 
 
 def test_a_capture_that_restarted_before_the_run_says_nothing_at_the_start(env):
@@ -1152,7 +1156,7 @@ def test_a_restart_seen_only_by_its_count_is_said(env, monkeypatch):
     assert said[3] == ("screen capture: it stopped working (COMError: again); Helix is starting it again, and no key "
                        "is sent until a new picture comes")
     assert R2_AFTER.fullmatch(said[4])
-    assert _warnings(env.events) == [session.CAPTURE_RESTARTED_WARNING]
+    assert _warnings(env.events) == []  # H160: the capture's restart has its console lines and no status sentence
 
 
 def test_a_size_change_end_adds_the_size_line(env, monkeypatch):
@@ -1181,3 +1185,135 @@ def test_a_size_change_end_adds_the_size_line(env, monkeypatch):
     errors = [text for text, error in env.lines if error]
     assert len(errors) == 2 and errors[0].startswith("minimap problem: the minimap picture was bad for 10 s in a row")
     assert env.lines[-3:] == [(errors[0], True), (r4, True), ("stopped: bad_minimap", False)]
+
+
+# ---- the warnings beside "Running" (H160, Hong's orch230-3 = B; STATUS262-T2a) -------------------------------------------
+
+def _failing_legs(monkeypatch, count: int, moves: int = 2) -> None:
+    """The walker's run replaced by one that hands the session's leg sink `count` legs that sent `moves` moves and ran
+    out of their time (H153's failed leg), then ends `max_laps`."""
+    def run(self):
+        for _ in range(count):
+            self._log(self._sink.write_leg(_leg(LegOutcome.TIMED_OUT, moves=moves)))
+        return Success(RunSummary(0, count, "max_laps"))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+
+
+def test_the_stuck_words():
+    assert session.STUCK_WARNING == "The character did not reach a stop in 20 s and tried the same stop again."
+
+
+def test_a_failed_leg_that_sent_moves_posts_the_stuck_warning_once(env, monkeypatch):
+    _failing_legs(monkeypatch, 2)
+    assert env.run() == 0
+    assert _warnings(env.events) == [session.STUCK_WARNING]
+    kinds = _kinds(env.events)
+    assert kinds.index("running") < kinds.index("warning") < kinds.index("ended")
+
+
+def test_a_run_whose_legs_keep_failing_warns_once_and_ends_unreached(env):
+    """The real walker: the board refuses every key press, so every leg sends a move and runs out of its 20 s. The third
+    failed leg in a row ends the run (H153, exit 13); the stuck warning came at the first and is not repeated."""
+    env.link.reject = True
+    assert env.run() == 13
+    legs = [leg for leg in _lines(env.out / "legs.jsonl") if leg["outcome"] == "timed_out"]
+    assert len(legs) == 3 and all(leg["moves"] for leg in legs)
+    assert _warnings(env.events) == [session.STUCK_WARNING]
+    assert _kinds(env.events)[-3:] == ["running", "warning", "ended"]
+
+
+@pytest.mark.parametrize("rec", [
+    _leg(LegOutcome.TIMED_OUT, off_graph=3, misses=2),
+    _leg(LegOutcome.TIMED_OUT, misses=5),
+    _leg(LegOutcome.TIMED_OUT),
+    _leg(LegOutcome.REACHED, moves=2),
+    _leg(LegOutcome.STOPPED, moves=2),
+    _leg(LegOutcome.OFF_MAP, moves=2),
+    _leg(LegOutcome.BAD_MINIMAP),
+])
+def test_only_a_timed_out_leg_with_moves_asks_for_the_stuck_warning(rec):
+    asked: list[tuple[str, str]] = []
+    sink = session._LostLegSink(MemorySink(), lambda text, error: None, lambda kind, text: asked.append((kind, text)))
+    sink.arm(lambda source: None, lambda: None)
+    assert sink.write_leg(rec) == Success(None)
+    assert asked == []
+    sink.write_leg(_leg(LegOutcome.TIMED_OUT, moves=1))
+    assert asked == [("stuck", session.STUCK_WARNING)]
+
+
+def test_a_leg_that_timed_out_with_no_move_posts_no_stuck_warning(env):
+    """B19-D1: such a leg ends the run (exit 10), and the run says so by its end line, not by a warning."""
+    env.positions = LostAfter(env.positions, _drifting_off_graph(), reads=1)  # run()'s own read succeeds
+    assert env.run() == 10
+    assert _warnings(env.events) == []
+
+
+def test_no_warning_is_posted_before_running(env, monkeypatch):
+    """I1 (b): while the `running` event is being posted another thread (the link's, in T2b) asks for a warning. The
+    flag is set only after `on_event(running)` returns, so the asker is dropped and, had it passed, its event would come
+    before `running` in the queue, where the tab's rewrite would wipe it. The event is also posted outside the lock: the
+    asker is not left waiting behind it."""
+    returned: list[bool] = []
+
+    def post(event) -> None:
+        if event.kind == "running":
+            asker = threading.Thread(target=env.session._warn, args=("stuck", session.STUCK_WARNING), daemon=True)
+            asker.start()
+            asker.join(10)
+            returned.append(not asker.is_alive())
+        env.events.append(event)
+
+    env.on_event = post
+    _failing_legs(monkeypatch, 1)
+    assert env.run() == 0
+    assert returned == [True]
+    kinds = _kinds(env.events)
+    assert kinds.count("warning") == 1 and kinds.index("running") < kinds.index("warning")
+
+
+def test_a_warning_refused_before_running_does_not_use_up_its_kind(env, monkeypatch):
+    """I1 (a): the countdown's sleep asks for the stuck warning twice (as a link's soft miss could); both are dropped.
+    A failed leg after `running` still posts the one warning, after `running`."""
+    env.countdown_s = 2.0
+    env.on_sleep = lambda n: env.session._warn("stuck", session.STUCK_WARNING)
+    _failing_legs(monkeypatch, 1)
+    assert env.run() == 0
+    assert len(env.sleeps) == 2
+    assert _kinds(env.events) == ["status", "countdown", "countdown", "running", "warning", "ended"]
+    assert _warnings(env.events) == [session.STUCK_WARNING]
+
+
+def test_each_kind_posts_once_and_one_kind_does_not_hold_back_another(env):
+    made = env.build()
+    made._warn("stuck", "A")  # before `running`: dropped, and it does not use up its kind
+    assert env.events == []
+    made._post_running()
+    for kind, text in (("stuck", "A"), ("stuck", "A2"), ("other", "B"), ("other", "B2"), ("stuck", "A3")):
+        made._warn(kind, text)
+    assert _kinds(env.events) == ["running", "warning", "warning"] and _warnings(env.events) == ["A", "B"]
+
+
+def test_the_state_of_one_run_is_not_the_next_runs(env):
+    first, second = env.build(), env.build()
+    first._post_running()
+    first._warn("stuck", "A")
+    second._warn("stuck", "B")  # the second session has not posted `running`
+    assert _warnings(env.events) == ["A"]
+
+
+@pytest.mark.parametrize("how", ["leg log, observer, step log and cleanup", "step log unavailable"])
+def test_the_minor_failures_post_no_warning(env, monkeypatch, how):
+    """H160: a leg log or step log that cannot be written, a route view that fails and a step log that does not start
+    write their console line and post no event."""
+    env.lines = []
+    if how == "step log unavailable":
+        monkeypatch.setattr(StepLog, "start", lambda self, folder, header: Failure("disk full"))
+        expected = ["step log unavailable: disk full; walking without the route view"]
+    else:
+        break_below_the_session(monkeypatch, env.link)
+        expected = BELOW_THE_SESSION[:5]
+    assert env.run() == 0
+    assert [text for text, error in env.lines if error] == expected
+    assert _warnings(env.events) == []
+    assert _kinds(env.events)[-2:] == ["running", "ended"]

@@ -3260,17 +3260,29 @@ def test_a_size_change_end_shows_its_sentence_on_the_status_line(make_rig):
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", SIZE_SENTENCE.format(was="162x82", now="170x90"))
 
 
-def test_the_capture_restarted_warning_is_appended_to_the_status_line_once(make_rig):
-    """D3: the session posts it once per run; the tab only appends a `warning` event after one space."""
+@pytest.mark.parametrize("how", ["stop", "ended"])
+def test_a_warning_is_appended_beside_running_and_stays_until_the_run_ends_or_stop_is_pressed(make_rig, how):
+    """H160: the session posts a `warning` (here the stuck one) once; the tab only appends it after one space. Nothing
+    but the end of the run or the Stop press (`stopRun` writes its "Stopping" text over the line) takes it off."""
     rig = make_rig()
     made, _ = _start(rig)
     made.on_event(_event("running", "Running."))
     rig.tab.drainEvents()
     running = rig.tab.status_var.get()
-    made.on_event(_event("warning", session.CAPTURE_RESTARTED_WARNING))
+    made.on_event(_event("warning", session.STUCK_WARNING))
     rig.tab.drainEvents()
-    assert rig.tab.status_var.get() == f"{running} {session.CAPTURE_RESTARTED_WARNING}"
-    assert rig.tab.status_var.get().count(session.CAPTURE_RESTARTED_WARNING) == 1
+    assert rig.tab.status_var.get() == f"{running} {session.STUCK_WARNING}"
+    assert rig.tab.status_var.get().count(session.STUCK_WARNING) == 1
+    rig.tab.drainEvents()  # a drain with nothing new leaves it
+    assert rig.tab.status_var.get() == f"{running} {session.STUCK_WARNING}"
+    if how == "stop":
+        rig.tab.stopRun()
+        assert rig.tab.status_var.get() == route_tab_module.STOPPING_TEXT
+    else:
+        made.on_event(_event("ended", "max_laps/", code=0))
+        rig.tab.drainEvents()
+        assert rig.tab.state == "ended" and rig.tab.status_var.get() == endedText(0, "max_laps/", rig.out)
+        assert session.STUCK_WARNING not in rig.tab.status_var.get()
 
 
 def test_start_is_refused_after_the_capture_gave_up(make_rig):

@@ -35,10 +35,11 @@ Rulings this builds on top of the plan text:
   say it and stop only if restarting keeps failing"; CAPRST241-D1, D3, D4, D7, D8). The capture thread restarts itself
   when it breaks (src/vision/CLAUDE.md, the restart bullet). The run learns of it through the position source's
   `on_capture` (position.py), which `_on_capture` turns into lines on the walker's thread: one error line each time the
-  capture stops working (with its error), one line each time it works again, and, the first time in the run it works
-  again, one `warning` event (`CAPTURE_RESTARTED_WARNING`, D3). A run that starts with the capture down says so the same
-  way. The capture never stops the run (D4): while it is down no new picture comes and the walker sends no key, and the
-  walker's 10 s rule (H152) is the only stop. When that rule ends the run (`stop.json` reason `bad_minimap` after the
+  capture stops working (with its error) and one line each time it works again. They are console lines only: the
+  one `warning` event CAPRST241-D3 posted when the capture first worked again is gone (Hong's orch230-3 = B, H160:
+  only the warnings that mean the bot is not doing its job stay beside "Running"). A run that starts with the capture
+  down says so the same way. The capture never stops the run (D4): while it is down no new picture comes and the
+  walker sends no key, and the walker's 10 s rule (H152) is the only stop. When that rule ends the run (`stop.json` reason `bad_minimap` after the
   end mapping) while the capture is down as the walker's source last saw it, the session adds one error line after the
   walker's end line and records `stop.json` reason `capture_broken` with the capture's `error` text, exit 12 (D1 = A);
   the walker's leg outcome and `RunSummary.reason` stay `bad_minimap`. After the capture gave up (its tries ran out),
@@ -48,6 +49,11 @@ Rulings this builds on top of the plan text:
   (position.py, `size_changed`). When the 10 s rule ends the run while the source still holds a size change (and the
   capture is up), the session adds one error line naming both sizes after the walker's end line, and `stop.json` keeps
   reason `bad_minimap` with an `error` text naming both sizes (exit 12).
+- The warnings beside "Running" (Hong's orch230-3 = B, "Show only warnings that mean the bot is not doing its job";
+  H160): `_warn(kind, text)` posts a `warning` event at most once per kind per run, and only from the `running` event on
+  (the tab rewrites its whole line at `running`, which would wipe an earlier one). A warning asked for before that is
+  dropped and does not use up its kind. Today's kind is `stuck`: `_LostLegSink` posts it for a leg that sent moves and
+  then ran out of `LEG_TIMEOUT_S`. The recorder's "Recording stopped" warning does not go through `_warn`.
 - B19-D2 (re-run into a used --out): the CLI refuses with exit 2, before capture starts or any file is written, when
   `--out` is an existing file or holds any of `OUT_FILES`'s eight names (`check_out`).
 
@@ -131,8 +137,10 @@ _FRAMES = "frames"
 # map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
-# The one `warning` event a run posts the first time Helix's screen capture works again after it broke (CAPRST241-D3)
-CAPTURE_RESTARTED_WARNING = "The screen capture stopped and was started again."
+# The words of the warning beside "Running" for a leg that sent moves and ran out of its time (H160, wording W2 of
+# STATUS261). Past tense: the line stays after the character recovers. The kind is the key of `RunSession._warn`.
+STUCK = "stuck"
+STUCK_WARNING = f"The character did not reach a stop in {LEG_TIMEOUT_S:g} s and tried the same stop again."
 
 
 def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
@@ -229,11 +237,15 @@ def _print_line(text: str, error: bool) -> None:
 
 class _LostLegSink:
     """Passes every record to `inner`. A leg that timed out with no move ends the run (B19-D1): after the record is
-    written it triggers the stop control with `off_graph` or `no_position` and calls `walker.stop_now()` itself."""
+    written it triggers the stop control with `off_graph` or `no_position` and calls `walker.stop_now()` itself. A leg
+    that timed out after it sent moves is a failed leg the walker tries again (H153): it asks `warn` for the `stuck`
+    warning (`RunSession._warn` keeps it to one per run and to the time after `running`)."""
 
-    def __init__(self, inner: LegSink, log: Callable[[str, bool], None] = _print_line) -> None:
+    def __init__(self, inner: LegSink, log: Callable[[str, bool], None] = _print_line,
+                 warn: Callable[[str, str], None] | None = None) -> None:
         self._inner = inner
         self._log = log
+        self._warn = warn
         self._trigger: Callable[[str], None] | None = None
         self._stop_now: Callable[[], None] | None = None
 
@@ -252,6 +264,8 @@ class _LostLegSink:
                 self._trigger(source)
             if self._stop_now is not None:
                 self._stop_now()  # on this (the walker's) thread, before the walker starts the next leg
+        elif rec.outcome == LegOutcome.TIMED_OUT and self._warn is not None:  # it sent moves: a failed leg (H153)
+            self._warn(STUCK, STUCK_WARNING)
         return written
 
     def write_lap(self, rec: LapRecord) -> Result[None, str]:
@@ -407,10 +421,14 @@ class RunSession:
         self._stopped: tuple[str, str | None] | None = None
         # The screen capture as the walker's position source last saw it (`_on_capture`, H156): `(capture_down,
         # capture_restarts)`; when the run saw it go down (its clock's ns, None while it works or when the run did not
-        # see the break); whether the run's one warning was posted (CAPRST241-D3). Only the walker's thread uses them.
+        # see the break). Only the walker's thread uses them.
         self._capture: tuple[str | None, int] = (None, 0)
         self._capture_down_ns: int | None = None
-        self._capture_warned = False
+        # `_warn`'s state (H160): whether the `running` event has been posted, and the kinds already warned of. One small
+        # lock for both; no callback and no log runs under it (callers: the walker's thread now, the link's in T2b).
+        self._warn_lock = threading.Lock()
+        self._running_posted = False
+        self._warned: set[str] = set()
 
     def stop(self, source: str) -> None:
         """Ask the run to stop; any thread, returns at once (spec 5.6). Before `StopControl.start()` has succeeded
@@ -459,12 +477,32 @@ class RunSession:
         if asked:
             walker.stop_now()
 
+    def _warn(self, kind: str, text: str) -> None:
+        """Post `RunEvent("warning", text)` at most once per `kind` per run, and only once `running` has been posted
+        (H160, Hong's orch230-3 = B). The Route tab rewrites its whole status line at `running` and at each `countdown`
+        and appends a `warning` to whatever is there, so one posted earlier would be wiped. A warning asked for before
+        that is dropped and does not use up its kind. Any thread. Decided under `_warn_lock`; the event is posted after
+        the lock is released. The flag is set by `_mark_running`, after the `running` event has been posted, so every
+        warning that passes is posted after it."""
+        with self._warn_lock:
+            if not self._running_posted or kind in self._warned:
+                return
+            self._warned.add(kind)
+        self._on_event(RunEvent("warning", text))
+
+    def _post_running(self) -> None:
+        """Post the `running` event, then, and only then, let `_warn` post (under `_warn_lock`, so a warning that is
+        deciding on another thread sees either "not yet" or "after `running`")."""
+        self._on_event(RunEvent("running", "Running."))
+        with self._warn_lock:
+            self._running_posted = True
+
     def _on_capture(self, clock: Clock, down: str | None, restarts: int) -> None:
         """The position source's `on_capture` (position.py; H156, CAPRST241-D3): called on the walker's thread when a
         read sees the capture's state change, and once by `run()` with the state the run's first read saw. A restart
-        that delivered (`restarts` went up) logs that the capture works again and, the first time in the run, posts
-        the one `warning` event; a break (`down` set where it was not, or set again after a restart) logs it with its
-        error. Durations are on the run's `clock`."""
+        that delivered (`restarts` went up) logs that the capture works again; a break (`down` set where it was not, or
+        set again after a restart) logs it with its error. Console lines only: the status line gets no sentence for
+        the capture (H160 removed CAPRST241-D3's one `warning`). Durations are on the run's `clock`."""
         prev_down, prev_restarts = self._capture
         self._capture = (down, restarts)
         now = clock.now_ns()
@@ -476,9 +514,6 @@ class RunSession:
                 after = "it stopped and was started again"
             self._log(f"screen capture: {after}; the walk goes on from the next good picture", False)
             self._capture_down_ns = None
-            if not self._capture_warned:
-                self._capture_warned = True
-                self._on_event(RunEvent("warning", CAPTURE_RESTARTED_WARNING))
         if down is not None and (prev_down is None or came_back):
             self._capture_down_ns = now
             self._log(f"screen capture: it stopped working ({down}); Helix is starting it again, and no key is sent "
@@ -586,7 +621,7 @@ class RunSession:
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
-            sink = _LostLegSink(log, self._log)
+            sink = _LostLegSink(log, self._log, self._warn)
             config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
                                   bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP)
             clock = self._make_clock()
@@ -673,7 +708,7 @@ class RunSession:
                 timer.daemon = True
                 timer.name = "walk-timer"
                 timer.start()
-            self._on_event(RunEvent("running", "Running."))
+            self._post_running()
 
             error: str | None = None
             summary: RunSummary | None = None
