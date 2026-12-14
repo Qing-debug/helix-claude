@@ -116,6 +116,7 @@ REFUSED = [  # (id, extra arguments, --supervised given, text the error line mus
     ("laps_0", ["--laps", "0"], True, "--laps"),
     ("minutes_0", ["--minutes", "0"], True, "--minutes"),
     ("minutes_nan", ["--minutes", "nan"], True, "--minutes"),
+    ("minutes_too_big", ["--minutes", "1e12"], True, "--minutes"),
     ("seed_negative", ["--seed", "-1"], True, "--seed"),
     ("param_not_a_number", ["--param", "reach_px=x"], True, "reach_px"),
     ("param_unknown_name", ["--param", "nope=1"], True, "nope"),
@@ -146,8 +147,10 @@ def test_5_a_refused_command_exits_2_and_starts_and_writes_nothing(rig, capsys, 
     assert rig.tree() == before
 
 
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not_elevated"])  # usage is checked first (5b)
 @pytest.mark.parametrize("name", OUT_NAMES)
-def test_5_an_out_holding_any_of_the_nine_names_is_refused(rig, capsys, name):
+def test_5_an_out_holding_any_of_the_nine_names_is_refused(rig, capsys, name, elevated):
+    rig.elevated = elevated
     (rig.out / name).parent.mkdir(parents=True)
     (rig.out / name).write_text("{}", encoding="utf-8")
     before = rig.tree()
@@ -161,14 +164,18 @@ def test_5_the_nine_names_are_session_out_files_and_the_attempt_log():
     assert len(OUT_NAMES) == 9 and OUT_NAMES[-1] == "rune_attempts.jsonl"
 
 
-def test_5_an_out_that_is_a_file_is_refused(rig, capsys):
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not_elevated"])  # usage is checked first (5b)
+def test_5_an_out_that_is_a_file_is_refused(rig, capsys, elevated):
+    rig.elevated = elevated
     rig.out.write_text("not a folder", encoding="utf-8")
     assert rig.main() == 2
     assert "not a folder" in capsys.readouterr().err
     assert rig.calls == []
 
 
-def test_5_the_default_out_is_runs_root_under_the_stamp_and_is_checked_too(rig, capsys):
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not_elevated"])  # usage is checked first (5b)
+def test_5_the_default_out_is_runs_root_under_the_stamp_and_is_checked_too(rig, capsys, elevated):
+    rig.elevated = elevated
     (rig.runs / STAMP).mkdir(parents=True)
     (rig.runs / STAMP / "stop.json").write_text("{}", encoding="utf-8")
     before = rig.tree()
@@ -178,7 +185,9 @@ def test_5_the_default_out_is_runs_root_under_the_stamp_and_is_checked_too(rig, 
     assert rig.tree() == before
 
 
-def test_5_an_existing_trips_folder_is_refused(rig, capsys):
+@pytest.mark.parametrize("elevated", [True, False], ids=["elevated", "not_elevated"])  # usage is checked first (5b)
+def test_5_an_existing_trips_folder_is_refused(rig, capsys, elevated):
+    rig.elevated = elevated
     rig.trips.mkdir(parents=True)
     before = rig.tree()
     assert rig.main() == 2
@@ -186,6 +195,26 @@ def test_5_an_existing_trips_folder_is_refused(rig, capsys):
     assert str(rig.trips) in err and "already exists" in err
     assert rig.calls == []
     assert rig.tree() == before
+
+
+def test_5_the_trips_refusal_says_the_ruled_words(rig, capsys):  # RUNE250-U27-D1: the whole line is the ruling
+    rig.trips.mkdir(parents=True)
+    assert rig.main() == 2
+    assert capsys.readouterr().err == (f"error: {rig.trips} already exists; wait one second and start again "
+                                       "(the folder is named after the second the run starts)\n")
+
+
+@pytest.mark.parametrize("value", ["8", "9"])
+def test_5_the_retry_wait_refusal_says_the_ruled_words(rig, capsys, value):  # RUNE250-U27-D1
+    assert rig.main("--param", f"retry_wait_s={value}") == 2
+    assert capsys.readouterr().err == ("error: --param retry_wait_s cannot be changed: "
+                                       "the rune design fixes the wait after a failed solve at 8 s\n")
+
+
+def test_5_an_argparse_error_returns_2_and_never_raises(rig, capsys):
+    assert call_main(["--supervised"]) == 2  # no --map: argparse exits 2; main returns it
+    assert "--map" in capsys.readouterr().err
+    assert rig.calls == []
 
 
 # ---- test 5b: not elevated -> 11, after the usage checks, whatever HELIX_NO_ELEVATE says ------------------------------
