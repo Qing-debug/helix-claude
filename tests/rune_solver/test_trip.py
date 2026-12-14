@@ -22,6 +22,7 @@ import functools
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -203,13 +204,13 @@ class Rig:
 def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.REACHED,), leg_moves: int = 0,
          off_graph: int = 0, watch_script=None, rune_pos: tuple[int, int] = RUNE_POS, sink=None,
          on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None, save_dir: Path | None = None,
-         no_route=(), build=None) -> Rig:
+         no_route=(), build=None, params: RuneParams = RuneParams()) -> Rig:
     """A `RuneTrip` on the FF2 map (`trip_map`, with `build` as its `build_path_graph` when given) with the fakes. The
     trip's `TripWalker` is the rig's `FakeWalker` (scripted `legs`, `no_route`), which gets the trip graph the trip
-    built as its `tg`. The watch shows `rune_pos` from the start unless `watch_script` is given. `ropes` and `save_dir`
-    go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given, builds the trip's
-    frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real `attempt` and
-    `read_outcome` run on them (test 12)."""
+    built as its `tg`. The watch shows `rune_pos` from the start unless `watch_script` is given. `ropes`, `save_dir`
+    and `params` go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given, builds
+    the trip's frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real `attempt`
+    and `read_outcome` run on them (test 12)."""
     stop = threading.Event()
     clock = AlarmClock(stop)
     positions = ScriptedPositions(reads, clock=clock)
@@ -233,7 +234,7 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     logged = {} if log is None else {"log": log}
     tm = trip_map(rg) if build is None else trip_map(rg, build=build)
     trip = RuneTrip(tm, layer, positions, frames, watch, shared, locator,  # pyright: ignore[reportArgumentType]
-                    a, b, spin, clock, sink, stop, save_dir=save_dir, ropes=ropes,  # pyright: ignore[reportArgumentType]
+                    a, b, spin, clock, sink, stop, params, save_dir=save_dir, ropes=ropes,  # pyright: ignore[reportArgumentType]
                     **logged)  # pyright: ignore[reportArgumentType]
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
 
@@ -562,17 +563,48 @@ def real_trip_walker(monkeypatch) -> None:
     monkeypatch.setattr(trip_module, "TripWalker", TripWalker)
 
 
+def logging_sink() -> tuple[HookSink, list[tuple[str, int]], Callable[[str], None]]:
+    """A sink for `make`'s `sink` and a `log` for its `log` that keeps each line with the number of records the sink
+    held when it came (C18b rule 4: the line comes before its record)."""
+    sink = HookSink()
+    logged: list[tuple[str, int]] = []
+    return sink, logged, lambda line: logged.append((line, len(sink.attempts)))
+
+
+def line_4ab(rune_pos: tuple[int, int], ground: tuple[int, int], read: tuple[int, int], dy: int = 0, *,
+             no_key: bool) -> str:
+    """C18b rule 4's line a (`no_key`) or b, word for word as the plan writes it."""
+    return (f"rune 3 at {rune_pos}: the map has no route from where the character stands, {read}, to the rune's "
+            f"ground point, {ground}, so the bot cannot go to it; the run stops here"
+            + (", and no key was pressed for this rune" if no_key else "")
+            + f". {rune_pos} is the centre of the rune's icon on the minimap. {ground} is where the bot takes the rune "
+            "to stand. If that point is on the platform under the rune, add a node near it in the map editor; if not, "
+            f"the rune's height offset (rune_dy_px, now {dy}) is wrong and has to be measured.")
+
+
+def line_4c(rune_pos: tuple[int, int], ground: tuple[int, int], text: str, *, no_key: bool) -> str:
+    """C18b rule 4's line c, word for word as the plan writes it."""
+    return (f"rune 3 at {rune_pos}: the rune's ground point, {ground}, could not be added to the map's routes "
+            f"({text}); the run stops here" + (", and no key was pressed for this rune" if no_key else "")
+            + f". {rune_pos} is the centre of the rune's icon on the minimap, and {ground} is where the bot takes the "
+            "rune to stand on the ground.")
+
+
 @pytest.mark.parametrize("cycle", [1, 2], ids=["first_cycle", "rebuild_after_a_move"])
 def test_trip_graph_failure_stops_the_run(rg, monkeypatch, cycle):
     """T2 (C18b rules 2 and 4): a trip graph that cannot be built, in the first cycle or at the rebuild for a rune the
-    watch moved in cycle 2, ends the trip with one `no_route` record `trip graph: <text>`: no read and no key in
-    that cycle, no retry wait after it. (Piece B3a2 adds line 4c.)"""
+    watch moved in cycle 2, ends the trip with line 4c through `log`, then one `no_route` record `trip graph:
+    <text>`: no read and no key in that cycle, no retry wait after it. The line says "no key was pressed for this
+    rune" only in the first cycle (cycle 2 follows an attempt)."""
     build, points = build_spy(fail_at=cycle)
-    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], build=build)
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], build=build, sink=sink, log=log)
     rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=MOVED))  # pyright: ignore
     rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
     result, records = run(rig)
     assert result == TripResult(RUNE, cycle, O.NO_ROUTE, None if cycle == 1 else IN)
+    rune_pos, ground = (RUNE_POS, (90, 63)) if cycle == 1 else (MOVED, (91, 63))
+    assert logged == [(line_4c(rune_pos, ground, "no character class selected", no_key=cycle == 1), cycle - 1)]
     rec = records[-1]
     assert (rec.outcome, rec.detail) == (O.NO_ROUTE, "trip graph: no character class selected")
     assert (rec.char_pos, rec.read, rec.pressed) == (None, None, None)
@@ -626,14 +658,24 @@ def test_an_attempt_cycle_that_ends_no_route_ends_the_trip(rg, monkeypatch):
 
 def test_no_route_before_any_key(rg, monkeypatch):
     """T1 (C18b rules 3a and 4): the fresh read is placed, out of reach and not on a rope, and the trip graph has no
-    route from it to the rune's node (the real `TripWalker` on the real trip graph): one `no_route` record with the
-    planner's text, the read as `char_pos`, the trip ended with `lost` None; no walk_leg, no key, no wait. (Piece B3a2
-    adds line 4a.)"""
-    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], rune_pos=UNLINKED_RUNE)
+    route from it to the rune's node (the real `TripWalker` on the real trip graph): line 4a once through `log`, then
+    one `no_route` record with the planner's text, the read as `char_pos`, the trip ended with `lost` None; no
+    walk_leg, no key, no wait."""
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], rune_pos=UNLINKED_RUNE, sink=sink, log=log)
     real_trip_walker(monkeypatch)
     rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
     result, records = run(rig, UNLINKED_RUNE)
     assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+    # the rune's number, both points named, the read, "no route", the no-key clause, the map editor, rune_dy_px's value;
+    # before the record
+    assert logged == [("rune 3 at (150, 10): the map has no route from where the character stands, (70, 60), to the "
+                       "rune's ground point, (150, 13), so the bot cannot go to it; the run stops here, and no key was "
+                       "pressed for this rune. (150, 10) is the centre of the rune's icon on the minimap. (150, 13) is "
+                       "where the bot takes the rune to stand. If that point is on the platform under the rune, add a "
+                       "node near it in the map editor; if not, the rune's height offset (rune_dy_px, now 0) is wrong "
+                       "and has to be measured.", 0)]
+    assert logged[0][0] == line_4ab(UNLINKED_RUNE, (150, 13), OUT, no_key=True)  # the helper the other tests use
     (rec,) = records
     assert (rec.outcome, rec.detail) == (O.NO_ROUTE, "no path from (70, 60) to (150, 13)")
     assert (rec.char_pos, rec.rune_pos, rec.read, rec.pressed) == (OUT, UNLINKED_RUNE, None, None)
@@ -677,6 +719,87 @@ def test_bad_pictures_are_not_a_verdict(rg, monkeypatch, bad):
     assert rec.outcome is O.BAD_MINIMAP and [rec.detail] == logged
     assert rig.walker.route_checks == [] and rig.walker.calls == [] and rig.layer.calls == []
     assert 10 * S <= rig.positions.times[-1] - rec.start_ns < 10 * S + POLL_NS
+
+
+@pytest.mark.parametrize("rule", ["3b", "3c"])
+def test_no_route_later_in_the_trip(rg, monkeypatch, rule):
+    """T9 (C18b rules 3b, 3c and 4): an approach that ends NO_ROUTE after its walk_leg (3b: the step-5 read, placed on
+    another platform, sends the loop back and has no route; 3c: the read after a TIMED_OUT walk has none) → line 4b
+    through `log`, without "no key was pressed for this rune", then one `no_route` record (the planner's text, the
+    checked read as `char_pos`); the trip ends with no attempt, no key and no retry wait."""
+    text = "no path from the read to (90, 63)"
+    sink, logged, log = logging_sink()
+    if rule == "3b":  # rule 3a passes the fresh read OUT; the walk_leg reaches; the step-3 read is on mid-right
+        read = UP_THERE
+        rig = make(rg, monkeypatch, [OUT, UP_THERE], [O.SOLVED], no_route=[None, text], sink=sink, log=log)
+    else:  # rule 3a passes OUT; the walk times out with a move; rule 3c's read (OUT again) has no route
+        read = OUT
+        rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1,
+                   no_route=[None, text], sink=sink, log=log)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, read)
+    assert logged == [(line_4ab(RUNE_POS, (90, 63), read, no_key=False), 0)]
+    (rec,) = records
+    assert (rec.outcome, rec.detail, rec.char_pos) == (O.NO_ROUTE, text, read)
+    assert len(rig.walker.calls) == 1 and rig.walker.route_checks == [OUT, read]
+    assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
+
+
+@pytest.mark.parametrize("first", ["walk_leg", "attempt"])
+def test_no_route_in_a_later_cycle_drops_the_no_key_claim(rg, monkeypatch, first):
+    """T11 (RDEST242-PR m8; C18b rules 3a and 4): cycle 1 made a walk_leg (its approach ended UNREACHED, not lost), or
+    no walk_leg but an attempt (its fresh read was in reach, Space went out, FAILED); in cycle 2 the fresh read is
+    placed, out of reach and has no route (rule 3a) → line 4b, without "no key was pressed for this rune"."""
+    text = "no path from (70, 60) to (90, 63)"
+    sink, logged, log = logging_sink()
+    if first == "walk_leg":  # cycle 1: rule 3a passes OUT, the walk times out with a move, rule 3c's read passes too
+        rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1,
+                   no_route=[None, None, text], sink=sink, log=log)
+        outcomes, checks, walks, tries = [O.UNREACHED, O.NO_ROUTE], [OUT] * 3, 1, 0
+    else:  # cycle 1: the fresh read is in reach, the attempt FAILED
+        rig = make(rg, monkeypatch, [IN, OUT], [O.FAILED, O.SOLVED], no_route=[text], sink=sink, log=log)
+        outcomes, checks, walks, tries = [O.FAILED, O.NO_ROUTE], [OUT], 0, 1
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.NO_ROUTE, OUT)
+    assert [rec.outcome for rec in records] == outcomes
+    assert (records[1].detail, records[1].char_pos) == (text, OUT)
+    assert logged == [(line_4ab(RUNE_POS, (90, 63), OUT, no_key=False), 1)]
+    assert rig.walker.route_checks == checks
+    assert len(rig.walker.calls) == walks and len(rig.attempts.attempts) == tries
+
+
+T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
+
+
+@pytest.mark.parametrize("line", ["4a", "4c"])
+def test_the_no_route_line_names_both_points(rg, monkeypatch, line):
+    """T12 (ruling RDEST242-ADJREV (a)): with rune_dy_px 4, line 4a (rule 3a's check, before any key) and line 4c (a
+    trip graph that cannot be built) name `rune_pos` as the centre of the rune's icon and `ground_point(rune_pos,
+    params)`, 7 px lower, as where the bot takes the rune to stand; line 4a gives "rune_dy_px" with its value, 4.
+    Line 4c, as the plan words it, has no rune_dy_px: its ground point carries the offset."""
+    params = RuneParams(rune_dy_px=4)
+    ground = ground_point(T12_RUNE, params)
+    assert ground == (90, 63)
+    sink, logged, log = logging_sink()
+    if line == "4a":
+        rig = make(rg, monkeypatch, [OUT], [O.SOLVED], rune_pos=T12_RUNE, no_route=["no path"], sink=sink, log=log,
+                   params=params)
+        want = line_4ab(T12_RUNE, ground, OUT, 4, no_key=True)
+        assert "(90, 56) is the centre of the rune's icon on the minimap. (90, 63) is where the bot takes" in want
+        assert "(rune_dy_px, now 4)" in want
+    else:
+        build, _ = build_spy(fail_at=1)
+        rig = make(rg, monkeypatch, [OUT], [O.SOLVED], rune_pos=T12_RUNE, build=build, sink=sink, log=log,
+                   params=params)
+        want = line_4c(T12_RUNE, ground, "no character class selected", no_key=True)
+        assert "(90, 56) is the centre of the rune's icon on the minimap, and (90, 63) is where the bot takes" in want
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig, T12_RUNE)
+    assert result.outcome is O.NO_ROUTE and records[0].rune_pos == T12_RUNE
+    assert logged == [(want, 0)]
+    assert want.startswith("rune 3 at (90, 56): ")
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["same_rune_pos", "moved_1_px_in_cycle_2"])
