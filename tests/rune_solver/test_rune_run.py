@@ -421,6 +421,7 @@ def test_main_hands_the_session_its_extras_the_seams_and_the_settings(rig, monke
     for name in ("_load_locator", "_load_detectors", "_make_camera", "_start_capture", "_make_frames", "_make_watch"):
         assert getattr(extras, name) is getattr(run, name)  # the module's seams as main read them (piece d)
     assert extras._watch_period_s == 2.5  # stop.json's watch_period_s: _WATCH_PERIOD_S as main read it (piece e)
+    assert extras.stop_keys()["watch_period_s"] == 2.5  # the key the file gets, not the default 1.0 (U29R m1, K14)
 
 
 # ---- piece d (RUNE251-U28): the wiring, the exit codes and the cleanup order, over the simulator --------------------------
@@ -719,7 +720,7 @@ def test_8_no_rune_one_lap_writes_what_a_walk_writes_plus_the_rune_keys(sim, mon
     legs = _lines(sim.out / "legs.jsonl")
     started, ended = stop_json["watch_started_ns"], stop_json["run_end_ns"]
     assert isinstance(started, int) and isinstance(ended, int)
-    assert started <= legs[0]["start_ns"] < legs[-1]["end_ns"] <= ended
+    assert started <= legs[0]["start_ns"] < legs[-1]["end_ns"] == ended  # nothing moves the clock after the last hook
     assert not sim.trips.exists()
 
 
@@ -1421,6 +1422,32 @@ def test_stop_keys_read_the_watchs_sightings_only_once_it_started():
         {"rune": 1, "pos": [3, 4], "first_seen_ns": 5, "prev_look_ns": None},
         {"rune": 2, "pos": [60, 7], "first_seen_ns": 8, "prev_look_ns": 6}]
     assert extras.stop_keys()["watch_started_ns"] == 4
+
+
+def test_stop_keys_give_every_trip_in_order_not_the_first_or_the_last_only():
+    """U29R m2: `rune_trips` is the trip log's entries, all of them, in order (step G counts every trip and, for a rune
+    tripped twice, takes its last trip's `end_ns`): rune 1 twice around rune 2 comes out as it went in."""
+    extras = _bare_extras()
+    trips = [{"rune": rune, "pos": [10, 20], "first_seen_ns": end_ns - 3, "prev_look_ns": None, "lap": lap, "leg": leg,
+              "outcome": "solved", "attempts": 1, "lost": None, "end_ns": end_ns}
+             for rune, lap, leg, end_ns in ((1, 1, 2, 5), (2, 1, 4, 9), (1, 2, 1, 14))]
+    extras._trip_log = SimpleNamespace(entries=tuple(trips))  # pyright: ignore[reportAttributeAccessIssue]
+    assert extras.stop_keys()["rune_trips"] == trips
+
+
+def test_before_countdown_stamps_the_watch_start_before_it_starts_the_watch():
+    """U29R m4 (U29C R2): `watch_started_ns` is the run clock's reading just before `watch.start()`, so no sighting the
+    started watch makes is stamped before it. Here the start itself takes 1 s of the clock."""
+    now = [100]
+
+    def start() -> None:
+        now[0] += 1_000_000_000
+
+    extras = _bare_extras()
+    extras._clock = SimpleNamespace(now_ns=lambda: now[0])  # pyright: ignore[reportAttributeAccessIssue]
+    extras._watch = SimpleNamespace(start=start, sightings=lambda: ())  # pyright: ignore[reportAttributeAccessIssue]
+    extras.before_countdown()
+    assert extras.stop_keys()["watch_started_ns"] == 100
 
 
 def test_session_keys_are_the_six_rune_keys_with_the_runs_values(tmp_path):
