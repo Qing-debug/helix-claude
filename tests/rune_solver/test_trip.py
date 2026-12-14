@@ -836,6 +836,27 @@ def test_a_second_trip_of_the_rune_drops_the_no_key_claim(rg, monkeypatch, line)
     assert rig.walker.calls == [] and len(rig.attempts.attempts) == 1  # trip 2: no walk_leg and no attempt
 
 
+def test_a_second_trip_after_a_walk_with_no_attempt_drops_the_no_key_claim(rg, monkeypatch):
+    """NOKEYB's survivor M_leg (C18b rule 4, Ruling RUNE248-NOKEY-D1 = B): trip 1 of rune 3 made a walk_leg and no attempt
+    (a stop came with the walk_leg and ended it STOPPED); trip 2 of the same rune number, after the stop is cleared,
+    ends at rule 3a's no route, and its line 4b says nothing of "no key was pressed for this rune": the walk_leg site
+    keeps the per-rune flag too, not only the attempt site."""
+    text = "no path from (70, 60) to (90, 63)"
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], no_route=[None, text], sink=sink, log=log)
+    rig.walker.on_call = lambda k: rig.stop.set()  # the stop comes with trip 1's first walk_leg
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 60 else None  # read cap: a looping trip ends STOPPED
+    first, records = run(rig)
+    assert first.outcome is O.STOPPED and len(rig.walker.calls) == 1
+    assert rig.attempts.attempts == [] and logged == []  # trip 1: a walk_leg, no attempt, no line
+    rig.stop.clear()
+    rig.walker.on_call = None
+    second = rig.trip.run(sighting(), 1, 3)
+    assert second == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+    assert logged == [(line_4ab(RUNE_POS, (90, 63), OUT, no_key=False), len(records))]  # trip 1's records, then the line
+    assert rig.walker.route_checks == [OUT, OUT] and len(rig.walker.calls) == 1 and rig.attempts.attempts == []
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
