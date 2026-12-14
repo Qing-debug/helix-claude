@@ -3198,6 +3198,68 @@ def test_a_capture_broken_end_shows_its_sentence_on_the_status_line(make_rig):
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", CAPTURE_BROKEN_SENTENCE.format(error=""))
 
 
+# ---- STATUS262-T1 (H162, orch244-1 = B): a size-change stop names both sizes ---------------------------------------------
+
+SIZE_SENTENCE = ("Ended: the minimap picture changed size during the run (it was {was} pixels, it is now {now}), so the run "
+                 "stopped. Details: the console box on the Setup tab.")
+SIZE_ERROR = session.size_change_error((162, 82), (170, 90))  # what the session writes under reason `bad_minimap`
+
+
+def _write_stop(folder, error=None, reason="bad_minimap"):
+    payload = {"reason": reason, "trigger_ns": None, "trigger_source": None}
+    if error is not None:
+        payload["error"] = error
+    (folder / "stop.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_ended_text_for_a_size_change_names_both_sizes(folder):
+    _write_stop(folder, SIZE_ERROR)
+    text = endedText(12, "bad_minimap/", folder)
+    assert text == SIZE_SENTENCE.format(was="162x82", now="170x90")
+    assert folder.name not in text
+
+
+@pytest.mark.parametrize("code", [12, 0, 99])
+def test_ended_text_for_a_size_change_goes_by_the_reason_under_any_code(code, folder):
+    _write_stop(folder, session.size_change_error((300, 200), (7, 9)))
+    assert endedText(code, "bad_minimap/", folder) == SIZE_SENTENCE.format(was="300x200", now="7x9")
+
+
+def test_ended_text_for_bad_minimap_without_sizes_keeps_the_general_sentence(folder):
+    general = endedText(12, "bad_minimap/", None)
+    assert "changed size" not in general and "in a row" in general
+    assert endedText(12, "bad_minimap/", folder) == general  # no stop.json
+    _write_stop(folder)  # no `error`
+    assert endedText(12, "bad_minimap/", folder) == general
+    _write_stop(folder, "the minimap picture changed size during the run")  # an `error` with no sizes
+    assert endedText(12, "bad_minimap/", folder) == general
+    for broken in ("not json", "[1]", '{"error": 5}', '{"error": ""}', "{}"):  # the five bad shapes of capture_broken's test
+        (folder / "stop.json").write_text(broken, encoding="utf-8")
+        assert endedText(12, "bad_minimap/", folder) == general
+    # the sizes belong to the reason: another reason's `error` is never read as a size change
+    _write_stop(folder, SIZE_ERROR, reason="capture_broken")
+    assert endedText(12, "capture_broken/", folder).startswith("Ended: Helix's screen capture stopped working")
+
+
+def test_the_size_sentence_reads_the_error_the_session_writes(folder):
+    """Built with the session's own helper, so a change to the wording there fails here instead of silently dropping the
+    sizes from the status line."""
+    for was, now in (((162, 82), (170, 90)), ((1, 1), (1920, 1080)), ((1000, 999), (10, 20))):
+        _write_stop(folder, session.size_change_error(was, now))
+        assert endedText(12, "bad_minimap/", folder) == SIZE_SENTENCE.format(was="%dx%d" % was, now="%dx%d" % now)
+
+
+def test_a_size_change_end_shows_its_sentence_on_the_status_line(make_rig):
+    rig = make_rig()
+    made, _ = _start(rig)
+    rig.out.mkdir(parents=True, exist_ok=True)
+    _write_stop(rig.out, SIZE_ERROR)
+    made.on_event(_event("running", "Running."))
+    made.on_event(_event("ended", "bad_minimap/", code=12))
+    rig.tab.drainEvents()
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", SIZE_SENTENCE.format(was="162x82", now="170x90"))
+
+
 def test_the_capture_restarted_warning_is_appended_to_the_status_line_once(make_rig):
     """D3: the session posts it once per run; the tab only appends a `warning` event after one space."""
     rig = make_rig()

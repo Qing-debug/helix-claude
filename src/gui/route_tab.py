@@ -85,6 +85,11 @@ _UNREACHED_TEXT = (f"Ended: the character did not reach its next stop in {sessio
 _CAPTURE_BROKEN_TEXT = ("Ended: Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
                         "stopped. No key was sent while it was down. If the minimap here does not come back, close Helix "
                         f"and start it again. Details: {_CONSOLE_BOX}.")
+# STATUS262-T1 (H162, orch244-1 = B): the 10 s rule fired while the picture was another size than at the start (reason
+# `bad_minimap`, exit 12). The sizes are read back out of stop.json's `error`, which `session.size_change_error` writes.
+_SIZE_CHANGED_TEXT = ("Ended: the minimap picture changed size during the run (it was {was_w}x{was_h} pixels, it is now "
+                      f"{{now_w}}x{{now_h}}), so the run stopped. Details: {_CONSOLE_BOX}.")
+_SIZE_ERROR_RE = re.compile(r"it was (\d+)x(\d+) pixels, it is now (\d+)x(\d+)")
 _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
     "bad_minimap": _BAD_MINIMAP_TEXT,
     "unreached": _UNREACHED_TEXT,
@@ -148,16 +153,32 @@ def classKey(instance: object) -> str | None:
     return None
 
 
-def _captureError(folder: Path | None) -> str:
-    """` (<error>)` from the run folder's stop.json (the error of the capture's break, written with reason
-    `capture_broken`), or "" when there is no folder, no such file, or no error in it: the sentence then stands without it."""
+def _stopError(folder: Path | None) -> str:
+    """The `error` text of the run folder's stop.json, or "" when there is no folder, no such file, or no text in it."""
     if folder is None:
         return ""
     try:
         error = json.loads((folder / _STOP_FILE).read_text(encoding="utf-8")).get("error")
     except (OSError, ValueError, AttributeError):
         return ""
-    return f" ({error})" if isinstance(error, str) and error else ""
+    return error if isinstance(error, str) else ""
+
+
+def _captureError(folder: Path | None) -> str:
+    """` (<error>)` from the run folder's stop.json (the error of the capture's break, written with reason
+    `capture_broken`), or "" when there is no folder, no such file, or no error in it: the sentence then stands without it."""
+    error = _stopError(folder)
+    return f" ({error})" if error else ""
+
+
+def _sizeChangedText(folder: Path | None) -> str | None:
+    """The size-change end sentence with both sizes, or None when the folder's stop.json does not carry them (no folder, no
+    file, no `error`, or an `error` of another kind): the general `bad_minimap` sentence then shows."""
+    found = _SIZE_ERROR_RE.search(_stopError(folder))
+    if found is None:
+        return None
+    was_w, was_h, now_w, now_h = found.groups()
+    return _SIZE_CHANGED_TEXT.format(was_w=was_w, was_h=was_h, now_w=now_w, now_h=now_h)
 
 
 def endedText(code: int | None, text: str, folder: Path | None) -> str:
@@ -166,7 +187,8 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
     `unreached`, `capture_broken`; BADPIC240-U3, H156) are read first, whatever the code. `capture_broken`'s sentence also
-    carries the break's error, read from the run folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ). With no code `text` is the exception text. `folder` is the
+    carries the break's error, read from the run folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ),
+    and `bad_minimap`'s becomes the size-change sentence naming both sizes when stop.json's `error` has them (H162). With no code `text` is the exception text. `folder` is the
     run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
@@ -180,6 +202,10 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     reason = text.partition("/")[0]
     if reason == "capture_broken":
         return _CAPTURE_BROKEN_TEXT.format(error=_captureError(folder))  # H156; the error is the one text that needs the folder
+    if reason == "bad_minimap":
+        sized = _sizeChangedText(folder)  # STATUS262-T1: only a size-change stop writes an `error` under this reason
+        if sized is not None:
+            return sized
     if reason in _REASON_TEXTS:
         return _REASON_TEXTS[reason]  # before the code table, as the sentence does not depend on the code
     if code in _CODE_TEXTS:

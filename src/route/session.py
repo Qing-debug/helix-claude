@@ -135,6 +135,13 @@ _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 CAPTURE_RESTARTED_WARNING = "The screen capture stopped and was started again."
 
 
+def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
+    """The `error` text of stop.json for a run that ended because the minimap picture changed size (CAPRST241-D2). The
+    Route tab reads both sizes back out of it (`route_tab.endedText`, STATUS262-T1), so the two share this one wording."""
+    return ("the minimap picture changed size during the run: "
+            f"it was {was[0]}x{was[1]} pixels, it is now {now[0]}x{now[1]}")
+
+
 def _user_stopped(source: str | None) -> bool:
     """True when the stop control holds a stop that is not the lost-leg sink's own: F12, Ctrl+C, the timer, a cancel."""
     return source is not None and source not in _LOST_SOURCES
@@ -721,8 +728,7 @@ class RunSession:
                 self._log(f"minimap problem: the minimap picture changed size during the run (it was {was_w}x{was_h} "
                           f"pixels, it is now {now_w}x{now_h}), and the map's positions are measured on the old size. "
                           "Check that the game window and its minimap are the size they were, then start again.", True)
-                stop_payload = {"reason": "bad_minimap", "error": "the minimap picture changed size during the run: "
-                                f"it was {was_w}x{was_h} pixels, it is now {now_w}x{now_h}"}
+                stop_payload = {"reason": "bad_minimap", "error": size_change_error((was_w, was_h), (now_w, now_h))}
         except BaseException:
             raised = True
             raise
