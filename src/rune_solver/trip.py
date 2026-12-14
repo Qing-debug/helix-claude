@@ -112,7 +112,7 @@ class ApproachResult:
     #   `detail` says why in plain words, H151), or NO_ROUTE (H157: the trip graph has no route from a read it places
     #   to the rune's node, C18b rule 3; `detail` is the planner's text; it ends the run too)
     char_pos: tuple[int, int] | None  # the last position read (leave_rope's reads included)
-    target: tuple[int, int] | None  # the rune node's minimap position (H157: `run` always sets it)
+    target: tuple[int, int]  # the rune node's minimap position (H157)
     legs: int  # walk_leg calls
     walks: int  # final-approach walks sent
     t_arrived_ns: int | None  # clock time of the read that found the character in reach (Space's stimulus, DC6)
@@ -128,7 +128,7 @@ class ApproachResult:
 class _Run:
     """The counts of one `Approach.run` so far, and its result for each way it ends."""
 
-    target: tuple[int, int] | None
+    target: tuple[int, int]
     legs: int = 0
     walks: int = 0
     char_pos: tuple[int, int] | None = None
@@ -164,7 +164,7 @@ class _Stop:
 def _leg_end(record: LegRecord, r: _Run, stop_s: float) -> ApproachResult | None:
     """C15 step 2: the result a `walk_leg` record ends the run with, or None to go on (REACHED). `stop_s` is the
     bad-picture stop seconds, for BAD_MINIMAP's detail."""
-    where = f"walk to {_xy(r.target)}" if r.target is not None else "walk"
+    where = f"walk to {_xy(r.target)}"
     outcome = record.outcome
     if outcome is LegOutcome.REACHED:
         return None

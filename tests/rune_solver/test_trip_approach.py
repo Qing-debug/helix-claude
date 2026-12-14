@@ -400,6 +400,7 @@ def test_a_character_left_off_the_rune_platform_after_every_walk_leg_is_unreache
 def test_no_route_from_a_placed_read_before_a_second_walk(rg: RouteGraph):
     text = "no path from (100, 24) to (90, 60)"
     f = _fakes(rg, [(100, 24)], no_route=[text])  # on the top platform after the walk_leg: step 5 sends the loop back
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None  # read cap: a looping run ends STOPPED
     result = _run(f.approach, FLOOR_RUNE)
     assert (result.outcome, result.detail) == (AttemptOutcome.NO_ROUTE, text)
     assert len(f.walker.calls) == result.legs == 1 and f.walker.route_checks == [(100, 24)]
@@ -449,6 +450,7 @@ def test_no_route_after_a_timed_out_walk(rg: RouteGraph, moves, off_graph, lost,
     # A placed read with no path: NO_ROUTE with the planner's text, never UNREACHED and never lost; no key.
     text = "no path from (100, 24) to (90, 60)"
     f = _fakes(rg, [(100, 24)], outcomes=(LegOutcome.TIMED_OUT,), moves=moves, off_graph=off_graph, no_route=[text])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None  # read cap: a looping run ends STOPPED
     result = _run(f.approach, FLOOR_RUNE)
     assert (result.outcome, result.detail) == (AttemptOutcome.NO_ROUTE, text)
     assert result.lost is False and result.lost_source is None
@@ -463,6 +465,7 @@ def test_a_timed_out_walk_whose_next_read_passes_the_route_check_is_unreached(rg
     # The read the check passes (a route, or a read the trip graph cannot place: the fake answers None for both, as
     # TripWalker.no_route does, G5): UNREACHED, lost only with no move, by the rule of `_leg_end` (H153, N4 B6).
     f = _fakes(rg, [read], outcomes=(LegOutcome.TIMED_OUT,), moves=moves, off_graph=off_graph)
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None  # read cap: a looping run ends STOPPED
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is UNREACHED
     assert result.detail == "walk to (90, 60) timed out"
