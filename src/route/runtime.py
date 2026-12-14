@@ -354,7 +354,7 @@ def ensure_elevated(*, log: Callable[[str], None] = _print_error) -> Elevation:
 def check_out(out: Path, names: Iterable[str]) -> Result[None, str]:
     """B19-D2: refuse an `--out` that is a file or already holds one of `names` (paths relative to `out`).
 
-    Shared by the walk CLI and the movement measurement tool; the first name found is the one reported.
+    Shared by the walk CLI, the measurement tool, the Route tab (gui/route_tab.py) and the rune run (rune_solver/run.py); the first name found is the one reported.
     """
     if out.exists() and not out.is_dir():
         return Failure(f"{out} is not a folder; choose a new --out")
