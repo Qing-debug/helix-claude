@@ -56,8 +56,20 @@ follows and the run ends then, exit 10 (U04-D1 = A): the attempt line shows as a
 walker's line from the trip's leg), no `character lost: ...` line shows (the trip's record never reaches the session's
 sink), and the one end line is the session's `stopped: no_position` (or `stopped: off_graph`, or `stopped: off_map`).
 
-State of the build (C20 piece d, RUNE251-U28 and RUNE251-U28b): everything above. `session_keys` and `stop_keys` give no key yet: the
-rune keys of `session.json` and `stop.json` are piece e's (RUNE251-U29).
+What goes where (R11). The run folder holds what a walk writes (`legs.jsonl`, `laps.jsonl`, `steps.jsonl`, `map.csv`,
+`minimap.png`, `session.json`, `stop.json`) plus `rune_attempts.jsonl` (one record per attempt, R3); a trip's saved
+bursts go under the trips folder. `session.json` is the walk's keys plus six rune keys (`session_keys`, none a walk
+key): `rune_params` (the run's `RuneParams`), `rune_param_overrides` (the `--param` names and values), `spinning_method`,
+`accuracy_unverified`, `rune_min_score` (the rune icon's match bar) and `trips_dir`. `stop.json` is the session's
+`reason` (and `error`), `trigger_ns` and `trigger_source` plus six rune keys (`stop_keys`, read when the file is
+written, none a key of the session's): `rune_trips` (`TripLog`'s entries, one per trip, in order), `rune_sightings`
+(every rune number the watch gave, tripped or not: `rune`, `pos`, `first_seen_ns`, `prev_look_ns`), `rune_ended_by`
+(the outcome of the trip that ended the run, or null), `watch_started_ns` (null if the watch never started),
+`watch_period_s` and `run_end_ns` (when `walker.run()` returned or raised; null if it never ran). Every stamp is on the
+run's one clock. A run's end, for the sign-off's end-of-run rule (C22 step G, H128), is `trigger_ns` when it is not null
+(the timer, F12 or a lost-leg stop), else `run_end_ns` (a `--laps` end, the walker's `off_map` end, a lost last trip).
+
+State of the build (C20 pieces d and e, RUNE251-U28, RUNE251-U28b and RUNE252-U29a): everything above.
 
 Where the plan is silent:
 - The wording of every refusal that the plan does not give word for word. The walk's four checks (`--supervised`,
@@ -74,6 +86,9 @@ Where the plan is silent:
   and the exit code does not change (`runtime.run_cleanup`).
 - `attach` before `prepare`, `start_capture` and `open` have run raises `RuntimeError`: the session never calls it so,
   and a wiring bug should stop the run before any key.
+- In `stop.json`, a sighting's `pos` is a list, as in `rune_trips` (plain JSON values); `rune_ended_by` is the
+  outcome's text (`"no_route"`, `"stopped"`, ...); `watch_started_ns` is null too when `watch.start` raised;
+  `watch_period_s` is `_WATCH_PERIOD_S` as `main` read it, handed to `RuneRunExtras`.
 """
 
 import argparse
@@ -94,7 +109,7 @@ from returns.result import Failure, Result, Success
 from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.walker import BetweenLegs, Clock, PositionSource, RealClock, RunSummary
-from src.rune_solver import attempt_log, spinning
+from src.rune_solver import attempt_log, spawn, spinning
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.rotation import RuneRotation
@@ -184,7 +199,8 @@ class RuneRunExtras:
     """`session.RunExtras` for this CLI (R11); the module docstring gives the order the session calls it in.
 
     The keyword arguments are the module's seams, handed in when `main` runs. `params`, `overrides` and `trips` are the
-    run's: `attach`'s trip gets `params` and saves under `trips`; `overrides` is for piece e's `session_keys`.
+    run's: `attach`'s trip gets `params` and saves under `trips`; `session_keys` writes them and `overrides`;
+    `stop_keys` writes `watch_period_s`.
     `between_legs` runs on the walker's thread and `on_stop` on any thread that stops the run; every other method on
     the session's own. `after_walk`, `end_reason`, `stop_keys` and the cleanup list never raise (a raise there would
     lose `stop.json`).
@@ -196,7 +212,8 @@ class RuneRunExtras:
                  make_camera: Callable[[], object],
                  start_capture: Callable[[object, object], object],
                  make_frames: Callable[[object], FrameSource],
-                 make_watch: Callable[[object, RuneLocator, Clock], RuneWatch]) -> None:
+                 make_watch: Callable[[object, RuneLocator, Clock], RuneWatch],
+                 watch_period_s: float) -> None:
         self._params = params
         self._overrides = dict(overrides)
         self._trips = trips
@@ -206,6 +223,7 @@ class RuneRunExtras:
         self._start_capture = start_capture
         self._make_frames = make_frames
         self._make_watch = make_watch
+        self._watch_period_s = watch_period_s
         self._locator: RuneLocator | None = None
         self._panel: PanelDetector | None = None
         self._arrow: ArrowDetector | None = None
@@ -289,7 +307,15 @@ class RuneRunExtras:
             trip_stop.set()
 
     def session_keys(self) -> dict:
-        return {}  # piece e (RUNE251-U29) adds the rune keys
+        """`session.json`'s six rune keys (R11; none is a walk key, `session.py`'s `walk_keys`); never raises."""
+        return {
+            "rune_params": dataclasses.asdict(self._params),
+            "rune_param_overrides": dict(self._overrides),
+            "spinning_method": spinning.METHOD_NAME,
+            "accuracy_unverified": spinning.ACCURACY_UNVERIFIED,
+            "rune_min_score": spawn.MIN_SCORE,
+            "trips_dir": str(self._trips),
+        }
 
     def before_countdown(self) -> None:
         """The spinning-arrows line when its accuracy is unverified, then the watch starts (after the capture thread and
@@ -320,7 +346,22 @@ class RuneRunExtras:
         return None
 
     def stop_keys(self) -> dict:
-        return {}  # piece e (RUNE251-U29) adds the rune keys
+        """`stop.json`'s six rune keys (R11), read when the file is written: empty lists and nulls for what never ran.
+        None is a key of the session's own (`reason`, `error`, `trigger_ns`, `trigger_source`); never raises (a raise
+        would lose `stop.json`)."""
+        trip_log, watch, rotation = self._trip_log, self._watch, self._rotation
+        started = watch is not None and self._watch_started
+        ended_by = None if rotation is None else rotation.ended_by
+        return {
+            "rune_trips": [] if trip_log is None else list(trip_log.entries),
+            "rune_sightings": [] if watch is None or not started else [
+                {"rune": s.rune, "pos": list(s.pos), "first_seen_ns": s.first_seen_ns, "prev_look_ns": s.prev_look_ns}
+                for s in watch.sightings()],
+            "rune_ended_by": None if ended_by is None else ended_by.value,
+            "watch_started_ns": self._watch_started_ns if started else None,
+            "watch_period_s": self._watch_period_s,
+            "run_end_ns": self._run_end_ns,
+        }
 
     def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
         """`watch.stop` right after `release_all` (once started); the rune log's close right after the leg log's."""
@@ -429,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
 
     extras = RuneRunExtras(params, overrides, trips, load_locator=_load_locator, load_detectors=_load_detectors,
                            make_camera=_make_camera, start_capture=_start_capture, make_frames=_make_frames,
-                           make_watch=_make_watch)
+                           make_watch=_make_watch, watch_period_s=_WATCH_PERIOD_S)
     settings = session.RunSettings(map_csv=args.map, character=args.character, laps=args.laps, minutes=minutes,
                                    countdown_s=_countdown_s, seed=seed, out=out)
     return session.RunSession(
