@@ -1,14 +1,18 @@
-"""Tests for the rune trip's approach (plan task C15): `ground_point`, `target_node` and `in_reach` (build unit U15,
-tests 1-2) and `Approach.run` with `Approach.leave_rope` (build unit U16, tests 3-14; the rope hold on a bad minimap, H150, unit
-U16F) in src/rune_solver/trip.py, on the Fossil Foundry 2 map. The numbers are the plan's (2026-10-27-p1c-runes.md, Task C15).
+"""Tests for the rune trip's approach (plan task C15): `ground_point` and `in_reach` (build unit U15, tests 1-2) and
+`Approach.run` with `Approach.leave_rope` (build unit U16, tests 3-14; the rope hold on a bad minimap, H150, unit U16F)
+in src/rune_solver/trip.py, on the Fossil Foundry 2 map. Task C18b's piece B2 (H157) put the approach on the trip's own
+walker and trip graph: the target is the rune's node, made exactly at the rune's ground point (`trip_graph.py`), and
+the route check of C18b rules 3b and 3c can end a run `NO_ROUTE` (tests A3, A4). The numbers are the plans'
+(2026-10-27-p1c-runes.md, Tasks C15 and C18b).
 
 The rune positions are synthetic icon centres: no real rune position on FF2 is recorded. Each is a point of the sim
 terrain's surface moved up by DOT_TO_FOOT_PX, so its ground point with the default rune_dy_px = 0 is the surface point.
 Sim tests use the rig of tests/route/test_walker_leg.py (SimWorld, SimLink, SimPositionSource, a real InputLayer and
-RouteWalker); fake tests use rune_fakes' FakeWalker, ScriptedPositions, SpyLayer and FakeClock. No test sends a key to
-the board.
+TripWalker on the rune's trip graph); fake tests use rune_fakes' FakeWalker (holding the rune's trip graph as its `tg`),
+ScriptedPositions, SpyLayer and FakeClock. No test sends a key to the board.
 """
 
+import functools
 import subprocess
 import sys
 import threading
@@ -18,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from returns.pipeline import is_successful
-from rune_fakes import FakeClock, FakeWalker, ScriptedPositions, SpyLayer
+from rune_fakes import FakeClock, FakeWalker, ScriptedPositions, SpyLayer, ff2_trip_map
 
 from src.classes.classes import Kanna
 from src.controller.controller import MapleAgent
@@ -29,7 +33,7 @@ from src.input.link import InputError
 from src.input.protocol import Key
 from src.input.timing import TimingModel
 from src.route.bad_picture import BAD_PICTURE_STOP_S
-from src.route.leg_log import LegOutcome, MemorySink
+from src.route.leg_log import LegOutcome
 from src.route.locate import attach
 from src.route.params import MovementParams
 from src.route.ports import STALE
@@ -37,10 +41,11 @@ from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimTerrain, SimWorld, load_terrain
-from src.route.walker import RouteWalker, WalkerConfig
+from src.route.walker import WalkerConfig
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.rune_params import RuneParams
-from src.rune_solver.trip import Approach, ApproachResult, RopeExit, ground_point, in_reach, target_node
+from src.rune_solver.trip import Approach, ApproachResult, RopeExit, ground_point, in_reach
+from src.rune_solver.trip_graph import TripGraph, TripWalker, build_trip_graph
 
 REPO = Path(__file__).resolve().parent.parent.parent
 FIXTURES = REPO / "tests" / "fixtures"
@@ -50,7 +55,7 @@ ROPES = FIXTURES / "fossil_foundry_2.ropes.json"
 
 # Floor (surface y 60), mid-left (45), top (24), mid-right (42), then the two extra positions of the plan.
 RUNE_POSITIONS = ((90, 57), (52, 42), (95, 21), (110, 39), (34, 57), (65, 57))
-FLOOR_RUNE = (90, 57)  # ground (90, 60); target node (82, 60) on platform 0
+FLOOR_RUNE = (90, 57)  # ground (90, 60): the rune's node, on the floor between the map nodes (82, 60) and (99, 60)
 S = 1_000_000_000
 STANDING_NS = int(MovementParams().standing_s * S)
 UNREACHED = AttemptOutcome.UNREACHED
@@ -61,10 +66,13 @@ class FF2:
     rg: RouteGraph
     terrain: SimTerrain
     rotation: list
+    agent: MapleAgent
 
 
-@pytest.fixture(scope="module")
-def ff2() -> FF2:
+@functools.cache
+def _ff2() -> FF2:
+    """FF2's graph, sim terrain and rotation and the agent they come from, built once (the trip graphs need the
+    agent's node_map and buildPathGraphFor)."""
     agent = MapleAgent(characterClass=Kanna())
     assert is_successful(agent.loadMap(CSV))
     assert agent.pathGraph is not None
@@ -72,7 +80,26 @@ def ff2() -> FF2:
     assert is_successful(result)
     terrain = load_terrain(TERRAIN)
     assert is_successful(terrain)
-    return FF2(result.unwrap(), terrain.unwrap(), list(agent.map_rotation_order))
+    return FF2(result.unwrap(), terrain.unwrap(), list(agent.map_rotation_order), agent)
+
+
+@pytest.fixture(scope="module")
+def ff2() -> FF2:
+    return _ff2()
+
+
+@functools.cache
+def _trip_graph(point: tuple[int, int]) -> TripGraph:
+    """The trip graph of a rune whose ground point is `point`, on the FF2 map (built once per point: a trip graph is
+    never changed by a walk)."""
+    built = build_trip_graph(ff2_trip_map(_ff2().agent, _ff2().rg), point)
+    assert is_successful(built), built
+    return built.unwrap()
+
+
+def _rune_node(rune: tuple[int, int], params: RuneParams = RuneParams()) -> Node:
+    """The rune's node: the trip graph's node at the rune's ground point (C18b rule 1)."""
+    return _trip_graph(ground_point(rune, params)).node
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +113,7 @@ def zones(rg: RouteGraph) -> RopeZones:
     return RopeZones.build(read_ropes(ROPES).unwrap().ropes, rg.params)
 
 
-# ---- Test 1: ground point, target node and the loose attach ----
+# ---- Test 1: the ground point ----
 
 
 def test_burst_s_default_is_the_h133_ruling():
@@ -98,69 +125,12 @@ def test_ground_point_is_three_px_below_the_icon_centre():
     assert ground_point((90, 57), RuneParams()) == (90, 60)
 
 
-def test_each_rune_position_has_a_hand_checked_target_node_and_its_ground_point_attaches(rg: RouteGraph):
-    # Expected nodes by hand: the nearest node by x on the platform the ground point attaches to (ties to platform order).
-    expected = {
-        (90, 57): ((82, 60), 0),  # floor: 8 px to (82, 60) against 9 px to (99, 60)
-        (52, 42): ((48, 45), 1),  # mid-left: the ground point is 4 px from (48, 45) and 6 px from (58, 46)
-        (95, 21): ((90, 24), 2),  # top: 5 px from (90, 24) and 6 px from (101, 24)
-        (110, 39): ((105, 42), 3),  # mid-right: 5 px from (105, 42) and 8 px from (118, 43)
-        (34, 57): ((37, 60), 0),  # beyond the floor's first node (A3): the only node on the floor near x 34
-        (65, 57): ((65, 60), 0),  # over a node (A1)
-    }
-    assert set(expected) == set(RUNE_POSITIONS)
-    for rune in RUNE_POSITIONS:
-        assert is_successful(attach(rg, ground_point(rune, RuneParams()))), rune
-        result = target_node(rg, rune, RuneParams())
-        assert is_successful(result), (rune, result)
-        node, platform = result.unwrap()
-        assert (node.minimap_position, platform) == expected[rune], rune
-
-
-def test_a_tie_between_two_nodes_goes_to_the_first_in_platform_order(rg: RouteGraph):
-    # Ground (102, 60): 3 px from (99, 60) and 3 px from (105, 60) on the floor; platform order is by x, so the left one.
-    result = target_node(rg, (102, 57), RuneParams())
-    assert is_successful(result), result
-    node, platform = result.unwrap()
-    assert (node.minimap_position, platform) == ((99, 60), 0)
-
-
-def test_target_node_off_graph_is_a_failure_naming_off_graph(rg: RouteGraph):
-    result = target_node(rg, (150, 10), RuneParams())
-    assert not is_successful(result)
-    assert "off-graph" in str(result.failure())
-
-
-@pytest.mark.parametrize(
-    ("rune", "rune_dy_px", "expected"),
-    [
-        ((90, 52), 0, (82, 60)),  # ground (90, 55): 5 px above the floor, the loose attach snaps it to (90, 60)
-        ((90, 51), 0, (82, 60)),  # ground (90, 54): 6 px above, still within standing_band_px
-        ((90, 63), 0, (82, 60)),  # ground (90, 66): 6 px below
-    ],
-)
-def test_loose_attach_places_a_ground_point_within_the_standing_band(rg, rune, rune_dy_px, expected):
-    result = target_node(rg, rune, RuneParams(rune_dy_px=rune_dy_px))
-    assert is_successful(result), result
-    node, platform = result.unwrap()
-    assert node.minimap_position == expected
-    assert platform == 0
-
-
-def test_loose_attach_fails_beyond_the_standing_band(rg: RouteGraph):
-    # Ground (90, 53): 7 px above the floor, one more than standing_band_px (6).
-    result = target_node(rg, (90, 50), RuneParams(rune_dy_px=0))
-    assert not is_successful(result)
-    assert "off-graph" in str(result.failure())
-
-
-def test_rune_dy_px_moves_the_ground_point_onto_the_strict_attach(rg: RouteGraph):
-    # rune_dy_px 4: ground (90, 57), on the floor's segment (strict A2), so no loose attach is needed.
+def test_rune_dy_px_moves_the_ground_point_by_its_value():
+    # The rune_dy_px term alone (C18b B2's rework of the strict-attach test; G1 pins that the rune's node sits at the
+    # ground point): the ground point is rune_dy_px + DOT_TO_FOOT_PX below the icon's centre, for either sign.
     assert ground_point((90, 50), RuneParams(rune_dy_px=4)) == (90, 57)
-    result = target_node(rg, (90, 50), RuneParams(rune_dy_px=4))
-    assert is_successful(result), result
-    node, platform = result.unwrap()
-    assert (node.minimap_position, platform) == ((82, 60), 0)
+    assert ground_point((90, 50), RuneParams(rune_dy_px=0)) == (90, 53)
+    assert ground_point((90, 50), RuneParams(rune_dy_px=-3)) == (90, 50)
 
 
 # ---- Test 2: in_reach ----
@@ -218,9 +188,14 @@ class Sim:
     link: SimLink
 
 
-def _sim(ff2: FF2, start: tuple[int, int], noise: NoiseConfig | None = None, seed: int = 1) -> Sim:
+REACH_1 = RuneParams(reach_px=1)  # tests 8 and 10: a reach smaller than the walker's arrive_px (2)
+
+
+def _sim(ff2: FF2, start: tuple[int, int], noise: NoiseConfig | None = None, seed: int = 1, *,
+         rune: tuple[int, int] = FLOOR_RUNE, rune_params: RuneParams = RuneParams()) -> Sim:
     """tests/route/test_walker_leg.py's rig (SimWorld, SimLink, SimPositionSource under one SimClock, a real
-    InputLayer, a RouteWalker with a 60 s leg timeout and a MemorySink), with one seed for every random draw."""
+    InputLayer), with the trip's own walker: a `TripWalker` on `rune`'s trip graph with a 60 s leg timeout (C18b), and
+    one seed for every random draw."""
     noise = NoiseConfig.off() if noise is None else noise
     params = SimParams()
     world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, params, noise, np.random.default_rng(seed), start)
@@ -228,9 +203,12 @@ def _sim(ff2: FF2, start: tuple[int, int], noise: NoiseConfig | None = None, see
     link = SimLink(world, clock, params)
     positions = SimPositionSource(world, clock, noise.miss_p, np.random.default_rng(seed + 1000))
     layer = InputLayer(link, TimingModel(np.random.default_rng(seed + 2000)))
-    walker = RouteWalker(ff2.rg, ff2.rotation, layer, positions, clock, MemorySink(),
-                         np.random.default_rng(seed + 3000), WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
-    approach = Approach(ff2.rg, walker, layer, positions, clock, threading.Event(), use_stimulus=False)
+    tm = ff2_trip_map(ff2.agent, ff2.rg, rng=np.random.default_rng(seed + 3000),
+                      config=WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
+    stop = threading.Event()
+    walker = TripWalker(_trip_graph(ground_point(rune, rune_params)), tm, layer, positions, clock, stop,
+                        log=print, ropes=RopeZones.EMPTY)
+    approach = Approach(walker, layer, positions, clock, stop, rune_params, use_stimulus=False)
     return Sim(approach, world, link)
 
 
@@ -247,14 +225,19 @@ class Fakes:
 
 
 def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int = 0, off_graph: int = 0,
-           ropes: RopeZones = RopeZones.EMPTY, use_stimulus: bool = False) -> Fakes:
+           ropes: RopeZones = RopeZones.EMPTY, use_stimulus: bool = False, rune: tuple[int, int] = FLOOR_RUNE,
+           no_route=()) -> Fakes:
+    """The fake rig on FF2's map (`rg`): the FakeWalker holds `rune`'s trip graph (`_run` gives it the trip graph of
+    the rune it runs for, as `RuneTrip` builds one per rune) and answers the route check with `no_route`."""
+    assert rg is _ff2().rg
     clock = FakeClock()
     positions = ScriptedPositions(reads, clock=clock)
-    walker = FakeWalker(outcomes, moves=moves, off_graph=off_graph, clock=clock)
+    walker = FakeWalker(outcomes, moves=moves, off_graph=off_graph, clock=clock,
+                        tg=_trip_graph(ground_point(rune, RuneParams())), no_route=no_route)
     layer = SpyLayer(clock=clock)
     stop = threading.Event()
     lines: list[str] = []
-    approach = Approach(rg, walker, layer, positions, clock, stop, RuneParams(),  # pyright: ignore[reportArgumentType]
+    approach = Approach(walker, layer, positions, clock, stop, RuneParams(),  # pyright: ignore[reportArgumentType]
                         use_stimulus=use_stimulus, ropes=ropes, log=lines.append)
     exits: list[RopeExit] = []
     leave_rope = approach.leave_rope
@@ -271,7 +254,13 @@ def _fakes(rg: RouteGraph, reads, *, outcomes=(LegOutcome.REACHED,), moves: int 
 
 
 def _run(approach: Approach, rune: tuple[int, int]) -> ApproachResult:
-    """Test 11: every path returns an ApproachResult (run never raises)."""
+    """Test 11: every path returns an ApproachResult (run never raises). The walker holds `rune`'s trip graph: a fake
+    one is given it here, a real `TripWalker` must have been built on it."""
+    walker = approach._walker
+    point = ground_point(rune, approach._params)
+    if isinstance(walker, FakeWalker):
+        walker.tg = _trip_graph(point)
+    assert walker.tg.point == point, (walker.tg.point, point)
     result = approach.run(rune, 3, 4)
     assert isinstance(result, ApproachResult)
     return result
@@ -287,7 +276,7 @@ def _keys(f: Fakes) -> list[tuple]:
 
 @pytest.mark.parametrize("rune", RUNE_POSITIONS)
 def test_sim_noise_off_reaches_every_rune_position(ff2: FF2, rune):
-    sim = _sim(ff2, ff2.rotation[0].minimap_position)
+    sim = _sim(ff2, ff2.rotation[0].minimap_position, rune=rune)
     result = _run(sim.approach, rune)
     assert result.outcome is None, result
     assert result.legs == 1
@@ -304,7 +293,7 @@ def test_sim_with_b_noise_ends_in_reach_at_least_95_percent_of_the_time(ff2: FF2
     start = ff2.rotation[0].minimap_position
 
     def seed_results(seed: int) -> list[ApproachResult]:
-        return [_run(_sim(ff2, start, NoiseConfig(), seed).approach, rune) for rune in RUNE_POSITIONS]
+        return [_run(_sim(ff2, start, NoiseConfig(), seed, rune=rune).approach, rune) for rune in RUNE_POSITIONS]
 
     by_seed = {seed: seed_results(seed) for seed in range(1, 21)}
     results = [r for rs in by_seed.values() for r in rs]
@@ -332,21 +321,22 @@ def test_a_character_left_off_the_rune_platform_after_every_walk_leg_is_unreache
     assert result.outcome is UNREACHED
     assert len(f.walker.calls) == RuneParams().approach_legs == result.legs
     assert result.walks == 0 and f.layer.calls == []
-    assert result.detail == "off the rune's platform after 2 walks to (82, 60)"
-    assert result.target == (82, 60) and result.char_pos == (100, 24)
+    assert result.detail == "off the rune's platform after 2 walks to (90, 60)"
+    assert result.target == (90, 60) and result.char_pos == (100, 24)
+    assert f.walker.route_checks == [(100, 24)]  # rule 3b before the second walk_leg; the fake's check finds a route
 
 
-# ---- Test 6: a rune that does not attach ----
+# ---- Test A3 (C18b rule 3b): no route from a placed read before a second walk_leg ----
 
 
-def test_sim_off_graph_rune_is_unreached_with_no_walk_and_no_key(ff2: FF2):
-    sim = _sim(ff2, ff2.rotation[0].minimap_position)
-    result = _run(sim.approach, (150, 10))
-    assert result.outcome is UNREACHED
-    assert result.target is None
-    assert result.legs == result.walks == 0
-    assert sim.link.plays == 0
-    assert "off-graph" in result.detail
+def test_no_route_from_a_placed_read_before_a_second_walk(rg: RouteGraph):
+    text = "no path from (100, 24) to (90, 60)"
+    f = _fakes(rg, [(100, 24)], no_route=[text])  # on the top platform after the walk_leg: step 5 sends the loop back
+    result = _run(f.approach, FLOOR_RUNE)
+    assert (result.outcome, result.detail) == (AttemptOutcome.NO_ROUTE, text)
+    assert len(f.walker.calls) == result.legs == 1 and f.walker.route_checks == [(100, 24)]
+    assert f.layer.calls == [] and result.walks == 0  # no key after the read
+    assert result.char_pos == (100, 24) and result.target == (90, 60) and f.positions.reads == 1
     assert result.lost is False and result.lost_source is None
 
 
@@ -379,17 +369,60 @@ def test_walk_leg_stopped_or_link_down_is_the_same_outcome(rg: RouteGraph, leg, 
     assert result.lost is False and result.lost_source is None
 
 
-@pytest.mark.parametrize(("moves", "off_graph", "lost", "source"), [(0, 0, True, "no_position"),
-                                                                    (0, 1, True, "off_graph"),
-                                                                    (2, 0, False, None)])
-def test_walk_leg_timed_out_is_unreached_and_lost_only_with_no_move(rg: RouteGraph, moves, off_graph, lost, source):
-    f = _fakes(rg, [(86, 60)], outcomes=(LegOutcome.TIMED_OUT,), moves=moves, off_graph=off_graph)
+# ---- Test A4 (C18b rule 3c, reworking C15 test 7's TIMED_OUT rows): the read after a timed-out walk_leg ----
+
+TIMED_OUT_ROWS = pytest.mark.parametrize(("moves", "off_graph", "lost", "source"), [(0, 0, True, "no_position"),
+                                                                                   (0, 1, True, "off_graph"),
+                                                                                   (2, 0, False, None)])
+
+
+@TIMED_OUT_ROWS
+def test_no_route_after_a_timed_out_walk(rg: RouteGraph, moves, off_graph, lost, source):
+    # A placed read with no path: NO_ROUTE with the planner's text, never UNREACHED and never lost; no key.
+    text = "no path from (100, 24) to (90, 60)"
+    f = _fakes(rg, [(100, 24)], outcomes=(LegOutcome.TIMED_OUT,), moves=moves, off_graph=off_graph, no_route=[text])
+    result = _run(f.approach, FLOOR_RUNE)
+    assert (result.outcome, result.detail) == (AttemptOutcome.NO_ROUTE, text)
+    assert result.lost is False and result.lost_source is None
+    assert f.walker.route_checks == [(100, 24)] and result.char_pos == (100, 24) and f.positions.reads == 1
+    assert result.legs == 1 and f.layer.calls == [] and result.target == (90, 60)
+
+
+@TIMED_OUT_ROWS
+@pytest.mark.parametrize("read", [(86, 60), (5, 5)], ids=["a route", "unplaced"])
+def test_a_timed_out_walk_whose_next_read_passes_the_route_check_is_unreached(rg, moves, off_graph, lost, source,
+                                                                            read):
+    # The read the check passes (a route, or a read the trip graph cannot place: the fake answers None for both, as
+    # TripWalker.no_route does, G5): UNREACHED, lost only with no move, by the rule of `_leg_end` (H153, N4 B6).
+    f = _fakes(rg, [read], outcomes=(LegOutcome.TIMED_OUT,), moves=moves, off_graph=off_graph)
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is UNREACHED
-    assert result.detail == "walk to (82, 60) timed out"
-    assert result.target == (82, 60)
+    assert result.detail == "walk to (90, 60) timed out"
+    assert result.target == (90, 60) and result.char_pos == read and f.walker.route_checks == [read]
     assert (result.lost, result.lost_source) == (lost, source)
-    assert result.legs == 1 and f.layer.calls == []
+    assert result.legs == 1 and f.layer.calls == [] and f.positions.reads == 1
+
+
+def test_a_stop_in_the_read_after_a_timed_out_walk_is_stopped(rg: RouteGraph):
+    f = _fakes(rg, [STALE], outcomes=(LegOutcome.TIMED_OUT,))
+    f.positions.on_read = lambda k: f.stop.set() if k == 3 else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert (result.outcome, result.detail) == (AttemptOutcome.STOPPED, "stopped")
+    assert result.lost is False and f.walker.route_checks == [] and f.layer.calls == [] and f.positions.reads == 3
+
+
+@pytest.mark.parametrize(("bad", "kinds"), [(STALE, "it stopped updating for 10.0 s"),
+                                            ("miss", "the character's dot could not be found on it for 10.0 s")])
+def test_bad_pictures_for_10_s_in_the_read_after_a_timed_out_walk_end_the_run_bad_minimap(rg, bad, kinds):
+    # H152: never NO_ROUTE and never UNREACHED; the end line logged once, counted from walk_leg's return.
+    f = _fakes(rg, [bad], outcomes=(LegOutcome.TIMED_OUT,))
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is AttemptOutcome.BAD_MINIMAP
+    assert result.detail == _walk_end(kinds) and f.lines == [result.detail]
+    assert result.lost is False and result.lost_source is None and f.walker.route_checks == []
+    assert f.layer.calls == [] and len(f.walker.calls) == 1
+    assert BAD_LIMIT_NS <= f.positions.times[-1] - f.walker.times[0] < BAD_LIMIT_NS + POLL_NS
 
 
 @pytest.mark.parametrize(("bad", "kinds"), [(STALE, "it stopped updating for 10.0 s"),
@@ -402,7 +435,7 @@ def test_bad_pictures_for_10_s_in_a_row_at_step_3_end_the_run_bad_minimap(rg: Ro
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is AttemptOutcome.BAD_MINIMAP
     assert result.detail == _walk_end(kinds) and f.lines == [result.detail]
-    assert result.target == (82, 60) and result.lost is False and result.lost_source is None
+    assert result.target == (90, 60) and result.lost is False and result.lost_source is None
     assert f.layer.calls == [] and len(f.walker.calls) == 1
     assert BAD_LIMIT_NS <= f.positions.times[-1] - f.walker.times[0] < BAD_LIMIT_NS + POLL_NS
 
@@ -412,8 +445,8 @@ def test_walk_leg_off_map_is_unreached_lost_off_map_with_no_final_walk(rg: Route
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is UNREACHED
     assert (result.lost, result.lost_source) == (True, "off_map")
-    assert result.detail == "walk to (82, 60) ended off the map"
-    assert result.target == (82, 60)
+    assert result.detail == "walk to (90, 60) ended off the map"
+    assert result.target == (90, 60)
     assert f.layer.calls == [] and f.positions.reads == 0
 
 
@@ -425,7 +458,10 @@ def test_walk_leg_off_map_is_unreached_lost_off_map_with_no_final_walk(rg: Route
                                                  (InputError.NOT_CONNECTED, AttemptOutcome.LINK_DOWN),
                                                  (InputError.TOO_LONG, UNREACHED)])
 def test_sim_final_walk_failure_maps_to_an_outcome(ff2: FF2, error, expected):
-    sim = _sim(ff2, (82, 60))  # at the target node: walk_leg sends nothing, so the first play is the final walk
+    # 2 px left of the rune's node (90, 60): walk_leg arrives (arrive_px 2) and sends nothing, and with reach_px 1 the
+    # character is out of reach, so the first play is the final walk (C18b: a walk_leg to the rune's node leaves only
+    # a gap smaller than the default reach_px, rule 5)
+    sim = _sim(ff2, (88, 60), rune_params=REACH_1)
     sim.link.fail_next.append(error)
     result = _run(sim.approach, FLOOR_RUNE)
     assert result.outcome is expected
@@ -477,12 +513,12 @@ def test_in_reach_on_x_but_not_on_y_is_unreached_with_no_walk(rg: RouteGraph):
 
 
 def test_sim_every_walk_a_no_op_is_unreached_after_approach_walks(ff2: FF2):
-    sim = _sim(ff2, (82, 60), replace(NoiseConfig.off(), no_op_p=1.0))
+    sim = _sim(ff2, (88, 60), replace(NoiseConfig.off(), no_op_p=1.0), rune_params=REACH_1)  # as test 8's start
     result = _run(sim.approach, FLOOR_RUNE)
     assert result.outcome is UNREACHED
     assert result.walks == RuneParams().approach_walks == sim.link.plays
     assert result.legs == 1
-    assert result.detail == "not in reach after 5 walks: char (82, 60), rune (90, 57)"
+    assert result.detail == "not in reach after 5 walks: char (88, 60), rune (90, 57)"
     assert result.lost is False
 
 
@@ -542,7 +578,7 @@ def test_a_still_read_7_px_off_every_line_walks_again_then_is_unreached(rg: Rout
     assert len(f.walker.calls) == RuneParams().approach_legs and f.layer.calls == []
     assert f.walker.times[1] - f.positions.times[0] >= STANDING_NS
     assert result.outcome is UNREACHED
-    assert result.detail == "off the rune's platform after 2 walks to (82, 60)"
+    assert result.detail == "off the rune's platform after 2 walks to (90, 60)"
 
 
 def test_a_still_read_that_snaps_onto_another_platform_walks_again(rg: RouteGraph):
@@ -562,7 +598,7 @@ def test_bad_pictures_for_10_s_in_the_hold_end_the_run_bad_minimap(rg: RouteGrap
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is AttemptOutcome.BAD_MINIMAP and result.lost is False
     assert result.detail == _walk_end("it stopped updating for 10.0 s") and f.lines == [result.detail]
-    assert result.target == (82, 60) and result.char_pos == (80, 65)
+    assert result.target == (90, 60) and result.char_pos == (80, 65)
     assert f.layer.calls == [] and len(f.walker.calls) == 1
     assert BAD_LIMIT_NS <= f.positions.times[-1] - f.positions.times[0] < BAD_LIMIT_NS + POLL_NS
 
@@ -642,7 +678,7 @@ def test_the_rope_test_comes_before_the_reach_check(rg: RouteGraph, zones: RopeZ
 
 # ---- Test 14: a key that did nothing on a rope (step 7, Approach.leave_rope) ----
 
-MID_RIGHT_RUNE = (110, 39)  # ground (110, 42) on mid-right; target node (105, 42)
+MID_RIGHT_RUNE = (110, 39)  # ground (110, 42) on mid-right: the rune's node, right of the rope at x 107
 ROPE_STILL_NS = int(MovementParams().rope_still_s * S)
 
 
@@ -687,19 +723,21 @@ def test_an_unplaced_hanging_read_walks_again_at_once_with_no_rope_key(rg: Route
 
 
 WALK_320 = ("walk", (Key.RIGHT, 320.0))
-ORDER_UP_LEFT = [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.LEFT,))]
-ORDER_UP_LEFT_KEYS = ("teleport UP", "teleport UP", "jump_off LEFT")
+# From (106, 45) toward the rune's node (110, 42): two blinks up, then the jump off right (C18b: before H157 it went
+# left, toward the nearest map node (105, 42))
+ORDER_UP_RIGHT = [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.RIGHT,))]
+ORDER_UP_RIGHT_KEYS = ("teleport UP", "teleport UP", "jump_off RIGHT")
 
 
 def test_a_character_no_key_moves_gets_one_rope_order_per_final_walk_then_is_unreached(rg, zones, capsys):
-    # 14b: two blinks up, then the jump off toward the target node's x (105 < 106), after each of the 5 final walks.
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    # 14b: two blinks up, then the jump off toward the rune node's x (110 > 106), after each of the 5 final walks.
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     result = _run(f.approach, MID_RIGHT_RUNE)
-    assert _keys(f) == ([WALK_320] + ORDER_UP_LEFT) * 5
+    assert _keys(f) == ([WALK_320] + ORDER_UP_RIGHT) * 5
     assert result.outcome is UNREACHED
     assert result.detail == "not in reach after 5 walks: char (106, 45), rune (110, 39); rope keys: 15"
     assert result.walks == 5 and result.legs == 1 and result.lost is False
-    assert f.exits == [RopeExit(None, ORDER_UP_LEFT_KEYS)] * 5
+    assert f.exits == [RopeExit(None, ORDER_UP_RIGHT_KEYS)] * 5
     assert capsys.readouterr().out == ""  # the approach writes no console line
 
 
@@ -726,7 +764,7 @@ def test_at_the_ropes_foot_a_walk_that_did_nothing_gets_two_teleports_down_and_a
 
 
 def test_a_stop_inside_the_rope_hold_is_stopped_with_no_rope_key(rg: RouteGraph, zones: RopeZones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     # Reads 1-5: the step-3 read, two settle reads, leave_rope's first read, then the hold's first re-read.
     f.positions.on_read = lambda k: f.stop.set() if k == 5 else None
     result = _run(f.approach, MID_RIGHT_RUNE)
@@ -739,7 +777,7 @@ def test_a_stop_inside_the_rope_hold_is_stopped_with_no_rope_key(rg: RouteGraph,
                           (InputError.LINK_LOST, AttemptOutcome.LINK_DOWN, "rope key: link down"),
                           (InputError.NOT_CONNECTED, AttemptOutcome.LINK_DOWN, "rope key: link down")])
 def test_a_rope_key_aborted_or_with_the_link_down_ends_the_run(rg, zones, error, expected, detail):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.fail_next["teleport"] = [error]
     result = _run(f.approach, MID_RIGHT_RUNE)
     assert result.outcome is expected and result.detail == detail  # the failed key pressed nothing: no count
@@ -748,24 +786,24 @@ def test_a_rope_key_aborted_or_with_the_link_down_ends_the_run(rg, zones, error,
 
 
 def test_a_link_down_on_a_later_rope_key_counts_the_keys_sent_before_it(rg: RouteGraph, zones: RopeZones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.fail_next["jump_off"] = [InputError.LINK_LOST]
     result = _run(f.approach, MID_RIGHT_RUNE)
     assert result.outcome is AttemptOutcome.LINK_DOWN
     assert result.detail == "rope key: link down; rope keys: 2"
-    assert _keys(f) == [WALK_320] + ORDER_UP_LEFT
+    assert _keys(f) == [WALK_320] + ORDER_UP_RIGHT
 
 
 def test_a_rope_key_that_fails_otherwise_ends_its_order_and_the_next_key_is_a_final_walk(rg, zones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.fail_next["teleport"] = [InputError.TOO_LONG]
     result = _run(f.approach, MID_RIGHT_RUNE)
-    assert _keys(f) == [WALK_320, ("teleport", (Key.UP,))] + ([WALK_320] + ORDER_UP_LEFT) * 4
+    assert _keys(f) == [WALK_320, ("teleport", (Key.UP,))] + ([WALK_320] + ORDER_UP_RIGHT) * 4
     assert result.outcome is UNREACHED and result.detail.endswith("; rope keys: 12")
 
 
 def test_a_failed_final_walk_never_reaches_leave_rope(rg: RouteGraph, zones: RopeZones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.fail_next["walk"] = [InputError.TOO_LONG]
     result = _run(f.approach, MID_RIGHT_RUNE)
     assert _keys(f) == [WALK_320] and f.exits == []
@@ -780,13 +818,14 @@ def test_the_rope_keys_after_a_walk_are_the_walkers_own(ff2: FF2, zones: RopeZon
     # 14f, the drift guard (RUNE224-U05-ADJ cost (i)): leave_rope's trigger, hold and counter are a copy of walk_leg's,
     # so the same reads through a real RouteWalker and through the approach give the same rope keys.
     rg = ff2.rg
-    node = target_node(rg, rune, RuneParams()).unwrap()[0]  # (118, 43) for (i), (113, 60) for (ii)
+    tg = _trip_graph(ground_point(rune, RuneParams()))  # the rune's node (114, 43) for (i), the map's (113, 60) for (ii)
     clock = FakeClock()
     positions = ScriptedPositions([read], clock=clock)
     layer = SpyLayer(clock=clock)
-    walker = RouteWalker(rg, ff2.rotation, layer, positions, clock, MemorySink(),  # pyright: ignore[reportArgumentType]
-                         np.random.default_rng(1), WalkerConfig(use_stimulus=False, leg_timeout_s=3.0), ropes=zones)
-    walker.walk_leg(0, 0, None, node)
+    tm = ff2_trip_map(ff2.agent, rg, config=WalkerConfig(use_stimulus=False, leg_timeout_s=3.0))
+    walker = TripWalker(tg, tm, layer, positions, clock, threading.Event(),  # pyright: ignore[reportArgumentType]
+                        log=print, ropes=zones)
+    walker.walk_leg(0, 0, None, tg.node)
     f = _fakes(rg, [read], ropes=zones)
     _run(f.approach, rune)
     holds = []
@@ -807,11 +846,11 @@ def test_the_rope_keys_after_a_walk_are_the_walkers_own(ff2: FF2, zones: RopeZon
 
 def test_the_rope_key_count_is_per_run(rg: RouteGraph, zones: RopeZones):
     # 14g (RUNE225-F1R-m3): C18 step 4's leave_rope call between two runs adds nothing to the next run's count.
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     assert _run(f.approach, MID_RIGHT_RUNE).detail.endswith("; rope keys: 15")
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]  # (105, 42)
+    node = _rune_node(MID_RIGHT_RUNE)  # (110, 42)
     left = f.approach.leave_rope((106, 45), node)
-    assert left == RopeExit(None, ORDER_UP_LEFT_KEYS)
+    assert left == RopeExit(None, ORDER_UP_RIGHT_KEYS)
     assert _run(f.approach, MID_RIGHT_RUNE).detail.endswith("; rope keys: 15")
 
 
@@ -819,9 +858,9 @@ def test_the_rope_key_count_is_per_run(rg: RouteGraph, zones: RopeZones):
 
 
 def _leave(rg: RouteGraph, reads, *, ropes: RopeZones, sent_from=(106, 45), use_stimulus: bool = False):
-    f = _fakes(rg, reads, ropes=ropes, use_stimulus=use_stimulus)
+    f = _fakes(rg, reads, ropes=ropes, use_stimulus=use_stimulus, rune=MID_RIGHT_RUNE)
     f.positions.on_read = lambda k: f.stop.set() if k == CAP else None  # a broken limit fails, not hangs (BADPIC244)
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]  # (105, 42): the jump off goes left
+    node = f.walker.tg.node  # the rune's node (110, 42): the jump off goes right
     return f, f.approach.leave_rope(sent_from, node)
 
 
@@ -844,13 +883,13 @@ def test_leave_rope_ends_with_no_key_on_a_read_that_moved(rg: RouteGraph, zones:
 
 def test_a_stale_read_in_the_rope_hold_neither_restarts_nor_ends_it(rg: RouteGraph, zones: RopeZones):
     f, left = _leave(rg, [(106, 45), STALE, (106, 45)], ropes=zones)
-    assert left.keys == ORDER_UP_LEFT_KEYS
+    assert left.keys == ORDER_UP_RIGHT_KEYS
     poll_ns = int(MovementParams().poll_s * S)
     assert ROPE_STILL_NS <= f.layer.times[0] - f.positions.times[0] < ROPE_STILL_NS + poll_ns
 
 
 def test_a_miss_in_the_rope_hold_restarts_it_from_the_next_read_and_keeps_the_order(rg, zones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
 
     def after_the_first_key(name: str, args: tuple) -> None:
         # Then: two settle reads, leave_rope's read, a miss, and the read that starts the hold again (read 8).
@@ -858,17 +897,17 @@ def test_a_miss_in_the_rope_hold_restarts_it_from_the_next_read_and_keeps_the_or
             f.positions.set([(106, 45)] * 3 + ["miss", (106, 45)])
 
     f.layer.on_call = after_the_first_key
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    node = _rune_node(MID_RIGHT_RUNE)
     left = f.approach.leave_rope((106, 45), node)
-    assert left.keys == ORDER_UP_LEFT_KEYS  # tries kept: not a third teleport
+    assert left.keys == ORDER_UP_RIGHT_KEYS  # tries kept: not a third teleport
     assert f.positions.times[6] - f.positions.times[5] < ROPE_STILL_NS  # the miss came inside the hold
     assert f.layer.times[1] - f.positions.times[7] >= ROPE_STILL_NS
 
 
 def test_a_stop_in_the_settle_after_a_rope_key_returns_stopped_with_the_keys_sent(rg, zones):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.positions.on_read = lambda k: f.stop.set() if k == 4 else None  # read 4: the settle's first after the teleport
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    node = _rune_node(MID_RIGHT_RUNE)
     left = f.approach.leave_rope((106, 45), node)
     assert (left.outcome, left.keys) == (AttemptOutcome.STOPPED, ("teleport UP",))
 
@@ -896,7 +935,7 @@ def test_leave_rope_after_a_final_walk_starts_from_the_read_the_walk_was_sent_fr
 
 def test_a_stop_after_a_rope_key_that_moved_the_character_returns_the_moved_read_as_char_pos(rg, zones):
     # RUNE229-U16R m2: char_pos is the last position read, leave_rope's reads included.
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.on_call = lambda name, args: f.positions.set([(106, 42)]) if name == "teleport" else None
     f.positions.on_read = lambda k: f.stop.set() if k == 7 else None  # read 7: the settle's first after the teleport
     result = _run(f.approach, MID_RIGHT_RUNE)
@@ -946,7 +985,7 @@ def test_bad_minimap_stop_s_default_is_the_h150_ruling():
                           ("miss", "the character's dot could not be found on the minimap",
                            "the character's dot could not be found on it for 10.0 s")])
 def test_a_bad_picture_for_10_s_in_the_rope_hold_ends_the_run_with_no_rope_key(rg, zones, bad, what, kinds):
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     # Reads 1-4: the step-3 read, the walk's two settle reads, leave_rope's read that starts the hold; then bad only.
     f.positions.on_read = lambda k: f.positions.set([bad]) if k == 5 else f.stop.set() if k == CAP else None
     result = _run(f.approach, MID_RIGHT_RUNE)
@@ -964,7 +1003,7 @@ def test_good_reads_and_misses_that_alternate_in_the_rope_hold_never_end_the_run
     # hold, with one notice for the whole hold (BADPIC236 PLANR I1: not one per miss).
     f = _fakes(rg, [(106, 45), "miss"] * CAP, ropes=zones)
     f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    node = _rune_node(MID_RIGHT_RUNE)
     left = f.approach.leave_rope((106, 45), node)
     assert left == RopeExit(AttemptOutcome.STOPPED, ())
     assert f.layer.calls == [] and f.positions.reads == CAP
@@ -975,11 +1014,11 @@ def test_good_reads_and_misses_that_alternate_in_the_rope_hold_never_end_the_run
 def test_stale_and_good_reads_that_alternate_end_the_rope_hold_as_with_no_bad_picture(rg, zones):
     # A STALE read does not restart the hold (PLANR m1), so the hold ends at the first read of the held position at
     # least rope_still_s after its start and sends the order's first key; one notice. Then only good reads.
-    f = _fakes(rg, [(106, 45)] + [STALE, (106, 45)] * CAP, ropes=zones)
+    f = _fakes(rg, [(106, 45)] + [STALE, (106, 45)] * CAP, ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.on_call = lambda name, args: f.positions.set([(106, 45)]) if len(f.layer.calls) == 1 else None
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    node = _rune_node(MID_RIGHT_RUNE)
     left = f.approach.leave_rope((106, 45), node)
-    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_LEFT_KEYS, "")
+    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_RIGHT_KEYS, "")
     assert f.lines == [_notice("the minimap picture stopped updating")]
     assert f.layer.times[0] - f.positions.times[2] < POLL_NS  # the key follows read 3, the hold's second poll
     assert ROPE_STILL_NS <= f.positions.times[2] - f.positions.times[0] < ROPE_STILL_NS + POLL_NS
@@ -1018,7 +1057,7 @@ def test_a_good_read_before_10_s_of_bad_pictures_ends_the_rope_hold_as_before(rg
     # again at the next read, so it ends rope_still_s later.
     bad_reads = round(9.5 / MovementParams().poll_s)
     f, left = _leave(rg, [(106, 45)] + [bad] * bad_reads + [(106, 45)], ropes=zones)
-    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_LEFT_KEYS, "")
+    assert (left.outcome, left.keys, left.detail) == (None, ORDER_UP_RIGHT_KEYS, "")
     assert len(f.lines) == 1 and f.lines[0].startswith("minimap problem: ")
     first_key = f.layer.times[0] - f.positions.times[0]
     assert bad_reads * POLL_NS <= first_key < (bad_reads + polls + 1) * POLL_NS
@@ -1032,7 +1071,7 @@ def test_a_walk_leg_that_ends_bad_minimap_ends_the_run_bad_minimap_and_not_lost(
     f = _fakes(rg, [(90, 60)], outcomes=(LegOutcome.BAD_MINIMAP,))
     result = _run(f.approach, FLOOR_RUNE)
     assert result.outcome is AttemptOutcome.BAD_MINIMAP
-    assert result.detail == "walk to (82, 60): the minimap picture was bad for 10 s in a row"
+    assert result.detail == "walk to (90, 60): the minimap picture was bad for 10 s in a row"
     assert result.lost is False and result.lost_source is None
     assert f.positions.reads == 0 and f.layer.calls == [] and f.lines == []
 
@@ -1043,7 +1082,7 @@ def test_bad_pictures_for_10_s_at_leave_ropes_first_read_end_the_run_bad_minimap
     # U16FR fyi: no good read at b used to end leave_rope with nothing after 2 s; now the run stops at 10 s in a row
     # (H152), counted on from the settle's last good read (read 3), with the rope's place in the end line; no hold ran,
     # so no start notice.
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.positions.on_read = lambda k: f.positions.set([bad]) if k == 4 else f.stop.set() if k == CAP else None
     result = _run(f.approach, MID_RIGHT_RUNE)
     assert _keys(f) == [WALK_320]
@@ -1056,7 +1095,7 @@ def test_bad_pictures_for_10_s_at_leave_ropes_first_read_end_the_run_bad_minimap
 def test_a_stop_at_leave_ropes_first_read_while_the_picture_is_bad_has_no_detail(rg, zones):
     f = _fakes(rg, [STALE], ropes=zones)
     f.positions.on_read = lambda k: f.stop.set() if k == 3 else None
-    node = target_node(rg, MID_RIGHT_RUNE, RuneParams()).unwrap()[0]
+    node = _rune_node(MID_RIGHT_RUNE)
     assert f.approach.leave_rope((106, 45), node) == RopeExit(AttemptOutcome.STOPPED, (), "")
     assert f.lines == [] and f.layer.calls == []
 
@@ -1080,7 +1119,7 @@ def test_a_settle_of_misses_then_stale_reads_stop_10_s_after_the_settles_start(r
     # hands on its bad reads, by kind, without ending on them; leave_rope's read b carries the count on and stops the run
     # 10 s after the settle's start, naming both kinds (the settle's misses, read b's STALE reads).
     settle_reads = 37  # min_settle_s 0.15 s, then a read every 0.05 s until settle_timeout_s 2 s
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.on_call = lambda name, args: (f.clock.sleep(1.0), f.positions.set(["miss"] * settle_reads + [STALE]))
     f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
     result = _run(f.approach, MID_RIGHT_RUNE)
@@ -1094,7 +1133,7 @@ def test_a_settle_of_misses_then_stale_reads_stop_10_s_after_the_settles_start(r
 def test_a_good_read_in_the_settle_starts_the_count_again(rg, zones):
     # One good read 1.5 s into the settle (no second one, so the settle runs its 2 s), then only STALE reads: the stop
     # comes 10 s after that read, not after the settle's start.
-    f = _fakes(rg, [(106, 45)], ropes=zones)
+    f = _fakes(rg, [(106, 45)], ropes=zones, rune=MID_RIGHT_RUNE)
     f.layer.on_call = lambda name, args: f.positions.set([STALE] * 27 + [(106, 45), STALE])
     f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
     result = _run(f.approach, MID_RIGHT_RUNE)

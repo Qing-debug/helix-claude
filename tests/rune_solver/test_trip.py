@@ -4,17 +4,21 @@ and 16, the rope parts of steps 3 and 4, with a stop test for each wait they add
 (review item I1) and the trip's `log`, RUNE235-U22R1-D1 = A; piece 3's tests 12 and 13, end to end with the real
 attempt and outcome read and on the simulator, the two reviews' minors and the rope exit's texts, RUNE236-U22R2-D1 =
 A); build unit U23a's test 9, step 5's saving, with a test for each refusal; build unit U23b's trip number in step
-5's folders (RUNE246-U23aR-D1 = A) and the failed answers passed as `avoid` (DC9). The numbers are the plan's
-(2026-10-27-p1c-runes.md, Task C18).
+5's folders (RUNE246-U23aR-D1 = A) and the failed answers passed as `avoid` (DC9); task C18b's piece B2 (H157) put
+the trip on its own trip graph: `RuneTrip(trip_map, ...)`, the rune's node as the target, and a trip graph that could
+not be built ends the trip with one `no_route` record. The numbers are the plans' (2026-10-27-p1c-runes.md, Tasks C18
+and C18b).
 
 Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
-the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own `Approach` on
-the real FF2 route graph over rune_fakes' `FakeWalker`, `ScriptedPositions` and `SpyLayer`; `ScriptedAttempts` stands
+the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own trip graph
+from the real FF2 map (`ff2_trip_map`) and its own `Approach` on it, over rune_fakes' `FakeWalker` (which `make` puts in
+place of the trip's `TripWalker`), `ScriptedPositions` and `SpyLayer`; `ScriptedAttempts` stands
 in for `attempt` and `read_outcome` (test 12 runs the real ones over C16's and C17's fakes; test 13 runs the trip on
 the simulator rig of C15's sim tests, on a `SimClock`); the clock is a `FakeClock`, so no test sleeps. No test sends a
 key to the board.
 """
 
+import functools
 import subprocess
 import sys
 import threading
@@ -41,6 +45,7 @@ from rune_fakes import (
     SpyLayer,
     TimedShared,
     attempt_result,
+    ff2_trip_map,
     outcome_read,
 )
 
@@ -52,20 +57,21 @@ from src.input.input_layer import InputLayer
 from src.input.link import InputError
 from src.input.protocol import Key
 from src.input.timing import TimingModel
-from src.route.leg_log import LegOutcome, MemorySink
+from src.route.leg_log import LegOutcome
 from src.route.params import MovementParams
 from src.route.ports import STALE
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import MoveEffect, NoiseConfig, SimParams, SimTerrain, SimWorld, load_terrain
-from src.route.walker import RouteWalker, WalkerConfig
+from src.route.walker import WalkerConfig
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.saved_frames import load_frames, load_outcome_cases, save_outcome_case
 from src.rune_solver.spawn import RuneMatch
-from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, in_reach
+from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, ground_point, in_reach
+from src.rune_solver.trip_graph import TripMap, TripWalker
 from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -74,7 +80,7 @@ ROPES = REPO / "tests" / "fixtures" / "fossil_foundry_2.ropes.json"
 TERRAIN = REPO / "tests" / "fixtures" / "ff2_terrain.json"
 
 RUNE = 3
-RUNE_POS = (90, 60)  # ground (90, 63); target node (82, 60) on the floor
+RUNE_POS = (90, 60)  # ground (90, 63): the rune's node on the trip graph
 IN = (90, 60)  # |dx| 0, |dy| 3: in reach at the same_platform_px edge
 OUT = (70, 60)  # on the floor, 20 px left of the ground point: out of reach
 POLL_NS = int(MovementParams().poll_s * S)
@@ -89,11 +95,13 @@ class FF2:
     rg: RouteGraph
     terrain: SimTerrain
     rotation: list
+    agent: MapleAgent
 
 
-@pytest.fixture(scope="module")
-def ff2() -> FF2:
-    """FF2's route graph, its sim terrain and its rotation, from one agent (the rotation's nodes are the graph's)."""
+@functools.cache
+def _ff2() -> FF2:
+    """FF2's route graph, its sim terrain, its rotation and the agent they come from (the rotation's nodes are the
+    graph's), built once for the module (`make` needs the agent for the trip map)."""
     agent = MapleAgent(characterClass=Kanna())
     assert is_successful(agent.loadMap(CSV))
     assert agent.pathGraph is not None
@@ -101,7 +109,18 @@ def ff2() -> FF2:
     assert is_successful(result)
     terrain = load_terrain(TERRAIN)
     assert is_successful(terrain)
-    return FF2(result.unwrap(), terrain.unwrap(), list(agent.map_rotation_order))
+    return FF2(result.unwrap(), terrain.unwrap(), list(agent.map_rotation_order), agent)
+
+
+@pytest.fixture(scope="module")
+def ff2() -> FF2:
+    return _ff2()
+
+
+def trip_map(rg: RouteGraph, **kwargs) -> TripMap:
+    """The FF2 map as C20 hands it to a trip (R9b); `rg` must be FF2's graph. `kwargs` go to `ff2_trip_map`."""
+    assert rg is _ff2().rg
+    return ff2_trip_map(_ff2().agent, rg, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -183,15 +202,24 @@ class Rig:
 
 def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.REACHED,), leg_moves: int = 0,
          off_graph: int = 0, watch_script=None, rune_pos: tuple[int, int] = RUNE_POS, sink=None,
-         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None, save_dir: Path | None = None) -> Rig:
-    """A `RuneTrip` on the FF2 graph with the fakes. The watch shows `rune_pos` from the start unless `watch_script`
-    is given. `ropes` and `save_dir` go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given,
-    builds the trip's frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real
-    `attempt` and `read_outcome` run on them (test 12)."""
+         on_write=None, ropes: RopeZones = RopeZones.EMPTY, log=None, parts=None, save_dir: Path | None = None,
+         no_route=(), build=None) -> Rig:
+    """A `RuneTrip` on the FF2 map (`trip_map`, with `build` as its `build_path_graph` when given) with the fakes. The
+    trip's `TripWalker` is the rig's `FakeWalker` (scripted `legs`, `no_route`), which gets the trip graph the trip
+    built as its `tg`. The watch shows `rune_pos` from the start unless `watch_script` is given. `ropes` and `save_dir`
+    go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given, builds the trip's
+    frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real `attempt` and
+    `read_outcome` run on them (test 12)."""
     stop = threading.Event()
     clock = AlarmClock(stop)
     positions = ScriptedPositions(reads, clock=clock)
-    walker = FakeWalker(legs, moves=leg_moves, off_graph=off_graph, clock=clock)
+    walker = FakeWalker(legs, moves=leg_moves, off_graph=off_graph, clock=clock, no_route=no_route)
+
+    def trip_walker(tg, tm, layer, positions, clock, stop, *, log, ropes):
+        walker.tg = tg
+        return walker
+
+    monkeypatch.setattr(trip_module, "TripWalker", trip_walker)
     layer = SpyLayer(clock=clock)
     watch = FakeWatch(clock, [(0, sighting(pos=rune_pos))] if watch_script is None else watch_script)
     sink = HookSink(on_write) if sink is None else sink
@@ -203,7 +231,8 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
         built = tuple(parts(clock))
     frames, shared, locator, a, b, spin = built
     logged = {} if log is None else {"log": log}
-    trip = RuneTrip(rg, walker, layer, positions, frames, watch, shared, locator,  # pyright: ignore[reportArgumentType]
+    tm = trip_map(rg) if build is None else trip_map(rg, build=build)
+    trip = RuneTrip(tm, layer, positions, frames, watch, shared, locator,  # pyright: ignore[reportArgumentType]
                     a, b, spin, clock, sink, stop, save_dir=save_dir, ropes=ropes,  # pyright: ignore[reportArgumentType]
                     **logged)  # pyright: ignore[reportArgumentType]
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
@@ -471,7 +500,7 @@ def test_approach_stopped(rg, monkeypatch):
     rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.STOPPED,))
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.STOPPED, OUT)
-    assert records[0].detail == "walk to (82, 60) stopped"
+    assert records[0].detail == "walk to (90, 63) stopped"
     assert rig.attempts.attempts == []
 
 
@@ -507,21 +536,33 @@ def test_attempt_link_down_ends_the_trip(rg, monkeypatch):
     assert len(rig.attempts.attempts) == 1 and rig.attempts.outcomes == [] and rig.clock.sleeps == []
 
 
-# ---- Test 8: UNREACHED ----
+# ---- Test 8: UNREACHED; C18b piece B2: a trip graph that cannot be built ----
 
-def test_off_graph_rune_ends_unreached_with_no_wait(rg, monkeypatch):
-    rig = make(rg, monkeypatch, [IN], [O.SOLVED], rune_pos=(150, 10))
-    result, records = run(rig, (150, 10))
-    assert result == TripResult(RUNE, 1, O.UNREACHED, IN)
-    assert rig.walker.calls == [] and rig.attempts.attempts == [] and rig.clock.sleeps == []
-    assert records[0].char_pos == IN
+def test_a_trip_graph_that_cannot_be_built_is_one_no_route_record_and_ends_the_trip(rg, monkeypatch):
+    """C18b rule 4 as piece B2 builds it (T1 and T2 take this case over in B3, with the console line): the trip's one
+    record `no_route` with `trip graph: <text>`, the trip ended, no read, no walk, no attempt, no key, no wait."""
+    built: list[int] = []
+
+    def no_graph(nodes):
+        built.append(len(nodes))
+        return Failure("no character class selected")
+
+    rig = make(rg, monkeypatch, [IN], [O.SOLVED], build=no_graph)
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, None)
+    (rec,) = records
+    assert (rec.outcome, rec.detail) == (O.NO_ROUTE, "trip graph: no character class selected")
+    assert (rec.char_pos, rec.read, rec.pressed, rec.rune_pos) == (None, None, None, RUNE_POS)
+    assert built == [len(_ff2().agent.node_map) + 1]  # one build, with the rune's node added
+    assert rig.positions.reads == 0 and rig.walker.calls == [] and rig.walker.tg is None
+    assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
 
 
 def test_unreached_with_a_target_retries(rg, monkeypatch):
     rig = make(rg, monkeypatch, [OUT, IN], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1)
     result, records = run(rig)
     assert [rec.outcome for rec in records] == [O.UNREACHED, O.SOLVED]
-    assert records[0].detail == "walk to (82, 60) timed out" and records[0].read is None
+    assert records[0].detail == "walk to (90, 63) timed out" and records[0].read is None
     assert WAIT_NS <= records[1].start_ns - records[0].end_ns < WAIT_NS + POLL_NS
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
 
@@ -534,7 +575,11 @@ def test_unreached_with_a_target_retries(rg, monkeypatch):
 def test_lost_character_ends_the_trip(rg, monkeypatch, legs, moves, off_graph, source):
     rig = make(rg, monkeypatch, [OUT, IN], [O.SOLVED], legs=legs, leg_moves=moves, off_graph=off_graph)
     result, records = run(rig, lost=source)
-    assert result == TripResult(RUNE, 1, O.UNREACHED, OUT, source)
+    # C18b rule 3c: after a TIMED_OUT walk the approach reads once more (IN here) and asks the route check, which
+    # passes it, so the trip still ends lost; an OFF_MAP walk ends with no read
+    timed_out = legs[0] is LegOutcome.TIMED_OUT
+    assert result == TripResult(RUNE, 1, O.UNREACHED, IN if timed_out else OUT, source)
+    assert rig.walker.route_checks == ([IN] if timed_out else [])
     assert len(records) == 1 and rig.attempts.attempts == [] and rig.clock.sleeps == []
 
 
@@ -905,7 +950,7 @@ def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
 
     def bad_minimap(self, rune_pos, lap, leg):
         calls.append(rune_pos)
-        return ApproachResult(O.BAD_MINIMAP, OUT, (82, 60), 1, 1, None, text, False, None)
+        return ApproachResult(O.BAD_MINIMAP, OUT, (90, 63), 1, 1, None, text, False, None)
 
     monkeypatch.setattr(trip_module.Approach, "run", bad_minimap)
     rig = make(rg, monkeypatch, [OUT], [O.SOLVED])
@@ -918,7 +963,7 @@ def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
 
 # ---- Test 15: a Space that opened no panel on a rope (RUNE225-U05-ADJ-D1 = A) ----
 
-ROPE_RUNE = (108, 39)  # ground (108, 42) on mid-right; target node (105, 42)
+ROPE_RUNE = (108, 39)  # ground (108, 42) on mid-right: the rune's node, right of the rope at x 107
 HANGING = (106, 45)  # placed, inside the zone of the rope at x 107; |dx| 2, |dy| 3 from the ground point: in reach
 UP_THERE = (106, 42)  # on mid-right's line after the teleport up: |dx| 2, |dy| 0
 ROPE_STILL_NS = int(MovementParams().rope_still_s * S)
@@ -937,13 +982,13 @@ def layer_calls(rig: Rig) -> list[tuple]:
 
 def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypatch, zones):
     targets = []
-    real_target_node = trip_module.target_node
+    real_leave_rope = trip_module.Approach.leave_rope
 
-    def spy(rg, rune_pos, params):
-        targets.append(rune_pos)
-        return real_target_node(rg, rune_pos, params)
+    def spy(self, sent_from, target):
+        targets.append(target)
+        return real_leave_rope(self, sent_from, target)
 
-    monkeypatch.setattr(trip_module, "target_node", spy)
+    monkeypatch.setattr(trip_module.Approach, "leave_rope", spy)
     rig = rope_trip(rg, monkeypatch, zones)
     rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
     result, records = run(rig, ROPE_RUNE)
@@ -959,25 +1004,29 @@ def test_a_space_that_opened_no_panel_on_a_rope_gets_the_rope_order(rg, monkeypa
     assert second.outcome is O.SOLVED and second.char_pos == UP_THERE
     assert result == TripResult(RUNE, 2, O.SOLVED, UP_THERE)
     assert rig.attempts.attempts[1]["t_arrived_ns"] > rig.layer.times[0]
-    assert targets == [ROPE_RUNE]  # the rune's position, not the read Space was sent from (review RUNE236-U22R2 m2)
+    # The rune's node on the trip graph (C18b rule 5), made at the rune's ground point, not at the read Space was sent
+    # from (review RUNE236-U22R2 m2)
+    assert len(targets) == 1 and targets[0] is rig.walker.tg.node
+    assert targets[0].minimap_position == ground_point(ROPE_RUNE, RuneParams())
 
 
 def test_rope_keys_that_move_nothing_are_all_in_the_detail(rg, monkeypatch, zones):
-    """The reads stay HANGING through every rope key, so the order runs out: C15's order from (106, 45) toward the node
-    (105, 42), the keys joined by ", " (review RUNE236-U22R2 m1). Cycle 2's fresh read takes the shortcut again."""
+    """The reads stay HANGING through every rope key, so the order runs out: C15's order from (106, 45) toward the
+    rune's node (108, 42), so the jump off goes right (C18b rule 5; before H157 it went left, toward the map node
+    (105, 42)), the keys joined by ", " (review RUNE236-U22R2 m1). Cycle 2's fresh read takes the shortcut again."""
     rig = rope_trip(rg, monkeypatch, zones)
     result, records = run(rig, ROPE_RUNE)
-    assert layer_calls(rig) == [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.LEFT,))]
-    assert records[0].detail == "no panel; off the rope: teleport UP, teleport UP, jump_off LEFT"
+    assert layer_calls(rig) == [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.RIGHT,))]
+    assert records[0].detail == "no panel; off the rope: teleport UP, teleport UP, jump_off RIGHT"
     assert [rec.outcome for rec in records] == [O.NO_PANEL, O.SOLVED]
     assert result == TripResult(RUNE, 2, O.SOLVED, HANGING)
 
 
-@pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed", "no_target"])
+@pytest.mark.parametrize("case", ["moved", "floor", "no_zones", "failed", "space_failed"])
 def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
     """No layer call and record 1 as without the rope branch: the first read after attempt 1 moved; a floor read
-    outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1); a
-    target_node Failure (the jump off needs the node's x)."""
+    outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1). (The
+    case of a rune with no target node went with C18b: the rune's node always exists.)"""
     first = {"failed": attempt_result(detail="arrow 2: spun"),
              "space_failed": attempt_result(O.NO_PANEL, detail="no panel", space_failed=True)}.get(case, NO_PANEL)
     if case == "failed":
@@ -987,8 +1036,6 @@ def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
                ropes=RopeZones.EMPTY if case == "no_zones" else zones)
     if case == "moved":
         rig.attempts.on_attempt = lambda k: rig.positions.set([(105, 45), HANGING]) if k == 1 else None
-    if case == "no_target":
-        monkeypatch.setattr(trip_module, "target_node", lambda rg, rune_pos, params: Failure("off the graph"))
     result, records = run(rig, rune)
     assert rig.layer.calls == [] and rig.walker.calls == []
     assert [rec.outcome for rec in records] == [O.FAILED if case == "failed" else O.NO_PANEL, O.SOLVED]
@@ -1128,7 +1175,7 @@ def test_stale_reads_after_a_long_attempt_on_a_rope_do_not_stop_the_trip(rg, mon
 
 @pytest.mark.parametrize("with_zones", [True, False], ids=["zones", "no_zones"])
 def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, with_zones):
-    rune = (108, 40)  # ground (108, 43) on mid-right; target node (105, 42)
+    rune = (108, 40)  # ground (108, 43) beside mid-right: the rune's node
     hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
     rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune,
                ropes=zones if with_zones else RopeZones.EMPTY)
@@ -1192,7 +1239,7 @@ def test_end_to_end_with_the_real_attempt_and_outcome_read(rg, monkeypatch):
 
 # ---- Test 13: the sim, the rig of C15's sim tests: a knock-off between the attempts ----
 
-FLOOR_RUNE = (90, 57)  # C15's floor rune: ground (90, 60) on the floor line; target node (82, 60)
+FLOOR_RUNE = (90, 57)  # C15's floor rune: ground (90, 60) on the floor line, the rune's node
 TOP = (101.0, 24.0)  # on the top platform (C15 test 5 starts there)
 
 
@@ -1205,25 +1252,35 @@ def knock_off(world: SimWorld, clock: SimClock) -> None:
 
 def test_sim_a_knock_off_between_attempts_walks_to_the_node_again(ff2, monkeypatch):
     """NoiseConfig.off(), use_stimulus=False, ScriptedAttempts FAILED then SOLVED; once record 1 is written the test
-    knocks the character to the top platform, so cycle 2's fresh read is out of reach: one more walk_leg, and in reach
-    before attempt 2."""
+    knocks the character to the top platform, so cycle 2's fresh read is out of reach: one more walk_leg, to the rune's
+    own node on the trip graph (C18b), and in reach before attempt 2."""
     params = SimParams()
     world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, params, NoiseConfig.off(), np.random.default_rng(1),
                      ff2.rotation[0].minimap_position)
     clock = SimClock()
     layer = InputLayer(SimLink(world, clock, params), TimingModel(np.random.default_rng(2001)))
     positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1001))
-    walker = RouteWalker(ff2.rg, ff2.rotation, layer, positions, clock, MemorySink(), np.random.default_rng(3001),
-                         WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
+    tm = trip_map(ff2.rg, rng=np.random.default_rng(3001), config=WalkerConfig(use_stimulus=False, leg_timeout_s=60.0))
     legs: list[int] = []
-    walk_leg = walker.walk_leg
+    walkers: list[TripWalker] = []
+    dsts: list = []
 
-    def counted(lap, leg, src, dst):
-        legs.append(clock.now_ns())
-        return walk_leg(lap, leg, src, dst)
+    def counting(*args, **kwargs) -> TripWalker:
+        """The trip's real `TripWalker`, its `walk_leg` timed and its destinations kept."""
+        walker = TripWalker(*args, **kwargs)
+        walkers.append(walker)
+        walk_leg = walker.walk_leg
+
+        def counted(lap, leg, src, dst):
+            legs.append(clock.now_ns())
+            dsts.append(dst)
+            return walk_leg(lap, leg, src, dst)
+
+        walker.walk_leg = counted
+        return walker
 
     released: list[int] = []
-    monkeypatch.setattr(walker, "walk_leg", counted)
+    monkeypatch.setattr(trip_module, "TripWalker", counting)
     monkeypatch.setattr(layer, "release_all", lambda: released.append(1))
     at_attempt: list[tuple[int, tuple[float, float]]] = []
     scripted = ScriptedAttempts([O.FAILED, O.SOLVED]).install(monkeypatch, trip_module)
@@ -1236,7 +1293,7 @@ def test_sim_a_knock_off_between_attempts_walks_to_the_node_again(ff2, monkeypat
 
     sink = HookSink(on_write)
     watch = FakeWatch(FakeClock(), [(0, sighting(pos=FLOOR_RUNE))])  # its own clock: the one entry is always due
-    trip = RuneTrip(ff2.rg, walker, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
+    trip = RuneTrip(tm, layer, positions, object(), watch, object(), object(),  # pyright: ignore[reportArgumentType]
                     object(), object(), object(), clock, sink, threading.Event(), use_stimulus=False)  # pyright: ignore[reportArgumentType]
     result = trip.run(sighting(pos=FLOOR_RUNE), 1, 2)
     records = list(sink.attempts)
@@ -1244,6 +1301,9 @@ def test_sim_a_knock_off_between_attempts_walks_to_the_node_again(ff2, monkeypat
     assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED]
     (t1, pos1), (t2, pos2) = at_attempt
     assert len(legs) == 2 and legs[0] < t1 < legs[1] < t2  # cycle 2 walked to the node again
+    (walker,) = walkers  # one trip walker for the trip (piece B2)
+    assert dsts == [walker.tg.node] * 2 and walker.tg.added  # the rune's own node, both times
+    assert walker.tg.node.minimap_position == ground_point(FLOOR_RUNE, RuneParams())
     for pos in (pos1, pos2):
         assert in_reach((round(pos[0]), round(pos[1])), FLOOR_RUNE, RuneParams()), pos
     assert records[1].char_pos is not None and in_reach(records[1].char_pos, FLOOR_RUNE, RuneParams())

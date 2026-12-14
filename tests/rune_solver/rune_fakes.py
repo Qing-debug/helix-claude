@@ -6,7 +6,8 @@ U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen cap
 `FakeFrames`; C16 (the solve attempt, build unit U17) gave `FakeFrames` its `burst` and added `FakePanelDetector`,
 `FakeArrowDetector` and `FakeSpin`; C17 (the outcome read, build unit U19) added `TimedShared` and
 `RecordingPanelDetector`; C18 (the rune trip, build unit U22) added `FakeWatch`, `ScriptedAttempts` (with the
-`attempt_result` and `outcome_read` builders) and `FailingSink`; later tasks add their own.
+`attempt_result` and `outcome_read` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
+`FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; later tasks add their own.
 """
 import bisect
 import threading
@@ -16,8 +17,10 @@ import numpy as np
 from returns.result import Failure, Success
 
 from src.route.leg_log import LegOutcome, LegRecord, MoveEntry
+from src.route.walker import WalkerConfig
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.solve import AttemptResult, OutcomeRead
+from src.rune_solver.trip_graph import TripMap
 
 S = 1_000_000_000
 
@@ -135,20 +138,30 @@ class FakeLocator:
 
 
 class FakeWalker:
-    """A stand-in for `RouteWalker` with only `walk_leg`. Call k returns a `LegRecord` whose outcome is
-    `outcomes[k]` (the last one again once the list is used up), with `moves` placeholder move entries and the given
-    `off_graph` count. Each call appends `(lap, leg, src, dst)` to `calls` and, with a clock, the clock's `now` to
-    `times`; then `on_call(k)` runs (k counts from 1), e.g. to set a stop event or move a `ScriptedPositions`."""
+    """A stand-in for the trip's `TripWalker` (R9b) with `tg`, `walk_leg` and `no_route`. `walk_leg` call k returns a
+    `LegRecord` whose outcome is `outcomes[k]` (the last one again once the list is used up), with `moves` placeholder
+    move entries and the given `off_graph` count. Each call appends `(lap, leg, src, dst)` to `calls` and, with a clock,
+    the clock's `now` to `times`; then `on_call(k)` runs (k counts from 1), e.g. to set a stop event or move a
+    `ScriptedPositions`. `tg` is the trip graph (a `TripGraph`; set it directly). `no_route(pos)` call k appends `pos` to
+    `route_checks` and returns `no_route[k]` (the last entry again; with no entries, None: a route)."""
 
     def __init__(self, outcomes: Sequence[LegOutcome] = (LegOutcome.REACHED,), *, moves: int = 0, off_graph: int = 0,
-                 on_call: Callable[[int], None] | None = None, clock=None) -> None:
+                 on_call: Callable[[int], None] | None = None, clock=None, tg=None,
+                 no_route: Sequence[str | None] = ()) -> None:
         self._outcomes = list(outcomes)
         self._moves = moves
         self._off_graph = off_graph
         self.on_call = on_call
         self._clock = clock
+        self.tg = tg
+        self._no_route = list(no_route)
         self.calls: list[tuple] = []
         self.times: list[int] = []
+        self.route_checks: list[tuple[int, int]] = []
+
+    def no_route(self, pos: tuple[int, int]) -> str | None:
+        self.route_checks.append(pos)
+        return _scripted(self._no_route, len(self.route_checks)) if self._no_route else None
 
     def walk_leg(self, lap, leg, src, dst) -> LegRecord:
         self.calls.append((lap, leg, src, dst))
@@ -241,6 +254,15 @@ class SpyLayer:
     def release_all(self):
         self.released += 1
         return Success(None)
+
+
+def ff2_trip_map(agent, rg, *, build=None, rng=None, config: WalkerConfig = WalkerConfig(),
+                 wait_frame=None) -> TripMap:
+    """The run's map as C20 hands it to a trip (R9b), for a map loaded through a `MapleAgent`: `rg` (the map's
+    `RouteGraph`), the agent's `node_map` and `buildPathGraphFor` (or `build`), the generator `rng` (a seeded one of
+    seed 1 when None), `config` and `wait_frame`."""
+    return TripMap(rg, agent.node_map, agent.buildPathGraphFor if build is None else build,
+                   np.random.default_rng(1) if rng is None else rng, config, wait_frame)
 
 
 def _scripted(script: list, calls: int):
