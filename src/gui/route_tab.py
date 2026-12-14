@@ -83,6 +83,9 @@ _UNREACHED_TEXT = (f"Ended: the character did not reach its next stop in {sessio
 _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
     "bad_minimap": _BAD_MINIMAP_TEXT,
     "unreached": _UNREACHED_TEXT,
+    "no_route": ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a node "
+                 "near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and need "
+                 f"measuring. Details: {_CONSOLE_BOX}."),  # H157: a rune trip's NO_ROUTE (the rune run only)
 }
 _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run folder, so they are built in endedText
     1: "Ended: the board link was lost.",
@@ -94,6 +97,7 @@ _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run fol
     10: "Ended: the character was lost (exit 10).",
     12: _BAD_MINIMAP_TEXT,  # a code with no reason to go by (walk.py's list); the reason's sentence is the same
     13: _UNREACHED_TEXT,
+    14: _REASON_TEXTS["no_route"],  # H157: the rune run's exit for a trip with no route to the rune
 }
 _WALKER_FAILED_CODES = (6, 7)
 
