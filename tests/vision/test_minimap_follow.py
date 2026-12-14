@@ -149,6 +149,12 @@ def new_shared():
                            minimap_lost=False)
 
 
+def test_the_search_lines_are_the_four():
+    assert follow.SEARCH_LINES == (follow.NOT_FOUND_LINE, follow.FOUND_LINE, follow.LOST_LINE, follow.FOUND_AGAIN_LINE)
+    assert follow.SEARCH_LINES == ("Minimap not found yet: searching for it.", "Minimap found.",
+                                   "Minimap lost: searching for it.", "Minimap found again.")
+
+
 def test_tracker_says_lost_once_and_found_once():
     shared, said = new_shared(), []
     tracker = follow.LostTracker(shared, said.append)

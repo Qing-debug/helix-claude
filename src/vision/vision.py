@@ -98,10 +98,11 @@ def capture_and_process_minimap(sharedInfo, tracker=None):
             time.sleep(THREAD_SLEEP_DURATION_S)  # pause between pictures: none (QB283 2b, the setting); _grab_stamped itself waits in Windows for a new image (H77)
 
 
-def capture_with_restarts(sharedInfo):
+def capture_with_restarts(sharedInfo, say=print):
     """The capture thread's target (CAPRST241-C1, H156): the loop above, started again by `capture_restart.run` when it
-    breaks (4 tries, then the thread ends). `src/route/harness/record_minimap.py` keeps the bare loop: a recording ends
-    when the capture breaks."""
+    breaks (4 tries, then the thread ends). `say` is where every console line of the capture goes (by default `print`;
+    the app hands one that also queues the four search lines, STATUS261-T3a). `src/route/harness/record_minimap.py`
+    keeps the bare loop: a recording ends when the capture breaks."""
     import src.vision.capture_restart as capture_restart
 
-    capture_restart.run(sharedInfo, capture_and_process_minimap)
+    capture_restart.run(sharedInfo, capture_and_process_minimap, say=say)

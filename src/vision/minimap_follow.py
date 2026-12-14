@@ -20,6 +20,7 @@ NOT_FOUND_LINE = "Minimap not found yet: searching for it."
 FOUND_LINE = "Minimap found."
 LOST_LINE = "Minimap lost: searching for it."
 FOUND_AGAIN_LINE = "Minimap found again."
+SEARCH_LINES = (NOT_FOUND_LINE, FOUND_LINE, LOST_LINE, FOUND_AGAIN_LINE)  # the four the app also shows (STATUS261-T3a, `SharedInfo.minimap_lines`); the capture lines below are not among them
 CAPTURE_BROKE_LINE = "Screen capture stopped working ({error}). Starting it again."  # CAPRST241: a stretch's first break
 CAPTURE_BACK_LINE = "Screen capture is working again (try {n})."  # the first picture after it
 CAPTURE_GAVE_UP_LINE = ("Screen capture could not be started again after {tries} tries ({error}). Helix no longer "

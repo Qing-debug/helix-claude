@@ -106,13 +106,14 @@ def test_every_holder_has_the_condition_on_its_own_lock():
     `SharedInfo` (src/main.py) pulls in the GUI, so its class is compiled alone from the source; its two sibling holders
     are built as they are."""
     import ast
+    import queue
     from pathlib import Path
 
     from src.route.harness import record_minimap
 
     tree = ast.parse((Path(runtime.__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
     shared_info = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SharedInfo")
-    namespace: dict[str, object] = {"threading": threading}
+    namespace: dict[str, object] = {"threading": threading, "queue": queue}
     exec(compile(ast.Module([shared_info], []), "src/main.py:SharedInfo", "exec"), namespace)
 
     for holder in (namespace["SharedInfo"](), runtime.SharedFrame(), record_minimap._Shared()):  # type: ignore[operator]

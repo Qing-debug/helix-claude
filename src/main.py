@@ -1,9 +1,11 @@
+import queue
 import sys
 import threading
 from src.vision.vision import capture_with_restarts #using to V2; the capture loop, started again when it breaks (CAPRST241)
 from src.gui.gui import MapleGUI
 from src.controller.controller import Controller
 from src.route import runtime
+from src.vision.minimap_follow import SEARCH_LINES
 
 
 class SharedInfo:
@@ -16,6 +18,16 @@ class SharedInfo:
         self.capture_down = None #note: None while the screen capture works; else the error text ("<ErrorType>: <message>") of the break that stopped it, until it delivers a picture again (CAPRST241, H156). Written under minimap_frame_lock by LostTracker only (src/vision/minimap_follow.py); readers use getattr(..., None).
         self.capture_gave_up = False #note: True once the capture's restarts ran out (4 tries, src/vision/capture_restart.py); never cleared, the capture thread has ended. Same writer and lock; readers use getattr(..., False).
         self.capture_restarts = 0 #note: how many restarts of the capture delivered a picture since Helix started. Same writer and lock; readers use getattr(..., 0).
+        self.minimap_lines = queue.SimpleQueue() #note: the four minimap-search lines (minimap_follow.SEARCH_LINES), put by the capture thread through capture_say, taken by the window (STATUS261-T3a, H161). Unbounded but tiny (one line per found/lost change) and its put never blocks, so the capture loop never waits on the window; readers use getattr(..., None).
+
+def capture_say(shared):
+    """The `say` the capture thread gets: prints every line as before and also queues the four minimap-search lines on
+    `shared.minimap_lines` for the window (STATUS261-T3a). The three capture-state lines are only printed."""
+    def say(line):
+        print(line)
+        if line in SEARCH_LINES:
+            shared.minimap_lines.put(line)  # SimpleQueue.put runs in C, holds no lock the Tk thread waits on, never blocks
+    return say
 
 def main():
     # MapleStory runs as administrator, so F12 only stops a walk if Helix does too (RT-FIX-1, H82): an unelevated start
@@ -31,7 +43,7 @@ def main():
     sharedInfo = SharedInfo()
 
     # the capture thread: the main window does not wait for it, it shows the minimap once the first frame arrives
-    minimap_capture_worker = threading.Thread(target=capture_with_restarts,args= (sharedInfo,) ,daemon=True)
+    minimap_capture_worker = threading.Thread(target=capture_with_restarts,args= (sharedInfo, capture_say(sharedInfo)) ,daemon=True)
     minimap_capture_worker.start()
 
     controller = Controller(sharedInfo = sharedInfo, CSV = None, characterClass = None)

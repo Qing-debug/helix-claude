@@ -398,7 +398,7 @@ def _fake_app(monkeypatch):
 
     app = SimpleNamespace(events=[], module=main_module, start_notices=[])
 
-    def capture(shared):
+    def capture(shared, say=print):
         app.events.append("capture")
 
     class FakeController:
