@@ -150,7 +150,7 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`; BADPIC240-U3) are read first, whatever the code. With no code `text` is the exception text. `folder` is the
+    `unreached`, `no_route`; BADPIC240-U3, H157) are read first, whatever the code. With no code `text` is the exception text. `folder` is the
     run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
