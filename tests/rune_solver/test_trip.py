@@ -772,6 +772,21 @@ def test_no_route_in_a_later_cycle_drops_the_no_key_claim(rg, monkeypatch, first
     assert len(rig.walker.calls) == walks and len(rig.attempts.attempts) == tries
 
 
+def test_the_no_route_line_names_the_rune_where_the_watch_last_saw_it(rg, monkeypatch):
+    """B3Ra O2 (C18b rules 2, 3a and 4): the rune moved 1 px after cycle 1's attempt (MOVED, ground (91, 63)); in cycle 2
+    rule 3a's line 4b and its record name the rune's new position and ground point, not the first sighting's."""
+    text = "no path from (70, 60) to (91, 63)"
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [IN, OUT], [O.FAILED, O.SOLVED], no_route=[text], sink=sink, log=log)
+    rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=MOVED))  # pyright: ignore
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 2, O.NO_ROUTE, OUT)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.NO_ROUTE]
+    assert logged == [(line_4ab(MOVED, (91, 63), OUT, no_key=False), 1)]
+    assert records[1].rune_pos == MOVED and rig.walker.route_checks == [OUT]
+
+
 def test_an_approach_that_made_no_walk_keeps_the_no_key_claim(rg, monkeypatch):
     """C18b rule 4's flag (review of RUNE247-C18bB3a2): with approach_legs 0 the approach ends UNREACHED (not lost)
     before any walk_leg, so in cycle 2, after the retry wait, rule 3a's no route still gives line 4a: the trip has
