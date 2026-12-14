@@ -974,6 +974,7 @@ def test_unreached_is_retried_with_no_limit(rg, monkeypatch):
     rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, on_write=on_write)
     rig.positions.on_read = lambda k: rig.stop.set() if k == 40 else None
     result, records = run(rig)
+    assert [rec.outcome for rec in records] == [O.UNREACHED] * 12 + [O.STOPPED]
     unreached, last = records[:12], records[12]
     assert [(rec.outcome, rec.detail, rec.char_pos, rec.read) for rec in unreached] == (
         [(O.UNREACHED, "walk to (90, 63) timed out", OUT, None)] * 12)
@@ -1637,10 +1638,13 @@ def test_rope_branch_aims_at_the_rune_node(rg, monkeypatch, zones):
 
     monkeypatch.setattr(trip_module, "TripWalker", kept_walker)
     rig.positions.on_read = lambda k: rig.stop.set() if k == 400 else None
-    result, records = run(rig, rune, lost="off_map")
+    result = rig.trip.run(sighting(pos=rune), 1, 2)  # not `run`: the result is asserted first, then what it keeps
+    assert result == TripResult(RUNE, 1, O.UNREACHED, hanging, "off_map")
+    records = list(rig.sink.attempts)
+    kept(result, records, "off_map")
+    assert rig.layer.released == 0
     (walker,) = walkers
     assert walker.tg.added and walker.tg.node.minimap_position == ground_point(rune, RuneParams()) == (108, 43)
-    assert result == TripResult(RUNE, 1, O.UNREACHED, hanging, "off_map")
     (rec,) = records
     assert (rec.outcome, rec.detail, rec.char_pos) == (O.UNREACHED, "walk to (108, 43) ended off the map", hanging)
     assert layer_calls(rig) == [("teleport", (Key.UP,)), ("teleport", (Key.UP,)), ("jump_off", (Key.RIGHT,))]
