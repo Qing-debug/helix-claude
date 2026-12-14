@@ -27,20 +27,21 @@ has moved (rule 2); a build that fails ends the trip `NO_ROUTE` (`trip graph: <t
 reach and not on a rope gets the route check before the approach (rule 3a; a read in reach needs no route). A trip
 that ends `NO_ROUTE` first sends one plain line through `log` (rule 4: the rune's icon point and its ground point,
 the read when there is one, and "no key was pressed for this rune" while no trip of this rune number in the run has
-made a `walk_leg` or an attempt, Ruling RUNE248-NOKEY-D1 = B); the run stops (C19, C20). Every other `UNREACHED` that is not lost is retried every `retry_wait_s` with no
-limit (DC5, orch240-3). A trip that ends `SOLVED` or `RUNE_GONE` with a last read the map's own graph places by
-neither `attach` nor `attach_standing` walks back first: one `walk_leg` to `back_node`, no record, no line, the
-result unchanged (rule 6).
+made a `walk_leg` or an attempt, Ruling RUNE248-NOKEY-D1 = B); the run stops (C19, C20). Every other `UNREACHED`
+that is not lost is retried every `retry_wait_s` with no limit (DC5, orch240-3). A trip that ends `SOLVED` or
+`RUNE_GONE` walks back first when its trip graph added the rune's own node (`added`) and its last read is one the
+map's own graph places by neither `attach` nor `attach_standing`: one `walk_leg` to `back_node`, no record, no line,
+the result unchanged; no walk when `back_node` finds no map node (rule 6).
 
-Build unit U22 made the cycle and the rope parts of
-steps 3 and 4 (a fresh read on a rope goes to the approach, RUNE225-F1R-D1 = A; a Space that opened no panel on a rope
-gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its stop or link down is told as `Approach.run` tells it,
-RUNE236-U22R2-D1 = A). Build unit U23a made step 5: with a `save_dir`, each attempt's burst and outcome case are
-saved in `<save_dir>/rune<rune:03d>_trip<t:02d>_attempt<n:03d>/` (`RuneTrip._save`; `t` counts the `RuneTrip`'s
-trips of that rune from 1, so a second trip of a rune never meets the first one's folders, RUNE246-U23aR-D1 = A); a
-save that fails is told in the record's `detail` and the trip goes on. Build unit U23b added the trip number and the
-rune's failed answers (DC9, PC201): every attempt gets as `avoid` the `(read, pressed)` of each earlier attempt of the
-same trip that sent its keys and did not end SOLVED; a new trip starts with none.
+Build unit U22 made the cycle and the rope parts of steps 3 and 4 (a fresh read on a rope goes to the approach,
+RUNE225-F1R-D1 = A; a Space that opened no panel on a rope gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its
+stop or link down is told as `Approach.run` tells it, RUNE236-U22R2-D1 = A). Build unit U23a made step 5: with a
+`save_dir`, each attempt's burst and outcome case are saved in `<save_dir>/rune<rune:03d>_trip<t:02d>_attempt<n:03d>/`
+(`RuneTrip._save`; `t` counts the `RuneTrip`'s trips of that rune from 1, so a second trip of a rune never meets the
+first one's folders, RUNE246-U23aR-D1 = A); a save that fails is told in the record's `detail` and the trip goes on.
+Build unit U23b added the trip number and the rune's failed answers (DC9, PC201): every attempt gets as `avoid` the
+`(read, pressed)` of each earlier attempt of the same trip that sent its keys and did not end SOLVED; a new trip
+starts with none.
 """
 
 import sys
@@ -132,8 +133,8 @@ def _no_route_line(rune: int, rune_pos: tuple[int, int], point: tuple[int, int],
                    rune_dy_px: int, no_key_yet: bool) -> str:
     """C18b rule 4's plain line for a route check that found no route from the read `char_pos` to the rune's ground
     point `point` (`ground_point(rune_pos, ...)`): text a while no trip of this rune number in the run has made a
-    walk_leg or an attempt (`no_key_yet`, Ruling RUNE248-NOKEY-D1 = B), else text b. It names both points and says which is which, because the route is asked for the
-    second (ruling RDEST242-ADJREV (a))."""
+    walk_leg or an attempt (`no_key_yet`, Ruling RUNE248-NOKEY-D1 = B), else text b. It names both points and says
+    which is which, because the route is asked for the second (ruling RDEST242-ADJREV (a))."""
     return (f"rune {rune} at {_xy(rune_pos)}: the map has no route from where the character stands, {_xy(char_pos)}, "
             f"to the rune's ground point, {_xy(point)}, so the bot cannot go to it; the run stops here"
             f"{_no_key(no_key_yet)}. {_xy(rune_pos)} is the centre of the rune's icon on the minimap. {_xy(point)} is "
