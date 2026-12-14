@@ -1030,13 +1030,16 @@ def test_11_f12_in_the_middle_of_an_attempt_releases_the_keys_and_ends_the_run_s
     """Review Focus 5, with the real `attempt` (C16): the rune shows in reach where leg (1, 2) ends; `FakeFrames` shows
     no panel and its third `full_frame` call presses F12 (the fake stop control runs `on_stop`, as the real worker
     would). The trip's stop event is set and the link saw `release_all` before `attempt` returned; no `sequence` was
-    played; the attempt record is `stopped`; the leg after the trip's leg is `STOPPED` with no moves and nothing follows
+    played, and no key at all after F12 (`link.plays` is what it was when F12 was pressed; U28R m2); the attempt
+    record is `stopped`; the leg after the trip's leg is `STOPPED` with no moves and nothing follows
     it; exit 0, `stop.json` reason `stopped` from the hotkey."""
     sim.stop_calls_on_stop = True
+    at_f12: list[int] = []
 
     def on_call(k: int) -> None:
         if k == 3:
             sim.log.append("F12")
+            at_f12.append(sim.link.plays)
             sim.stops[0].trigger("hotkey")
 
     sim.frames = FakeFrames([np.zeros((8, 8, 3), np.uint8)], clock=_ClockNow(sim.clock), on_call=on_call)
@@ -1063,6 +1066,8 @@ def test_11_f12_in_the_middle_of_an_attempt_releases_the_keys_and_ends_the_run_s
     f12, returned = sim.log.index("F12"), sim.log.index("attempt returned")
     assert "release_all" in sim.log[f12:returned]
     assert sequences == []
+    [plays_at_f12] = at_f12
+    assert sim.link.plays == plays_at_f12  # no key of any kind after F12 (a retried Space tap would count)
     [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
     assert rec["outcome"] == "stopped"
     _stopped_after(_lines(sim.out / "legs.jsonl"), (1, 2))
@@ -1363,6 +1368,31 @@ def test_on_stop_before_attach_does_nothing_and_after_it_sets_the_trips_event_ev
     extras.on_stop()
     extras.on_stop()
     assert extras._trip_stop.is_set()
+
+
+@pytest.mark.parametrize("left_out", ["prepare", "start_capture", "open", "all three"])
+def test_attach_before_prepare_start_capture_and_open_raises_before_it_builds_anything(tmp_path, left_out):
+    """U28R m1, U28C M27: a wiring bug that reaches `attach` early stops the run before any key (the guard in
+    `RuneRunExtras.attach`, which its docstring promises). Each of the three steps the session runs first is left out in
+    turn (`start_capture` is the one the session tests never skip: M27 dropped its clause and survived), then all
+    three: `attach` raises `RuntimeError` and neither the frame source nor the watch was made."""
+    steps = {"prepare": lambda extras: extras.prepare(),
+             "start_capture": lambda extras: extras.start_capture(SimpleNamespace()),
+             "open": lambda extras: extras.open(tmp_path)}
+    extras = run.RuneRunExtras(
+        RuneParams(), {}, tmp_path / "trips", load_locator=lambda: Success(object()),
+        load_detectors=lambda: Success((object(), object())), make_camera=object,
+        start_capture=lambda shared, camera: None, make_frames=_must_not_be_called, make_watch=_must_not_be_called,
+        watch_period_s=1.0)
+    try:
+        for name, step in steps.items():
+            if left_out not in (name, "all three"):
+                step(extras)
+        with pytest.raises(RuntimeError, match="attach before prepare, start_capture and open"):
+            extras.attach(SimpleNamespace())  # pyright: ignore[reportArgumentType]
+    finally:
+        if extras._rune_log is not None:
+            extras._rune_log.close()
 
 
 def test_the_extras_add_no_cleanup_step_before_they_start_and_their_stop_keys_are_empty_and_null():
