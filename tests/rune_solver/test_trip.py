@@ -868,12 +868,12 @@ BACK, NODE = "back_node", "the rune's node"  # where a walk_leg went: rule 6's w
 
 
 @pytest.mark.parametrize("case", ["solved_off_the_map", "solved_where_the_standing_rule_places",
-                                  "solved_where_attach_places", "gone_in_the_retry_wait", "stopped_in_the_retry_wait",
-                                  "link_down", "no_route", "lost", "walk_back_timed_out", "rune_node_is_a_map_node",
+                                  "solved_where_attach_places", "gone_in_the_retry_wait", "gone_before_the_attempt",
+                                  "stopped_in_the_retry_wait", "link_down", "no_route", "lost", "walk_back_timed_out", "rune_node_is_a_map_node",
                                   "no_back_node"])
 def test_walk_back_onto_the_map(rg, monkeypatch, case):
-    """T7 (C18b rule 6): a trip at G7's ledge that ends SOLVED, or RUNE_GONE in the retry wait, from a last read the
-    map's own graph places by neither `attach` nor `attach_standing` makes one more walk_leg, to `back_node`, with no
+    """T7 (C18b rule 6): a trip at G7's ledge that ends SOLVED, or RUNE_GONE (in the retry wait, or at the look before
+    cycle 2's attempt, just after the wait), from a last read the map's own graph places by neither `attach` nor `attach_standing` makes one more walk_leg, to `back_node`, with no
     record and no line; its result stays as it was, also when that walk times out with no move. No walk back from a
     read one of the two places (G7's point itself, which the standing rule snaps onto the platform above it; a read
     just beyond a platform's end, which `attach` places), after STOPPED, LINK_DOWN, NO_ROUTE or a lost end, for a rune
@@ -896,6 +896,8 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
         "solved_where_attach_places": (ledge, [beyond_end], [O.SOLVED], {}, None, (1, O.SOLVED, beyond_end, None), []),
         "gone_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "gone",
                                    (2, O.RUNE_GONE, off_map, None), [BACK]),
+        "gone_before_the_attempt": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "gone_after_the_wait",
+                                    (2, O.RUNE_GONE, off_map, None), [BACK]),
         "stopped_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "stop",
                                       (2, O.STOPPED, off_map, None), []),
         "link_down": (ledge, [off_map], [O.LINK_DOWN, O.SOLVED], {}, None, (1, O.LINK_DOWN, off_map, None), []),
@@ -921,8 +923,21 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
 
     sink.on_write = on_write
     rig = make(rg, monkeypatch, reads, attempts, rune_pos=rune, sink=sink, log=log, **kwargs)
+    if then == "gone_after_the_wait":  # the retry wait ends with the rune still there; step 2's look finds it gone
+        wait = rig.trip._retry_wait
+
+        def wait_then_gone(trip, prev_end_ns):
+            ended = wait(trip, prev_end_ns)
+            if ended is None:
+                rig.watch.add(rig.clock.now, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
+            return ended
+
+        monkeypatch.setattr(rig.trip, "_retry_wait", wait_then_gone)
     rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
     result, records = run(rig, rune, lost=lost)
+    if then is not None and then.startswith("gone"):
+        assert records[-1].detail == ("rune gone before the attempt" if then == "gone_after_the_wait"
+                                      else "rune gone during the retry wait")
     assert result == TripResult(RUNE, n, outcome, end_pos, lost)  # the walk back changes nothing in the result
     assert len(records) == n and records[-1].outcome is outcome  # and writes no record
     tg = rig.walker.tg
