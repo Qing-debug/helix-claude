@@ -1174,6 +1174,21 @@ def test_extras_on_stop_runs_for_a_stop_in_the_countdown(env, extras, monkeypatc
     assert env.walks == 0 and _json(env.out / "stop.json")["reason"] == "cancelled"
 
 
+def test_without_extras_a_stop_logs_no_extras_line(env, monkeypatch):
+    """C20 a1 at `_on_stop`: with `extras=None` a stop calls nothing of the extras, so it logs no error line (a
+    mutant that calls `extras.on_stop()` on None would log `on_stop failed: extras: AttributeError: ...`)."""
+    env.lines = []
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            env.session.stop("button")
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    assert _json(env.out / "stop.json")["reason"] == "stopped"
+    assert [text for text, error in env.lines if error] == []
+
+
 @pytest.mark.parametrize("source", ["hotkey", "sigint", "timer"])
 def test_a_raising_extras_on_stop_still_stops_the_walk(env, extras, monkeypatch, source):
     """C20 a5b (RUNE224-U05b I1): `on_stop` runs on the stop worker's thread with no `try` around it; a raise in
