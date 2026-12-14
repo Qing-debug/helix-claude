@@ -789,6 +789,38 @@ def test_an_approach_that_made_no_walk_keeps_the_no_key_claim(rg, monkeypatch):
     assert rig.walker.calls == [] and rig.attempts.attempts == [] and rig.layer.calls == []
 
 
+@pytest.mark.parametrize("line", ["4a", "4c"])
+def test_a_second_trip_of_the_rune_drops_the_no_key_claim(rg, monkeypatch, line):
+    """Ruling RUNE248-NOKEY-D1 = B (C18b rule 4): the flag is kept per rune number in the run, not per trip. Rune 3's
+    trip 1 pressed keys (its fresh read in reach, the attempt SOLVED); trip 2 of the same rune (C19's test 9: the rune
+    still shown after SOLVED) ends at a no-route line before any walk_leg or attempt of its own, from rule 3a's check
+    of its placed, out-of-reach fresh read (4a) or from a trip graph that cannot be built (4c), and the line has no
+    "no key was pressed for this rune". A flag kept per trip would print the clause, which trip 1's keys make false."""
+    text = "no path from (70, 60) to (90, 63)"
+    build, points = build_spy(fail_at=2 if line == "4c" else 0)  # 4c: trip 2's build, the second, fails
+    sink, logged, log = logging_sink()
+    rig = make(rg, monkeypatch, [IN, OUT], [O.SOLVED], no_route=[text], build=build, sink=sink, log=log)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    first, records = run(rig)
+    assert first == TripResult(RUNE, 1, O.SOLVED, IN)
+    assert len(rig.attempts.attempts) == 1 and logged == []  # trip 1: one attempt (Space and the arrows), no line
+    second = rig.trip.run(sighting(), 1, 3)
+    later = list(rig.sink.attempts)[len(records):]
+    kept(second, later)
+    if line == "4a":
+        expected = line_4ab(RUNE_POS, (90, 63), OUT, no_key=False)
+        assert second == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+        assert (later[0].detail, later[0].char_pos) == (text, OUT)
+    else:
+        expected = line_4c(RUNE_POS, (90, 63), "no character class selected", no_key=False)
+        assert second == TripResult(RUNE, 1, O.NO_ROUTE, None)
+        assert (later[0].detail, later[0].char_pos) == ("trip graph: no character class selected", None)
+    assert logged == [(expected, 1)]  # trip 2's line, after trip 1's one record, without the no-key clause
+    assert points == [(90, 63), (90, 63)]  # trip 2 built its own trip graph
+    assert rig.walker.route_checks == ([OUT] if line == "4a" else [])
+    assert rig.walker.calls == [] and len(rig.attempts.attempts) == 1  # trip 2: no walk_leg and no attempt
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
