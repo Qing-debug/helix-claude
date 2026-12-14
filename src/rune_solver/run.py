@@ -22,11 +22,27 @@ process is elevated (11, whatever `HELIX_NO_ELEVATE` says), then runs `session.R
 `RuneRunExtras` as the session's `extras` (R11). The seams are module-level functions read when `main` runs, so a test's
 `setattr(run, ...)` reaches the run.
 
-State of the build (C20 piece c, RUNE250-U27): this file holds the parser, `--param`, the refusals and the load
-failures (exit 5 for the rune icon and both models, through `RuneRunExtras.prepare`). `RuneRunExtras`'s other methods,
-the seams for the camera, the capture, the frames and the watch, and the docstring's "what goes where" and console
-paragraphs are pieces d and e's (RUNE250-U28, RUNE250-U29): each of those methods raises `NotImplementedError`, so a run
-that gets past `prepare` stops at the capture, before any link or key.
+The run's order, at the session's points (`RunSession._run`, R11): `prepare` loads the rune icon, both models and the
+shipped spinning solver, before capture (exit 5 on a failure); `start_capture` makes the run's one camera
+(`_make_camera`, monitor 2) and starts the minimap thread on it (`_start_capture`); the session waits for the first
+frame, finds the character and connects the link; `open` opens `rune_attempts.jsonl` in the run folder, right after
+the leg log (exit 2); `attach`, right after the walker is built, makes the trip's frame source on that same camera
+(`_make_frames`), the rune watch (`_make_watch`, on the session's clock), the trip's stop event, the run's one
+`RuneTrip` (the session's map, planner generator, walker config with its 20 s leg limit, frame waiter, ropes and
+console line; the attempt log through `PrintingRuneSink`; the saved bursts under the trips folder), a `TripLog` over
+it and the `RuneRotation`, and sets the rotation into the slot the walker calls between legs; the stop control starts;
+`before_countdown` prints the spinning-arrows line and starts the watch; the walk; `after_walk` notes the run's end;
+`end_reason` gives a trip's end to the exit code (a trip's `NO_ROUTE`, `BAD_MINIMAP` or `LINK_DOWN` first, whatever
+the walker's summary says; then a trip that ended lost in the hook after the last leg of a `--laps` run). F12, Ctrl+C,
+the timer and a lost rotation leg all run `on_stop`, which sets the trip's stop event before the session stops the
+walker (a trip checks the event between its own steps; `stop_now` cuts the play in flight).
+
+Cleanup is the session's one list: timer, `release_all`, `watch.stop` (once the watch started), the record thread,
+`stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `stop.close`. Keys go first, and the
+watch stops before the link closes, so nothing reads a frame for a dead run.
+
+State of the build (C20 piece d, RUNE251-U28): everything above. `session_keys` and `stop_keys` give no key yet: the
+rune keys of `session.json` and `stop.json` are piece e's (RUNE251-U29).
 
 Where the plan is silent:
 - The wording of every refusal that the plan does not give word for word. The walk's four checks (`--supervised`,
@@ -38,6 +54,11 @@ Where the plan is silent:
   refused as not finite.
 - The trips folder is `_TRIPS_ROOT / <the stamp>`, the stamp `_RUNS_ROOT`'s default `--out` uses, whatever `--out` is.
 - `--record` is accepted and does nothing: every run records (H62).
+- `before_countdown`'s spinning-arrows line goes to the console with the error flag false (news, as `TripLog`'s).
+- The extras' cleanup steps are named `watch.stop` and `rune_log`; a failing one prints `cleanup failed: <name>: ...`
+  and the exit code does not change (`runtime.run_cleanup`).
+- `attach` before `prepare`, `start_capture` and `open` have run raises `RuntimeError`: the session never calls it so,
+  and a wiring bug should stop the run before any key.
 """
 
 import argparse
@@ -58,26 +79,50 @@ from returns.result import Failure, Result, Success
 from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.walker import BetweenLegs, Clock, PositionSource, RealClock, RunSummary
-from src.rune_solver import attempt_log
+from src.rune_solver import attempt_log, spinning
+from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
+from src.rune_solver.runtime import CameraFrameSource, FrameSource, HookSlot, PrintingRuneSink, TripLog
 from src.rune_solver.spawn import RUNE_ICON, RUNE_MASK, RuneLocator
 from src.rune_solver.spinning import SpinSolver, shipped_solver
+from src.rune_solver.trip import RuneTrip
+from src.rune_solver.trip_graph import TripMap
+from src.rune_solver.watch import RuneWatch
 
 _REPO = Path(__file__).resolve().parent.parent.parent
 _RUNS_ROOT = _REPO / "data" / "runes" / "runs"
 _TRIPS_ROOT = _REPO / "data" / "runes" / "trips"
 _countdown_s = 5.0
+_WATCH_PERIOD_S = 1.0  # wall time between the rune watch's looks
 
 # --param: the fields that take 0 (reach_px, same_platform_px and outcome_spot_px are distances, 0 is "dead on"), the one
 # that takes any value (a signed offset), and the one the spec fixes (specC:L15; N4 B14). Every other field is above 0.
 _ZERO_OK = frozenset({"reach_px", "same_platform_px", "outcome_spot_px"})
 _ANY_VALUE = frozenset({"rune_dy_px"})
 _FIXED = "retry_wait_s"
-_UNBUILT = "not built yet: C20 piece d or e (RUNE250-U28, RUNE250-U29)"
 
 
 # ---- seams (tests monkeypatch these) ----------------------------------------------------------------------------------
+
+def _make_camera():
+    """The run's one camera on B's monitor (R5, D2): the minimap thread and the trip's frames share it."""
+    from src.vision.camera import get_camera  # here, not at the top: importing this module loads no capture module
+    return get_camera(0, 1)
+
+
+def _start_capture(shared, camera) -> None:
+    runtime.start_capture(shared, camera)
+
+
+def _make_frames(camera) -> FrameSource:
+    return CameraFrameSource(camera)
+
+
+def _make_watch(shared, locator: RuneLocator, clock: Clock) -> RuneWatch:
+    return RuneWatch(shared, locator, clock, period_s=_WATCH_PERIOD_S)
+
 
 def _wait_first_frame(shared, timeout_s: float) -> Result[None, str]:
     return runtime.wait_first_frame(shared, timeout_s)
@@ -121,26 +166,48 @@ def _load_detectors() -> Result[tuple[PanelDetector, ArrowDetector], str]:
 # ---- the run's extras (R11) -------------------------------------------------------------------------------------------
 
 class RuneRunExtras:
-    """`session.RunExtras` for this CLI (R11). Piece c builds the constructor, `prepare` and an empty `cleanup`; every
-    other method is piece d's or e's and raises `NotImplementedError`, so a run cannot get past the capture before they
-    exist (`start_capture` is the session's first step after `prepare`: no link, no key).
+    """`session.RunExtras` for this CLI (R11); the module docstring gives the order the session calls it in.
 
-    `load_locator` and `load_detectors` are the module's seams, handed in when `main` runs. `params`, `overrides` and
-    `trips` are kept for pieces d and e (`attach`'s trip, `session_keys`).
+    The keyword arguments are the module's seams, handed in when `main` runs. `params`, `overrides` and `trips` are the
+    run's: `attach`'s trip gets `params` and saves under `trips`; `overrides` is for piece e's `session_keys`.
+    `between_legs` runs on the walker's thread and `on_stop` on any thread that stops the run; every other method on
+    the session's own. `after_walk`, `end_reason`, `stop_keys` and the cleanup list never raise (a raise there would
+    lose `stop.json`).
     """
 
     def __init__(self, params: RuneParams, overrides: Mapping[str, int | float], trips: Path, *,
                  load_locator: Callable[[], Result[RuneLocator, str]],
-                 load_detectors: Callable[[], Result[tuple[PanelDetector, ArrowDetector], str]]) -> None:
+                 load_detectors: Callable[[], Result[tuple[PanelDetector, ArrowDetector], str]],
+                 make_camera: Callable[[], object],
+                 start_capture: Callable[[object, object], object],
+                 make_frames: Callable[[object], FrameSource],
+                 make_watch: Callable[[object, RuneLocator, Clock], RuneWatch]) -> None:
         self._params = params
         self._overrides = dict(overrides)
         self._trips = trips
         self._load_locator = load_locator
         self._load_detectors = load_detectors
+        self._make_camera = make_camera
+        self._start_capture = start_capture
+        self._make_frames = make_frames
+        self._make_watch = make_watch
         self._locator: RuneLocator | None = None
         self._panel: PanelDetector | None = None
         self._arrow: ArrowDetector | None = None
         self._spin: SpinSolver | None = None
+        self._camera: object | None = None
+        self._rune_log: JsonlRuneLog | None = None
+        self._slot = HookSlot()
+        self._watch: RuneWatch | None = None
+        self._watch_started = False
+        self._trip_stop: threading.Event | None = None
+        self._trip_log: TripLog | None = None
+        self._rotation: RuneRotation | None = None
+        self._clock: Clock | None = None
+        self._log: Callable[[str, bool], None] | None = None
+        self._last_lost: str | None = None  # the lost source of the last hook's trip, if it ended lost (U04-D1 = A)
+        self._watch_started_ns: int | None = None
+        self._run_end_ns: int | None = None
 
     def prepare(self) -> Result[None, str]:
         """The rune icon, then both models, then the shipped spinning solver; a `Failure` names what failed (exit 5)."""
@@ -155,39 +222,98 @@ class RuneRunExtras:
         self._spin = shipped_solver()  # R6: returns a SpinSolver and cannot fail
         return Success(None)
 
-    def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
-        """Nothing has been started that needs closing yet: pieces d and e add the watch and the rune log (R11)."""
-        return []
-
     def start_capture(self, shared) -> None:
-        raise NotImplementedError(_UNBUILT)
+        """The session's capture seam (called once): one camera, kept for `attach`'s frames, and the minimap thread on it."""
+        self._camera = self._make_camera()
+        self._start_capture(shared, self._camera)
 
     def open(self, out: Path) -> Result[None, str]:
-        raise NotImplementedError(_UNBUILT)
-
-    def between_legs(self, ev: BetweenLegs) -> None:
-        raise NotImplementedError(_UNBUILT)
+        """The attempt log in the run folder; a `Failure` is the session's exit 2."""
+        opened = JsonlRuneLog.open(out)
+        if not is_successful(opened):
+            return Failure(opened.failure())
+        self._rune_log = opened.unwrap()
+        return Success(None)
 
     def attach(self, parts: session.RunParts) -> None:
-        raise NotImplementedError(_UNBUILT)
+        """Build the watch, the run's one trip and the rotation from the session's objects; set the rotation into the
+        slot (R11). One clock for walker, watch and trip: the session's."""
+        locator, panel, arrow, spin, rune_log = self._locator, self._panel, self._arrow, self._spin, self._rune_log
+        if locator is None or panel is None or arrow is None or spin is None or rune_log is None or self._camera is None:
+            raise RuntimeError("attach before prepare, start_capture and open")
+        frames = self._make_frames(self._camera)  # the camera the minimap thread runs on (one camera per monitor, R5)
+        watch = self._make_watch(parts.shared, locator, parts.clock)
+        trip_stop = threading.Event()  # also the trip walker's stop flag (H157, R9b)
+        trip_map = TripMap(parts.rg, parts.node_map, parts.build_path_graph, parts.rng, parts.config, parts.wait_frame)
+        trip = RuneTrip(trip_map, parts.layer, parts.positions, frames, watch, parts.shared, locator, panel, arrow, spin,
+                        parts.clock, PrintingRuneSink(rune_log, parts.log), trip_stop, self._params,
+                        use_stimulus=True, save_dir=self._trips, ropes=parts.ropes,
+                        log=lambda text: parts.log(text, True))
+        trip_log = TripLog(trip, parts.clock, parts.log)
+        rotation = RuneRotation(watch, trip_log, parts.walker.stop_now)
+        self._watch, self._trip_stop, self._trip_log, self._rotation = watch, trip_stop, trip_log, rotation
+        self._clock, self._log = parts.clock, parts.log
+        self._slot.set(rotation)
+
+    def between_legs(self, ev: BetweenLegs) -> None:
+        """The walker's hook (U04-D1 = A): the slot's call, keeping the lost source of a trip it ran that ended lost, so
+        only the last hook's trip counts for `end_reason`."""
+        self._last_lost = None
+        trip_log = self._trip_log
+        before = 0 if trip_log is None else len(trip_log.entries)
+        self._slot(ev)  # before `attach`, the slot raises: a wiring bug
+        if trip_log is not None:
+            entries = trip_log.entries
+            if len(entries) > before and entries[-1]["lost"] is not None:
+                self._last_lost = entries[-1]["lost"]
 
     def on_stop(self) -> None:
-        raise NotImplementedError(_UNBUILT)
+        """Set the trip's stop event (nothing to stop before `attach`); idempotent, returns at once."""
+        trip_stop = self._trip_stop
+        if trip_stop is not None:
+            trip_stop.set()
 
     def session_keys(self) -> dict:
-        raise NotImplementedError(_UNBUILT)
+        return {}  # piece e (RUNE251-U29) adds the rune keys
 
     def before_countdown(self) -> None:
-        raise NotImplementedError(_UNBUILT)
+        """The spinning-arrows line when its accuracy is unverified, then the watch starts (after the capture thread and
+        the stop control, before the countdown, so a rune already on the map is seen at the first hook)."""
+        if spinning.ACCURACY_UNVERIFIED and self._log is not None:
+            self._log(f"spinning arrows: {spinning.METHOD_NAME}, accuracy unverified", False)
+        if self._watch is not None and self._clock is not None:
+            self._watch_started_ns = self._clock.now_ns()
+            self._watch.start()
+            self._watch_started = True
 
     def after_walk(self) -> None:
-        raise NotImplementedError(_UNBUILT)
+        if self._clock is not None:
+            self._run_end_ns = self._clock.now_ns()
 
     def end_reason(self, summary: RunSummary) -> str | None:
-        raise NotImplementedError(_UNBUILT)
+        """A trip's end for the exit code: the rotation's `ended_by` first (RUNE249-C19R f1: whatever the summary
+        says), then a lost last trip of a `--laps` run, else None (the session's own mapping)."""
+        ended_by = None if self._rotation is None else self._rotation.ended_by
+        if ended_by is AttemptOutcome.NO_ROUTE:
+            return "no_route"
+        if ended_by is AttemptOutcome.BAD_MINIMAP:
+            return "bad_minimap"
+        if ended_by is AttemptOutcome.LINK_DOWN:
+            return "link_down"
+        if summary.reason == "max_laps":
+            return self._last_lost
+        return None
 
     def stop_keys(self) -> dict:
-        raise NotImplementedError(_UNBUILT)
+        return {}  # piece e (RUNE251-U29) adds the rune keys
+
+    def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
+        """`watch.stop` right after `release_all` (once started); the rune log's close right after the leg log's."""
+        if phase == "after_keys":
+            watch = self._watch
+            return [("watch.stop", watch.stop)] if watch is not None and self._watch_started else []
+        rune_log = self._rune_log
+        return [("rune_log", rune_log.close)] if rune_log is not None else []
 
 
 # ---- main -------------------------------------------------------------------------------------------------------------
@@ -286,7 +412,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {runtime.NOT_ELEVATED_CLI_TEXT}", file=sys.stderr)
         return 11
 
-    extras = RuneRunExtras(params, overrides, trips, load_locator=_load_locator, load_detectors=_load_detectors)
+    extras = RuneRunExtras(params, overrides, trips, load_locator=_load_locator, load_detectors=_load_detectors,
+                           make_camera=_make_camera, start_capture=_start_capture, make_frames=_make_frames,
+                           make_watch=_make_watch)
     settings = session.RunSettings(map_csv=args.map, character=args.character, laps=args.laps, minutes=minutes,
                                    countdown_s=_countdown_s, seed=seed, out=out)
     return session.RunSession(
