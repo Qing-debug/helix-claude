@@ -1,17 +1,38 @@
-"""The rune trip (plan contract R9; plan task C15, build units U15 and U16, and task C18, build units U22 and U23).
+"""The rune trip (plan contract R9; plan task C15, build units U15 and U16, task C18, build units U22 and U23, and task
+C18b, H157: the rune as a temporary destination node).
 
 `ground_point` is the point the walker reads when the character stands at the rune; `in_reach` says whether a read is
 close enough to press Space. `Approach.run` takes the character there: the trip walker's `walk_leg` to the rune's own
-node on the trip graph (H157, task C18b, `trip_graph.py`), then short final walks (C15 steps 1-6); after each final walk,
-`Approach.leave_rope` (C15 step 7) gets the character off a rope when the walk left a read the map places, inside a
-marked rope's zone, exactly unchanged. While the minimap picture is bad, no key is sent, and once it has been bad
-for `bad_minimap_stop_s` (10 s) in a row in any of the approach's reads (`bad_picture.BadStretch`, the walker's
-rule, H152) the approach ends with `BAD_MINIMAP`, which ends the run (H150); the end line says why in plain words
-through `log` (H151), and leave_rope's hold also tells the start of the problem (H150).
+node on the trip graph, then short final walks (C15 steps 1-6); after each final walk, `Approach.leave_rope` (C15 step
+7) gets the character off a rope when the walk left a read the map places, inside a marked rope's zone, exactly
+unchanged. Before every `walk_leg` but its first, and after one that timed out, the approach asks the trip walker for a
+route from a read the trip graph places (C18b rules 3b and 3c); none ends it `NO_ROUTE`. While the minimap picture is
+bad, no key is sent, and once it has been bad for `bad_minimap_stop_s` (10 s) in a row in any of the approach's reads
+(`bad_picture.BadStretch`, the walker's rule, H152) the approach ends with `BAD_MINIMAP`, which ends the run (H150);
+the end line says why in plain words through `log` (H151), and leave_rope's hold also tells the start of the problem
+(H150).
+
+The trip graph (C18b rules 1, 2, 5 and 7; `trip_graph.py`, R9b): the rune's node is an orange node exactly at the
+rune's ground point (or the map node already there), added last to a copy of the map's `node_map` and built as the
+runtime builds a map, with no keep-out; the map's own graph is never changed. The trip walker walks it with the map's
+ropes and the trip's `log`, and its stop flag is the trip's `stop` event, so a stop ends a trip `walk_leg` at its next
+check. A rope grab on the way is the walker's rope rule (H88, H93), and a `walk_leg` that ends `OFF_MAP` ends the trip
+lost (H149).
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
 approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
-link down, a bad minimap, or an approach that cannot reach it. Build unit U22 made the cycle and the rope parts of
+link down, a bad minimap, a lost character, or no route to the rune. C18b: the trip graph, its `TripWalker` and its
+`Approach` are built in the first cycle after the stop and gone checks, and again only when the rune's ground point
+has moved (rule 2); a build that fails ends the trip `NO_ROUTE` (`trip graph: <text>`). A fresh read that is out of
+reach and not on a rope gets the route check before the approach (rule 3a; a read in reach needs no route). A trip
+that ends `NO_ROUTE` first sends one plain line through `log` (rule 4: the rune's icon point and its ground point,
+the read when there is one, and "no key was pressed for this rune" while the trip has made no `walk_leg` and no
+attempt); the run stops (C19, C20). Every other `UNREACHED` that is not lost is retried every `retry_wait_s` with no
+limit (DC5, orch240-3). A trip that ends `SOLVED` or `RUNE_GONE` with a last read the map's own graph places by
+neither `attach` nor `attach_standing` walks back first: one `walk_leg` to `back_node`, no record, no line, the
+result unchanged (rule 6).
+
+Build unit U22 made the cycle and the rope parts of
 steps 3 and 4 (a fresh read on a rope goes to the approach, RUNE225-F1R-D1 = A; a Space that opened no panel on a rope
 gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its stop or link down is told as `Approach.run` tells it,
 RUNE236-U22R2-D1 = A). Build unit U23a made step 5: with a `save_dir`, each attempt's burst and outcome case are
