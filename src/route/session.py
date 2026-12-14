@@ -53,6 +53,21 @@ Every line the session prints goes through its `log` keyword (route tab H71, RDO
 Route tab passes its own, which queues the line for the app's console box. The components below the session (runtime's
 `run_cleanup` and stop control, the walker, the step log) get `_error_line`, the same `log` with the error flag set,
 through their own `log` keyword (RT-8c piece 4b, ruling orch 111).
+
+Feature C's seam (plan C20 piece a, contract R11; ruling RUNE221-PLAN-D1 = A): `RunSession(..., extras=)` takes one
+optional `RunExtras`, which the rune run's CLI passes and the Route tab does not. With `extras=None`, `run()` does
+exactly what it did before the seam: no extras call, the same files, lines and exit codes. With extras, `run()` calls
+`prepare()` once the position source is made (a `Failure`: `error: <text>`, exit 5, before capture and the link),
+`open(out)` right after the leg log opened (a `Failure`: exit 2), passes `between_legs` as the walker config's hook,
+calls `attach(RunParts(...))` right after the walker is built (the walker's own generator, config and frame waiter,
+and the map agent's `node_map` and `buildPathGraphFor`, H157), merges `session_keys()` into `session.json`, calls
+`before_countdown()` before the "Focus the game window" line, `after_walk()` right after `walker.run()` returns or
+raises, and `end_reason(summary)` in the exit mapping (`link_down` 1, `no_route` 14 (H157, ruling RDEST242-D1 = A),
+`bad_minimap` 12, a lost source or `off_map` 10). The cleanup adds the `cleanup("after_keys")` steps right after
+release_all and the `cleanup("after_logs")` steps right after the leg log, and `stop.json` merges `stop_keys()`.
+`_on_stop` calls `extras.on_stop()` first, every time it runs. A raise in `on_stop` or `cleanup` is one error line
+(`on_stop failed: extras: ...`, `cleanup failed: extras: ...`) and the run goes on, so the walker is still stopped
+and the cleanup still runs. `src/route` imports nothing from `src.rune_solver`: the seam's types are `src.route`'s.
 """
 
 import contextlib
@@ -67,7 +82,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,6 +95,8 @@ from returns.result import Failure, Result, Success
 
 from src.classes.classes import CharacterClass, Kanna
 from src.controller.controller import BuildOutcome, MapleAgent
+from src.controller.node import Node
+from src.controller.path_graph import PathGraph
 from src.controller.rope_file import read_ropes, rope_file_for
 from src.input.input_layer import InputLayer, Link
 from src.input.link import BleLink
@@ -93,7 +110,16 @@ from src.route.position import MinimapPositionSource
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.step_log import MAP_COPY, SNAPSHOT, STEPS_FILE, RunHeader, StepLog
-from src.route.walker import Clock, PositionSource, RealClock, RouteWalker, RunSummary, WalkerConfig
+from src.route.walker import (
+    BetweenLegs,
+    Clock,
+    FrameWaiter,
+    PositionSource,
+    RealClock,
+    RouteWalker,
+    RunSummary,
+    WalkerConfig,
+)
 
 _REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = _REPO / "data" / "route"
@@ -146,6 +172,79 @@ class MakeStop(Protocol):
     """How `run()` builds its stop control: `runtime.StopControl` matches; `log` is the session's error line."""
 
     def __call__(self, on_stop: Callable[[], None], *, log: Callable[[str], None]) -> runtime.StopControl: ...
+
+
+@dataclass(frozen=True)
+class RunParts:
+    """What `run()` hands `RunExtras.attach` once the walker exists (R11, C20 piece a): the run's own objects, not
+    copies. `rng`, `config` and `wait_frame` are the ones the walker was built with (H157: a rune trip walks with them,
+    R9b's `TripMap`); `node_map` and `build_path_graph` are the map agent's (`_load_route`)."""
+
+    rg: RouteGraph
+    ropes: RopeZones
+    node_map: Mapping[Hashable, Node]                           # the map's nodes in the map's order (the agent's)
+    build_path_graph: Callable[[dict], Result[PathGraph, str]]  # MapleAgent.buildPathGraphFor, the one PathGraph maker
+    rng: np.random.Generator                                    # the walker's planner generator
+    config: WalkerConfig
+    wait_frame: FrameWaiter | None                              # the frame waiter the walker got, or None
+    walker: RouteWalker
+    layer: InputLayer
+    positions: PositionSource
+    clock: Clock
+    shared: FrameHolder
+    log: Callable[[str, bool], None]                            # the session's log: (text, error)
+
+
+class RunExtras(Protocol):
+    """Feature C's seam in `run()` (R11, C20 piece a). Every method is called on `run()`'s thread, except
+    `between_legs` (the walker's thread) and `on_stop` (the stop control's, or any thread that stops the run)."""
+
+    def prepare(self) -> Result[None, str]:
+        """After the position source is made, before capture: a `Failure` is `error: <text>` and exit 5."""
+        ...
+
+    def open(self, out: Path) -> Result[None, str]:
+        """Right after the leg log opened: a `Failure` is `error: <text>` and exit 2."""
+        ...
+
+    def between_legs(self, ev: BetweenLegs) -> None:
+        """Passed as `WalkerConfig.between_legs` (C19, R10); runs on the walker's thread."""
+        ...
+
+    def attach(self, parts: RunParts) -> None:
+        """Right after `RouteWalker(...)` is built, before the stop control."""
+        ...
+
+    def on_stop(self) -> None:
+        """First thing in `_on_stop`, every time it runs; must be idempotent and return at once. A raise is logged and
+        the walker is still stopped."""
+        ...
+
+    def session_keys(self) -> dict:
+        """Merged into `session.json` after the walk's own keys (no key may repeat one of them)."""
+        ...
+
+    def before_countdown(self) -> None:
+        """After `session.json`, before the "Focus the game window" line."""
+        ...
+
+    def after_walk(self) -> None:
+        """Right after `walker.run()` returns or raises."""
+        ...
+
+    def end_reason(self, summary: RunSummary) -> str | None:
+        """`"link_down"`, `"no_route"`, `"bad_minimap"`, a lost source (`"off_graph"`, `"no_position"`, `"off_map"`) or
+        None; read by the exit mapping when the walk returned a summary."""
+        ...
+
+    def stop_keys(self) -> dict:
+        """Merged into `stop.json` by the cleanup's stop.json step."""
+        ...
+
+    def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
+        """Steps for `run_cleanup`: the `"after_keys"` ones go right after release_all, the `"after_logs"` ones right
+        after the leg log. A raise is logged and adds no steps."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -225,7 +324,22 @@ class _LostLegSink:
         return self._inner.write_lap(rec)
 
 
-def _load_route(map_csv: Path, character: CharacterClass) -> Result[tuple[RouteGraph, tuple, RopeZones], str]:
+class _Route(tuple[RouteGraph, tuple, RopeZones]):
+    """What `_load_route` gives: it unpacks as `(rg, rotation, ropes)`, as every caller outside `run()` reads it, and
+    also holds the map agent's `node_map` and `buildPathGraphFor` for `RunParts` (H157; plan C20, amendment (1))."""
+
+    node_map: Mapping[Hashable, Node]
+    build_path_graph: Callable[[dict], Result[PathGraph, str]]
+
+    def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, node_map: Mapping[Hashable, Node],
+                build_path_graph: Callable[[dict], Result[PathGraph, str]]) -> "_Route":
+        route = super().__new__(cls, (rg, rotation, ropes))
+        route.node_map = node_map
+        route.build_path_graph = build_path_graph
+        return route
+
+
+def _load_route(map_csv: Path, character: CharacterClass) -> Result[_Route, str]:
     agent = MapleAgent(characterClass=character)
     with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
         loaded = agent.loadMap(map_csv)
@@ -243,7 +357,8 @@ def _load_route(map_csv: Path, character: CharacterClass) -> Result[tuple[RouteG
     roped = read_ropes(rope_file_for(map_csv))  # a bad rope file refuses the walk like a bad map (C11, H88)
     if not is_successful(roped):
         return Failure(roped.failure())
-    return Success((rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params)))
+    return Success(_Route(rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params), agent.node_map,
+                          agent.buildPathGraphFor))
 
 
 def _git_head() -> str | None:
@@ -348,7 +463,7 @@ class RunSession:
                  start_capture: Callable[[FrameHolder], object] | None = None,
                  may_walk: Callable[[], bool] | None = None,
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
-                 log: Callable[[str, bool], None] = _print_line) -> None:
+                 log: Callable[[str, bool], None] = _print_line, extras: RunExtras | None = None) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -362,6 +477,7 @@ class RunSession:
         self._sleep = sleep
         self._sigint = sigint
         self._log = log  # every line the run prints, with its error flag (route tab H71, RDO110-D3 A)
+        self._extras = extras  # Feature C's seam (R11); None: run() is exactly the walk's
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
         # `trigger` calls `on_stop` on the caller's thread (the tests' fake) then re-enters it from `_on_stop`.
@@ -398,7 +514,15 @@ class RunSession:
         """The stop control's `on_stop`. It stops the walker only once `_hand_over` has handed it over:
         `walker.stop_now()` starts a guard thread that ends only when `walker.run()` has finished
         (`RouteWalker.stop_now` and `_guard_loop` in walker.py), and a run cancelled before the walk, or left by an
-        exception before `walker.run()`, never calls it."""
+        exception before `walker.run()`, never calls it. With extras, `extras.on_stop()` runs first, outside the lock,
+        every time; a raise there is one error line and the walker is still stopped (the stop control calls this once,
+        with no `try` around it, runtime.py `StopControl._work`)."""
+        extras = self._extras
+        if extras is not None:
+            try:
+                extras.on_stop()
+            except Exception as exc:
+                self._error_line(f"on_stop failed: extras: {type(exc).__name__}: {exc}")
         with self._stop_lock:
             self._stop_asked = True
             walker = self._walking
@@ -449,10 +573,23 @@ class RunSession:
         finally:
             self._on_event(RunEvent("ended", text, code=code))
 
+    def _extras_steps(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
+        """The extras' cleanup steps for `phase`, or none. Called while the cleanup builds its list, outside
+        `run_cleanup`'s per-step guard, so a raise is one error line here and adds no steps (C20a step 10)."""
+        extras = self._extras
+        if extras is None:
+            return []
+        try:
+            return list(extras.cleanup(phase))
+        except Exception as exc:
+            self._error_line(f"cleanup failed: extras: {type(exc).__name__}: {exc}")
+            return []
+
     def _run(self) -> int:
         s = self._settings
         out = s.out
         shared = self._shared
+        extras = self._extras
         code = 0
         link = layer = log = stop = walker = timer = rec_thread = rec_stop = None
         connected = stop_started = False
@@ -470,13 +607,19 @@ class RunSession:
             if not is_successful(route):
                 self._log(f"error: {route.failure()}", True)
                 return 5
-            rg, rotation, ropes = route.unwrap()
+            loaded = route.unwrap()
+            rg, rotation, ropes = loaded
             seed = s.seed if s.seed is not None else secrets.randbits(64)
             rng_timing, rng_planner = (np.random.default_rng(x) for x in np.random.SeedSequence(seed).spawn(2))
             positions = self._make_positions(shared)
             if isinstance(positions, Failure):
                 self._log(f"error: {positions.failure()}", True)
                 return 5
+            if extras is not None:  # C20a step 1: the rune models load here, before capture and the link
+                prepared = extras.prepare()
+                if not is_successful(prepared):
+                    self._log(f"error: {prepared.failure()}", True)
+                    return 5
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
@@ -516,11 +659,17 @@ class RunSession:
                 self._log(f"error: {opened.failure()}", True)
                 return 2
             log = opened.unwrap()
+            if extras is not None:  # C20a step 2
+                ready = extras.open(out)
+                if not is_successful(ready):
+                    self._log(f"error: {ready.failure()}", True)
+                    return 2
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
             sink = _LostLegSink(log, self._log)
             config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
+                                  between_legs=None if extras is None else extras.between_legs,
                                   bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP)
             clock = self._make_clock()
             # no I/O; every walk passes it (V7 step 3). A minimap position source has the stamp of its last good read
@@ -532,6 +681,11 @@ class RunSession:
             wait_frame = positions.wait_new if isinstance(positions, MinimapPositionSource) else None
             walker = RouteWalker(rg, rotation, layer, positions, clock, sink, rng_planner, config, observer=step_log,
                                  log=self._error_line, ropes=ropes, wait_frame=wait_frame)
+            if extras is not None:  # C20a step 4: the walker's own generator, config and frame waiter (H157)
+                extras.attach(RunParts(rg=rg, ropes=ropes, node_map=loaded.node_map,
+                                       build_path_graph=loaded.build_path_graph, rng=rng_planner, config=config,
+                                       wait_frame=wait_frame, walker=walker, layer=layer, positions=positions,
+                                       clock=clock, shared=shared, log=self._log))
             stop = self._make_stop(self._on_stop, log=self._error_line)
             sink.arm(stop.trigger, walker.stop_now)
             if self._flagged():
@@ -559,7 +713,7 @@ class RunSession:
             else:  # RV3-D2 A with A1: no step log; the exit code does not change
                 self._log(f"step log unavailable: {wrote.failure()}; walking without the route view", True)
                 step_log.close()  # at once: from here every observer call is dropped (V3, A2)
-            _write_json(out / _SESSION, {
+            walk_keys = {
                 "seed": seed,
                 "params": asdict(rg.params),
                 "leg_timeout_s": LEG_TIMEOUT_S,
@@ -573,7 +727,12 @@ class RunSession:
                 "laps": s.laps,
                 "minutes": s.minutes,
                 "record": True,
-            })
+            }
+            if extras is not None:  # C20a step 6: after the walk's own keys
+                walk_keys = {**walk_keys, **extras.session_keys()}
+            _write_json(out / _SESSION, walk_keys)
+            if extras is not None:  # C20a step 7
+                extras.before_countdown()
             self._log(f"Focus the game window. Starting in {s.countdown_s:g} s. F12 stops.", False)
             remaining = s.countdown_s
             for left in range(math.ceil(s.countdown_s), 0, -1):
@@ -619,12 +778,22 @@ class RunSession:
                     error = str(ran.failure())
                     self._log(f"walk failed: {error}", True)
                     code = 6
+            if extras is not None:  # C20a step 8
+                extras.after_walk()
 
+            # C20a step 9: the extras' end (a rune trip's) is read only when the walk returned a summary
+            end = extras.end_reason(summary) if extras is not None and summary is not None else None
             if error is not None:
                 stop_payload = {"reason": "error", "error": error}
-            elif summary is not None and summary.reason == "link_down":
+            elif summary is not None and (summary.reason == "link_down" or end == "link_down"):
                 stop_payload = {"reason": "link_down"}
                 code = 1
+            elif end == "no_route":  # H157 (RDEST242-D1 = A): a trip found no route to the rune; it printed its line
+                stop_payload = {"reason": "no_route"}
+                code = 14  # no user-stop guard, as bad_minimap has none: the trigger's source goes into stop.json
+            elif end == "bad_minimap":  # H150: 10 s of bad pictures in a trip (12 is H152's code)
+                stop_payload = {"reason": "bad_minimap"}
+                code = 12
             elif summary is not None and summary.reason == "off_map":  # QB213: stood more than 6 px from every platform
                 stop_payload = {"reason": "off_map"}
                 code = 10  # the walker's own log line is the console line (QB215); this adds none
@@ -636,6 +805,9 @@ class RunSession:
                 code = 13  # the walker's end line is the console line; this adds none
             elif summary is not None and stop.trigger_source in _LOST_SOURCES:
                 stop_payload = {"reason": stop.trigger_source}
+                code = 10
+            elif end in _LOST_SOURCES or end == "off_map":  # a trip that ended lost (RUNE223-U04-D1, ruled A)
+                stop_payload = {"reason": end}
                 code = 10
             elif summary is not None:
                 # a user's stop that landed after the walker's last stop-flag check on its third failed leg wins over
@@ -654,6 +826,7 @@ class RunSession:
                 steps.append(("timer", cancel_timer))
             if connected and layer is not None:
                 steps.append(("release_all", layer.release_all))
+            steps += self._extras_steps("after_keys")  # C20a step 10; none without extras
             if rec_thread is not None and rec_stop is not None:
                 def stop_recorder(th: threading.Thread = rec_thread, ev: threading.Event = rec_stop) -> None:
                     ev.set()
@@ -664,7 +837,8 @@ class RunSession:
                     trigger_ns, source = self._stop_stamp(sc)
                     self._stopped = (payload["reason"], source)  # first: `ended` keeps them if the write fails
                     out.mkdir(parents=True, exist_ok=True)  # a cancel can come before the leg log made the folder
-                    _write_json(out / _STOP, {**payload, "trigger_ns": trigger_ns, "trigger_source": source})
+                    extra = {} if self._extras is None else self._extras.stop_keys()  # C20a step 10
+                    _write_json(out / _STOP, {**payload, **extra, "trigger_ns": trigger_ns, "trigger_source": source})
                     self._log(f"stopped: {payload['reason']}" + (f" ({source})" if source is not None else ""), False)
                 steps.append(("stop.json", write_stop))
             if run_log is not None:  # on the walker's thread, after run() returned (RV-2: calls racing close are dropped)
@@ -677,6 +851,7 @@ class RunSession:
                 steps.append(("step_log", end_step_log))
             if log is not None:
                 steps.append(("leg_log", log.close))
+            steps += self._extras_steps("after_logs")  # C20a step 10; none without extras
             if link is not None:
                 steps.append(("link.close", link.close))
             if stop_started and stop is not None:
