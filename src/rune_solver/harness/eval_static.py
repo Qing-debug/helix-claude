@@ -46,7 +46,7 @@ from src.rune_solver.eval_sets import IMAGE_SUFFIXES, PanelCase, load_panel_case
 
 DETECTOR_MODULE = "src.rune_solver.detector"
 DETECTOR_NAMES = ("PanelDetector", "ArrowDetector", "read_panel", "read_crop", "CONF", "NMS_IOU")
-TARGET = 0.99  # specC:L60
+TARGET = 0.99  # specC:L61
 CONFS = (0.25, 0.5)
 NMS_IOUS = (0.25, 0.5)
 SHIPPED = (0.25, 0.5)  # (conf, nms_iou) the detector ships with (R4)
