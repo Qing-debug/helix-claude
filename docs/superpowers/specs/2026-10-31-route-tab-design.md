@@ -313,13 +313,18 @@ the one `warning` of CAPRST241-D3 is removed. Outside a run the minimap areas an
 (`src/gui/CLAUDE.md`, the minimap-lost message).
 
 Warnings beside "Running..." (H160). From the `running` event on, the session posts a `warning` event at most once per
-run for each kind. Built so far: the character is stuck (a leg that sent keys ran out of its 20 s; "The character did
-not reach a stop in 20 s and tried the same stop again."). The kinds the Bluetooth link adds (a refused key press, a
-missed answer; STATUS261-T2b) come in the same way. One asked for before `running` is not shown and does not use up its
-kind. The tab appends each after the status text (choice 5) and it stays until the run ends or Stop is pressed (Stop
-writes its "Stopping: ..." text over the line). A stuck character also has its line in the console box, the walker's
-per-leg line. A leg log or step log that cannot be written, and a route view that fails, write their console line and
-post no event. "Recording stopped: ..." (5.6) is unchanged.
+run for each of: the character is stuck (a leg that sent keys ran out of its 20 s; "The character did not reach a stop
+in 20 s and tried the same stop again."), the board refused a key press ("The board refused a key press."), the
+Bluetooth link missed an answer from the board ("The Bluetooth link missed an answer from the board.": a missed
+ACCEPTED or DONE, a DONE with a status the link cannot use, or a keepalive PING the board answered with no PONG). One
+asked for before `running` is not shown and does not use up its kind. The tab appends each after the status text
+(choice 5) and it stays until the run ends or Stop is pressed (Stop writes its "Stopping: ..." text over the line). Each
+also has its line in the console box: the walker's per-leg line for a stuck character, and one line per link warning,
+"Bluetooth: <a plain sentence> (<the link's own text>)", for example "Bluetooth: the board refused a key press (seq=12
+play REJECTED reason=3)"; the link's other warnings (a link fault, a failed disconnect, a notification it cannot read)
+get such a line ("Bluetooth: the link reported a problem (...)") and no event. A leg log or step log that cannot be
+written, and a route view that fails, write their console line and post no event. "Recording stopped: ..." (5.6) is
+unchanged.
 
 Where the details go (H71): error details go to the app's console box (the Setup tab's `gui_console`, written by
 `MapleGUI._printToGUIConsole`, `gui.py:455-461`), not the terminal. That is the traceback of an exception that leaves
@@ -328,7 +333,8 @@ every line a run in the app prints: the run
 driver's (e.g. "walk failed: <error>", "error: connect failed: <reason>"), the failure lines of the components under it
 (the stop control's, the cleanup's, the walker's and the step log's), the live view's ("follow error: ...") and the
 idle live minimap's draw error ("live minimap error: ...", not again while it repeats; a good draw in between ends the
-repeat).
+repeat), and the Bluetooth link's warnings (one "Bluetooth: ..." line each, H160; the session's handler on the link's
+logger, 5.7).
 `RunSession` and `LiveController` each gain a keyword seam for their lines (`log`, `report`) whose default prints as
 today, so the CLI walk is unchanged. The components under the session (`runtime.run_cleanup` and `StopControl`, the
 walker, `StepLog`) take a `log` keyword of their own, defaulting to the same stderr print; `RunSession` passes each its
@@ -393,7 +399,8 @@ class RunEvent:                 # posted by the worker; the tab drains a queue.S
 # A "warning" is posted by `RunSession._warn(kind, text)` (H160): at most once per kind per run, and only after the
 # "running" event has been posted (the tab rewrites its whole line at "running"; a warning asked for earlier is dropped
 # and does not use up its kind). The recorder's "Recording stopped: ..." warning is the one other poster; it does not go
-# through `_warn`. Today's kind is "stuck": `_LostLegSink` asks for it for a leg that sent moves and ran out of its time.
+# through `_warn`. The kinds: "stuck" (`_LostLegSink` asks for it for a leg that sent moves and ran out of its time),
+# and "refused" and "missed" (the session's handler on the link's logger asks for them for a record the link tagged).
 
 class RunSession:
     def __init__(self, settings: RunSettings, shared: SharedFrame, *,
@@ -523,6 +530,11 @@ CLI walk records (H62); `--record` stays accepted and does nothing, so older com
 | capture (existing) | `capture_and_process_minimap` on `SharedInfo` | no |
 | run worker (new, daemon) | `RunSession.run()` | no |
 | `BleLink-loop`, `stop-hook`, `stop-control`, `step-log`, `record`, `walk-timer`, `route-stop-guard` | as in the walk today (`record` runs the catching wrapper of 5.6) | no |
+
+The link's thread (`BleLink-loop`) reaches the tab only through the session's `log` and `on_event` (queue puts): for
+the length of `RunSession.run()` a `logging.Handler` of the session sits on the `src.input.link` logger at level
+WARNING, and the link's warning records run it on that thread (H160, 5.5). It runs only when the link logs a warning,
+so the key path is unchanged.
 | `saved-run-sizes` (new, daemon) | sums the saved runs' folder sizes for the list (5.11) | no |
 
 While a run is live the Setup tab's `_updateCanvas` keeps its 10 ms loop but skips building the picture when the Setup

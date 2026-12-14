@@ -23,6 +23,14 @@ from src.input.protocol import (MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, Acce
 
 log = logging.getLogger("src.input.link")
 
+# The kind of the link warnings the app shows beside "Running" (H160, STATUS261-T2b): a record that means a key press
+# went wrong carries `extra={WARNING_KIND: REFUSED or MISSED}`, which `RunSession` reads off the record. The key is no
+# LogRecord attribute, "message", "asctime" (`Logger.makeRecord` raises KeyError for those) or "perf_ns" (the soak's
+# filter writes that one). The tag does not change a record's text, so the harness tools' log files read as before.
+WARNING_KIND = "helix_warning"
+REFUSED = "refused"  # the board refused a command (REJECTED)
+MISSED = "missed"    # an ACCEPTED, DONE or keepalive PONG did not come (or a DONE came with a status we cannot use)
+
 # The board's advertised name and its two characteristics (Helix_BLE.ino setName and the *CHARACTERISTIC_UUID defines;
 # tests/input/test_firmware_constants.py checks they match).
 DEVICE_NAME = "Guiness"
@@ -223,7 +231,8 @@ class BleLink:
             entry.accepted, entry.accepted_ns = msg, now
             entry.accepted_evt.set()
         elif isinstance(msg, Rejected):
-            log.warning("seq=%d %s REJECTED reason=%d", msg.seq, entry.kind, msg.reason)
+            log.warning("seq=%d %s REJECTED reason=%d", msg.seq, entry.kind, msg.reason,
+                        extra={WARNING_KIND: REFUSED})
             self._resolve(entry, Failure(InputError.REJECTED))
         else:
             self._on_done(entry, msg, now)
@@ -244,7 +253,7 @@ class BleLink:
             self._resolve(entry, Failure(InputError.ABORTED))
         else:
             log.warning("seq=%d %s DONE with unexpected status %d: treated as ACK_TIMEOUT", done.seq, entry.kind,
-                        done.status)
+                        done.status, extra={WARNING_KIND: MISSED})
             self._fault(InputError.ACK_TIMEOUT)
             self._resolve(entry, Failure(InputError.ACK_TIMEOUT))
 
@@ -410,7 +419,7 @@ class BleLink:
             return
         session.soft_misses += 1
         log.warning("keepalive PING: board answered the write but no PONG (%s): soft miss %d of %d", r.failure(),
-                    session.soft_misses, KEEPALIVE_SOFT_MISS_LIMIT)
+                    session.soft_misses, KEEPALIVE_SOFT_MISS_LIMIT, extra={WARNING_KIND: MISSED})
         if session.soft_misses >= KEEPALIVE_SOFT_MISS_LIMIT:
             self._end_session(InputError.LINK_LOST)
 
@@ -494,10 +503,15 @@ class BleLink:
         return not entry.final.done()
 
     async def _await_stage(self, entry: _Pending, evt: asyncio.Event, timeout: float) -> bool:
+        """Wait for one answer of a PLAY or RELEASE_ALL (`evt`: its ACCEPTED or DONE). A miss is one tagged WARNING
+        record (H160), then an ACK_TIMEOUT fault; a DONE with a status we cannot use has its own record (`_on_done`)
+        and resolves the command first, so it returns above without a second one."""
         await self._wait_evt(entry, evt, timeout)
         if entry.final.done():
             return False
         if not evt.is_set():
+            log.warning("seq=%d %s: no %s within %.2f s: treated as ACK_TIMEOUT", entry.seq, entry.kind,
+                        "ACCEPTED" if evt is entry.accepted_evt else "DONE", timeout, extra={WARNING_KIND: MISSED})
             self._fault(InputError.ACK_TIMEOUT)
             self._resolve(entry, Failure(InputError.ACK_TIMEOUT))
             return False

@@ -2,6 +2,7 @@
 import asyncio
 import gc
 import logging
+import re
 import struct
 import subprocess
 import sys
@@ -1218,3 +1219,102 @@ def test_rx_records_stay_below_warning(link, board, caplog):
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         assert is_successful(link.play(tap_steps()))
     assert not [rec for rec in caplog.records if rec.getMessage().startswith("rx ")]
+
+
+# ------------------------------------------------ the tagged warnings the app shows (H160, STATUS262-T2b)
+
+
+def link_warnings(caplog):
+    return [r for r in caplog.records if r.name == LOGGER and r.levelno >= logging.WARNING]
+
+
+def tags(records):
+    return [getattr(r, L.WARNING_KIND, None) for r in records]
+
+
+def test_the_tag_key_is_safe_on_a_record():
+    """m2: `makeRecord` refuses an `extra` key that is a LogRecord attribute, "message" or "asctime", and the soak's
+    filter writes `perf_ns`."""
+    record = logging.LogRecord(LOGGER, logging.WARNING, __file__, 1, "x", None, None)
+    assert L.WARNING_KIND not in vars(record) and L.WARNING_KIND not in ("message", "asctime", "perf_ns")
+    assert (L.REFUSED, L.MISSED) == ("refused", "missed")
+
+
+def test_a_rejected_command_logs_a_refused_record(link, board, caplog):
+    board.play = answering(lambda s: n_rejected(s, 4))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert link.play(tap_steps()).failure() == InputError.REJECTED
+    records = link_warnings(caplog)
+    assert tags(records) == [L.REFUSED]
+    assert records[0].getMessage().endswith("play REJECTED reason=4")
+
+
+def test_a_soft_miss_logs_a_missed_record(link, board, caplog, monkeypatch):
+    monkeypatch.setattr(L, "PING_TIMEOUT_S", 0.05)  # read by each keepalive tick's PING
+    handler = recording(no_pong, board.default_ping)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        board.ping = handler
+        assert wait_until(lambda: soft_miss_warnings(caplog))
+    assert tags(soft_miss_warnings(caplog)) == [L.MISSED]
+    assert link.faults() == []
+
+
+@pytest.mark.parametrize("call", ["play", "release_all"])
+def test_a_missing_done_logs_one_missed_record(link, board, caplog, call):
+    setattr(board, "release" if call == "release_all" else "play",
+            answering() if call == "release_all" else answering(n_accepted))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        r = link.release_all() if call == "release_all" else link.play(tap_steps())
+    assert r.failure() == InputError.ACK_TIMEOUT
+    records = link_warnings(caplog)
+    assert tags(records) == [L.MISSED]
+    assert re.fullmatch(rf"seq=\d+ {call}: no DONE within \d\.\d\d s: treated as ACK_TIMEOUT", records[0].getMessage())
+    assert fault_errors(link) == [InputError.ACK_TIMEOUT]  # the fault is recorded as before
+
+
+def test_a_missing_accepted_logs_one_missed_record(link, board, caplog):
+    board.play = answering()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert link.play(tap_steps()).failure() == InputError.ACK_TIMEOUT
+    records = link_warnings(caplog)
+    assert tags(records) == [L.MISSED]
+    assert re.fullmatch(r"seq=\d+ play: no ACCEPTED within 0\.30 s: treated as ACK_TIMEOUT", records[0].getMessage())
+    assert fault_errors(link) == [InputError.ACK_TIMEOUT]
+
+
+@pytest.mark.parametrize("status", [2, 9])
+def test_an_unexpected_done_status_logs_exactly_one_missed_record(link, board, caplog, status):
+    """The DONE record (`_on_done`) is tagged, and `_await_stage` adds no second one: the command is already resolved."""
+    board.play = answering(n_accepted, lambda s: n_done(s, status, 1))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert link.play(tap_steps()).failure() == InputError.ACK_TIMEOUT
+        time.sleep(0.4)  # past the DONE limit: a second record, had one come, would be in by now
+    records = link_warnings(caplog)
+    assert tags(records) == [L.MISSED]
+    assert f"DONE with unexpected status {status}" in records[0].getMessage()
+    assert fault_errors(link) == [InputError.ACK_TIMEOUT]
+
+
+def test_a_link_lost_fault_is_not_tagged(link, board, caplog):
+    bg = Bg(link.play, walk_steps(3000))
+    assert wait_until(lambda: board.ops(OP_PLAY))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        board.client.drop()
+        assert bg.join().failure() == InputError.LINK_LOST
+    records = link_warnings(caplog)
+    assert [r.getMessage() for r in records] == ["link fault: LINK_LOST"]
+    assert tags(records) == [None]
+
+
+def test_a_public_ping_miss_logs_no_new_record(board, monkeypatch, caplog):
+    """`_public_ping` (probe's `ping()`) is unchanged: its ACK_TIMEOUT is a fault and `_fault` still logs nothing."""
+    monkeypatch.setattr(L, "KEEPALIVE_PERIOD_S", 100.0)  # after connect(), only this ping() writes
+    lk = connected_link(board)
+    try:
+        board.ping = answering()
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            assert lk.ping().failure() == InputError.ACK_TIMEOUT
+        assert fault_errors(lk) == [InputError.ACK_TIMEOUT]
+        assert link_warnings(caplog) == []
+    finally:
+        lk.close()

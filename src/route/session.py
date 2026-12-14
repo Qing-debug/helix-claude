@@ -39,12 +39,12 @@ Rulings this builds on top of the plan text:
   one `warning` event CAPRST241-D3 posted when the capture first worked again is gone (Hong's orch230-3 = B, H160:
   only the warnings that mean the bot is not doing its job stay beside "Running"). A run that starts with the capture
   down says so the same way. The capture never stops the run (D4): while it is down no new picture comes and the
-  walker sends no key, and the walker's 10 s rule (H152) is the only stop. When that rule ends the run (`stop.json` reason `bad_minimap` after the
-  end mapping) while the capture is down as the walker's source last saw it, the session adds one error line after the
-  walker's end line and records `stop.json` reason `capture_broken` with the capture's `error` text, exit 12 (D1 = A);
-  the walker's leg outcome and `RunSummary.reason` stay `bad_minimap`. After the capture gave up (its tries ran out),
-  `run()` refuses to start right after the first-frame wait (which ends early then): exit 3 with
-  `runtime.CAPTURE_GAVE_UP_TEXT` (D7), before connect.
+  walker sends no key, and the walker's 10 s rule (H152) is the only stop. When that rule ends the run (`stop.json`
+  reason `bad_minimap` after the end mapping) while the capture is down as the walker's source last saw it, the
+  session adds one error line after the walker's end line and records `stop.json` reason `capture_broken` with the
+  capture's `error` text, exit 12 (D1 = A); the walker's leg outcome and `RunSummary.reason` stay `bad_minimap`. After
+  the capture gave up (its tries ran out), `run()` refuses to start right after the first-frame wait (which ends early
+  then): exit 3 with `runtime.CAPTURE_GAVE_UP_TEXT` (D7), before connect.
 - The minimap's size (CAPRST241-D2 = A, Hong's orch241-2): a picture of another size than the run's first is a bad read
   (position.py, `size_changed`). When the 10 s rule ends the run while the source still holds a size change (and the
   capture is up), the session adds one error line naming both sizes after the walker's end line, and `stop.json` keeps
@@ -52,8 +52,12 @@ Rulings this builds on top of the plan text:
 - The warnings beside "Running" (Hong's orch230-3 = B, "Show only warnings that mean the bot is not doing its job";
   H160): `_warn(kind, text)` posts a `warning` event at most once per kind per run, and only from the `running` event on
   (the tab rewrites its whole line at `running`, which would wipe an earlier one). A warning asked for before that is
-  dropped and does not use up its kind. Today's kind is `stuck`: `_LostLegSink` posts it for a leg that sent moves and
-  then ran out of `LEG_TIMEOUT_S`. The recorder's "Recording stopped" warning does not go through `_warn`.
+  dropped and does not use up its kind. The kinds: `stuck`, which `_LostLegSink` asks for when a leg that sent moves
+  ran out of `LEG_TIMEOUT_S`, and the link's `refused` and `missed` (STATUS261-T2b): for the length of `run()`
+  (installed before connect, removed after the cleanup's last step) `_LinkWarnings` sits on the `src.input.link` logger
+  at level WARNING, writes every link warning as one `Bluetooth: ...` console line and asks `_warn` for a record that
+  `link.py` tagged (`link.WARNING_KIND`: a REJECTED, a missed ACCEPTED or DONE, a DONE with a status it cannot use, a
+  keepalive soft miss). The recorder's "Recording stopped" warning does not go through `_warn`.
 - B19-D2 (re-run into a used --out): the CLI refuses with exit 2, before capture starts or any file is written, when
   `--out` is an existing file or holds any of `OUT_FILES`'s eight names (`check_out`).
 
@@ -82,6 +86,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import secrets
@@ -105,7 +110,7 @@ from src.classes.classes import CharacterClass, Kanna
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.rope_file import read_ropes, rope_file_for
 from src.input.input_layer import InputLayer, Link
-from src.input.link import BleLink
+from src.input.link import MISSED, REFUSED, WARNING_KIND, BleLink
 from src.input.timing import TimingModel
 from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -137,10 +142,19 @@ _FRAMES = "frames"
 # map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
+_LINK_LOG = logging.getLogger("src.input.link")  # link.py's logger, by its name (the harness tools use it too)
 # The words of the warning beside "Running" for a leg that sent moves and ran out of its time (H160, wording W2 of
 # STATUS261). Past tense: the line stays after the character recovers. The kind is the key of `RunSession._warn`.
 STUCK = "stuck"
 STUCK_WARNING = f"The character did not reach a stop in {LEG_TIMEOUT_S:g} s and tried the same stop again."
+# The link's two kinds (the tag on its records, `link.WARNING_KIND`) and their words beside "Running" (H160, wordings W3
+# and W4 of STATUS261; W3 is the example Hong read in the question).
+REFUSED_WARNING = "The board refused a key press."
+MISSED_WARNING = "The Bluetooth link missed an answer from the board."
+# Every WARNING (or worse) record of the link gets one console line: "Bluetooth: <sentence> (<the record's text>)".
+_LINK_SENTENCES = {REFUSED: "the board refused a key press", MISSED: "the link missed an answer from the board"}
+_LINK_OTHER = "the link reported a problem"
+_LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
 
 
 def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
@@ -270,6 +284,30 @@ class _LostLegSink:
 
     def write_lap(self, rec: LapRecord) -> Result[None, str]:
         return self._inner.write_lap(rec)
+
+
+class _LinkWarnings(logging.Handler):
+    """The link's warnings for one run (H160, STATUS261-T2b): installed on the `src.input.link` logger for the length
+    of `RunSession.run()`, at level WARNING (the logger's own level is left alone: the harness tools set it). Each
+    record is one console line through the session's `log`, as an error; a record tagged `refused` or `missed`
+    (`link.WARNING_KIND`) also asks `RunSession._warn` for its warning beside "Running". It runs on the link's thread,
+    only when the link logs a warning; `log` and `on_event` are queue puts in the app. With this handler on the logger,
+    Python's last-resort handler no longer prints the record to the terminal, so the CLI shows each line once."""
+
+    def __init__(self, log: Callable[[str, bool], None], warn: Callable[[str, str], None]) -> None:
+        super().__init__()
+        self.setLevel(logging.WARNING)
+        self._line = log
+        self._warn = warn
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            kind = str(getattr(record, WARNING_KIND, ""))
+            self._line(f"Bluetooth: {_LINK_SENTENCES.get(kind, _LINK_OTHER)} ({record.getMessage()})", True)
+            if kind in _LINK_WARNINGS:
+                self._warn(kind, _LINK_WARNINGS[kind])
+        except Exception:  # noqa: BLE001 - never into the link's loop (logging's own rule for a handler)
+            self.handleError(record)
 
 
 def _load_route(map_csv: Path, character: CharacterClass) -> Result[tuple[RouteGraph, tuple, RopeZones], str]:
@@ -425,7 +463,8 @@ class RunSession:
         self._capture: tuple[str | None, int] = (None, 0)
         self._capture_down_ns: int | None = None
         # `_warn`'s state (H160): whether the `running` event has been posted, and the kinds already warned of. One small
-        # lock for both; no callback and no log runs under it (callers: the walker's thread now, the link's in T2b).
+        # lock for both; no callback and no log runs under it (callers: the walker's thread, and the link's through
+        # `_LinkWarnings`).
         self._warn_lock = threading.Lock()
         self._running_posted = False
         self._warned: set[str] = set()
@@ -482,7 +521,7 @@ class RunSession:
         (H160, Hong's orch230-3 = B). The Route tab rewrites its whole status line at `running` and at each `countdown`
         and appends a `warning` to whatever is there, so one posted earlier would be wiped. A warning asked for before
         that is dropped and does not use up its kind. Any thread. Decided under `_warn_lock`; the event is posted after
-        the lock is released. The flag is set by `_mark_running`, after the `running` event has been posted, so every
+        the lock is released. The flag is set by `_post_running`, after the `running` event has been posted, so every
         warning that passes is posted after it."""
         with self._warn_lock:
             if not self._running_posted or kind in self._warned:
@@ -554,6 +593,7 @@ class RunSession:
         shared = self._shared
         code = 0
         link = layer = log = stop = walker = timer = rec_thread = rec_stop = None
+        link_warnings: _LinkWarnings | None = None  # on the link's logger from before connect to the cleanup's end
         connected = stop_started = False
         stop_payload: dict | None = None
         run_log: tuple[StepLog, Clock] | None = None  # the step log and its clock, once step 1 started it
@@ -603,6 +643,8 @@ class RunSession:
                 return 0
 
             self._on_event(RunEvent("status", "Connecting to the board..."))
+            link_warnings = _LinkWarnings(self._log, self._warn)
+            _LINK_LOG.addHandler(link_warnings)
             link = self._make_link()
             connect = link.connect()  # not interrupted: a stop() meanwhile takes effect when it returns
             if not is_successful(connect):
@@ -803,5 +845,9 @@ class RunSession:
                 steps.append(("link.close", link.close))
             if stop_started and stop is not None:
                 steps.append(("stop.close", stop.close))
-            runtime.run_cleanup(steps, log=self._error_line)  # re-raises a held KeyboardInterrupt after every step ran (plan B19 cleanup)
+            try:  # run_cleanup re-raises a held KeyboardInterrupt after every step ran (plan B19 cleanup)
+                runtime.run_cleanup(steps, log=self._error_line)
+            finally:  # last, after link.close (its "disconnect failed" still gets a line), also when that re-raises
+                if link_warnings is not None:
+                    _LINK_LOG.removeHandler(link_warnings)
         return code

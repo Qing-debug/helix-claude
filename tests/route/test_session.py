@@ -5,6 +5,7 @@ Every run here uses the simulator's `SimPositionSource` and `SimLink`, a fake fi
 The small fakes are imported flat from test_walk_cli.py (RTB-PF m8)."""
 
 import inspect
+import logging
 import math
 import re
 import shutil
@@ -37,7 +38,7 @@ from test_walk_cli import (
 )
 
 from src.classes.classes import Kanna
-from src.input import input_layer
+from src.input import input_layer, link
 from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.harness import record_minimap
@@ -1317,3 +1318,166 @@ def test_the_minor_failures_post_no_warning(env, monkeypatch, how):
     assert [text for text, error in env.lines if error] == expected
     assert _warnings(env.events) == []
     assert _kinds(env.events)[-2:] == ["running", "ended"]
+
+
+# ---- the link's warnings (H160; STATUS262-T2b) ---------------------------------------------------------------------
+
+LINK_LOG = logging.getLogger("src.input.link")
+REFUSED_TEXT = "seq=12 play REJECTED reason=3"
+MISSED_TEXT = "seq=13 play: no DONE within 0.31 s: treated as ACK_TIMEOUT"
+REFUSED_LINE = f"Bluetooth: the board refused a key press ({REFUSED_TEXT})"
+MISSED_LINE = f"Bluetooth: the link missed an answer from the board ({MISSED_TEXT})"
+
+
+def _refused() -> None:
+    LINK_LOG.warning(REFUSED_TEXT, extra={link.WARNING_KIND: link.REFUSED})
+
+
+def _missed() -> None:
+    LINK_LOG.warning(MISSED_TEXT, extra={link.WARNING_KIND: link.MISSED})
+
+
+def _session_handlers() -> list[logging.Handler]:
+    return [h for h in LINK_LOG.handlers if isinstance(h, session._LinkWarnings)]
+
+
+def _walk_logs(monkeypatch, *emits: Callable[[], None], seen: list | None = None) -> None:
+    """The walker's run replaced by one that logs on the link's logger (the link's thread does in a real run), records
+    the session's handlers it finds in `seen`, then ends `max_laps`."""
+    def run(self):
+        if seen is not None:
+            seen.append(_session_handlers())
+        for emit in emits:
+            emit()
+        return Success(RunSummary(0, 0, "max_laps"))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+
+
+def _bluetooth(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    return [(text, error) for text, error in lines if text.startswith("Bluetooth:")]
+
+
+def test_the_link_words():
+    assert session.REFUSED_WARNING == "The board refused a key press."
+    assert session.MISSED_WARNING == "The Bluetooth link missed an answer from the board."
+    assert session._LINK_LOG is link.log
+
+
+def test_a_link_warning_reaches_the_runs_log_once(env, monkeypatch, capsys):
+    """One console line per record, through the run's `log`, and not also through Python's last-resort handler. Under
+    pytest the root logger has handlers, so the record is cut off from it for this test (m1), as the app's root logger
+    has none: without the session's handler the record would go to stderr here."""
+    monkeypatch.setattr(LINK_LOG, "propagate", False)
+    env.lines = []
+    _walk_logs(monkeypatch, lambda: LINK_LOG.warning("link fault: LINK_LOST"))
+    assert env.run() == 0
+    assert _bluetooth(env.lines) == [("Bluetooth: the link reported a problem (link fault: LINK_LOST)", True)]
+    captured = capsys.readouterr()
+    assert "LINK_LOST" not in captured.err + captured.out
+
+
+def test_the_session_handler_level_is_warning(env, monkeypatch, caplog):
+    """The handler's own level is WARNING; the logger's level is the harness tools' business and is left as it was."""
+    seen: list = []
+    env.lines = []
+    _walk_logs(monkeypatch, lambda: LINK_LOG.info("rx something"), lambda: LINK_LOG.error("PLAY not sent"), seen=seen)
+    with caplog.at_level(logging.DEBUG, logger="src.input.link"):  # probe --link-debug sets the logger to DEBUG
+        assert env.run() == 0
+        assert LINK_LOG.level == logging.DEBUG
+    assert [h.level for h in seen[0]] == [logging.WARNING]
+    assert _bluetooth(env.lines) == [("Bluetooth: the link reported a problem (PLAY not sent)", True)]
+
+
+def test_a_refused_record_posts_the_refused_warning_once_per_run(env, monkeypatch):
+    env.lines = []
+    _walk_logs(monkeypatch, _refused, _refused)
+    assert env.run() == 0
+    assert _warnings(env.events) == [session.REFUSED_WARNING]
+    assert _kinds(env.events)[-3:] == ["running", "warning", "ended"]
+    assert _bluetooth(env.lines) == [(REFUSED_LINE, True)] * 2
+
+
+def test_a_missed_record_posts_the_missed_warning_once_per_run(env, monkeypatch):
+    env.lines = []
+    _walk_logs(monkeypatch, _missed, _refused, _missed)
+    assert env.run() == 0
+    assert _warnings(env.events) == [session.MISSED_WARNING, session.REFUSED_WARNING]
+    assert _bluetooth(env.lines) == [(MISSED_LINE, True), (REFUSED_LINE, True), (MISSED_LINE, True)]
+    env.out = env.out.parent / "run2"
+    second = env.build()  # the next run warns again
+    env.events.clear()
+    assert second.run() == 0 and _warnings(env.events) == [session.MISSED_WARNING, session.REFUSED_WARNING]
+
+
+def test_a_missed_record_before_running_writes_its_line_and_does_not_use_up_missed(env, monkeypatch):
+    """I1 (a) through the real logger path: a missed record during the countdown (a keepalive soft miss, say) writes
+    its line and posts nothing; one after `running` posts the one missed warning, after `running`."""
+    env.lines = []
+    env.countdown_s = 2.0
+    env.on_sleep = lambda n: _missed()
+    _walk_logs(monkeypatch, _missed)
+    assert env.run() == 0
+    assert _kinds(env.events) == ["status", "countdown", "countdown", "running", "warning", "ended"]
+    assert _warnings(env.events) == [session.MISSED_WARNING]
+    assert _bluetooth(env.lines) == [(MISSED_LINE, True)] * 3
+
+
+def test_an_untagged_link_record_posts_no_warning(env, monkeypatch):
+    env.lines = []
+    _walk_logs(monkeypatch, lambda: LINK_LOG.warning("disconnect failed: %r", OSError("gone")),
+               lambda: LINK_LOG.warning("link fault: %s", "LINK_LOST"))
+    assert env.run() == 0
+    assert _warnings(env.events) == []
+    assert _bluetooth(env.lines) == [("Bluetooth: the link reported a problem (disconnect failed: OSError('gone'))",
+                                      True), ("Bluetooth: the link reported a problem (link fault: LINK_LOST)", True)]
+
+
+@pytest.mark.parametrize("how", ["ends", "exception", "connect refused", "route refused", "cleanup KeyboardInterrupt",
+                                 "walk KeyboardInterrupt"])
+def test_the_handler_is_removed_when_the_run_ends(env, monkeypatch, how):
+    """On every path out of `run()`, a KeyboardInterrupt that `run_cleanup` holds and re-raises included (m3); it is
+    still on the logger at `link.close`, so the link's "disconnect failed" gets its line."""
+    at_close: list = []
+    env.link.on_close = lambda: at_close.append(_session_handlers())
+    _walk_logs(monkeypatch)
+    before = list(LINK_LOG.handlers)
+    if how == "exception":
+        env.make_clock = lambda: _raise(RuntimeError("clock"))  # after connect
+    elif how == "connect refused":
+        env.link.connect_result = Failure("no board")
+    elif how == "route refused":  # before connect: never installed
+        monkeypatch.setattr(session, "_load_route", lambda map_csv, character: Failure("bad map"))
+    elif how == "cleanup KeyboardInterrupt":
+        env.link.close_raises = KeyboardInterrupt()
+    elif how == "walk KeyboardInterrupt":
+        monkeypatch.setattr(RouteWalker, "run", lambda self: _raise(KeyboardInterrupt()))
+    expected = {"ends": 0, "connect refused": 4, "route refused": 5}
+    if how in expected:
+        assert env.run() == expected[how]
+    else:
+        with pytest.raises(KeyboardInterrupt if "KeyboardInterrupt" in how else RuntimeError):
+            env.build().run()
+    if how != "route refused":
+        assert len(at_close) == 1 and len(at_close[0]) == 1
+    assert _session_handlers() == [] and LINK_LOG.handlers == before
+
+
+def _raise(exc: BaseException):
+    raise exc
+
+
+def test_a_handler_that_fails_does_not_raise_into_the_link(capsys):
+    """A `log` or `warn` that raises is reported by logging's own `handleError` (on stderr) and never reaches the
+    caller of `log.warning`, which in a real run is the link's event loop."""
+    def broken(*args) -> None:
+        raise RuntimeError("queue gone")
+
+    for line, warn in ((broken, lambda kind, text: None), (lambda text, error: None, broken)):
+        handler = session._LinkWarnings(line, warn)
+        LINK_LOG.addHandler(handler)
+        try:
+            _refused()
+        finally:
+            LINK_LOG.removeHandler(handler)
+    assert capsys.readouterr().err.count("RuntimeError: queue gone") == 2
