@@ -538,24 +538,63 @@ def test_attempt_link_down_ends_the_trip(rg, monkeypatch):
 
 # ---- Test 8: UNREACHED; C18b piece B2: a trip graph that cannot be built, and a NO_ROUTE ends the trip ----
 
-def test_a_trip_graph_that_cannot_be_built_is_one_no_route_record_and_ends_the_trip(rg, monkeypatch):
-    """C18b rule 4 as piece B2 builds it (T1 and T2 take this case over in B3, with the console line): the trip's one
-    record `no_route` with `trip graph: <text>`, the trip ended, no read, no walk, no attempt, no key, no wait."""
-    built: list[int] = []
+MOVED = (91, 60)  # RUNE_POS moved 1 px by the watch (inside moved_px, R8): ground (91, 63); IN is in reach of it
+UNLINKED_RUNE = (150, 10)  # ground (150, 13): a point no link of the FF2 map reaches (tests G2 and G5)
 
-    def no_graph(nodes):
-        built.append(len(nodes))
-        return Failure("no character class selected")
 
-    rig = make(rg, monkeypatch, [IN], [O.SOLVED], build=no_graph)
+def build_spy(fail_at: int = 0):
+    """A `build_path_graph` for `make`'s `build`: the agent's own, keeping the rune's node's point (the last node) of
+    every call in `points`; call `fail_at` (from 1; 0 never) fails with "no character class selected"."""
+    points: list[tuple[int, int]] = []
+
+    def build(nodes):
+        points.append(list(nodes.values())[-1].minimap_position)
+        if len(points) == fail_at:
+            return Failure("no character class selected")
+        return _ff2().agent.buildPathGraphFor(nodes)
+
+    return build, points
+
+
+def real_trip_walker(monkeypatch) -> None:
+    """Puts the real `TripWalker` back in place of `make`'s FakeWalker (the trip builds it in `run`), so the route
+    check is the trip graph's own."""
+    monkeypatch.setattr(trip_module, "TripWalker", TripWalker)
+
+
+@pytest.mark.parametrize("cycle", [1, 2], ids=["first_cycle", "rebuild_after_a_move"])
+def test_trip_graph_failure_stops_the_run(rg, monkeypatch, cycle):
+    """T2 (C18b rules 2 and 4): a trip graph that cannot be built, in the first cycle or at the rebuild for a rune the
+    watch moved in cycle 2, ends the trip with one `no_route` record `trip graph: <text>`: no read and no key in
+    that cycle, no retry wait after it. (Piece B3a2 adds line 4c.)"""
+    build, points = build_spy(fail_at=cycle)
+    rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], build=build)
+    rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=MOVED))  # pyright: ignore
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
     result, records = run(rig)
-    assert result == TripResult(RUNE, 1, O.NO_ROUTE, None)
-    (rec,) = records
+    assert result == TripResult(RUNE, cycle, O.NO_ROUTE, None if cycle == 1 else IN)
+    rec = records[-1]
     assert (rec.outcome, rec.detail) == (O.NO_ROUTE, "trip graph: no character class selected")
-    assert (rec.char_pos, rec.read, rec.pressed, rec.rune_pos) == (None, None, None, RUNE_POS)
-    assert built == [len(_ff2().agent.node_map) + 1]  # one build, with the rune's node added
-    assert rig.positions.reads == 0 and rig.walker.calls == [] and rig.walker.tg is None
-    assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
+    assert (rec.char_pos, rec.read, rec.pressed) == (None, None, None)
+    assert rec.rune_pos == (RUNE_POS if cycle == 1 else MOVED)
+    assert points == [(90, 63), (91, 63)][:cycle]  # one build per ground point
+    assert rig.positions.reads == cycle - 1 and len(rig.attempts.attempts) == cycle - 1  # nothing in the failing cycle
+    assert rig.walker.calls == [] and rig.layer.calls == []
+    if cycle == 1:
+        assert rig.walker.tg is None and rig.clock.sleeps == []
+
+
+@pytest.mark.parametrize("before", ["stop", "gone"])
+def test_the_trip_graph_is_built_after_the_stop_and_gone_checks(rg, monkeypatch, before):
+    """C18b rule 2: the first build comes after C18 step 2's stop and gone checks, so a stopped trip or a rune gone
+    before the first cycle builds nothing (its record is step 2's, not a `no_route`)."""
+    build, points = build_spy(fail_at=1)
+    rig = make(rg, monkeypatch, [IN], [O.SOLVED], build=build, watch_script=[] if before == "gone" else None)
+    if before == "stop":
+        rig.stop.set()
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.STOPPED if before == "stop" else O.RUNE_GONE, None)
+    assert points == [] and rig.positions.reads == 0
 
 
 def test_an_approach_that_ends_no_route_ends_the_trip(rg, monkeypatch):
@@ -563,13 +602,14 @@ def test_an_approach_that_ends_no_route_ends_the_trip(rg, monkeypatch):
     walk has no route to the rune's node) ends the trip with its one record, the planner's text as the detail, lost
     None, no attempt, no key and no retry wait."""
     text = "no route from (70, 60) to (90, 63)"
-    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, no_route=[text])
+    # rule 3a's check of the fresh read finds a route (None), rule 3c's after the walk none
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, no_route=[None, text])
     rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
     (rec,) = records
     assert (rec.outcome, rec.detail, rec.char_pos) == (O.NO_ROUTE, text, OUT)
-    assert len(rig.walker.calls) == 1 and rig.walker.route_checks == [OUT]
+    assert len(rig.walker.calls) == 1 and rig.walker.route_checks == [OUT, OUT]
     assert rig.attempts.attempts == [] and rig.layer.calls == [] and rig.clock.sleeps == []
 
 
@@ -582,6 +622,81 @@ def test_an_attempt_cycle_that_ends_no_route_ends_the_trip(rg, monkeypatch):
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.NO_ROUTE, IN)
     assert len(rig.attempts.attempts) == 1 and rig.attempts.outcomes == [] and rig.clock.sleeps == []
+
+
+def test_no_route_before_any_key(rg, monkeypatch):
+    """T1 (C18b rules 3a and 4): the fresh read is placed, out of reach and not on a rope, and the trip graph has no
+    route from it to the rune's node (the real `TripWalker` on the real trip graph): one `no_route` record with the
+    planner's text, the read as `char_pos`, the trip ended with `lost` None; no walk_leg, no key, no wait. (Piece B3a2
+    adds line 4a.)"""
+    rig = make(rg, monkeypatch, [OUT], [O.SOLVED], rune_pos=UNLINKED_RUNE)
+    real_trip_walker(monkeypatch)
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig, UNLINKED_RUNE)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+    (rec,) = records
+    assert (rec.outcome, rec.detail) == (O.NO_ROUTE, "no path from (70, 60) to (150, 13)")
+    assert (rec.char_pos, rec.rune_pos, rec.read, rec.pressed) == (OUT, UNLINKED_RUNE, None, None)
+    assert rig.positions.reads == 1 and rig.layer.calls == [] and rig.clock.sleeps == []
+    assert rig.attempts.attempts == []
+
+
+def test_in_reach_needs_no_route(rg, monkeypatch):
+    """T3 (C18b rule 3, "in reach comes first"): a fresh read in reach of the rune gets the attempt with no route check,
+    though the check (scripted here) would find no route."""
+    ground = ground_point(UNLINKED_RUNE, RuneParams())
+    rig = make(rg, monkeypatch, [ground], [O.SOLVED], rune_pos=UNLINKED_RUNE,
+               no_route=["no path from (150, 13) to (150, 13)"])
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig, UNLINKED_RUNE)
+    assert result == TripResult(RUNE, 1, O.SOLVED, ground)
+    assert rig.walker.route_checks == [] and rig.walker.calls == []
+    assert len(rig.attempts.attempts) == 1 and records[0].char_pos == ground
+
+
+@pytest.mark.parametrize("bad", [STALE, "miss"])
+def test_bad_pictures_are_not_a_verdict(rg, monkeypatch, bad):
+    """T4 (C18b rule 3, H152): while the trip's fresh read gets no usable picture there is no route check, no record
+    and no key; the good placed read after it gets the check (no route here: one `no_route` record from that read).
+    Bad pictures for 10 s in a row end the trip BAD_MINIMAP with no route check, never NO_ROUTE."""
+    text = "no path from (70, 60) to (90, 63)"
+    rig = make(rg, monkeypatch, [bad, bad, bad, OUT], [O.SOLVED], no_route=[text])
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
+    (rec,) = records
+    assert (rec.outcome, rec.detail, rec.char_pos) == (O.NO_ROUTE, text, OUT)
+    assert rig.positions.reads == 4 and rig.walker.route_checks == [OUT]  # the one good read, checked once
+    assert rig.walker.calls == [] and rig.layer.calls == []
+
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [bad], [O.SOLVED], no_route=[text], log=logged.append)  # AlarmClock caps it
+    result, records = run(rig)
+    assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, None)
+    (rec,) = records
+    assert rec.outcome is O.BAD_MINIMAP and [rec.detail] == logged
+    assert rig.walker.route_checks == [] and rig.walker.calls == [] and rig.layer.calls == []
+    assert 10 * S <= rig.positions.times[-1] - rec.start_ns < 10 * S + POLL_NS
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["same_rune_pos", "moved_1_px_in_cycle_2"])
+def test_graph_kept_and_rebuilt(rg, monkeypatch, moved):
+    """T6 (C18b rule 2): over 3 cycles the trip graph is built once for the rune's ground point and kept (the two
+    walk_legs go to the same node object); a rune the watch moved 1 px in cycle 2 gets a second build, once, and
+    the next walk_leg aims at the new point's node."""
+    build, points = build_spy()
+    rig = make(rg, monkeypatch, [IN, OUT, IN, OUT, IN], [O.FAILED, O.FAILED, O.SOLVED], build=build)
+    if moved:
+        rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=MOVED))  # pyright: ignore
+    rig.positions.on_read = lambda k: rig.stop.set() if k == 20 else None  # read cap: a looping trip ends STOPPED
+    result, records = run(rig)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.FAILED, O.SOLVED]
+    assert points == ([(90, 63), (91, 63)] if moved else [(90, 63)])
+    dsts = [call[3] for call in rig.walker.calls]  # cycles 2 and 3 approach (their fresh reads are OUT)
+    assert [dst.minimap_position for dst in dsts] == [(91, 63) if moved else (90, 63)] * 2
+    tg = rig.walker.tg
+    assert tg is not None and dsts[0] is dsts[1] and dsts[0] is tg.node
+    assert rig.walker.route_checks == [OUT, OUT]  # rule 3a in cycles 2 and 3, on the graph of that cycle
 
 
 def test_unreached_with_a_target_retries(rg, monkeypatch):
@@ -601,11 +716,12 @@ def test_unreached_with_a_target_retries(rg, monkeypatch):
 def test_lost_character_ends_the_trip(rg, monkeypatch, legs, moves, off_graph, source):
     rig = make(rg, monkeypatch, [OUT, IN], [O.SOLVED], legs=legs, leg_moves=moves, off_graph=off_graph)
     result, records = run(rig, lost=source)
-    # C18b rule 3c: after a TIMED_OUT walk the approach reads once more (IN here) and asks the route check, which
-    # passes it, so the trip still ends lost; an OFF_MAP walk ends with no read
+    # C18b rule 3a checks the fresh read OUT before the approach; rule 3c: after a TIMED_OUT walk the approach reads
+    # once more (IN here) and asks the route check, which passes it, so the trip still ends lost; an OFF_MAP walk ends
+    # with no read
     timed_out = legs[0] is LegOutcome.TIMED_OUT
     assert result == TripResult(RUNE, 1, O.UNREACHED, IN if timed_out else OUT, source)
-    assert rig.walker.route_checks == ([IN] if timed_out else [])
+    assert rig.walker.route_checks == ([OUT, IN] if timed_out else [OUT])
     assert len(records) == 1 and rig.attempts.attempts == [] and rig.clock.sleeps == []
 
 
@@ -1204,9 +1320,10 @@ def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, wit
     rune = (108, 40)  # ground (108, 43) beside mid-right: the rune's node
     hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
     rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune,
-               ropes=zones if with_zones else RopeZones.EMPTY)
+               ropes=zones if with_zones else RopeZones.EMPTY, no_route=["no path from (106, 46) to (108, 43)"])
     rig.walker.on_call = lambda k: rig.positions.set([(108, 43)])
     result, records = run(rig, rune)
+    assert rig.walker.route_checks == []  # C18b rule 3a: a rope read gets no route check (the fake's would fail it)
     (call,) = rig.attempts.attempts
     if with_zones:  # Approach.run ran, the shortcut did not
         assert len(rig.walker.calls) == 1 and rig.walker.times[0] < rig.attempts.attempt_times[0]

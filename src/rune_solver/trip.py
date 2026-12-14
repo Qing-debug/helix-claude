@@ -561,7 +561,8 @@ class _Trip:
 
 class RuneTrip:
     """One rune's trip (C18, R9): one cycle per `RuneAttempt` record. `trip_map` is the run's map (R9b): the trip
-    builds its own trip graph, `TripWalker` and `Approach` from it (H157, C18b). `stop` is the event C20's `on_stop`
+    builds its own trip graph, `TripWalker` and `Approach` from it in its first cycle, and again when the rune's ground
+    point has moved (H157, C18b rule 2). `stop` is the event C20's `on_stop`
     sets beside `walker.stop_now()`, so the trip also sees a stop outside `walk_leg`, and it is the trip walker's stop
     flag (C18b rule 7); every wait of the cycle checks it at least
     every `poll_s` (the retry wait, the fresh read; the approach, the attempt and the outcome read check it in theirs).
@@ -609,18 +610,7 @@ class RuneTrip:
         trip_no = self._trips.get(sighting.rune, 0) + 1  # this rune's trip number, for step 5's folders
         self._trips[sighting.rune] = trip_no
         trip = _Trip(sighting.rune, sighting.pos, trip_no=trip_no)
-        # The trip graph, its walker and the approach (H157, C18b piece B2: one of each, built here). A build that
-        # fails is the trip's one NO_ROUTE record (C18b rule 4: `trip graph: <text>`).
-        built = build_trip_graph(self._trip_map, ground_point(sighting.pos, params))
-        if not is_successful(built):
-            trip.n = 1
-            now_ns = clock.now_ns()
-            return self._end(trip, now_ns, now_ns, None, AttemptOutcome.NO_ROUTE, f"trip graph: {built.failure()}")
-        tg = built.unwrap()
-        walker = TripWalker(tg, self._trip_map, self._layer, self._positions, clock, self._stop, log=self._log,
-                            ropes=self._ropes)
-        approach = Approach(walker, self._layer, self._positions, clock, self._stop, params, self._use_stimulus,
-                            self._ropes, self._log)
+        built: tuple[TripWalker, Approach] | None = None  # the trip graph's walker and approach (C18b rule 2)
         prev_end_ns: int | None = None
         while True:
             # Step 1: the retry wait (DC5), from the second cycle on.
@@ -638,6 +628,16 @@ class RuneTrip:
                 return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE,
                                  "rune gone before the attempt")
             trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
+            # C18b rule 2: the trip graph, its walker and its approach, built in the first cycle after the gone check
+            # and again only when the rune's ground point moved (the watch may move the rune by up to moved_px). A
+            # build that fails ends the trip with one NO_ROUTE record (rule 4: `trip graph: <text>`).
+            point = ground_point(trip.rune_pos, params)
+            if built is None or built[0].tg.point != point:
+                made = self._build(point)
+                if isinstance(made, str):
+                    return self._end(trip, start_ns, clock.now_ns(), None, AttemptOutcome.NO_ROUTE, made)
+                built = made
+            walker, approach = built
             # Step 3: the fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, the stop event
             # checked before each poll, BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row
             # (H152; the approach's own reader, so the two cannot differ). A new wait: the hook, the attempt and the
@@ -652,9 +652,13 @@ class RuneTrip:
             trip.end_pos = char_pos
             # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
             # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
-            on_rope = _unplaced_on_rope(tg.rg, self._ropes, char_pos)
+            on_rope = _unplaced_on_rope(walker.tg.rg, self._ropes, char_pos)
             if not on_rope and in_reach(char_pos, trip.rune_pos, params):
                 t_arrived_ns = t
+            elif not on_rope:  # C18b rule 3a: out of reach and not on a rope, the route check before the approach
+                no_route = walker.no_route(char_pos)
+                if no_route is not None:  # the trip graph places the read and has no route from it: the trip ends
+                    return self._end(trip, start_ns, clock.now_ns(), char_pos, AttemptOutcome.NO_ROUTE, no_route)
             if t_arrived_ns is None:  # out of reach, or on a rope: the approach
                 approached = approach.run(trip.rune_pos, lap, leg)
                 if approached.char_pos is not None:
@@ -693,7 +697,7 @@ class RuneTrip:
             if outcome is AttemptOutcome.NO_PANEL and not res.space_failed:
                 assert char_pos is not None  # Space was sent from a read (step 3's or the approach's)
                 approach.restart_wait()  # a new wait: the attempt read no position (BADPIC235 PLANR C1)
-                left = approach.leave_rope(char_pos, tg.node)
+                left = approach.leave_rope(char_pos, walker.tg.node)
                 trip.end_pos = approach._last_pos  # leave_rope's reads come last (the approach's, U16R m2)
                 if left.keys:
                     rope_texts += (f"off the rope: {', '.join(left.keys)}",)
@@ -718,6 +722,19 @@ class RuneTrip:
             if outcome in _TRIP_ENDS:
                 return TripResult(trip.rune, trip.n, outcome, trip.end_pos)
             prev_end_ns = end_ns
+
+    def _build(self, point: tuple[int, int]) -> tuple[TripWalker, Approach] | str:
+        """C18b rule 2: the trip graph for the ground point `point`, its `TripWalker` (whose stop flag is the trip's
+        event, rule 7) and an `Approach` on that walker; or, when the graph cannot be built, the record's detail
+        `trip graph: <text>` (rule 4)."""
+        made = build_trip_graph(self._trip_map, point)
+        if not is_successful(made):
+            return f"trip graph: {made.failure()}"
+        walker = TripWalker(made.unwrap(), self._trip_map, self._layer, self._positions, self._clock, self._stop,
+                            log=self._log, ropes=self._ropes)
+        approach = Approach(walker, self._layer, self._positions, self._clock, self._stop, self._params,
+                            self._use_stimulus, self._ropes, self._log)
+        return walker, approach
 
     def _retry_wait(self, trip: _Trip, prev_end_ns: int) -> TripResult | None:
         """C18 step 1 (DC5): wait until `prev_end_ns + retry_wait_s` in slices of min(poll_s, the time left), each
