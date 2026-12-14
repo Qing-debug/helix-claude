@@ -740,7 +740,7 @@ this text (Hong's RVT95-1 pick, H66):
 In its "Harness tools" paragraph replace "(the tools' own check still applies)" with "(the tools ask; see the root
 CLAUDE.md H15 bullet for how an agent answers)". `firmware/CLAUDE.md:5`: replace "never bypass the tools' own
 MapleStory check" with "answer the tools' 'Is MapleStory closed?' question `y` only if Hong said in that same session
-that MapleStory is closed, otherwise ask him first (root CLAUDE.md H15 bullet, decision H66)". `tests/CLAUDE.md:15`:
+that MapleStory is closed, otherwise ask him first (root CLAUDE.md H15 bullet, decision H66)". `tests/CLAUDE.md:20`:
 "patches `soak._process_names`" becomes "patches `soak._read_answer`". `src/vision/CLAUDE.md:9-10`: the
 `cv2.imshow("Minimap", ...)` debug-window line goes and the pacing line says each grab waits inside Windows for a new
 desktop image (`frame_wait.py`) with the 20 ms `THREAD_SLEEP_DURATION_S` floor (lifted later by H104, which amends H80), in place of `cv2.waitKey` (H67, H77,

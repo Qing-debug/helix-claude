@@ -823,7 +823,7 @@ class RuneTrip:
         walker = built[0]
         pos = result.end_pos
         rg = self._trip_map.rg  # the map's own graph, not the trip graph
-        if (not walker.tg.added or pos is None
+        if (not walker.tg.added or pos is None  # not None here (a built trip has read); narrows the type
                 or is_successful(attach(rg, pos)) or is_successful(attach_standing(rg, pos))):
             return result
         node = back_node(walker.tg, self._trip_map)

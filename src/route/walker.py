@@ -188,7 +188,7 @@ class WalkerConfig:
     use_stimulus: bool = True  # pass stimulus_ns to InputLayer (runtime); the simulator uses False
     leg_timeout_s: float | None = None
     max_laps: int | None = None
-    # Feature C's hook (C19): called in `_run_laps` between legs; repr=False keeps the repr the trace test pins
+    # Feature C's hook (C19): called in `_walk_slot` between legs; repr=False keeps the repr the trace test pins
     between_legs: Callable[[BetweenLegs], None] | None = field(default=None, repr=False)
     # the bad-picture rule's stop seconds (H152), None = off; repr=False keeps the repr the trace test pins
     bad_picture: float | None = field(default=None, repr=False)

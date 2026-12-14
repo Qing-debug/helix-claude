@@ -672,6 +672,23 @@ def test_still_check_on_the_trip_graph(rg: RouteGraph, reads, held_on):
         assert f.walker.route_checks == [read]
 
 
+@pytest.mark.parametrize("read", [(60, 51), (80, 67)], ids=["another platform", "7 px off every line"])
+def test_a_no_route_after_the_still_check_names_the_read_it_checked(rg: RouteGraph, read):
+    # B3Ra (C18b rule 3b): the step-3 read is out of reach and the trip graph cannot place it, so step 5 holds it still
+    # for standing_s, then the loop goes back to walk_leg with the route check on that read; its verdict (scripted
+    # here) ends the run NO_ROUTE, and `char_pos`, the position rule 4's line names, is that read: not None and not
+    # a read the hold took over.
+    text = "no path from the read to (90, 60)"
+    f = _fakes(rg, [read], no_route=[text])
+    f.positions.on_read = lambda k: f.stop.set() if k == CAP else None
+    assert not is_successful(attach(f.walker.tg.rg, read)) and not in_reach(read, FLOOR_RUNE, RuneParams())
+    result = _run(f.approach, FLOOR_RUNE)
+    assert result.outcome is AttemptOutcome.NO_ROUTE and result.detail == text
+    assert result.char_pos == read and f.walker.route_checks == [read]
+    assert len(f.walker.calls) == 1 and f.layer.calls == [] and result.legs == 1
+    assert f.positions.times[-1] - f.positions.times[0] >= STANDING_NS  # the hold ran before the route check
+
+
 @pytest.mark.parametrize("then", [[(81, 65)], ["miss", (80, 65)]], ids=["moved", "miss"])
 def test_still_check_on_the_trip_graph_ends_on_a_moving_read_or_a_miss(rg: RouteGraph, then):
     # The hold ends at once on a read that moved or on a miss: back to walk_leg, with no final walk. After the miss a

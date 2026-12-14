@@ -1099,6 +1099,36 @@ def test_extras_open_failure_exits_2_after_connect_and_releases_the_keys(env, ex
     assert env.stops == [] and not (env.out / "stop.json").exists()
 
 
+@pytest.mark.parametrize("step", ["prepare", "open"])
+def test_extras_prepare_and_open_run_before_their_cancel_check(env, extras, monkeypatch, step):
+    """C20 a2/a3 (U25R m2): a stop flagged before `extras.prepare` (while the route loads) or before `extras.open` (while
+    the leg log opens) still lets that call run, because each cancel check comes after its step: a run cancelled there
+    asks the extras for cleanup steps and `stop_keys` only after they were prepared and opened. Ends 0, `cancelled`."""
+    if step == "prepare":
+        real_load = session._load_route
+
+        def load(map_csv, character):
+            result = real_load(map_csv, character)
+            env.session.stop("button")
+            return result
+
+        monkeypatch.setattr(session, "_load_route", load)
+    else:
+        real_open = session.JsonlLegLog.open
+
+        def open_log(*args, **kwargs):
+            result = real_open(*args, **kwargs)
+            env.session.stop("button")
+            return result
+
+        monkeypatch.setattr(session.JsonlLegLog, "open", open_log)
+    assert env.run() == 0
+    assert step in env.log and env.walks == 0
+    stop_json = _json(env.out / "stop.json")
+    assert stop_json["reason"] == "cancelled" and stop_json["trigger_source"] == "button"
+    assert _ended(env.events).text == "cancelled/button"
+
+
 def _leg_ends(env) -> list[tuple[int, int, str]]:
     return [(rec["lap"], rec["leg"], rec["outcome"]) for rec in _lines(env.out / session.LEGS_FILE)]
 

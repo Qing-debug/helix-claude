@@ -11,7 +11,7 @@ Plan: `docs/superpowers/plans/2026-10-23-p1b-route-walking.md` (hard rules at th
 ## Seams
 
 - controller: `Node` and `PathGraph` (route_graph.py:14-15, terrain.py:14-15). `terrain.py:172` calls `PathGraph._isVerticalEdgeValid`, so that private name is part of the seam.
-- input: `InputLayer` / `InputError` (moves.py:7-8, walker.py:75-76), `Key` (planner.py:18 and `sim/`). The simulator's `SimLink` (sim/link.py) stands in for `BleLink`.
+- input: `InputLayer` / `InputError` (moves.py:7-8, walker.py:97-98), `Key` (planner.py:18 and `sim/`). The simulator's `SimLink` (sim/link.py) stands in for `BleLink`.
 - walk: `session.py` holds the walk's body (`RunSession`); `walk.py` is argument parsing plus the seams it passes at call time, so the walk tests' `setattr(walk, ...)` reach the run. `session` is the top layer of contract f (with `sim`) and is in the "route_view boundaries" list, so `src.route_view` never imports it. `RunSession(..., extras=)` is Feature C's seam (R11, plan C20 piece a: `RunExtras`, `RunParts`; `extras=None` changes nothing); `src/route` imports nothing from `src.rune_solver`.
 - gui: `src/gui/gui.py` imports `CharacterLocator` (`from_files`, `locate`) from `character.py` (decision H20), so a change to those signatures or a move of `character.py` reaches the GUI. Contract d is the reverse direction (route may not import gui).
 - vision: `harness/record_minimap.py:179` imports `src.vision.vision` inside `main`; `harness/detection_check.py` imports `src.vision.vision_helper_lib` (cv2/numpy/enum only, not bettercam) inside `crop_minimap` (:128); `pyproject.toml` contract e has an `ignore_imports` entry for each (:57-58). `position.py` reads the shared minimap frame; `character.py` is the character locator.
