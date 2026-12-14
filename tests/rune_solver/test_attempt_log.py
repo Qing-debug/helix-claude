@@ -289,9 +289,10 @@ def test_rune_attempt_is_frozen():
 
 
 def test_attempt_outcome_values_are_the_r3_strings():
-    # The nine of R3, then H150's "bad_minimap" (the approach's rope hold on a bad minimap picture ends the run).
+    # The nine of R3, then H150's "bad_minimap" (the approach's rope hold on a bad minimap picture ends the run), then
+    # H157's "no_route" (C18b: the map has no route to the rune; ends the run).
     assert [o.value for o in AttemptOutcome] == ["solved", "failed", "unknown", "no_panel", "bad_read", "rune_gone",
-                                                 "unreached", "stopped", "link_down", "bad_minimap"]
+                                                 "unreached", "stopped", "link_down", "bad_minimap", "no_route"]
 
 
 # 8. A torn last line (same repair as the leg log)

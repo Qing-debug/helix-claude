@@ -40,6 +40,9 @@ class AttemptOutcome(StrEnum):
     # H150, H152: the minimap picture stayed bad for 10 s in a row, at any read of the walk to the rune (the rope
     # hold included) or in the walker's leg; ends the run
     BAD_MINIMAP = "bad_minimap"
+    # H157 (C18b rule 4): the trip graph has no route from a read it places to the rune's node, or could not be built;
+    # ends the run (exit 14)
+    NO_ROUTE = "no_route"
 
 
 @dataclass(frozen=True)
