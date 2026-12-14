@@ -222,7 +222,7 @@ def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | N
         if name not in names:
             return {}, f"--param {name}: not a rune parameter (the names are {', '.join(names)})"
         if name == _FIXED:
-            return {}, f"--param {name} cannot be changed: the spec fixes the retry wait at {getattr(defaults, name):g} s"
+            return {}, f"--param {name} cannot be changed: the rune design fixes the wait after a failed solve at {getattr(defaults, name):g} s"
         if name in overrides:
             return {}, f"--param {name} given more than once"
         kind = type(getattr(defaults, name))
@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {checked.failure()}", file=sys.stderr)
         return 2
     if trips.exists():
-        print(f"error: {trips} already exists; wait a second and start again", file=sys.stderr)
+        print(f"error: {trips} already exists; wait one second and start again (the folder is named after the second the run starts)", file=sys.stderr)
         return 2
 
     if not _is_elevated():  # no relaunch here (RT-FIX-1b): the operator starts this from an administrator terminal
