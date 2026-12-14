@@ -7,7 +7,8 @@ U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen cap
 `FakeArrowDetector` and `FakeSpin`; C17 (the outcome read, build unit U19) added `TimedShared` and
 `RecordingPanelDetector`; C18 (the rune trip, build unit U22) added `FakeWatch`, `ScriptedAttempts` (with the
 `attempt_result` and `outcome_read` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
-`FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; later tasks add their own.
+`FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; C20 (the rune run, build unit U28) gave
+`FakeWatch` its `start` and `stop`; later tasks add their own.
 """
 import bisect
 import threading
@@ -371,7 +372,9 @@ class FakeWatch:
     holds `(t_ns, RuneSighting)` pairs in time order. `latest()` returns the sighting of the last pair due at the
     clock's `now` (`t_ns <= now`, read without moving the clock), None before the first; `sightings()` the first due
     entry of each rune number, oldest first; `absent_looks` is the constructor's value. `add(t_ns, sighting)` appends a
-    pair no earlier than the last one, e.g. from a callback. `looks` counts the `latest` calls."""
+    pair no earlier than the last one, e.g. from a callback. `looks` counts the `latest` calls. `start` and `stop` count
+    their calls in `starts` and `stops` and append `"watch.start"` / `"watch.stop"` to `events` when it is a list (a
+    rig's event log); `stop` then raises `stop_raises` when it is set."""
 
     def __init__(self, clock, script: Sequence = (), *, absent_looks: int = 3) -> None:
         self._clock = clock
@@ -379,6 +382,22 @@ class FakeWatch:
         assert [t for t, _ in self._script] == sorted(t for t, _ in self._script), "script must be in time order"
         self._absent_looks = absent_looks
         self.looks = 0
+        self.starts = 0
+        self.stops = 0
+        self.events: list | None = None
+        self.stop_raises: BaseException | None = None
+
+    def start(self) -> None:
+        self.starts += 1
+        if self.events is not None:
+            self.events.append("watch.start")
+
+    def stop(self) -> None:
+        self.stops += 1
+        if self.events is not None:
+            self.events.append("watch.stop")
+        if self.stop_raises is not None:
+            raise self.stop_raises
 
     @property
     def absent_looks(self) -> int:

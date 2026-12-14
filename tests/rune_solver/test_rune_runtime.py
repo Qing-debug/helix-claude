@@ -200,3 +200,20 @@ def test_4b_trip_log_keeps_a_first_look_sighting_s_null_prev_look_and_has_no_ent
     (entry,) = trip_log.entries
     assert entry["prev_look_ns"] is None  # the rune was there before the run: its spawn time is unknown (R11)
     assert entry["outcome"] == "stopped" and entry["lost"] is None
+
+
+def test_hook_slot_lets_the_hooks_exception_out():
+    """U26R m1 (mutant R1, RUNE250-U26R): a hook's exception leaves `HookSlot.__call__` unchanged, so it reaches
+    `RouteWalker.run`'s `finally` (keys released) and the session's exit 7 (R10)."""
+    from src.rune_solver.runtime import HookSlot
+
+    error = ValueError("boom")
+
+    def hook(ev) -> None:
+        raise error
+
+    slot = HookSlot()
+    slot.set(hook)
+    with pytest.raises(ValueError) as caught:
+        slot(object())  # pyright: ignore[reportArgumentType]
+    assert caught.value is error

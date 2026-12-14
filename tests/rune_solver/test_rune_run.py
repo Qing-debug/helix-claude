@@ -1,7 +1,12 @@
-"""Plan task C20 piece c (RUNE250-U27): the rune run CLI's parser, `--param`, refusals and load failures.
+"""Plan task C20 pieces c and d (RUNE250-U27, RUNE251-U28): the rune run CLI's parser, `--param`, refusals and load
+failures (piece c), and its wiring, exit codes and cleanup order (piece d).
 
-Plan tests 5 (refusals), 5b (not elevated) and 6 (load failures); 6b and 6c are this piece's own (`prepare` on its own,
-and the `--param` values reaching the extras). Pieces d and e add the tests that run the walk (7 to 17).
+Plan tests 5 (refusals), 5b (not elevated) and 6 (load failures); 6b and 6c are piece c's own (`prepare` on its own,
+and the `--param` values reaching the extras). Piece d1: tests 7, 9, 13, 14 and 16 on the `sim` rig below, the trip
+built from the session's objects (9b and the trip walker's 20 s leg limit), and `end_reason` / `between_legs` on their
+own. Piece d2 (RUNE251-U28b): tests 11, 12, 13b-13e and amendment (5)'s F12 during a trip's walk, each with a real
+`RuneTrip` on the simulator, and test 17 (the imports, in a child interpreter). The `stop.json` rune keys of those tests
+are piece e's (RUNE251-U29): each test marks where they go with `PIECE E`.
 
 The rig is slim on purpose: nothing here gets as far as a walk. Every seam that could block or reach hardware
 (`_wait_first_frame`, `_make_link`, `_make_clock`, `_make_stop_control`, the extras' `start_capture`) is replaced by one
@@ -10,21 +15,46 @@ hang; `call_main` also runs `main` on a thread it gives up on after `MAIN_TIMEOU
 no test starts a camera, a link, a model load of real weights or a key.
 """
 
+import contextlib
+import json
+import subprocess
+import sys
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from returns.result import Failure, Success
+from returns.result import Failure, Result, Success
+from rune_fakes import FakeArrowDetector, FakeFrames, FakeLocator, FakePanelDetector, FakeShared, FakeWatch
 
+from src.classes.classes import Kanna
+from src.input import input_layer
+from src.input.input_layer import InputLayer
+from src.input.link import InputError
 from src.route import runtime, session
+from src.route.leg_log import LegOutcome, LegRecord
+from src.route.ports import STALE
+from src.route.ropes import RopeZones
+from src.route.sim.link import SimClock, SimLink, SimPositionSource, read_of
+from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
+from src.route.walker import RouteWalker, RunSummary
 from src.rune_solver import attempt_log, run, spinning
+from src.rune_solver import trip as trip_module
+from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
+from src.rune_solver.runtime import PrintingRuneSink
+from src.rune_solver.trip import RuneTrip, ground_point, in_reach
+from src.rune_solver.trip_graph import TripWalker
+from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "tests" / "fixtures" / "fossil_foundry_2.csv"
+TERRAIN = REPO / "tests" / "fixtures" / "ff2_terrain.json"
 STAMP = "2026-12-14T120000Z"
 MAIN_TIMEOUT_S = 30.0
 OUT_NAMES = session.OUT_FILES + (attempt_log.ATTEMPTS_FILE,)  # the nine names an --out must not hold
@@ -314,7 +344,7 @@ def test_6b_prepare_loads_the_icon_then_both_models_and_the_shipped_solver(rig):
     extras = run.RuneRunExtras(
         RuneParams(), {}, rig.trips,
         load_locator=lambda: loads.append("icon") or Success(locator),
-        load_detectors=lambda: loads.append("models") or Success((panel, arrow)))
+        load_detectors=lambda: loads.append("models") or Success((panel, arrow)), **UNUSED_SEAMS)
     assert extras.prepare() == Success(None)
     assert loads == ["icon", "models"]
     assert (extras._locator, extras._panel, extras._arrow) == (locator, panel, arrow)
@@ -380,3 +410,774 @@ def test_main_hands_the_session_its_extras_the_seams_and_the_settings(rig, monke
                           ("make_link", "_make_link"), ("make_clock", "_make_clock"),
                           ("make_stop", "_make_stop_control")):
         assert kwargs[keyword] is getattr(run, seam)
+    for name in ("_load_locator", "_load_detectors", "_make_camera", "_start_capture", "_make_frames", "_make_watch"):
+        assert getattr(extras, name) is getattr(run, name)  # the module's seams as main read them (piece d)
+
+
+# ---- piece d (RUNE251-U28): the wiring, the exit codes and the cleanup order, over the simulator --------------------------
+
+def _must_not_be_called(*args, **kwargs):
+    raise AssertionError("this seam must not be reached")
+
+
+UNUSED_SEAMS = dict(make_camera=_must_not_be_called, start_capture=_must_not_be_called,
+                    make_frames=_must_not_be_called, make_watch=_must_not_be_called)
+
+
+class LinkWrap:
+    """B10's SimLink plus `connect` and `close`, recording calls into the shared `log` (copied from
+    tests/route/test_walk_cli.py: test directories are not packages)."""
+
+    def __init__(self, inner: SimLink, log: list[str]) -> None:
+        self.inner = inner
+        self.log = log
+        self.connect_result: Result[None, str] = Success(None)
+        self.plays = 0
+        self.after_play: Callable[[], None] | None = None  # runs after each play returns (piece d2: F12 mid-walk)
+
+    def connect(self):
+        return self.connect_result
+
+    def play(self, steps):
+        self.plays += 1
+        result = self.inner.play(steps)
+        if self.after_play is not None:
+            self.after_play()
+        return result
+
+    def release_all(self):
+        self.log.append("release_all")
+        return self.inner.release_all()
+
+    def close(self) -> None:
+        self.log.append("link.close")
+
+
+class FakeStop:
+    """The stop control's surface (test_walk_cli.py's): `trigger` keeps the first source and time; with
+    `calls_on_stop` it then calls the `on_stop` it was built with, as the real worker would."""
+
+    def __init__(self, on_stop, log: list[str], start_result, calls_on_stop: bool) -> None:
+        self.on_stop = on_stop
+        self.log = log
+        self.start_result = start_result
+        self.calls_on_stop = calls_on_stop
+        self.trigger_ns: int | None = None
+        self.trigger_source: str | None = None
+        self.triggers: list[str] = []
+
+    def start(self, sigint: bool = True):
+        return self.start_result
+
+    def trigger(self, source: str = "hotkey") -> None:
+        self.triggers.append(source)
+        if self.trigger_source is not None:
+            return
+        self.trigger_ns = threading.get_native_id()  # any int: the stamp is not under test here
+        self.trigger_source = source
+        if self.calls_on_stop:
+            self.on_stop()
+
+    def close(self) -> None:
+        self.log.append("stop.close")
+
+
+class _ClockNow:
+    """`FakeWatch` reads `clock.now`; the `SimClock` gives `now_ns()`, which does not move it."""
+
+    def __init__(self, clock: SimClock) -> None:
+        self._clock = clock
+
+    @property
+    def now(self) -> int:
+        return self._clock.now_ns()
+
+    def now_ns(self) -> int:  # `FakeFrames` stamps its frames with it
+        return self._clock.now_ns()
+
+
+class _NoDot:
+    """A position source that never finds the character's dot."""
+
+    def read(self):
+        return Failure("no dot")
+
+
+@pytest.fixture
+def sim(monkeypatch, tmp_path):
+    """The `sim` fixture of tests/route/test_walk_cli.py:539-585 on `run`'s seams (FF2 terrain, noise off, start at
+    (113, 60), one SimClock everywhere, `SimLink`, `SimPositionSource`, the `FakeStop`, `_is_elevated` -> True,
+    `_countdown_s` -> 0), plus the rune seams: `_make_camera` gives a new sentinel object each call (kept in `cameras`),
+    `_start_capture` and `_make_frames` record the camera they get (`captured`, `framed`), `_load_locator` ->
+    `FakeLocator`, `_load_detectors` -> (`FakePanelDetector`, `FakeArrowDetector`), `_make_watch` -> a `FakeWatch` on
+    the SimClock showing `script` (kept in `watches`, its start and stop in `log`), `_RUNS_ROOT` and `_TRIPS_ROOT` under
+    `tmp_path`, one fixed stamp. `extras` and `parts` keep each `RuneRunExtras` built and the `RunParts` it got."""
+    monkeypatch.setenv("HELIX_NO_ELEVATE", "1")
+    rg, rotation, _ropes = session._load_route(FIXTURE, Kanna()).unwrap()
+    clock = SimClock()
+    params = SimParams()
+    world = SimWorld(load_terrain(TERRAIN).unwrap(), rg.reach_h, rg.reach_v, params, NoiseConfig.off(),
+                     np.random.default_rng(0), (113.0, 60.0))
+    env = SimpleNamespace(log=[], stops=[], out=tmp_path / "run", clock=clock, world=world, rotation=rotation,
+                          stop_start=Success(None), stop_calls_on_stop=False, first_frame=Success(None),
+                          cameras=[], captured=[], framed=[], watches=[], extras=[], parts=[], script=[],
+                          watch_stop_raises=None, trips_root=tmp_path / "trips")
+    env.trips = env.trips_root / STAMP
+    env.link = LinkWrap(SimLink(world, clock, params), env.log)
+    env.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
+    env.frames = FakeFrames([np.zeros((8, 8, 3), np.uint8)])
+
+    def make_camera():
+        env.cameras.append(object())
+        return env.cameras[-1]
+
+    def make_watch(shared, locator, clk):
+        watch = FakeWatch(_ClockNow(clk), env.script)
+        watch.events = env.log
+        watch.stop_raises = env.watch_stop_raises
+        env.watches.append(watch)
+        return watch
+
+    def make_stop(on_stop, *, log):
+        env.stops.append(FakeStop(on_stop, env.log, env.stop_start, env.stop_calls_on_stop))
+        return env.stops[-1]
+
+    class Recording(run.RuneRunExtras):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            env.extras.append(self)
+
+        def attach(self, parts) -> None:
+            env.parts.append(parts)
+            super().attach(parts)
+
+    monkeypatch.setattr(run, "RuneRunExtras", Recording)
+    monkeypatch.setattr(run, "_RUNS_ROOT", tmp_path / "runs")
+    monkeypatch.setattr(run, "_TRIPS_ROOT", env.trips_root)
+    monkeypatch.setattr(run, "datetime", _FixedNow)
+    monkeypatch.setattr(run, "_make_camera", make_camera)
+    monkeypatch.setattr(run, "_start_capture", lambda shared, camera: env.captured.append(camera))
+    monkeypatch.setattr(run, "_make_frames", lambda camera: env.framed.append(camera) or env.frames)
+    monkeypatch.setattr(run, "_make_watch", make_watch)
+    monkeypatch.setattr(run, "_load_locator", lambda: Success(FakeLocator(FakeShared())))
+    monkeypatch.setattr(run, "_load_detectors",
+                        lambda: Success((FakePanelDetector([None]), FakeArrowDetector([()]))))
+    monkeypatch.setattr(run, "_wait_first_frame", lambda shared, timeout_s: env.first_frame)
+    monkeypatch.setattr(run, "_make_positions", lambda shared: env.positions)
+    monkeypatch.setattr(run, "_make_link", lambda: env.link)
+    monkeypatch.setattr(run, "_make_clock", lambda: clock)
+    monkeypatch.setattr(run, "_make_stop_control", make_stop)
+    monkeypatch.setattr(run, "_is_elevated", lambda: True)
+    monkeypatch.setattr(run, "_countdown_s", 0)
+    monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
+    monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
+    env.main = lambda *extra: call_main(["--map", str(FIXTURE), "--supervised", "--out", str(env.out), *extra])
+    return env
+
+
+def _json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _lines(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _log_closes(monkeypatch, sim) -> None:
+    """The leg log's and the rune log's `close` also append `leg_log.close` / `rune_log.close` to the rig's log."""
+    for cls, name in ((session.JsonlLegLog, "leg_log.close"), (JsonlRuneLog, "rune_log.close")):
+        def close(self, _original=cls.close, _name=name) -> None:
+            sim.log.append(_name)
+            _original(self)
+        monkeypatch.setattr(cls, "close", close)
+
+
+def _crash(self):
+    raise RuntimeError("kaboom")
+
+
+# test 7: walk's other codes. The watch is built only by `attach` (after the link and both logs) and started only by
+# `before_countdown` (after the stop control), so it never starts in the cases before that.
+SEVEN = [  # (id, exit code, text on stderr, the watch started)
+    ("no_first_frame", 3, "error: no first frame: none came", False),
+    ("character_not_found", 3, "error: character not found on the minimap: no dot", False),
+    ("connect_fails", 4, "error: connect failed: no board", False),
+    ("leg_log_cannot_open", 2, "error: legs: disk full", False),
+    ("attempt_log_cannot_open", 2, "error: rune_attempts: disk full", False),
+    ("stop_start_fails", 9, "stop control failed: no hook", False),
+    ("run_returns_a_failure", 6, "walk failed: boom", True),
+    ("run_raises", 7, "walk crashed: RuntimeError: kaboom", True),
+]
+
+
+@pytest.mark.parametrize(("case", "code", "text", "watched"), SEVEN, ids=[row[0] for row in SEVEN])
+def test_7_walks_other_codes(sim, monkeypatch, capsys, case, code, text, watched):
+    if case == "no_first_frame":
+        sim.first_frame = Failure("none came")
+    elif case == "character_not_found":
+        sim.positions = _NoDot()
+    elif case == "connect_fails":
+        sim.link.connect_result = Failure("no board")
+    elif case == "leg_log_cannot_open":
+        monkeypatch.setattr(session.JsonlLegLog, "open", classmethod(lambda cls, *a, **k: Failure("legs: disk full")))
+    elif case == "attempt_log_cannot_open":
+        monkeypatch.setattr(JsonlRuneLog, "open", classmethod(lambda cls, *a, **k: Failure("rune_attempts: disk full")))
+    elif case == "stop_start_fails":
+        sim.stop_start = Failure("no hook")
+    elif case == "run_returns_a_failure":
+        monkeypatch.setattr(RouteWalker, "run", lambda self: Failure("boom"))
+    else:
+        monkeypatch.setattr(RouteWalker, "run", _crash)
+    assert sim.main("--laps", "1") == code
+    assert text in capsys.readouterr().err
+    [camera] = sim.cameras  # the capture started once, on the one camera, in every case here
+    assert sim.captured == [camera]
+    assert [w.starts for w in sim.watches] == ([1] if watched else [0] * len(sim.watches))
+    assert [w.stops for w in sim.watches] == ([1] if watched else [0] * len(sim.watches))
+    assert sim.link.plays == 0 or watched  # no key before the walk
+
+
+def test_9_one_camera_for_the_capture_and_the_trips_frames(sim, capsys):
+    """No rune shows (`FakeWatch` always None): the run ends 0 after its lap, and the one camera the capture started on
+    is the one the trip's frame source got."""
+    assert sim.main("--laps", "1") == 0
+    [camera] = sim.cameras
+    assert sim.captured == [camera] and sim.framed == [camera]
+    [watch] = sim.watches
+    assert (watch.starts, watch.stops) == (1, 1)
+    assert sim.log.index("watch.start") < sim.log.index("watch.stop")
+    out = capsys.readouterr().out
+    assert f"spinning arrows: {spinning.METHOD_NAME}, accuracy unverified" in out
+    assert out.index("spinning arrows:") < out.index("Focus the game window.")
+    assert _json(sim.out / "stop.json")["reason"] == "max_laps"
+    assert (sim.out / attempt_log.ATTEMPTS_FILE).read_text(encoding="utf-8") == ""
+    assert not sim.trips.exists()  # no trip, so nothing saved
+
+
+def test_9b_the_runs_one_trip_is_built_from_the_sessions_objects(sim, monkeypatch, capsys):
+    """One `RuneTrip` per run, built in `attach` from the session's own objects: the map, generator, walker config
+    (H153's 20 s leg limit: the trip walker's leg limit), frame waiter, ropes (not `RopeZones.EMPTY`: the fixture map
+    has a rope file, RUNE223-C3), layer, position source, clock and console line; the frames on the one camera; the
+    attempt log through `PrintingRuneSink`; the run's params; the saved bursts under the stamped trips folder."""
+    built = []
+    real = run.RuneTrip
+
+    def recording(*args, **kwargs):
+        built.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run, "RuneTrip", recording)
+    assert sim.main("--laps", "1", "--param", "reach_px=5") == 0
+    [(args, kwargs)] = built
+    [parts] = sim.parts
+    [extras] = sim.extras
+    [watch] = sim.watches
+    trip_map, layer, positions, frames, trip_watch, shared, locator, a, b, spin, clock, sink, stop, params = args
+    assert (trip_map.rg, trip_map.node_map, trip_map.rng, trip_map.config, trip_map.wait_frame) == (
+        parts.rg, parts.node_map, parts.rng, parts.config, parts.wait_frame)
+    assert trip_map.build_path_graph == parts.build_path_graph
+    assert trip_map.config.leg_timeout_s == session.LEG_TIMEOUT_S == 20
+    assert (layer, positions, clock, shared) == (parts.layer, parts.positions, parts.clock, parts.shared)
+    assert positions is sim.positions and frames is sim.frames and trip_watch is watch
+    assert (locator, a, b, spin) == (extras._locator, extras._panel, extras._arrow, extras._spin)
+    assert isinstance(sink, PrintingRuneSink) and sink._inner is extras._rune_log
+    assert stop is extras._trip_stop and params == RuneParams(reach_px=5)
+    assert kwargs["ropes"] is parts.ropes and parts.ropes is not RopeZones.EMPTY
+    assert kwargs["save_dir"] == sim.trips and kwargs["use_stimulus"] is True
+    assert extras._rotation._stop_walker == parts.walker.stop_now
+    assert extras._rotation._watch is watch and extras._trip_log._trip is not None
+    capsys.readouterr()
+    kwargs["log"]("a rope notice")  # the trip's console line is the session's, with the error flag (RUNE235-U22R1-D1)
+    assert capsys.readouterr() == ("", "a rope notice\n")
+
+
+def _timed_out(lap: int, leg: int, off_graph: int) -> LegRecord:
+    """A rotation leg that timed out with no move (the session's lost-leg sink reads it as the character lost)."""
+    return LegRecord(lap, leg, (0, 0), (1, 1), 0, 1, LegOutcome.TIMED_OUT, (), 0, off_graph, 0)
+
+
+@pytest.mark.parametrize(("off_graph", "source"), [(0, "no_position"), (1, "off_graph")])
+def test_13_character_lost_on_a_rotation_leg_exits_10_and_sets_the_trips_stop(sim, monkeypatch, capsys, off_graph,
+                                                                                  source):
+    """Leg (1, 2) times out with no move (the first call only; the walker's stop flag ends the retry at once): the
+    session's lost-leg sink triggers the stop control, whose `on_stop` (the session's `_on_stop`) calls the extras'
+    `on_stop` first, so the trip's stop event is set by the time `main` returns."""
+    sim.stop_calls_on_stop = True
+    original = RouteWalker.walk_leg
+    scripted = []
+
+    def walk_leg(self, lap, leg, src, dst):
+        if (lap, leg) == (1, 2) and not scripted:
+            scripted.append((lap, leg))
+            return _timed_out(lap, leg, off_graph)
+        return original(self, lap, leg, src, dst)
+
+    monkeypatch.setattr(RouteWalker, "walk_leg", walk_leg)
+    assert sim.main("--laps", "1") == 10
+    assert scripted == [(1, 2)]
+    stop_json = _json(sim.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == (source, source)
+    [extras] = sim.extras
+    assert extras._trip_stop is not None and extras._trip_stop.is_set()
+    legs = _lines(sim.out / "legs.jsonl")
+    assert legs[-2]["outcome"] == "timed_out" and legs[-1]["outcome"] == "stopped" and legs[-1]["moves"] == []
+    assert f"stopped: {source} ({source})" in capsys.readouterr().out
+
+
+CLEANUP = ["release_all", "watch.stop", "leg_log.close", "rune_log.close", "link.close", "stop.close"]
+
+
+@pytest.mark.parametrize(("case", "code"), [("done", 0), ("run_raises", 7), ("watch_stop_fails", 0)])
+def test_14_cleanup_order_keys_then_the_watch_then_the_logs_then_the_link(sim, monkeypatch, capsys, case, code):
+    """`release_all` before `watch.stop` before `link.close`, with both logs closed in between; `watch.stop` also runs
+    when `run` raises (exit 7); a failing step prints `cleanup failed: <step>: ...` and the exit code is unchanged."""
+    _log_closes(monkeypatch, sim)
+    if case == "run_raises":
+        monkeypatch.setattr(RouteWalker, "run", _crash)
+    elif case == "watch_stop_fails":
+        sim.watch_stop_raises = RuntimeError("boom")
+    assert sim.main("--laps", "1") == code
+    assert sim.log[sim.log.index("watch.stop") - 1:] == CLEANUP
+    assert sim.log.count("watch.stop") == 1 and sim.log.count("rune_log.close") == 1
+    err = capsys.readouterr().err
+    assert ("cleanup failed: watch.stop: RuntimeError: boom" in err) is (case == "watch_stop_fails")
+
+
+def test_16_starts_no_process_but_git_rev_parse(sim, monkeypatch):
+    calls = []
+
+    def fake_run(args, *rest, **kwargs):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="0123abc\n", stderr="")
+
+    def fake_popen(args, *rest, **kwargs):
+        calls.append(list(args))
+        raise AssertionError("Popen must not be called")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert sim.main("--laps", "1") == 0
+    assert calls == [["git", "rev-parse", "HEAD"]]
+    assert _json(sim.out / "session.json")["git_head"] == "0123abc"
+
+
+@pytest.mark.slow
+def test_17_importing_run_and_runtime_loads_no_capture_model_or_vision_module():
+    """Under `python -I` (the repo root put on `sys.path` by hand, as `-I` drops the current folder), importing the run
+    and the runtime loads no `bettercam`, `src.vision`, `ultralytics`, `torch` or `torchvision` module: the camera and
+    the models are loaded only when a run starts (`_make_camera`'s function-level import, `prepare`)."""
+    code = ("import sys; sys.path.insert(0, '.'); import src.rune_solver.run, src.rune_solver.runtime; "
+            "print(sorted(m for m in sys.modules if m.split('.')[0] in "
+            "('bettercam', 'ultralytics', 'torch', 'torchvision') or m == 'src.vision' or m.startswith('src.vision.')))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+# ---- piece d2 (RUNE251-U28b): real trips on the simulator ---------------------------------------------------------------
+# Each test runs `run.main` on the `sim` rig with a real `RuneTrip`: rune 1 shows at one hook (`_show_rune`). The
+# `stop.json` rune keys (`rune_trips`, `rune_ended_by`, `run_end_ns`) are piece e's (RUNE251-U29): `PIECE E` marks where
+# each test's assertions on them go (Ruling [local] RUNE251-U28-D2KEYS).
+
+FAR_RUNES = ((90, 57), (120, 57), (70, 57))  # floor icons (test_trip.py's FLOOR_RUNE first): ground 3 px below each
+UNLINKED_RUNE = (150, 10)  # test_trip.py's T1 rune: ground (150, 13), a point no link of the FF2 map reaches
+
+
+def _xy(pos) -> str:
+    return f"({pos[0]}, {pos[1]})"
+
+
+def _show_rune(monkeypatch, sim, where: tuple[int, int], place=None, then=None) -> list:
+    """Rune 1 shows (present, first seen now) at the hook after leg `where` = (lap, leg), just before the rotation looks:
+    at `place(read)`, `read` being where the walker would read the character then, or at `read` itself (in reach: |dy|
+    3 from its ground point, the `same_platform_px` edge, as test_trip.py's IN). `then()` runs after it is added.
+    Returns `[(pos, read, plays)]`: the rune's position, that read and the link's play count at that moment."""
+    original = RuneRotation.__call__
+    shown: list = []
+
+    def call(self, ev) -> None:
+        if (ev.lap, ev.leg) == where and not shown:
+            now = sim.clock.now_ns()
+            read = read_of(sim.world.position_at(now), sim.world.params)  # no rng draw, unlike the source's read
+            pos = read if place is None else place(read)
+            shown.append((pos, read, sim.link.plays))
+            sim.watches[0].add(now, RuneSighting(1, pos, now, now, True, 0, None))
+            if then is not None:
+                then()
+        original(self, ev)
+
+    monkeypatch.setattr(RuneRotation, "__call__", call)
+    return shown
+
+
+def _far(read) -> tuple[int, int]:
+    """A floor rune out of reach of `read`, so the trip's approach walks (`walk_leg`) before any attempt."""
+    return next(pos for pos in FAR_RUNES if not in_reach(read, pos, RuneParams()))
+
+
+def _no_move(lap: int, leg: int, outcome: LegOutcome, off_graph: int = 0) -> LegRecord:
+    return LegRecord(lap, leg, (0, 0), (1, 1), 0, 1, outcome, (), 0, off_graph, 0)
+
+
+def _in_order(text: str, lines: list[str]) -> None:
+    """Each of `lines` is a whole line of `text`, in this order."""
+    got = text.splitlines()
+    at = [got.index(line) for line in lines]
+    assert at == sorted(at), (lines, got)
+
+
+class _ErrMarked:
+    """`sys.stderr` for one run: each error line goes to `out`, marked `[err] `, so the two streams keep one order
+    (`session._print_line` reads `sys.stderr` at each call)."""
+
+    def __init__(self, out) -> None:
+        self._out = out
+
+    def write(self, text: str) -> int:
+        return self._out.write(text if text == "\n" else "[err] " + text)
+
+    def flush(self) -> None:
+        self._out.flush()
+
+
+def _stopped_after(legs: list[dict], where: tuple[int, int]) -> None:
+    """The leg after `where` is `STOPPED` with no moves and nothing follows it (B's walker writes it, N4 B5)."""
+    assert [(leg["lap"], leg["leg"]) for leg in legs[-2:]] == [where, (where[0], where[1] + 1)]
+    assert legs[-1]["outcome"] == "stopped" and legs[-1]["moves"] == []
+
+
+def test_11_f12_in_the_middle_of_an_attempt_releases_the_keys_and_ends_the_run_stopped(sim, monkeypatch, capsys):
+    """Review Focus 5, with the real `attempt` (C16): the rune shows in reach where leg (1, 2) ends; `FakeFrames` shows
+    no panel and its third `full_frame` call presses F12 (the fake stop control runs `on_stop`, as the real worker
+    would). The trip's stop event is set and the link saw `release_all` before `attempt` returned; no `sequence` was
+    played; the attempt record is `stopped`; the leg after the trip's leg is `STOPPED` with no moves and nothing follows
+    it; exit 0, `stop.json` reason `stopped` from the hotkey."""
+    sim.stop_calls_on_stop = True
+
+    def on_call(k: int) -> None:
+        if k == 3:
+            sim.log.append("F12")
+            sim.stops[0].trigger("hotkey")
+
+    sim.frames = FakeFrames([np.zeros((8, 8, 3), np.uint8)], clock=_ClockNow(sim.clock), on_call=on_call)
+    shown = _show_rune(monkeypatch, sim, (1, 2))
+    real_attempt, real_sequence = trip_module.attempt, InputLayer.sequence
+    sequences = []
+
+    def attempt(*args, **kwargs):
+        res = real_attempt(*args, **kwargs)
+        sim.log.append("attempt returned")
+        return res
+
+    def sequence(self, keys, stimulus_ns=None):
+        sequences.append(keys)
+        return real_sequence(self, keys, stimulus_ns)
+
+    monkeypatch.setattr(trip_module, "attempt", attempt)
+    monkeypatch.setattr(InputLayer, "sequence", sequence)
+    assert sim.main("--laps", "1") == 0
+    [(pos, read, plays)] = shown
+    assert sim.link.plays > plays  # the attempt's Space tap
+    [extras] = sim.extras
+    assert extras._trip_stop is not None and extras._trip_stop.is_set()
+    f12, returned = sim.log.index("F12"), sim.log.index("attempt returned")
+    assert "release_all" in sim.log[f12:returned]
+    assert sequences == []
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "stopped"
+    _stopped_after(_lines(sim.out / "legs.jsonl"), (1, 2))
+    stop_json = _json(sim.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == ("stopped", "hotkey")
+    # PIECE E (RUNE251-U29): stop_json["rune_ended_by"] == "stopped"
+
+
+def test_amendment_5_f12_during_a_trips_walk_ends_the_trip_stopped_with_no_key_after_it(sim, monkeypatch, capsys):
+    """Plan C20 amendment (5) (H157, R9b): the trip's stop event is the trip walker's stop flag, so F12 while the trip's
+    approach walks (here right after the trip's first key) ends that walk and the trip `STOPPED`, and no key is sent
+    after it; the leg after the trip's leg is `STOPPED` with no moves; exit 0."""
+    sim.stop_calls_on_stop = True
+    shown = _show_rune(monkeypatch, sim, (1, 2), place=_far)
+    in_trip: list[bool] = []
+    at_f12: list[int] = []
+    real_run = RuneTrip.run
+
+    def trip_run(self, sighting, lap, leg):
+        in_trip.append(True)
+        return real_run(self, sighting, lap, leg)
+
+    def after_play() -> None:
+        if in_trip and not at_f12:
+            at_f12.append(sim.link.plays)
+            sim.stops[0].trigger("hotkey")
+
+    monkeypatch.setattr(RuneTrip, "run", trip_run)
+    sim.link.after_play = after_play
+    assert sim.main("--laps", "1") == 0
+    [(pos, read, plays)] = shown
+    assert at_f12 == [plays + 1]  # F12 right after the trip's first key, a walk_leg move (out of reach: no Space)
+    assert sim.link.plays == at_f12[0]  # no key after it
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "stopped"
+    _stopped_after(_lines(sim.out / "legs.jsonl"), (1, 2))
+    stop_json = _json(sim.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == ("stopped", "hotkey")
+    # PIECE E (RUNE251-U29): stop_json["rune_ended_by"] == "stopped"
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["mid_run", "last_leg_of_laps_1"])
+def test_12_link_loss_in_a_trip_exits_1_with_reason_link_down(sim, monkeypatch, capsys, last):
+    """With the real `attempt`: the rune shows in reach where the leg ends, so the trip's first play is the `Space` tap,
+    and a `RuneTrip.run` wrapper arms `SimLink.fail_next` `LINK_LOST` first: the record is `link_down` and the run
+    exits 1 with `stop.json` reason `link_down`. Mid-run the walker's summary says `stopped` and the leg after the
+    trip's leg is `STOPPED` with no moves (N4 B5); after the last leg of `--laps 1` the lap record is written and no leg
+    record follows the trip's leg, whatever the summary says (N4 B31, RR71b N3)."""
+    where = (1, len(sim.rotation) - 1) if last else (1, 2)
+    shown = _show_rune(monkeypatch, sim, where)
+    real_run, real_walk = RuneTrip.run, RouteWalker.run
+    summaries = []
+
+    def trip_run(self, sighting, lap, leg):
+        sim.link.inner.fail_next.append(InputError.LINK_LOST)
+        return real_run(self, sighting, lap, leg)
+
+    def walker_run(self):
+        summaries.append(real_walk(self))
+        return summaries[-1]
+
+    monkeypatch.setattr(RuneTrip, "run", trip_run)
+    monkeypatch.setattr(RouteWalker, "run", walker_run)
+    assert sim.main("--laps", "1") == 1
+    [(pos, read, plays)] = shown
+    assert sim.link.plays == plays + 1  # the Space tap, which failed; no key after it
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "link_down"
+    assert _json(sim.out / "stop.json")["reason"] == "link_down"
+    # PIECE E (RUNE251-U29): stop_json["rune_ended_by"] == "link_down"; rune_trips one entry ("link_down", 1 attempt)
+    legs = _lines(sim.out / "legs.jsonl")
+    if last:
+        assert (legs[-1]["lap"], legs[-1]["leg"]) == where
+        assert len(_lines(sim.out / "laps.jsonl")) == 1
+    else:
+        [summary] = summaries
+        assert summary.unwrap().reason == "stopped"
+        _stopped_after(legs, where)
+
+
+def test_13b_character_lost_inside_a_trip_then_on_the_next_rotation_leg_exits_10(sim, monkeypatch, capsys):
+    """N4 B6: the rune shows out of reach where leg (1, 2) ends; the trip's approach `walk_leg` times out with no move,
+    so the trip ends `unreached` after one record (lost); the next rotation leg also times out with no move, so the
+    session's lost-leg sink ends the run: exit 10, `stop.json` reason `no_position`."""
+    sim.stop_calls_on_stop = True
+    shown = _show_rune(monkeypatch, sim, (1, 2), place=_far)
+    original = RouteWalker.walk_leg
+    scripted = []
+
+    def walk_leg(self, lap, leg, src, dst):
+        trip = isinstance(self, TripWalker)
+        if len(scripted) < 2 and trip == (not scripted):  # the trip's call first, then the next rotation leg's
+            scripted.append((trip, lap, leg))
+            return _no_move(lap, leg, LegOutcome.TIMED_OUT)
+        return original(self, lap, leg, src, dst)
+
+    monkeypatch.setattr(RouteWalker, "walk_leg", walk_leg)
+    assert sim.main("--laps", "1") == 10
+    assert shown and scripted == [(True, 1, 2), (False, 1, 3)]
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "unreached"
+    stop_json = _json(sim.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == ("no_position", "no_position")
+    # PIECE E (RUNE251-U29): rune_trips one entry ("unreached", 1 attempt, lost "no_position")
+    legs = _lines(sim.out / "legs.jsonl")
+    assert (legs[-2]["leg"], legs[-2]["outcome"], legs[-2]["moves"]) == (3, "timed_out", [])
+    captured = capsys.readouterr()
+    assert "character lost: " in captured.out + captured.err
+
+
+C13C = [  # (id, what the trip's one walk_leg returns, the lost source, the attempt line's words)
+    ("timed_out", (LegOutcome.TIMED_OUT, 0), "no_position", "timed out"),
+    ("timed_out_off_graph", (LegOutcome.TIMED_OUT, 1), "off_graph", "timed out"),
+    ("off_map", (LegOutcome.OFF_MAP, 0), "off_map", "ended off the map"),
+]
+
+
+@pytest.mark.parametrize(("record", "source", "words"), [row[1:] for row in C13C], ids=[row[0] for row in C13C])
+def test_13c_character_lost_in_the_trip_after_the_last_leg_of_laps_1_exits_10(sim, monkeypatch, capsys, record,
+                                                                               source, words):
+    """U04-D1 (ruled A): the rune shows out of reach where the last leg of `--laps 1` ends, so the last hook's trip
+    calls `walk_leg` once (the trip walker's call only is replaced; the rotation legs run on the sim) and ends lost; no
+    rotation leg follows, so the run ends then: exit 10, reason the lost source, no trigger. Console, after the walk's
+    lines: the trip's start line, its attempt line, `stopped: <source>`; no `character lost: ...` line (the trip's
+    record never reaches the session's sink, hard rule 6)."""
+    last = len(sim.rotation) - 1
+    shown = _show_rune(monkeypatch, sim, (1, last), place=_far)
+    original = RouteWalker.walk_leg
+    scripted = []
+
+    def walk_leg(self, lap, leg, src, dst):
+        if not isinstance(self, TripWalker):
+            return original(self, lap, leg, src, dst)
+        scripted.append((lap, leg))
+        return _no_move(lap, leg, *record)
+
+    monkeypatch.setattr(RouteWalker, "walk_leg", walk_leg)
+    assert sim.main("--laps", "1") == 10
+    [(pos, read, plays)] = shown
+    assert scripted == [(1, last)]
+    stop_json = _json(sim.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_ns"], stop_json["trigger_source"]) == (source, None, None)
+    # PIECE E (RUNE251-U29): rune_trips one entry ("unreached", 1 attempt, lost == source); run_end_ns set
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "unreached"
+    assert len(_lines(sim.out / "laps.jsonl")) == 1
+    legs = _lines(sim.out / "legs.jsonl")
+    assert (legs[-1]["lap"], legs[-1]["leg"]) == (1, last)  # no leg record follows the last rotation leg
+    captured = capsys.readouterr()
+    target = ground_point(pos, RuneParams())  # the rune's node on the trip graph (C15 step 2)
+    _in_order(captured.out, [f"rune 1 at {_xy(pos)}: trip starts after leg (1, {last})",
+                             f"rune 1 attempt 1: unreached (walk to {_xy(target)} {words})", f"stopped: {source}"])
+    assert "character lost" not in captured.out + captured.err
+
+
+def test_13d_a_trips_no_route_after_the_last_leg_of_laps_1_exits_14_not_0(sim, monkeypatch, capsys):
+    """RDEST242-ADJREV (b), 13c's twin: the rune shows where the map has no route to (T1's rune) after the last leg of
+    `--laps 1`, and the fresh read is placed, so the last hook's trip ends `no_route` before any key; no rotation leg
+    follows. Exit 14, not 0, and `stop.json` reason `no_route`, not `max_laps` (`end_reason` asks the rotation first).
+    Console in this order: the trip's start line, the trip's plain line 4a (an error line), the attempt line, `stopped:
+    no_route`."""
+    last = len(sim.rotation) - 1
+    shown = _show_rune(monkeypatch, sim, (1, last), place=lambda read: UNLINKED_RUNE)
+    with contextlib.redirect_stderr(_ErrMarked(sys.stdout)):
+        code = sim.main("--laps", "1")
+    assert code == 14
+    [(pos, read, plays)] = shown
+    assert sim.link.plays == plays  # no key after the last rotation leg
+    assert _json(sim.out / "stop.json")["reason"] == "no_route"
+    # PIECE E (RUNE251-U29): rune_ended_by "no_route"; rune_trips one entry ("no_route", 1 attempt, lost None)
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "no_route"
+    assert len(_lines(sim.out / "laps.jsonl")) == 1
+    legs = _lines(sim.out / "legs.jsonl")
+    assert (legs[-1]["lap"], legs[-1]["leg"]) == (1, last)
+    out = capsys.readouterr().out
+    [plain] = [line for line in out.splitlines() if line.startswith("[err] rune 1 at (150, 10): the map has no route")]
+    _in_order(out, [f"rune 1 at (150, 10): trip starts after leg (1, {last})", plain,
+                    f"rune 1 attempt 1: no_route (no path from {_xy(read)} to (150, 13))", "stopped: no_route"])
+
+
+class _BadAfter:
+    """The sim's position source; once `go()` has run, every read fails with `text` (`STALE`: no new picture; any other
+    text: the dot not found)."""
+
+    def __init__(self, inner, text: str) -> None:
+        self.inner, self.text, self.bad = inner, text, False
+
+    def go(self) -> None:
+        self.bad = True
+
+    def read(self):
+        return Failure(self.text) if self.bad else self.inner.read()
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["mid_run", "last_leg_of_laps_1"])
+@pytest.mark.parametrize("text", [STALE, "miss"], ids=["stale", "missed"])
+def test_13e_a_trips_bad_minimap_exits_12(sim, monkeypatch, capsys, text, last):
+    """H152 (BADPIC235-REPLAN-D1 = A), 13d's twin for exit 12: the rune shows at a hook and every position read after it
+    is bad, so the trip's fresh read ends `bad_minimap` 10 s after it began, with no key; no rotation leg follows
+    (mid-run the walker writes its `STOPPED` leg with no moves). Exit 12, `stop.json` reason `bad_minimap`, mid-run and
+    after the last leg of `--laps 1` alike. Console in this order: the trip's start line, the approach's end line (an
+    error line, H151), the attempt line with that line as its detail, `stopped: bad_minimap`."""
+    where = (1, len(sim.rotation) - 1) if last else (1, 2)
+    bad = _BadAfter(sim.positions, text)
+    sim.positions = bad
+    shown = _show_rune(monkeypatch, sim, where, then=bad.go)
+    with contextlib.redirect_stderr(_ErrMarked(sys.stdout)):
+        code = sim.main("--laps", "1")
+    assert code == 12
+    [(pos, read, plays)] = shown
+    assert sim.link.plays == plays  # no key after the hook
+    assert _json(sim.out / "stop.json")["reason"] == "bad_minimap"
+    # PIECE E (RUNE251-U29): rune_ended_by "bad_minimap"; rune_trips one entry ("bad_minimap", 1 attempt, lost None)
+    [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
+    assert rec["outcome"] == "bad_minimap"
+    legs = _lines(sim.out / "legs.jsonl")
+    if last:
+        assert (legs[-1]["lap"], legs[-1]["leg"]) == where
+    else:
+        _stopped_after(legs, where)
+    out = capsys.readouterr().out
+    [end_line] = [line[len("[err] "):] for line in out.splitlines() if line.startswith("[err] minimap problem:")]
+    assert rec["detail"] == end_line
+    _in_order(out, [f"rune 1 at {_xy(pos)}: trip starts after leg {_xy(where)}", f"[err] {end_line}",
+                    f"rune 1 attempt 1: bad_minimap ({end_line})", "stopped: bad_minimap"])
+
+
+# ---- end_reason and between_legs on their own (U04-D1 = A; RUNE249-C19R f1) ---------------------------------------------
+
+def _bare_extras() -> run.RuneRunExtras:
+    return run.RuneRunExtras(RuneParams(), {}, Path("unused"), load_locator=_must_not_be_called,
+                             load_detectors=_must_not_be_called, **UNUSED_SEAMS)
+
+
+@pytest.mark.parametrize(("ended_by", "reason", "last_lost", "expected"), [
+    (AttemptOutcome.NO_ROUTE, "max_laps", None, "no_route"),  # 13d's mutant: max_laps asked first would end 0
+    (AttemptOutcome.NO_ROUTE, "max_laps", "off_map", "no_route"),
+    (AttemptOutcome.NO_ROUTE, "stopped", None, "no_route"),
+    (AttemptOutcome.BAD_MINIMAP, "max_laps", "no_position", "bad_minimap"),
+    (AttemptOutcome.BAD_MINIMAP, "stopped", None, "bad_minimap"),
+    (AttemptOutcome.LINK_DOWN, "max_laps", "off_graph", "link_down"),
+    (AttemptOutcome.LINK_DOWN, "stopped", None, "link_down"),
+    (AttemptOutcome.STOPPED, "stopped", None, None),
+    (None, "max_laps", "off_map", "off_map"),
+    (None, "max_laps", None, None),
+    (None, "stopped", "off_map", None),
+    (None, "off_map", "no_position", None),
+])
+def test_end_reason_asks_the_rotation_first_then_a_lost_last_trip(ended_by, reason, last_lost, expected):
+    extras = _bare_extras()
+    extras._rotation = SimpleNamespace(ended_by=ended_by)  # pyright: ignore[reportAttributeAccessIssue]
+    extras._last_lost = last_lost
+    assert extras.end_reason(RunSummary(1, 5, reason)) == expected
+
+
+def test_end_reason_before_attach_is_the_sessions_own():
+    assert _bare_extras().end_reason(RunSummary(1, 5, "max_laps")) is None
+
+
+def test_between_legs_keeps_the_lost_source_of_the_last_hooks_trip_only():
+    extras = _bare_extras()
+    trip_log = SimpleNamespace(entries=())
+    extras._trip_log = trip_log  # pyright: ignore[reportAttributeAccessIssue]
+    trips = iter([{"lost": "off_graph"}, None, {"lost": None}, {"lost": "off_map"}, None])
+
+    def hook(ev) -> None:
+        entry = next(trips)
+        if entry is not None:
+            trip_log.entries = (*trip_log.entries, entry)
+
+    extras._slot.set(hook)
+    seen = []
+    for leg in range(1, 6):
+        extras.between_legs(SimpleNamespace(lap=1, leg=leg))  # pyright: ignore[reportArgumentType]
+        seen.append(extras.end_reason(RunSummary(1, leg, "max_laps")))
+    assert seen == ["off_graph", None, None, "off_map", None]
+
+
+def test_between_legs_before_attach_raises_the_slots_error():
+    with pytest.raises(RuntimeError, match="between_legs hook not set"):
+        _bare_extras().between_legs(SimpleNamespace(lap=1, leg=1))  # pyright: ignore[reportArgumentType]
+
+
+def test_on_stop_before_attach_does_nothing_and_after_it_sets_the_trips_event_every_time():
+    extras = _bare_extras()
+    extras.on_stop()
+    extras._trip_stop = threading.Event()
+    extras.on_stop()
+    extras.on_stop()
+    assert extras._trip_stop.is_set()
+
+
+def test_the_extras_add_no_session_or_stop_key_yet_and_no_cleanup_step_before_they_start():
+    extras = _bare_extras()  # piece e (RUNE251-U29) adds the rune keys
+    assert (extras.session_keys(), extras.stop_keys()) == ({}, {})
+    assert (extras.cleanup("after_keys"), extras.cleanup("after_logs")) == ([], [])
+    extras.after_walk()  # before attach: no clock, no raise
