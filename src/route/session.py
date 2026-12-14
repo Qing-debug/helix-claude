@@ -196,8 +196,8 @@ class RunParts:
 
 
 class RunExtras(Protocol):
-    """Feature C's seam in `run()` (R11, C20 piece a). Every method is called on `run()`'s thread, except
-    `between_legs` (the walker's thread) and `on_stop` (the stop control's, or any thread that stops the run)."""
+    """Feature C's seam in `run()` (R11, C20 piece a). Every method is called on `run()`'s thread, `between_legs` too
+    (the walker runs inline in `run()`), except `on_stop` (the stop control's, or any thread that stops the run)."""
 
     def prepare(self) -> Result[None, str]:
         """After the position source is made, before capture: a `Failure` is `error: <text>` and exit 5."""
@@ -514,9 +514,9 @@ class RunSession:
         """The stop control's `on_stop`. It stops the walker only once `_hand_over` has handed it over:
         `walker.stop_now()` starts a guard thread that ends only when `walker.run()` has finished
         (`RouteWalker.stop_now` and `_guard_loop` in walker.py), and a run cancelled before the walk, or left by an
-        exception before `walker.run()`, never calls it. With extras, `extras.on_stop()` runs first, outside the lock,
-        every time; a raise there is one error line and the walker is still stopped (the stop control calls this once,
-        with no `try` around it, runtime.py `StopControl._work`)."""
+        exception before `walker.run()`, never calls it. With extras, `extras.on_stop()` runs first, before it takes the
+        lock (a synchronous fake already holds it: RLock), every time; a raise there is one error line and the walker is
+        still stopped (the stop control calls this once, with no `try` around it, runtime.py `StopControl._work`)."""
         extras = self._extras
         if extras is not None:
             try:
