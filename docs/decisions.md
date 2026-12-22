@@ -4116,3 +4116,11 @@ The orchestrator's reading of the first message, told to him (not Hong's words):
 The orchestrator's reading of the second, told to him (not Hong's words): agents may use the PC's keyboard and mouse for things outside the game (Windows settings, terminals), for example to pause Windows updates themselves. Never into the game or its window, because key presses and clicks made by software are what the anti-cheat can recognise (H56, H169: keys only through the board), and never during a test, because it would look like a person's input to the guard.
 
 It amends H187 and H188, for night tests. Undo: Hong says so.
+
+## H213 (2026-12-22): People outline the platforms with nodes, and the program handles the distances between them (Hong, in chat)
+
+Decision (Hong), verbatim: "for spacing sideways and spacing up and down, you cant reliably expect people to place nodes such that certain distant measurements fit. you expect them to just fully outline the map with nodes and leave it at that"
+
+The orchestrator's reading (not Hong's words): the person outlines every platform with nodes; the program, not the person, handles the distances between the nodes, sideways and up and down. How it does that is being designed (OUTLINE277).
+
+Undo: Hong says so.
