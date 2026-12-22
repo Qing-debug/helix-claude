@@ -336,11 +336,9 @@ def test_the_capture_loop_uses_the_camera_it_is_given(monkeypatch):
         raise AssertionError("get_camera must not be called when a camera is passed")
 
     class FakeCamera:
-        def grab_frame(self, region_of_interest=None):
-            raise Sentinel  # the loop's first grab: the whole-screen search
-
         def grab_stamped(self, region_of_interest=None):
-            raise AssertionError("the loop searches the whole screen before any minimap grab")
+            assert region_of_interest is None, "the loop searches the whole screen before any minimap grab"
+            raise Sentinel  # the loop's first grab: the whole-screen search
 
     monkeypatch.setattr(vision_mod, "get_camera", no_get_camera)  # the name vision.py looks it up by
     shared = runtime.SharedFrame()

@@ -93,6 +93,25 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "j screen is a leaf"
+type = "forbidden"
+source_modules = ["src.screen"]
+forbidden_modules = [
+    "src.input", "src.route", "src.gui", "src.vision", "src.controller", "src.route_view", "src.rune_solver",
+    "src.watch", "src.classes", "src.main",
+]
+
+[[tool.importlinter.contracts]]
+name = "m vision reaches only src.screen.types"
+type = "forbidden"
+source_modules = ["src.vision"]
+forbidden_modules = ["src.screen"]  # src.screen.types imports nothing of ours, so these two imports are the end of the chain
+ignore_imports = [
+    "src.vision.vision -> src.screen.types",
+    "src.vision.minimap_follow -> src.screen.types",
+]
+
+[[tool.importlinter.contracts]]
 name = "route_view boundaries"
 type = "forbidden"
 source_modules = ["src.route_view"]
