@@ -3189,6 +3189,20 @@ Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:256`; plan "Decided (2026-11-17)" and "PC201-FIX changes". H129 is reserved for another unit and is not used here.
 
+## H132 (2026-11-18): The zoom buttons show only after a walk ends and in replays, at the right end of the route view's title line (Hong's zoom205-1 and zoom205-2)
+
+Context: Hong answered morning204-3 = B, "Show them both live and in replay", for the 2x/3x/4x buttons (RV80-ADJ-D1, which had them hidden while live). A design check (`notes/ZOOM205.md`) found that a click on the Helix window during a walk stops the walk (H64), so a zoom click while the bot walks would end the run. He was asked again in the Q&A set zoom205. This number is H132 and not H124 because H124 is already taken on branch `p1d-detect` (party members count as other players); H129 is reserved for another unit.
+
+Decision (Hong, Q&A set zoom205, 2026-11-18, his words word for word):
+- zoom205-1 = B: "Zoom buttons only after the walk ends and in replays; hidden while the bot is walking."
+- zoom205-2 = A: "At the right end of the view's title line, as ' zoom 2x 3x 4x'."
+
+In plain words: no zoom button is drawn while the bot walks or stops; they appear on the run's kept view when the run has ended and in every replay, on the title line above the view, not in the replay bar. This narrows his morning204-3 = B (which asked for them live too, and is not built) and answers RV80-ADJ-D1 (the placement and the live rule). Built in branch `p1-route-zoom` (C205-ZOOM-B, commits 8f1e532 and bef74be).
+
+Cost if wrong: Hong cannot zoom during a walk. Undo: Hong says so; showing the row live also needs a rule for clicks during a walk (H64).
+
+Pointer: Q&A set zoom205; `docs/superpowers/specs/2026-10-31-route-tab-design.md` sections 5.2 and 10; `docs/superpowers/specs/2026-10-27-route-view-design.md` section 5.4 and item 6; `src/route_view/window.py` (`set_zoom_shown`).
+
 ## H133 (2026-11-19): Keep more frames for each spinning arrow, and size the capture by one full turn plus the jerk: 1.2 s (Hong in chat, answering orch213-2, QB376)
 
 Ruling [Hong]: his chat answer to question orch213-2 (C212-JUDGE-D2, what to do about the judge's warning; option A, keep more frames, in substance) and his follow-ups in the same chat, 2026-11-19. His words, typos kept: "oaky so why dont you just keep more pictures, ensuring that for each arrow, you havee sufficient images to show 1 full spinn, including the jerk direction nad maybe a bit more, just for safe keeping.? I dont understannd why you're only taking a small sample of images. The way i imagined this would work out is say when the rune panel pops up, after you identify each arrow and build that bounding box, each arrow is processed in parallel, you take as many pictures as you need to ditate the real underlying direction (for non-spinning arrows, thats just one, for spinning arrow,s i would think more than 1 rotation as in the worst case, you start on the diretion you jerk and so you need to capture a bit more so you can see how that jerk fully looks like in comparison to the rest of the spin)"; "once you compute the direction, you then know know waht arrows to type, starting from the leftmost arrow and going to the rightmost arrow"; "Everything is procssed at once so all the bot recevies is that final list of arrow directions that it can then input. no need to process one arrow, then type that in, then process the next arrow, then tpye that in. That's just inefficient"; "the bar can be adjust as needed based off what info you need to make that predictiion of the spinning arrow's direction". Recorded with it, his answer on page orch213-1 (QB375, which reading the bot tries first): "I dont care which way you read it as long as we answer the runes correctly." (Ruling C213-D1-BYSCORE: the judge picks by score, and the combined try, his tell then the turn-back reading, is one of its candidates.)

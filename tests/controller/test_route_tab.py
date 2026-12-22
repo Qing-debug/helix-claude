@@ -1959,7 +1959,7 @@ def _one_view(tab):
     """`view_frame` holds exactly the widgets of one view, `tab.view`'s, and the idle minimap's canvas, hidden."""
     v = tab.view
     return v is not None and tab.live_minimap.canvas not in _packed(tab) and set(tab.view_frame.winfo_children()) == {
-        v.title_label, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.canvas}
+        v.head, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.canvas}
 
 
 class FakeMinimap:
@@ -2010,6 +2010,64 @@ def test_final_steps_reach_the_frozen_view_when_ended_drains_before_a_tick(make_
     assert view is rig.views[0] and view.live and _one_view(tab) and rig.loads == []
     assert view.model is not None and len(view.model.events) == len(full.events) == len(G)
     assert view.index == len(G) - 1 and tab.status_var.get() == "Ended: all laps done."
+
+
+def _zoom_shown(view):
+    return view.zoom_row.winfo_manager() == "pack"
+
+
+def test_zoom_hidden_while_walking_and_shown_on_the_kept_view(make_rig, tmp_path):
+    """Hong's zoom205-1 = B (2026-11-18): the zoom buttons are hidden on the run's live view while the bot walks and
+    while it stops, and show on the view kept after the run (H69), at the right end of its title line (zoom205-2 = A).
+    A zoom there redraws the kept view at the new scale and stops nothing: no run is left to stop."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab = rig.tab
+    made, thread = _start(rig)
+    out = rig.outs[0]
+    _write_run(out, G[:5])
+    _post(rig, made, _event("running", "Running."))
+    view = tab.view
+    assert view is not None and view.live and not _zoom_shown(view)
+    _append(out, G[5:10])
+    tab.live.tick()
+    assert not _zoom_shown(view)
+    tab.stop_button.invoke()
+    assert tab.state == "stopping" and not _zoom_shown(view) and made.stops == ["button"]
+    _append(out, G[10:])
+    _finish(rig, made, thread, "stopped/button")
+    assert tab.view is view and view.live and tab.live is None and _one_view(tab)
+    assert _zoom_shown(view) and view.head.pack_slaves() == [view.zoom_row, view.title_label]
+    status, width = tab.status_var.get(), int(view.canvas.cget("width"))
+    assert view.scale == 4 and status == "Ended: you pressed Stop."
+    view.scale_buttons[2].invoke()
+    assert view.scale == 2 and int(view.canvas.cget("width")) == width // 2 and view.live
+    assert made.stops == ["button"] and tab.state == "ended" and tab.status_var.get() == status
+
+
+def test_zoom_shown_in_an_opened_replay(make_rig, tmp_path):
+    """A saved run's replay (Saved runs, Open) shows the zoom buttons on its title line from the start."""
+    rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
+    _route_tab_in_front(rig)
+    _saved_replay(rig)
+    _fill(rig)
+    _open(rig)
+    replay = rig.views[-1]
+    assert rig.tab.view is replay and not replay.live and _zoom_shown(replay)
+    replay.scale_buttons[3].invoke()
+    assert replay.scale == 3
+
+
+def test_zoom_buttons_stay_hidden_while_a_close_waits(make_rig, tmp_path):
+    """RT-8a: while the window waits to close `_onEnded` changes nothing, so the view keeps its zoom buttons hidden (no
+    button is pressed here)."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab = rig.tab
+    made, thread = _start(rig)
+    _write_run(rig.outs[0], G)
+    _post(rig, made, _event("running", "Running."))
+    tab.onAppClose(lambda: None)
+    _finish(rig, made, thread, "stopped/window_close")
+    assert tab.view is rig.views[0] and not _zoom_shown(tab.view)
 
 
 @pytest.mark.parametrize("end_line", [True, False])
@@ -2073,11 +2131,16 @@ def test_back_to_live(make_rig, tmp_path):
     draws = minimap.draws
     tab.drainEvents()
     assert minimap.draws == draws  # not drawn while the kept view is shown
+    assert _zoom_shown(tab.view)  # the kept view shows its zoom buttons
     tab.back_button.invoke()
     assert tab.view is None and tab.live is None and _packed(tab) == [minimap.canvas] and not tab._backShown()
     assert rig.log == ["live0.stop", "view0.destroy"] and tab.status_var.get() == ended
     tab.drainEvents()
     assert minimap.draws == draws + 1 and tab.status_var.get() == ended == "Ended: all laps done."
+    made, _ = _start(rig)  # a new run after Back: its live view hides the zoom buttons again
+    _write_run(rig.outs[-1], G[:3])
+    _post(rig, made, _event("running", "Running."))
+    assert tab.view is rig.views[-1] and tab.view.live and not _zoom_shown(tab.view)
 
 
 def _host_replay(rig, folder):
@@ -2201,7 +2264,7 @@ def test_start_leaves_a_kept_view(make_rig, tmp_path):
     _route_tab_in_front(rig)
     _kept_run(rig)
     kept = tab.view
-    assert _one_view(tab) and rig.log == ["live0.stop"] and tab._backShown()
+    assert _one_view(tab) and rig.log == ["live0.stop"] and tab._backShown() and _zoom_shown(kept)
     draws = minimap.draws
     tab.drainEvents()
     assert minimap.draws == draws  # hidden under the kept view: not drawn
@@ -2222,6 +2285,7 @@ def test_start_leaves_a_kept_view(make_rig, tmp_path):
     draws = minimap.draws
     _post(rig, made, _event("running", "Running."))
     assert tab.view is rig.views[-1] and tab.view.live and _one_view(tab) and minimap.draws == draws
+    assert not _zoom_shown(tab.view)  # the new run's live view hides the zoom buttons while the bot walks
 
 
 def test_minimap_hidden_from_running_to_the_end(make_rig, tmp_path):
@@ -2265,6 +2329,9 @@ def test_no_window_style_or_focus_call_with_the_hosted_view(make_rig, tmp_path, 
         live.tick()  # a 100 ms tick
     _finish(rig, made, thread, "stopped/button")  # no `end` line: the view is kept as it is
     assert tab.view is not None and tab.view.live and tab.status_var.get() == "Ended: you pressed Stop."
+    assert _zoom_shown(tab.view)  # zoom205-1 = B: on the kept view only
+    for s in (2, 3, 4):
+        tab.view.scale_buttons[s].invoke()
     tab.back_button.invoke()  # back to the idle minimap, drawn on the next drain
     tab.drainEvents()
     _kept_run(rig)  # and one whose live view read its `end` line
