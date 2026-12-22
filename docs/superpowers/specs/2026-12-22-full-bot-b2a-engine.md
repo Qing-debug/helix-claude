@@ -73,7 +73,7 @@ Choices the design left open:
 - `moves_sent` counts sends that succeeded (`_Leg.sent`), not `len(entries)`: `_send` also appends an entry for a refused send, and then "no move went out since then" would be wrong.
 - `settled` lives on the walker (`_steady`), not on `_Leg`, because the first pass of a leg speaks about the last settle of the leg before. It is False before the first move of a walker and after a settle that ran out of time (`_settle` returns the same shape for both endings today, so the value cannot be taken from its result).
 - `NOTHING` changes nothing, not even a clock field; its time counts for the leg.
-- `sent_from` and the still timer are not touched after `ACTED`: the hook runs only on a placed read, the next read is compared as before.
+- After `ACTED` or `HELD` `_ask` sets `sent_from = None` (review B2a-E1R, I1). The comparison with the move sent has been made for this read, so nothing is lost. Without it a character on a rope, where the branch sets `rope_tries` back to 0 and asks the hook again, reads the same place as `sent_from`, so the rope rule starts over and the planner's move never goes out; and a character knocked back onto the old read during a long hold would count as "the move did nothing". Leaving `rope_tries` alone instead is no fix: an unplaced read on the same rope would then end the run as `off_map`. The still timer is not touched.
 - `max_laps` compares completed laps (`laps < max_laps`) instead of the lap number, because a cut lap has a number but does not count. Without a cut both are the same test.
 - A lap whose last leg reached stop 1 and then got `RESTART` is a whole lap: `cut` False, counted.
 - A `RESTART` in lap 0 changes no walk (lap 1 begins with leg 0 anyway), but it sets the count of failed legs back to 0, as in every other lap. Run with a walker whose legs all fail: three tries in lap 1, then `unreached`; without the reset two tries and a line that says three.
@@ -173,6 +173,7 @@ Choices the design left open:
 +            s.hook_ns += spent
 +        s.start_ns += spent
 +        s.last_progress += spent
++        s.sent_from = None   # the move sent was compared for this read; the next one is not "the same read again"
 +        if s.bad is not None:
 +            s.bad.restart(t1)
 +        return did

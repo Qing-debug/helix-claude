@@ -228,7 +228,7 @@ Order inside a: from the file alone to what needs the picture; a wrong map stops
 Steps and order are fixed in B6a 1.3. Form:
 ```python
 def close_run(code, reason, trigger_source, *, detail, reached_ready, hud: HudWatch | None, run_folder, state_dir=STATE_DIR, now_ns=time.perf_counter_ns) -> FinalLook | None:
-    look, mine = None, True
+    look, mine, sound = None, True, False
     try:
         if reached_ready:
             look = take_final_look(hud, run_folder, now_ns=now_ns) if hud is not None else FinalLook(False, 0, "not clear: no fresh picture", None)
@@ -238,11 +238,12 @@ def close_run(code, reason, trigger_source, *, detail, reached_ready, hud: HudWa
         else:
             words = detail or ("An agent asked for the stop." if asked else _words(code, reason))
             wrote = complete_needs_look(run_folder, code, reason, words, look.text if look else "", look.picture if look else None, state_dir)      # Failure → one log line
-            play_end_sound()
+            sound = True
         mine = is_successful(wrote) or wrote.failure() != OTHER_RUN      # the note, and so perhaps the stop file, is of a run started meanwhile
     except Exception: log.exception("the end of the run could not be written")     # the file stays as it is and blocks
     finally:
-        if mine: remove_stop_file(state_dir)                             # returns a Result, never raises
+        if mine: remove_stop_file(state_dir)                             # directly after the note: later it could be the stop file of a run started meanwhile. Returns a Result, never raises
+    if sound: play_end_sound()                                           # last: it takes up to 3 s
     return look
 ```
 `_words`: for an end the session named by itself (`detail == ""`): `The run ended with <reason> (exit <code>).`; reason `None` → `The run crashed or ended without a reason (exit <code>).` Not `BaseException`: `run_cleanup` holds a `KeyboardInterrupt` and goes on.
