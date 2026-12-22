@@ -975,8 +975,8 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
         "stopped_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "stop",
                                       (2, O.STOPPED, off_map, None), []),
         "link_down": (ledge, [off_map], [O.LINK_DOWN, O.SOLVED], {}, None, (1, O.LINK_DOWN, off_map, None), []),
-        "no_route": (ledge, [OUT, off_map], [O.SOLVED], {**timed_out, "no_route": [None, "no path"]}, None,
-                     (1, O.NO_ROUTE, off_map, None), [NODE]),
+        "no_route": (ledge, [OUT, (lx - 8, ly)], [O.SOLVED], {**timed_out, "no_route": [None, "no path"]}, None,
+                     (1, O.NO_ROUTE, (lx - 8, ly), None), [NODE]),  # 1 px out of reach: in reach needs no route
         "lost": (ledge, [OUT, off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
                  (1, O.UNREACHED, off_map, "no_position"), [NODE]),
         "walk_back_timed_out": (ledge, [off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
@@ -1025,7 +1025,7 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
     want = [back if walk == BACK else tg.node for walk in walks]
     assert [call[:3] for call in rig.walker.calls] == [(1, 2, None)] * len(want)
     assert len(rig.walker.calls) == len(want) and all(call[3] is node for call, node in zip(rig.walker.calls, want))
-    assert [line for line, _ in logged] == ([line_4ab(rune, ground, off_map, no_key=False)] if case == "no_route"
+    assert [line for line, _ in logged] == ([line_4ab(rune, ground, result.end_pos, no_key=False)] if case == "no_route"
                                             else [])  # no line of the walk back's own
 
 

@@ -314,7 +314,7 @@ class Approach:
         gx, gy = ground_point(rune_pos, params)
         where = _walking_to(rune_pos)
         walk_needed = True  # every run starts with a walk_leg
-        sent_back: tuple[int, int] | None = None  # the step-3 read that sent the loop back to walk_leg
+        sent_back: tuple[tuple[int, int], int] | None = None  # the step-3 read that sent the loop back to walk_leg
         self.restart_wait()
         while True:
             # Step 2.
@@ -326,9 +326,9 @@ class Approach:
                                  f"off the rune's platform after {r.legs} walks to {_xy(node.minimap_position)}")
                 if sent_back is not None:  # rule 3b: the route check before every walk_leg but the run's first,
                     #   on the step-5 read that sent the loop back (a step-4 rope read is unplaced: no verdict)
-                    no_route = self._walker.no_route(sent_back)
+                    no_route = self._walker.no_route(sent_back[0])
                     if no_route is not None:
-                        return r.end(AttemptOutcome.NO_ROUTE, no_route)
+                        return self._no_way(r, sent_back, rune_pos, no_route)
                 r.legs += 1
                 record = self._walker.walk_leg(lap, leg, None, node)
                 self.restart_wait()  # the walker's reads are its own: the approach's wait starts again
@@ -339,7 +339,7 @@ class Approach:
                     r.char_pos = read[0]
                     no_route = self._walker.no_route(read[0])
                     if no_route is not None:
-                        return r.end(AttemptOutcome.NO_ROUTE, no_route)
+                        return self._no_way(r, read, rune_pos, no_route)
                 ended = _leg_end(record, r, self._bad.stop_s)
                 if ended is not None:
                     return ended
@@ -364,7 +364,7 @@ class Approach:
                     return r.end(held.outcome, held.detail)
                 on = self._standing_platform(pos) if held else None
             if on != platform:
-                walk_needed, sent_back = True, pos
+                walk_needed, sent_back = True, read
                 continue
             # Step 6: one final walk from the raw read.
             if r.walks == params.approach_walks:
@@ -403,6 +403,16 @@ class Approach:
                 return r.end(left.outcome, left.detail)
             if left.outcome is not None:  # LINK_DOWN
                 return r.end(left.outcome, "rope key: link down")
+
+    def _no_way(self, r: _Run, read: tuple[tuple[int, int], int], rune_pos: tuple[int, int],
+                no_route: str) -> ApproachResult:
+        """The end for the read `read` (its time second) that the trip graph places and gives no route from: in reach
+        when it is within `reach_px`, because the interact key works from there and needs no route (H157; only the
+        exact spot was missed, or a walk that timed out ended there), else `NO_ROUTE`, which ends the run."""
+        pos, t = read
+        if in_reach(pos, rune_pos, self._params):
+            return r.end(None, f"in reach at {_xy(pos)}, no route to the rune's exact spot", t_arrived_ns=t)
+        return r.end(AttemptOutcome.NO_ROUTE, no_route)
 
     def leave_rope(self, sent_from: tuple[int, int], target: Node) -> RopeExit:
         """C15 step 7: the walker's no-op rope rule (H93 update; walker.py `_plan` and `_rope_rule`) for a key the

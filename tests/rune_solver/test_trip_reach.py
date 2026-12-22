@@ -198,6 +198,22 @@ def test_no_route_to_the_exact_spot_presses_from_reach(rg, monkeypatch):
     assert rig.walker.route_checks == [NEAR] and rig.walker.calls == []
 
 
+@pytest.mark.parametrize("leg", [LegOutcome.REACHED, LegOutcome.TIMED_OUT], ids=["pushed_off", "timed_out"])
+def test_no_route_during_the_walk_to_the_exact_spot_presses_from_reach(rg, monkeypatch, leg):
+    """The same after the approach has begun: the route was there, and the read after its walk_leg is in reach (4 px
+    left, 3 px high) but on no platform of the rune's, or the walk ran out of time; from there the map has no way."""
+    beside = (86, 57)
+    rig = rig_at(rg, monkeypatch, [NEAR], [NO_PANEL, SOLVE], legs=[leg], leg_moves=3,
+                 no_route=[None, "no path from (86, 57) to (90, 60)"])
+    monkeypatch.setattr(trip_module.Approach, "_platform", lambda self, pos: None if pos == beside else self._walker.tg.platform)
+    monkeypatch.setattr(trip_module.Approach, "_standing_platform", lambda self, pos: None)
+    rig.walker.on_call = lambda k: rig.positions.set([beside])
+    _, records = run(rig, ICON)
+    assert [(rec.outcome, rec.char_pos) for rec in records] == [(O.NO_PANEL, NEAR), (O.SOLVED, beside)]
+    assert rig.walker.route_checks == [NEAR, beside] and len(rig.walker.calls) == 1
+    assert rig.attempts.attempts[1]["t_arrived_ns"] <= records[1].end_ns
+
+
 def test_exact_lasts_until_a_panel_opened(rg, monkeypatch):
     """Rounds that open no panel keep it: a second miss, a walk that did not arrive, a refused key. A panel ends it,
     also one that could not be read: then 5 px off is good enough again."""
@@ -211,7 +227,8 @@ def test_exact_lasts_until_a_panel_opened(rg, monkeypatch):
         (O.SOLVED, NEAR)]
 
 
-@pytest.mark.parametrize("first", [FAIL, WRONG_COUNT, REFUSED], ids=["failed", "bad_read", "interact_key_refused"])
+@pytest.mark.parametrize("first", [FAIL, WRONG_COUNT, REFUSED, attempt_result(O.BAD_READ, t_space_ns=0)],
+                         ids=["failed", "bad_read", "interact_key_refused", "model_error"])
 def test_only_a_sent_key_with_no_panel_asks_for_the_exact_spot(rg, monkeypatch, first):
     rig = rig_at(rg, monkeypatch, [NEAR], [first, SOLVE])
     _, records = run(rig, ICON)

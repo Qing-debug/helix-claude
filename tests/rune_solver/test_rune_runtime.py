@@ -15,7 +15,7 @@ from rune_fakes import S, FailingSink, FakeClock
 from test_rotation import FakeTrip, event
 
 from src.rune_solver.attempt_log import AttemptOutcome as O
-from src.rune_solver.attempt_log import RuneAttempt
+from src.rune_solver.attempt_log import MemoryRuneSink, RuneAttempt
 from src.rune_solver.runtime import HookSlot, PrintingRuneSink, TripLog
 from src.rune_solver.trip import TripResult
 from src.rune_solver.watch import RuneSighting
@@ -160,6 +160,31 @@ def test_4_printing_sink_tells_refused_arrow_keys_by_their_value():
 
 
 # ---- Test 4b: TripLog ----
+
+
+def test_4_printing_sink_says_a_repeated_round_once_a_minute():
+    """A rune she cannot reach comes back every 1.6 s with the same words: one line a minute, every record kept. Other
+    words, another rune and a round that pressed the arrows are always said."""
+    lines: list[str] = []
+    inner = MemoryRuneSink()
+    sink = PrintingRuneSink(inner, lambda text, error: lines.append(text))
+
+    def write(n, end_s, outcome=O.UNREACHED, detail="too high", rune=1, pressed=None):
+        sink.write_attempt(RuneAttempt(rune, n, 0, round(end_s * 1e9), (90, 51), (90, 60), pressed, pressed, None, False,
+                                       outcome, detail, None))
+
+    for n in range(1, 41):  # 1.6 s to 64 s
+        write(n, 1.6 * n)
+    assert lines == ["rune 1 attempt 1: unreached (too high)", "rune 1 attempt 39: unreached (too high)"]
+    write(41, 65.6, detail="off the platform")
+    write(42, 67.2)
+    write(1, 68.8, rune=2)
+    keys = ("UP", "UP", "LEFT", "DOWN")
+    write(2, 75, O.FAILED, "", 2, keys)
+    write(3, 82, O.FAILED, "", 2, keys)
+    assert lines[2:] == ["rune 1 attempt 41: unreached (off the platform)", "rune 1 attempt 42: unreached (too high)",
+                         "rune 2 attempt 1: unreached (too high)", "rune 2 attempt 2: failed", "rune 2 attempt 3: failed"]
+    assert len(inner.attempts) == 45
 
 
 def test_4b_trip_log_prints_before_the_trip_returns_its_result_and_keeps_one_entry_per_trip():
