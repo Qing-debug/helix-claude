@@ -4015,7 +4015,7 @@ Cost if wrong: one click more for him. Undo: `docs/superpowers/specs/2026-12-22-
 
 DES-B6b shared change 7, adjudicated in `notes/ADJ270.md` item 3. It changes what "passed" means for the phase 1 gate of the full-bot design (section 7).
 
-Ruling: the staged human input (measured with the game closed) counts for the gate only if `m1.json` holds the part with a person, made with administrator rights, and every start proves that the watch hears the board's own keys while the game has the keyboard (only a count is kept), else the start ends with exit 29 before any farm key. The new gate sentence is in the system design, section 7. Why: nobody has seen a raw-input event yet, and a watch that hears nothing looks the same as a board that is not a person. A real mouse with the game in front stays untested until Hong touches it.
+Ruling: the staged human input (measured with the game closed) counts for the gate only if `m1.json` holds the part with a person, made with administrator rights, and every start proves that the watch hears the board's own keys while the game has the keyboard (only a count is kept), else the start ends with exit 29 before any farm key. The new gate sentence is in `docs/superpowers/specs/2026-12-22-full-bot-b6b-focus.md`, "Proposed shared changes" 7. Why: nobody has seen a raw-input event yet, and a watch that hears nothing looks the same as a board that is not a person. A real mouse with the game in front stays untested until Hong touches it.
 
 Cost if wrong: a start is refused. Undo: take the check `DEAF` out (`docs/superpowers/specs/2026-12-22-full-bot-b6b-focus.md`, "Proposed shared changes" 7).
 
