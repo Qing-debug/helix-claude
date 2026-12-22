@@ -122,7 +122,7 @@ class HookDid(Enum):
 @dataclass(frozen=True)
 class BetweenMoves:
     lap: int; leg: int            # as in BetweenLegs; a leg that is walked again after a failure keeps its numbers (H153)
-    moves_sent: int               # moves this leg has sent so far; the same number as in the last call = no move went out since then
+    moves_sent: int               # sends of this leg that succeeded so far; the same number as in the last call = no move went out since then
     pos: tuple[int, int]          # the placed read this pass planned from
     read_ns: int                  # its stamp (perf_counter_ns)
     next_move: Move               # what the walker will send if the hook does nothing
@@ -152,7 +152,7 @@ The hook does not run after a failed position read, while the still rule or the 
 **`next_rotation`** (ruling DES-A-F3-D1 = B, 2026-12-22: after a solved rune the lap starts again at stop 1, H194).
 - The engine answers `RESTART` only when a rune was solved in the `between_legs` call just before and `walk_to_stop` brought her to stop 1; in every other case `GO_ON`. So with `after_rune_wait_s` = 0, or a stop 1 that was not reached, the rotation goes on with its next leg.
 - After `RESTART` the walker leaves the rest of the lap out, also a slot that would walk the same stop again (H153), and begins lap + 1 with leg 0, which leads from stop 1 to stop 2 (`RouteWalker._run_laps`). The count of failed legs starts again, because she reached a stop. In lap 0, whose only leg leads to stop 1, `RESTART` and `GO_ON` are the same.
-- A lap cut short is written with a new last field `cut: bool = False` of `LapRecord` set to True. `lap_to_json` writes `cut` only when it is True, so today's lap lines stay as they are. It does not count for the lap time of the pace rule (§3.2) or for `max_laps`.
+- A lap cut short is written with a new last field `cut: bool = field(default=False, repr=False)` of `LapRecord` set to True. `lap_to_json` writes `cut` only when it is True, so today's lap lines stay as they are. It does not count for the lap time of the pace rule (§3.2) or for `max_laps`.
 - Hook `None` is today's walker, as in rule 6.
 
 ### 2.3 Diagrams
@@ -342,8 +342,8 @@ question waiting for an answer, no window over the game, and the pet is out. The
 unknown-window rule cannot: a window that was already open when the run started (§4.1).
 
 **The run.**
-1. **First action.** The first farm action is a walker move, never a cast. Casts start after the first move whose measured effect was the expected one, so a wrong window can at most get movement keys (ADJ267, D4).
-2. **Opening casts:** every keep-up skill that is due, in the order of row 4 (§3.2). For Kanna that is Summon Oni first.
+1. **First action.** The first farm action is a walker move, never a cast. Casts start after the first move whose measured effect was the expected one, so a wrong window can at most get movement keys (ADJ267, D4). Potions and rune visits wait for that proved move as well (B2a P9).
+2. **Opening casts:** every keep-up skill that is due, in the order of row 4 (§3.2), at the first stop after that move (B2a P9). For Kanna that is Summon Oni first.
 3. **Loop** (§3.2) until a time limit, F12 or a safety event.
 4. **End.** The keys are released (existing guard, `RouteWalker.stop_now` and the `finally` of `run`), then the logs are closed and the reason is written and shown. `HudWatch` goes on for the final look (§4.6), then the watches stop.
    Nothing is pressed after a safety event: the bot does not close windows, answer dialogs or move the character. From P2 a
@@ -731,7 +731,7 @@ Responsibility: a validated pair of map CSV and farm file for the map the charac
 
 Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `validate_farm`, `save_farm_file`.
 
-- The validator refuses: a farm file for another class (`load_farm_file` compares its `class_key`); a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
+- The validator refuses: a farm file for another class (`load_farm_file` compares its `class_key`); a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); a rotation with fewer than two stops (B2a P6: she never moves, so no move proves that the keys reach the game and nothing is ever cast); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
 - P1 maps are drafted by an agent from a saved minimap picture, with the existing rope finder, then checked by the validator and by a simulator run on that map. No map file exists for the map the character is on now (R1g §5).
 - Nodes whose platform the class cannot reach, or cannot leave again, are no reason to refuse: one line at the start names them, because a rune there would end the run (§3.3, point 7).
 - Choosing a map. Only maps with monsters of level 60 or more are private copies, and up to 4 players can still share one; below that anybody can walk in (R2a §9). For the character of this run (Kanna, level 53), monsters of level 58 to 62 give 1.05x EXP (R1b §1f). So the rule is: a compact map with level 60+ monsters if she kills them fast enough, else the map she stands on, accepting more run ends by other players.
@@ -743,6 +743,7 @@ Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `val
 - **The yardstick, defined once: EXP per hour** = the sum of `exp_gain` over all neighbouring readings of a run, in EXP points, divided by the hours from the first farm action to the run's end. Rune visits, waits and potions are inside that time.
   `exp_gain` (§4.11) handles a level-up: the points still missing on the old level plus the points on the new one, where the size of the old level is its points divided by its percentage. So the fall of the bar at a level-up is a gain, and a percentage never enters a comparison, because one percent is worth more EXP at a higher level.
   Kills are not on the screen as a number. Compare only runs of 30 minutes or more (short ones can catch an extra wave, R1b §1d), on the same map and at most one level apart, because EXP per monster depends on the level (R1b §1f). A run in which `exp_points` was unreadable for more than 5 % of its time has no yardstick.
+- `FarmLog.write` returns within 5 ms and does no `fsync` per line, because it runs between two moves; `close` does the `fsync` (B2a P8).
 - `PictureRecorder` (§4.11, DES-B1) records the game picture during every in-game session at the pace of `SCREEN_PERIOD_S`, and with no key and no run on an idle PC. Its files feed the reader tests, the false-alarm budget (§7), M6 and M7.
   For the second case DES-B1 builds the command `python -m src.farm.measure.record_game`: it starts the capture through `runtime.start_capture` on a `SharedFrame`, then `HudWatch` and `PictureRecorder`, builds no link and presses nothing. It lives in `src/farm/`, because `src/screen/` may not reach the capture.
 - **Measurement tools** (`src/farm/measure/`, DES-B9) are farm runs whose rotation is replaced: the tool hands `make_farm_session` a `plan`, a function that gets `MeasureParts` and sends its own list of casts, moves and waits. Everything else is the farm run: start checks, watches, time limit, run end, final look, needs-a-look file, pictures. There is no side door.
@@ -776,7 +777,7 @@ class RunEvent: ...                                            # exists; two mor
 - **How a safety cause becomes an exit code.** A cause calls `RunSession.stop(source=cause.reason)`, from any thread, which works before and after `StopControl.start`. The walker then ends as `stopped`, which today gives exit 0. So the mapping asks `stop_report(trigger_source)` first, and
   so do the two places that give `cancelled` (the end of the countdown and a stop during `ready()`).
 - **Precedence of the exit mapping.** First `stop_report`, when it is not `None`: its code and reason win over `link_down`, `no_route`, `bad_minimap`, `off_map`, `unreached`, `stopped` and `cancelled`, and also over a crash (6, 7), whose error text is then added to `stop.json`. After it the order of today, unchanged.
-  `stop_report` answers only when `trigger_source` is one of `StopCause`'s reasons, so F12, the Stop button and the time limit keep exit 0.
+  `stop_report` answers only when `trigger_source` is one of `StopCause`'s reasons, so F12, the Stop button and the time limit keep exit 0. One addition (B2a P3): after three refused schedules the engine ends the run with `RunSession.stop(source="link_down")`, and `stop_report("link_down")` answers `StopReport(1, "link_down", text)`; `restart_rule` treats it as exit 1.
 - **`ended()`** is called once, for every run whose `prepare()` was called and did not refuse, after `release_all` and after `stop.json` is written, also when the walker crashed. It does the final look, applies `restart_rule` and then stops the watches.
 - **Instead of the walker (measurements).** When `body()` gives a callable, the session runs it on route-run in the place of `walker.run()`, after the recorder and the time limit have started. When it returns by itself the run ends with exit 0 and the reason `plan_done`; a stop, a safety cause and an exception in it map as they do for the walker.
   The walker's release guard lives in `RouteWalker.run`, so `FarmExtras` brings its own for this case: after a stop it calls `InputLayer.release_all()` every 50 ms until the callable has returned.
@@ -832,7 +833,7 @@ class RunEvent: ...                                            # exists; two mor
 | `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` | `src/farm/start.py` | B6 | route-run | B2 | `Failure`; `close_run` never raises |
 | `NeedsLook`, `mark_running`, `read_needs_look`, `clear_after_person_looked`, `clear_after_agent_look` | `src/farm/needs_look.py` | B6 | route-run writes, Tk reads and clears; the agent's command clears too | B2, B7 | a damaged file counts as present |
 | `HumanInputWatch`, `idle_seconds`, `FocusKeeper` | `src/farm/human_input.py`, `focus.py` | B6 | human-input; route-run | B2 (starts and stops them) | `Failure`; `idle_seconds` gives `None`, which counts as "not idle" |
-| `Mode`, `FarmStatus`, `FarmExtras`, `FarmSettings`, `MeasureParts`, `FarmParts`, `make_farm_session` | `src/farm/extras.py`, `session.py` | B2 | route-run; `make_farm_session` on Tk or the command line | B7, B9 | `Failure[str]` from `make_farm_session` |
+| `Mode`, `FarmStatus`, `FarmExtras`, `FarmSettings`, `MeasureParts`, `FarmParts`, `make_farm_session` | `src/farm/status.py` (`Mode`, `FarmStatus`), `extras.py`, `session.py` | B2 | route-run; `make_farm_session` on Tk or the command line | B7, B9 | `Failure[str]` from `make_farm_session` |
 | `CastRecord`, `DrinkRecord`, `RuneVisitRecord`, `HudRecord`, `SafetyRecord`, `MeasureRecord` | `src/farm/records.py` | B2 | route-run, and the reporting thread for `SafetyRecord` | B6, B9 (writes `MeasureRecord`) | |
 | `FarmLog` | `src/farm/farm_log.py` | B9 | any thread (it has its own lock) | B2, B6 | `Failure[str]`; the run goes on, one log line |
 
@@ -1018,7 +1019,9 @@ class MoveKeys:                                         # which keys a class nee
     teleport: Key | None = Key.E                        # None = the class has no teleport
     up: Key | None = None                               # the key of an up jump that has one of its own, or of the skill in "jump_up_key"
 class InputLayer:
-    def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys()) -> None
+    def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys(), stopped: Callable[[], bool] | None = None) -> None
+        # stopped: asked after the reaction wait, right before link.play; True = Failure(ABORTED) and nothing is sent (B2a P1). Farm runs pass the run's stop flag:
+        # without it a key can go down up to 1.0 s after a stop, for up to 0.15 s
     def cast(self, key: Key, *, hold_with: Key | None = None, hold_ms: float | None = None, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]
         # one press of key; hold_with goes down before it and up after it (the skill's arrow, or an arrow to turn); hold_ms None = drawn from TimingModel
     def switch_window(self, n: int) -> Result[ActionRecord, InputError]      # Alt held, Tab n times, 1 <= n <= 7
@@ -1067,7 +1070,7 @@ class RuneRunExtras: ...                    # exists
     def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None      # after a solve: walks to the blue node at pos with the trip's walker. None = she is there; UNREACHED = farm on without the wait; else the run is ending, as after visit
 ```
 
-`src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on.
+`src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult` gets the new last field `tries: int = 0`, the tries of this visit as C6 counts them; `attempts` stays the number of rounds (B2a P5). `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on.
 
 **Farm maps (`src/farm/plan.py`, DES-B8).**
 
@@ -1157,7 +1160,7 @@ class FocusKeeper:
 **Engine, session and records (`src/farm/`, DES-B2; `FarmLog`: DES-B9).**
 
 ```python
-class Mode(Enum): FARM = "farm"; RUNE = "rune"
+class Mode(Enum): FARM = "farm"; RUNE = "rune"        # Mode and FarmStatus are defined in src/farm/status.py; extras.py and session.py re-export them (B2a P2: else engine.py and extras.py import each other)
 @dataclass(frozen=True)
 class FarmStatus:                                               # a snapshot for the status line, made on route-run
     t_ns: int; mode: Mode; lap: int
