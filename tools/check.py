@@ -5,15 +5,16 @@
     python tools/check.py --keep-going    do not stop pytest when ruff, basedpyright or lint-imports fails
     python tools/check.py --one-process   everything one after the other and all tests in one pytest process, in pytest's
                                           own order: for hunting a test that depends on another (it takes much longer)
-    python tools/check.py --groups N      another number of test groups (fewer when memory is short)
+    python tools/check.py --groups N      this number of test groups, whatever memory is free
 
 Runs from any directory. Every tool runs from the repo root, because basedpyright finds the third-party packages
 through `venvPath = "."` in pyproject.toml. The tools come from the environment of the running interpreter
 (`Path(sys.executable).parent`), so the venv does not have to be activated:
 `.venv\\Scripts\\python.exe tools/check.py` works as it is.
 
-How the tests run. The test files are split into GROUPS groups of about equal length, each its own pytest process with
-its own `--basetemp` and cache folder; they run beside ruff, basedpyright and lint-imports. A test file is put in a
+How the tests run. The test files are split into groups of about equal length, each its own pytest process with its own
+`--basetemp` and cache folder; they run beside ruff, basedpyright and lint-imports. There are GROUPS groups, or as many
+fewer as it takes to leave KEEP_FREE_GB of the PC's memory free, going by what is free at the start (at least one). A test file is put in a
 group by itself, so a new one needs no edit here (SECONDS only balances the groups: a file missing there counts as
 DEFAULT_S). The tests that measure real time run ALONE, one after the other, when everything else has ended: those
 named in ALONE, and every test with `@pytest.mark.alone` (use the marker for a new one). One more pytest process only
@@ -29,6 +30,7 @@ baseline when a baselined error disappears, so commit the file with your change.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -46,6 +48,9 @@ REPO = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(sys.executable).parent
 
 GROUPS = 5
+KEEP_FREE_GB = 4.0  # of the PC's memory, for the game and whatever else is open
+OTHERS_GB = 1.5  # what ruff, basedpyright, lint-imports and the collecting pytest take together
+GROUP_GB = 1.0  # what one test group takes at its peak
 DEFAULT_S = 1.0
 # Seconds of the longer test files in one full run, without their ALONE tests. Only the balance hangs on it.
 SECONDS: dict[str, float] = {
@@ -153,6 +158,25 @@ def split(files: Iterable[str], groups: int, seconds: Mapping[str, float]) -> li
         loads[least] += seconds.get(file, DEFAULT_S)
         out[least].append(file)
     return [sorted(group) for group in out if group]
+
+
+class _MemoryStatus(ctypes.Structure):  # Windows' MEMORYSTATUSEX
+    _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                *((name, ctypes.c_uint64) for name in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+                                                       "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual"))]
+
+
+def free_memory_gb() -> float:
+    """The PC's free memory as one number from Windows (it looks at no program)."""
+    status = _MemoryStatus(dwLength=ctypes.sizeof(_MemoryStatus))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError()
+    return status.ullAvailPhys / 2**30
+
+
+def groups_for(free_gb: float) -> int:
+    """How many test groups leave KEEP_FREE_GB free: GROUPS at most, and one however little is free."""
+    return max(1, min(GROUPS, int((free_gb - KEEP_FREE_GB - OTHERS_GB) / GROUP_GB)))
 
 
 def count_problems(collected: Sequence[str], ran: Sequence[str]) -> list[str]:
@@ -401,9 +425,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-going", action="store_true", help="run the tests even after another check fails")
     parser.add_argument("--one-process", action="store_true", help="no groups: one check after the other, all tests in "
                         "one pytest process in its own order (to hunt a test that depends on another)")
-    parser.add_argument("--groups", type=int, default=GROUPS, metavar="N", help=f"test groups at a time (default {GROUPS})")
+    parser.add_argument("--groups", type=int, metavar="N", help=f"test groups at a time (default: {GROUPS}, or as many "
+                        f"fewer as leave {KEEP_FREE_GB:g} GB of memory free)")
     args = parser.parse_args(argv)
-    if args.groups < 1:
+    if args.groups is not None and args.groups < 1:
         parser.error("--groups must be at least 1")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -414,7 +439,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.one_process:
             failed = _run_one_process(args.full, args.keep_going, folder)
         else:
-            failed = _run_side_by_side(args.full, args.keep_going, args.groups, folder)
+            groups = args.groups
+            if groups is None:
+                free_gb = free_memory_gb()
+                groups = groups_for(free_gb)
+                if groups < GROUPS:
+                    print(f"NOTE  {groups} test group{'s' if groups > 1 else ''} instead of {GROUPS}: {free_gb:.1f} GB of "
+                          f"memory is free and {KEEP_FREE_GB:g} GB are to stay free", flush=True)
+            failed = _run_side_by_side(args.full, args.keep_going, groups, folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     total = time.perf_counter() - started

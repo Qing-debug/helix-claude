@@ -37,6 +37,19 @@ def test_a_new_test_file_is_found_and_grouped_without_a_list(tmp_path):
     assert sorted(f for g in check.split(found, 2, check.SECONDS) for f in g) == found
 
 
+# ---- how many groups the free memory allows ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("spare_gb, groups", [(-3.0, 1), (0.0, 1), (0.99, 1), (2.0, 2), (2.99, 2), (4.0, 4), (50.0, 4)])
+def test_the_groups_leave_the_reserve_free_and_there_is_always_one(monkeypatch, spare_gb, groups):
+    monkeypatch.setattr(check, "GROUPS", 4)
+    monkeypatch.setattr(check, "GROUP_GB", 1.0)
+    assert check.groups_for(check.KEEP_FREE_GB + check.OTHERS_GB + spare_gb) == groups
+
+
+def test_the_free_memory_is_a_plausible_number_of_gb():
+    assert 0 < check.free_memory_gb() < 4096
+
+
 # ---- which tests run alone -----------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("nodeid, alone", [
@@ -98,18 +111,18 @@ def tiny(tmp_path, monkeypatch, capfd):
     monkeypatch.setenv("PYTHONPATH", str(check.REPO))  # the tiny repo has no tools/check.py to load as a plugin
     monkeypatch.setattr(check, "REPO", tmp_path)
     monkeypatch.setattr(check, "_baseline_warning", lambda: None)
-    codes = {"ruff check .": 0, "basedpyright": 0, "lint-imports --no-cache": 0}
+    static_codes = {"ruff check .": 0, "basedpyright": 0, "lint-imports --no-cache": 0}
     monkeypatch.setattr(check, "_static_steps", lambda: [
-        (name, [sys.executable, "-c", f"print('{name} says'); raise SystemExit({code})"]) for name, code in codes.items()])
+        (name, [sys.executable, "-c", f"print('{name} says'); raise SystemExit({code})"]) for name, code in static_codes.items()])
     (tmp_path / "pytest.ini").write_text(
         "[pytest]\ntestpaths = tests\naddopts = --strict-markers\nmarkers =\n    slow: x\n    alone: x\n")
     (tmp_path / "tests").mkdir()
 
-    def run(files, *args, **static_codes):
-        codes.update({k: v for k, v in zip(codes, static_codes.get("codes", (0, 0, 0)))})
+    def run(files, *args, codes=(0, 0, 0), groups=2):
+        static_codes.update(zip(static_codes, codes))
         for name, text in files.items():
             (tmp_path / "tests" / name).write_text(textwrap.dedent(text))
-        code = check.main(["--groups", "2", *args])
+        code = check.main([*(["--groups", str(groups)] if groups else []), *args])
         return code, capfd.readouterr().out
 
     return run
@@ -130,6 +143,19 @@ def test_a_green_run_adds_up_the_groups_and_the_alone_part(tiny):  # the second 
     # none of the real suite's ALONE tests is in the tiny one: each is named, and that alone fails nothing
     assert sum(line.startswith("WARNING: ALONE ") for line in lines) == len(check.ALONE) == len(lines) - 5
     assert lines[-1].startswith("ALL PASS  (fast, total ")
+
+
+@pytest.mark.slow
+def test_too_little_free_memory_means_fewer_groups_and_says_so(tiny, monkeypatch):
+    monkeypatch.setattr(check, "free_memory_gb", lambda: 0.5)
+    files = {"test_a.py": OK, "test_b.py": OK}
+    code, out = tiny(files, groups=None)
+    assert code == 0, out
+    assert f"NOTE  1 test group instead of {check.GROUPS}: 0.5 GB of memory is free" in out
+    assert "2 passed (group1" in out and "group2" not in out
+    code, out = tiny(files)  # a number given by hand is taken as it is
+    assert code == 0, out
+    assert "NOTE" not in out and "group2" in out
 
 
 @pytest.mark.slow
