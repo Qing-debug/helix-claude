@@ -14,6 +14,8 @@ from src.classes.table import CLASS_TABLE
 from src.controller.controller import MapleAgent
 from src.input.protocol import Key
 from src.route import session
+from src.route.sim import recovery as sim_recovery
+from src.route.sim import run as sim_run
 from src.route.locate import attach
 from src.route.params import MovementParams, params_for, validate, vertical_reach_px
 from src.route.route_graph import EdgeKind, RouteGraph
@@ -236,3 +238,19 @@ def test_the_world_lets_a_teleport_down_fall_past_its_own_reach():
 
     assert seconds() == pytest.approx(0)
     assert seconds(reach_down=5) == pytest.approx(0)
+
+
+def test_the_simulated_worlds_get_the_reach_down_of_the_run(monkeypatch):
+    """The world of the run, and those of the recovery check, which replays the legs that had an error (B10aR m4)."""
+    made = {sim_run: [], sim_recovery: []}
+    for module, worlds in made.items():
+        class Noted(SimWorld):
+            def __init__(self, *args, worlds=worlds, **kwargs):
+                super().__init__(*args, **kwargs)
+                worlds.append((self.reach_v, self.reach_down))
+
+        monkeypatch.setattr(module, "SimWorld", Noted)
+    params = MovementParams(up_reach_px=20, down_teleport_px=23)
+    assert is_successful(run_sim(FIXTURES / FF2, FIXTURES / "ff2_terrain.json", laps=3, seed=1, params=params))
+    assert {module.__name__: set(worlds) for module, worlds in made.items()} == {
+        sim_run.__name__: {(20, 23)}, sim_recovery.__name__: {(20, 23)}}
