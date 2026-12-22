@@ -3,7 +3,7 @@
 Each `firmware/test/test_*.cpp` is compiled with the command in firmware/README.md ("Host tests"):
 `g++ -std=c++17 -Wall -Werror -I firmware/Helix_BLE <source> -o <exe>`, with the executable in `tmp_path`, then run. It
 must exit 0 and print `ALL PASS`. `test_protocol.cpp` reads the golden vectors in `firmware/test/vectors.json`, the file
-`tests/input/test_protocol.py` reads too (that file's 10 skipped tests are the vectors only the board can run).
+`tests/input/test_protocol.py` reads too (that file's 13 skipped tests are the vectors only the board can run).
 
 Host compile only: nothing here builds the sketch, uses `arduino-cli`, or touches a board. Without g++ on PATH the
 compile-and-run test is skipped, with the reason below. It is marked `slow` (a g++ build of each source).

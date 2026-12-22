@@ -1,4 +1,8 @@
-"""Wire protocol v1, PC side (plan C1 / C3). Pure: no I/O. Mirrors firmware/Helix_BLE/protocol.h.
+"""Wire protocol version 2, PC side. Pure: no I/O. Mirrors firmware/Helix_BLE/protocol.h.
+
+A schedule is a list of `Step`s, each with the mask of the keys that are down after it; on the wire each step is one
+key event (`DOWN_BIT` | key code). Frozen for every later version, so that any PC can name any board as too old or too
+new: the first four bytes of a command (ver, op, seq) and the whole REJECTED answer.
 
 All multi-byte fields are little-endian. Shared golden vectors: firmware/test/vectors.json.
 """
@@ -10,17 +14,21 @@ from enum import IntEnum, IntFlag
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-VER = 1
+VER = 2
 OP_PLAY, OP_RELEASE_ALL, OP_PING = 0x01, 0x02, 0x03
 KIND_ACCEPTED, KIND_DONE, KIND_REJECTED, KIND_PONG = 0x81, 0x82, 0x83, 0x84
 
+DOWN_BIT = 0x80  # of a step's event byte: the key goes down; clear: it goes up
+MOD_MIN = 0x78  # the key code of modifier bit 0 (left Ctrl)
+
 MAX_STEPS = 16
+MAX_KEYS_DOWN = 6  # places for keys in a HID keyboard report; the modifiers have their own byte
 MAX_STEP_DELTA = 65_535  # u16 field; PC-side per-step cap (PA-adj1-D2)
 MAX_TOTAL_DELTA = 100_000  # 10 s in 100 us units
 _FAIL_STEP_NONE = 0xFF
 
 _HEADER = struct.Struct("<BBH")  # ver, op/kind, seq
-_STEP = struct.Struct("<HB")  # delta_100us, mask
+_STEP = struct.Struct("<HB")  # delta_100us, event
 _ACCEPTED = struct.Struct("<BBHI")
 _DONE_HEAD = struct.Struct("<BBHBBhIB")  # ... status, fail_step, rc, t0_us, n
 _REJECTED = struct.Struct("<BBHB")
@@ -134,8 +142,7 @@ class Key(IntFlag):
     SLASH = 1 << 74
 
 
-# HID usage of page 0x07 (0x04 to 0x65), or 0x78 + n for modifier bit n of report byte 0. Wire version 1 carries only
-# the seven old keys: validate_schedule refuses the others.
+# The key code of a PLAY step: the HID usage of page 0x07 (0x04 to 0x65), or MOD_MIN + n for modifier bit n.
 CODE_BY_KEY: dict[Key, int] = {
     Key.LEFT: 0x50, Key.RIGHT: 0x4F, Key.UP: 0x52, Key.DOWN: 0x51, Key.E: 0x08, Key.ALT: 0x7A, Key.SPACE: 0x2C,
     Key.A: 0x04, Key.B: 0x05, Key.C: 0x06, Key.D: 0x07, Key.F: 0x09, Key.G: 0x0A, Key.H: 0x0B, Key.I: 0x0C, Key.J: 0x0D,
@@ -151,6 +158,8 @@ CODE_BY_KEY: dict[Key, int] = {
     Key.MINUS: 0x2D, Key.EQUALS: 0x2E, Key.LEFT_BRACKET: 0x2F, Key.RIGHT_BRACKET: 0x30, Key.BACKSLASH: 0x31,
     Key.SEMICOLON: 0x33, Key.QUOTE: 0x34, Key.GRAVE: 0x35, Key.COMMA: 0x36, Key.PERIOD: 0x37, Key.SLASH: 0x38,
 }
+_ALL_KEYS = sum(CODE_BY_KEY)
+_MODIFIERS = sum(key for key, code in CODE_BY_KEY.items() if code >= MOD_MIN)
 
 # A key's name is its member name, except the digits: "1", never "N1".
 _KEY_BY_NAME: dict[str, Key] = {
@@ -209,6 +218,7 @@ class Done:
 class Rejected:
     seq: int
     reason: int
+    board_ver: int = VER  # the wire version of the board that refused
 
 
 @dataclass(frozen=True)
@@ -226,8 +236,10 @@ class Pong:
 
 
 def validate_schedule(steps: Sequence[Step]) -> Result[None, str]:
-    """Return the first failure, in the order proto::parse checks (protocol.h:40-45):
-    (1) step count; (2) per step, in order: bit 7, per-step delta, exactly one key changed; (3) last mask; (4) total delta."""
+    """Return the first failure, in this order: (1) step count; (2) per step: unknown key, per-step delta, exactly one
+    key changed, at most six keys down (modifiers not counted); (3) last mask; (4) total delta. The board checks its
+    events by the same rules (protocol.h `parse`); there "exactly one key" reads: no down of a key that is down, no up
+    of a key that is up."""
     n = len(steps)
     if not 1 <= n <= MAX_STEPS:
         return Failure(f"step count {n} outside 1..{MAX_STEPS}")
@@ -235,13 +247,15 @@ def validate_schedule(steps: Sequence[Step]) -> Result[None, str]:
     total = 0
     for i, s in enumerate(steps):
         mask = int(s.mask)
-        if mask & ~0x7F:
-            return Failure(f"step {i}: mask bit 7 (and above) must be 0, got {mask:#x}")
+        if mask & ~_ALL_KEYS:
+            return Failure(f"step {i}: unknown key in mask {mask:#x}")
         if not 0 <= s.delta_100us <= MAX_STEP_DELTA:
             return Failure(f"step {i}: per-step delta {s.delta_100us} outside 0..{MAX_STEP_DELTA}")
         changed = prev ^ mask
         if changed == 0 or changed & (changed - 1):
             return Failure(f"step {i}: must change exactly one key, changed mask {changed:#x}")
+        if (mask & ~_MODIFIERS).bit_count() > MAX_KEYS_DOWN:
+            return Failure(f"step {i}: more than six keys down at once (modifiers not counted), mask {mask:#x}")
         prev = mask
         total += s.delta_100us
     if prev != 0:
@@ -255,7 +269,12 @@ def encode_play(seq: int, steps: Sequence[Step]) -> Result[bytes, str]:
     checked = validate_schedule(steps)
     if not is_successful(checked):
         return Failure(checked.failure())
-    body = b"".join(_STEP.pack(s.delta_100us, int(s.mask)) for s in steps)
+    body = b""
+    prev = Key(0)
+    for s in steps:
+        changed = Key(prev ^ s.mask)  # exactly one key: checked above
+        body += _STEP.pack(s.delta_100us, CODE_BY_KEY[changed] | (DOWN_BIT if s.mask & changed else 0))
+        prev = s.mask
     return Success(_HEADER.pack(VER, OP_PLAY, seq & 0xFFFF) + bytes([len(steps)]) + body)
 
 
@@ -271,6 +290,8 @@ def decode_notification(data: bytes) -> Result[Accepted | Done | Rejected | Pong
     if len(data) < _HEADER.size:
         return Failure(f"notification too short: {len(data)} bytes")
     ver, kind, seq = _HEADER.unpack_from(data)
+    if kind == KIND_REJECTED and len(data) == _REJECTED.size:  # the same in every version: it names the board's
+        return Success(Rejected(seq, _REJECTED.unpack(data)[3], ver))
     if ver != VER:
         return Failure(f"unsupported notification version {ver}")
     if kind == KIND_ACCEPTED:
@@ -286,9 +307,7 @@ def decode_notification(data: bytes) -> Result[Accepted | Done | Rejected | Pong
         late = struct.unpack_from(f"<{n}H", data, _DONE_HEAD.size)
         return Success(Done(seq, status, None if fail_step == _FAIL_STEP_NONE else fail_step, rc, t0_us, late))
     if kind == KIND_REJECTED:
-        if len(data) != _REJECTED.size:
-            return Failure(f"REJECTED must be {_REJECTED.size} bytes, got {len(data)}")
-        return Success(Rejected(seq, _REJECTED.unpack(data)[3]))
+        return Failure(f"REJECTED must be {_REJECTED.size} bytes, got {len(data)}")
     if kind == KIND_PONG:
         if len(data) != _PONG.size:
             return Failure(f"PONG must be {_PONG.size} bytes, got {len(data)}")

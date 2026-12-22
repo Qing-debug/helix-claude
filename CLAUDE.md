@@ -46,7 +46,7 @@ python -m src.route.sim.run --laps 20 --seed 1 --min-single-error-legs 0   # sim
 python -m src.route.sim.run --laps 20 --seed 2 --min-single-error-legs 0 --real-ground   # the same on Fossil Foundry 2's real ground (H86): 6/6 PASS, 351 moves, 20 no-ops, 0 drops, 51 teleports down, 4 knockbacks, 1 rope grab, 2 jump-offs, 0 off map, 262.2129 s of simulated time, measured at 582202a and the same at 6e14c2e (ropes from the fixture rope file, H88, H93; the preset's sideways teleport extra is 0.0, H103)
 ```
 
-`tools/check.py` uses the tools next to the running interpreter, so `.venv\Scripts\python.exe tools/check.py` works without activating the venv. basedpyright runs against `.basedpyright/baseline.json`; how to keep it right is in `tests/CLAUDE.md`. Every test passes except the 10 skipped wire-only rejects in `tests/input/test_protocol.py` (`tests/CLAUDE.md` says where they really run).
+`tools/check.py` uses the tools next to the running interpreter, so `.venv\Scripts\python.exe tools/check.py` works without activating the venv. basedpyright runs against `.basedpyright/baseline.json`; how to keep it right is in `tests/CLAUDE.md`. Every test passes except the 13 skipped wire-only rejects in `tests/input/test_protocol.py` (`tests/CLAUDE.md` says where they really run).
 
 A command that imports `src` under `python -I` must add the repo root to `sys.path` itself, because `-I` drops the current directory: `python -I -c "import sys; sys.path.insert(0, '.'); import src.gui.map_editor"`.
 

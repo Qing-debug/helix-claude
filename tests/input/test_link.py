@@ -17,7 +17,7 @@ from returns.pipeline import is_successful
 
 from src.input import link as L
 from src.input.link import BleLink, InputError
-from src.input.protocol import OP_PING, OP_PLAY, OP_RELEASE_ALL, Key, Step
+from src.input.protocol import OP_PING, OP_PLAY, OP_RELEASE_ALL, VER, Key, Step
 
 REPO = Path(__file__).resolve().parents[2]
 LOGGER = "src.input.link"
@@ -26,19 +26,19 @@ LOGGER = "src.input.link"
 
 
 def n_accepted(seq, t0=1000):
-    return struct.pack("<BBHI", 1, 0x81, seq, t0)
+    return struct.pack("<BBHI", VER, 0x81, seq, t0)
 
 
 def n_done(seq, status=0, n=1, fail_step=0xFF, rc=0, t0=1000):
-    return struct.pack("<BBHBBhIB", 1, 0x82, seq, status, fail_step, rc, t0, n) + struct.pack(f"<{n}H", *[0] * n)
+    return struct.pack("<BBHBBhIB", VER, 0x82, seq, status, fail_step, rc, t0, n) + struct.pack(f"<{n}H", *[0] * n)
 
 
 def n_rejected(seq, reason):
-    return struct.pack("<BBHB", 1, 0x83, seq, reason)
+    return struct.pack("<BBHB", VER, 0x83, seq, reason)
 
 
 def n_pong(seq, mtu=247, flags=0x0F):
-    return struct.pack("<BBHHHHHBI", 1, 0x84, seq, 6, 0, 400, mtu, flags, 123)
+    return struct.pack("<BBHHHHHBI", VER, 0x84, seq, 6, 0, 400, mtu, flags, 123)
 
 
 def tap_steps(ms=10):
@@ -940,8 +940,8 @@ def test_late_done_completes_nothing(link, board):
 
 
 def test_malformed_frames_are_logged_and_dropped(link, board, caplog):
-    bad_version = b"\x02\x81" + struct.pack("<HI", 0, 0)
-    truncated = b"\x01\x81\x00"
+    bad_version = b"\x01\x81" + struct.pack("<HI", 0, 0)
+    truncated = b"\x02\x81\x00"
 
     async def play(client, seq, data):
         loop = asyncio.get_running_loop()
@@ -960,7 +960,7 @@ def test_malformed_frames_are_logged_and_dropped(link, board, caplog):
 
 def test_malformed_frame_instead_of_accepted_is_ack_timeout(link, board):
     async def play(client, seq, data):
-        asyncio.get_running_loop().call_later(0.005, client.notify, b"\x01\x81\x00")
+        asyncio.get_running_loop().call_later(0.005, client.notify, b"\x02\x81\x00")
 
     board.play = play
     assert link.play(tap_steps()).failure() == InputError.ACK_TIMEOUT
