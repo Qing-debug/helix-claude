@@ -136,6 +136,8 @@ def test_hash_ignores_line_endings(tmp_path):
     assert csv_sha256(lf) == csv_sha256(crlf)
     assert csv_sha256(lf) != csv_sha256(other_size)   # a comment counts
     assert len(csv_sha256(lf)) == 64
+    lone_cr = make_map(tmp_path, "cr.csv", CSV_TEXT.replace("100,60", "100\r,60"))
+    assert csv_sha256(lf) != csv_sha256(lone_cr)      # only a CR before an LF is a line ending
 
     csv_path, farm, plan = saved(tmp_path)
     csv_path.write_bytes(CSV_TEXT.replace("\n", "\r\n").encode("utf-8"))
@@ -151,7 +153,7 @@ def test_changed_map_is_refused(tmp_path):
     message = refused(load(farm, csv_path))
 
     assert message.startswith(str(farm))
-    assert "has changed since this farm file was made" in message
+    assert "  - the map file test_map.csv has changed since this farm file was made" in message.splitlines()
     assert f"python tools/map_setup.py restamp --map {csv_path} --class kanna" in message
     assert "python tools/map_setup.py farm" in message   # for a stop that moved
 
@@ -164,6 +166,7 @@ def test_a_missing_map_csv_is_refused(tmp_path):
     message = refused(load_farm_file(farm, node_map, "kanna"))
 
     assert message.startswith(str(farm)) and str(csv_path) in message and "How to fix it" in message
+    assert message.splitlines()[1].startswith("  - its map file test_map.csv could not be read: ")
 
 
 def test_other_class_is_refused(tmp_path):
@@ -227,6 +230,23 @@ def test_the_command_quotes_a_path_with_a_space(tmp_path):
     assert f'--map "{csv_path}" --class kanna' in message
 
 
+@pytest.mark.parametrize("name", ["map(2).csv", "a&b.csv", "a;b.csv", "it's.csv"])
+def test_the_command_quotes_a_path_powershell_would_split(tmp_path, name):
+    farm = farm_path_for(tmp_path / name, "kanna")
+
+    message = refused(read_farm_file(farm, "kanna"))
+
+    assert f'--map "{tmp_path / name}" --class kanna' in message
+
+
+def test_the_command_leaves_a_plain_path_unquoted():
+    farm = farm_path_for(Path("maps/plain_map-1.v2~Karte.csv"), "kanna")
+
+    message = refused(read_farm_file(farm, "kanna"))
+
+    assert f"--map {Path('maps/plain_map-1.v2~Karte.csv')} --class kanna" in message
+
+
 def test_a_file_that_cannot_be_read_is_refused(tmp_path):
     csv_path = make_map(tmp_path)
     farm = farm_path_for(csv_path, "kanna")
@@ -237,14 +257,18 @@ def test_a_file_that_cannot_be_read_is_refused(tmp_path):
     assert message.startswith(str(farm)) and "could not be read" in message and "How to fix it" in message
 
 
+DAMAGED = "the file is damaged or half written: it cannot be read as a farm file"
+NOT_A_FARM_FILE = "the file is not a farm file"
+
+
 @pytest.mark.parametrize("content, expected", [
-    (b"", "not JSON"),
-    (b'{"format": "helix-farm", "version": 1, "stops": [{"ind', "not JSON"),   # a half-written file
-    (b"\xff\xfe\x00", "not JSON"),
-    (b"[" * 100_000, "not JSON"),
-    (b"[1, 2]", "not a JSON object"),
-    (b'{"version": 1}', '"format" must be "helix-farm"'),
-    (b'{"format": "helix-ropes", "version": 1}', '"format" must be "helix-farm"'),
+    (b"", DAMAGED + " (line 1, column 1: "),
+    (b'{"format": "helix-farm", "version": 1, "stops": [{"ind', DAMAGED + " (line 1, column "),   # a half-written file
+    (b"\xff\xfe\x00", DAMAGED),
+    (b"[" * 100_000, DAMAGED),
+    (b"[1, 2]", NOT_A_FARM_FILE),
+    (b'{"version": 1}', NOT_A_FARM_FILE),
+    (b'{"format": "helix-ropes", "version": 1}', NOT_A_FARM_FILE),
     (b'{"format": "helix-farm"}', '"version" must be the whole number 1'),
     (b'{"format": "helix-farm", "version": true}', '"version" must be the whole number 1'),
     (b'{"format": "helix-farm", "version": 0}', '"version" must be the whole number 1'),
@@ -280,6 +304,23 @@ def test_unknown_key_names_it(tmp_path):
     assert 'unknown key "safespot"' in message
     assert 'stop 2 at (30, 5): unknown key "atacks"' in message
     assert 'stop 2 at (30, 5): "attacks" is missing' in message
+
+
+@pytest.mark.parametrize("once, twice, key", [
+    ('"attacks": 2,', '"attacks": 2, "attacks": 9,', "attacks"),                      # in a stop
+    ('"class_key": "kanna",', '"class_key": "hero", "class_key": "kanna",', "class_key"),
+], ids=["in a stop", "at the top"])
+def test_a_key_written_twice_is_refused(tmp_path, once, twice, key):
+    """json.loads keeps the last of the two without a word, so a typing error would be ignored."""
+    csv_path, farm, _ = saved(tmp_path)
+    text = json.dumps(json.loads(farm.read_text(encoding="utf-8")))
+    assert text.count(once) == 1
+    farm.write_text(text.replace(once, twice), encoding="utf-8")
+
+    message = refused(load(farm, csv_path))
+
+    assert message.startswith(str(farm)) and "How to fix it" in message
+    assert f'  - the key "{key}" is written twice' in message.splitlines()
 
 
 @pytest.mark.parametrize("key", ["map_csv", "map_sha256", "minimap_size", "class_key", "stops", "portals"])
@@ -340,7 +381,7 @@ def test_a_bad_stop_value_is_refused(tmp_path, key, value):
 @pytest.mark.parametrize("key, value", [
     ("map_csv", ""), ("map_csv", "maps/test_map.csv"), ("map_csv", "..\\test_map.csv"), ("map_csv", "C:test_map.csv"),
     ("map_csv", ".."), ("map_csv", 3), ("map_sha256", "abc"), ("map_sha256", "g" * 64), ("map_sha256", None),
-    ("minimap_size", [0, 60]), ("minimap_size", [100.0, 60]), ("minimap_size", [100]), ("minimap_size", "100,60"),
+    ("minimap_size", [0, 60]), ("minimap_size", [100, 0]), ("minimap_size", [100.0, 60]), ("minimap_size", [100]), ("minimap_size", "100,60"),
     ("class_key", 5), ("class_key", ""), ("stops", {}), ("stops", [1]), ("safe_spot", [1]), ("safe_spot", "a"),
     ("portals", None), ("portals", [[1]]), ("portals", [5, 19]), ("game_px_per_minimap_px", 0),
     ("game_px_per_minimap_px", -16.0), ("game_px_per_minimap_px", True), ("game_px_per_minimap_px", float("nan")),
@@ -354,6 +395,34 @@ def test_a_bad_file_value_is_refused(tmp_path, key, value):
     message = refused(load(farm, csv_path))
 
     assert message.startswith(str(farm)) and key in message and "How to fix it" in message
+
+
+def test_a_bad_hash_is_explained_in_plain_words(tmp_path):
+    csv_path, farm, _ = saved(tmp_path)
+    edit(farm, lambda data: data.update(map_sha256="abc"))
+
+    message = refused(load(farm, csv_path))
+
+    assert 'map_sha256 must be the 64 letters and digits Helix wrote there, not "abc"' in message
+
+
+@pytest.mark.parametrize("length, cut", [(58, False), (59, True), (20_000, True)])
+def test_a_long_bad_value_is_cut_at_60_characters(tmp_path, length, cut):
+    csv_path, farm, _ = saved(tmp_path)
+    edit(farm, lambda data: data.update(stops="x" * length))
+    whole = json.dumps("x" * length)   # the two quotes count
+
+    message = refused(load(farm, csv_path))
+
+    shown = whole[:60] + "..." if cut else whole
+    assert f"  - stops must be a list of stops, not {shown}" in message.splitlines()
+
+
+def test_an_upper_case_hash_loads(tmp_path):
+    csv_path, farm, plan = saved(tmp_path)
+    edit(farm, lambda data: data.update(map_sha256=data["map_sha256"].upper()))
+
+    assert load(farm, csv_path).unwrap() == plan
 
 
 def test_the_edge_values_are_allowed(tmp_path):
@@ -419,6 +488,39 @@ def test_the_order_of_the_stops_is_the_order_of_the_blue_nodes(tmp_path):
     assert "stop 1 is (30, 5) here and (10, 5) in the map" in refused(load(farm, csv_path))
 
 
+BACK_AND_FORTH = """# minimap_size=100,60
+nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
+blue_node,"(30, 5)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(10, 5)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(20, 5)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(50, 20)",TRUE,FALSE,FALSE,FALSE
+"""
+
+
+def test_the_rotation_is_the_order_of_the_csv_not_left_to_right(tmp_path):
+    csv_path = make_map(tmp_path, text=BACK_AND_FORTH)
+    plan = default_plan(csv_path.name, csv_sha256(csv_path), (100, 60), "kanna", [(30, 5), (10, 5), (50, 20)])
+    farm = farm_path_for(csv_path, "kanna")
+    assert is_successful(save_farm_file(plan, farm))
+
+    assert load(farm, csv_path).unwrap() == plan
+
+
+# --- no class and no letter case is special --------------------------------------------------------------------------
+
+def test_a_made_up_class_round_trips(tmp_path):
+    csv_path, farm, plan = saved(tmp_path, class_key="made_up_class")
+
+    assert load(farm, csv_path, "made_up_class").unwrap() == plan
+
+
+@pytest.mark.skipif(os.name != "nt", reason="file names ignore the letter case on Windows only")
+def test_the_map_name_in_another_letter_case_is_the_same_map(tmp_path):
+    csv_path, _, plan = saved(tmp_path)
+
+    assert load(farm_path_for(tmp_path / "TEST_MAP.csv", "kanna"), csv_path).unwrap() == plan
+
+
 # --- restamp ---------------------------------------------------------------------------------------------------------
 
 def test_restamp_keeps_or_refuses(tmp_path):
@@ -463,26 +565,90 @@ def _no_replace(source: object, target: object) -> None:
     raise OSError(13, "Access is denied")
 
 
-def _half_write(self: Path, data: bytes) -> int:
-    with open(self, "wb") as file:
-        file.write(data[: len(data) // 2])
+class _HalfWritingFile:
+    """Stands in for `open` in plan.py: half of the bytes reach the file, then the disk is full."""
+
+    def __init__(self, path: Path, mode: str) -> None:
+        self.file = open(path, mode)
+
+    def __enter__(self) -> "_HalfWritingFile":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.file.close()
+
+    def write(self, data: bytes) -> int:
+        self.file.write(data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+
+def _no_fsync(descriptor: int) -> None:
     raise OSError(28, "No space left on device")
 
 
-@pytest.mark.parametrize("fault", ["replace", "half write"])
+@pytest.mark.parametrize("fault", ["replace", "half write", "fsync"])
 def test_failed_write_keeps_the_old_file(tmp_path, monkeypatch, fault):
     csv_path, farm, plan = saved(tmp_path)
     before = farm.read_bytes()
     changed = dataclasses.replace(plan, safe_spot=None)
     if fault == "replace":
         monkeypatch.setattr(os, "replace", _no_replace)
+    elif fault == "fsync":
+        monkeypatch.setattr(os, "fsync", _no_fsync)
     else:
-        monkeypatch.setattr(Path, "write_bytes", _half_write)
+        monkeypatch.setattr(plan_module, "open", _HalfWritingFile, raising=False)
 
     message = refused(save_farm_file(changed, farm))
 
     monkeypatch.undo()
     assert message.startswith(str(farm)) and "could not be written" in message
+    assert farm.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["test_map.csv", "test_map.kanna.farm.json"]
+
+
+def test_the_new_bytes_are_on_the_disk_before_they_replace_the_old_file(tmp_path, monkeypatch):
+    """Else a power cut just after a save can leave the new name with no bytes, and the old file is gone."""
+    _, farm, plan = saved(tmp_path)
+    steps: list[tuple[str, int]] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(descriptor: int) -> None:
+        steps.append(("fsync", os.fstat(descriptor).st_size))   # the size the system has: all of it, so flushed
+        real_fsync(descriptor)
+
+    def replace(source: Path, target: Path) -> None:
+        steps.append(("replace", Path(source).stat().st_size))
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+
+    assert is_successful(save_farm_file(dataclasses.replace(plan, safe_spot=None), farm))
+
+    size = farm.stat().st_size
+    assert steps == [("fsync", size), ("replace", size)]
+
+
+# R2 of the review: the writer refuses what the next read would refuse
+def _bad_stop(plan: FarmPlan, **values: Any) -> FarmPlan:
+    return dataclasses.replace(plan, stops=(dataclasses.replace(plan.stops[0], **values), *plan.stops[1:]))
+
+
+@pytest.mark.parametrize("spoil, expected", [
+    (lambda plan: _bad_stop(plan, attacks=50), "stop 1 at (10, 5): attacks must be a whole number from 0 to 20, not 50"),
+    (lambda plan: _bad_stop(plan, move_attack=float("nan")), "move_attack must be a number from 0 to 1, not NaN"),
+    (lambda plan: _bad_stop(plan, place=("oni", "oni")), 'place names "oni" twice'),
+    (lambda plan: dataclasses.replace(plan, map_sha256="abc"), "map_sha256 must be"),
+    (lambda plan: dataclasses.replace(plan, game_px_per_minimap_px=0.0), "game_px_per_minimap_px must be"),
+], ids=["attacks", "move_attack", "place", "hash", "scale"])
+def test_a_save_that_the_next_read_would_refuse_writes_nothing(tmp_path, spoil, expected):
+    _, farm, plan = saved(tmp_path)
+    before = farm.read_bytes()
+
+    message = refused(save_farm_file(spoil(plan), farm))
+
+    assert message.startswith(str(farm)) and expected in message
+    assert "nothing was written; correct these values and save again" in message
     assert farm.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["test_map.csv", "test_map.kanna.farm.json"]
 
