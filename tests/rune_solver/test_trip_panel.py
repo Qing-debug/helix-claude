@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import numpy as np
 import pytest
 from rune_fakes import FakeArrowDetector, FakeFrames, RecordingPanelDetector, attempt_result, outcome_read
-from test_trip import (E2E_ARROWS, E2E_PANEL, IN, KEYS_1, OUT, POLL_NS, READ_1, RUNE, S, O, Rig, _ff2, _icon, _ledge,
+from test_trip import (E2E_ARROWS, IN, KEYS_1, OUT, POLL_NS, READ_1, RUNE, S, O, Rig, _ff2, _icon, _ledge,
                        make, real_parts, run, sighting)
 
 from src.input.protocol import Key
@@ -266,7 +266,6 @@ def test_wrong_count_panel_is_waited_for(rg, monkeypatch, arrows, detail):
     assert [args for name, args, _ in rig.layer.calls] == [(Key.SPACE,)] * 2
     opened_ns = rig.parts[0].stamps[1]  # the first picture has no panel
     assert opened_ns + LIFE_NS <= rig.layer.times[1] < opened_ns + LIFE_NS + POLL_NS
-    assert E2E_PANEL is not None
 
 
 @pytest.mark.parametrize("arrows", [THREE, "out of memory"], ids=["wrong_count", "stage_b_fails"])

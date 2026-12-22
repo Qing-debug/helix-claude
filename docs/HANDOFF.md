@@ -40,7 +40,7 @@ Already reflected in the vision/specs unless noted:
 - **Keys:** teleport = arrow + `E`; jump `Alt`; drop through platform = `Down` + `Alt` (only where `can_fall = TRUE`); rune = `Space` then arrows left→right; walking = hold arrow. Walk vs teleport vs drop is Claude's choice.
 - **Map:** `maps/fossil_foundry_2.csv` (Riena Strait – Fossil Foundry 2, minimap 162×82), made by the user this session. `maps/` is gitignored. Two rotation legs have no path in the current graph — `(49,28)→(101,24)` (user: it's a walkable slope) and `(101,24)→(105,42)` (4 px offset). These are **test cases**: the bot must infer terrain from node layout; the user won't label slopes on other maps. Extra user config only if testing shows it's needed.
 - **Runtime transport is BLE only**; USB only for flashing/serial during development.
-- **Unattended events (Phase 1):** lie detector / whisper / white room → screenshot + log, then stop all input. Rune fail → retry after 8 s. Stuck / death / disconnect → nothing.
+- **Unattended events (Phase 1):** lie detector / whisper / white room → screenshot + log, then stop all input. Rune fail → retry after 2 s (0.5 s when the rune was not reached, H193). Stuck / death / disconnect → nothing.
 - **Human-like timing must not come from recordings of the user.**
 
 ## Facts found this session (sources in the vision/specs)

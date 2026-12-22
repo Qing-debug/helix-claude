@@ -132,7 +132,7 @@ while True:
 
 **`_finish(trip, outcome, lost)`**, in this order:
 1. `outcome in ENDS_THE_RUN` or `lost` → result at once, no more key.
-2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait or in step 1 of the next round, before that round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
+2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait, before the next round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
 3. `_back_onto_the_map`, now for every outcome that comes this far, in place of `_WALK_BACK = {SOLVED, RUNE_GONE}`. **Reason: a visit can now end `FAILED`, `NO_PANEL`, `UNREACHED` and so on, and farming goes on. When the rune lies on ground that only the trip graph has, the rotation walker cannot place her and would end the run `off_map` after a plain failed visit.** The conditions inside (own node added, map does not place the last read, `back_node` exists) stay.
 4. With a limit and not `SOLVED`: one line through `log`:
 
@@ -230,7 +230,7 @@ Today's watch can stop working without a word in any file: its thread ends, or i
 |---|---|
 | `trip.RuneTrip._back_onto_the_map`, `_WALK_BACK` | lists only `SOLVED` and `RUNE_GONE`; every other end of a limited visit would leave her off the map (2.3) |
 | `trip._retry_wait` | raises the record number before the wait: a visit that ends by time after the wait must take it back, or `attempts` is one too many |
-| B5a `_round` step 1 | the gone check comes before the panel wait, so `RUNE_GONE` can be returned with a panel open: `_finish` waits, not the round |
+| B5a `_round` step 2 | waits for an open panel before its own gone check, but `_retry_wait` has a gone check too and does not wait: `RUNE_GONE` from there can come with a panel open, so `_finish` waits |
 | `test_trip.test_a_new_trip_starts_with_no_failed_answers` | pins the opposite of §3.3, point 6, for a second trip of the same rune number. It is rewritten: same rune → the pairs stay; other place → empty. The supervised run changes with it, only for a rune that was wrongly solved |
 | `rotation._ENDS_THE_RUN` | `trip.py` cannot import it (a circle): the set moves to `trip.py` |
 | `RuneRunExtras.end_reason` | today only `_rotation.ended_by`; the tests put a `SimpleNamespace` there, so ask `_visit_ended_by` first and leave the rest |
