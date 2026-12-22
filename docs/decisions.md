@@ -3836,3 +3836,75 @@ Not adjudicated; proposed in `notes/ADJ268.md` and ruled in `ledger-DES.md`.
 Ruling: an agent stops a run through a stop file (proposed name `data/farm/stop_now`), never with Ctrl+C, so its stop is not recorded as a person's. A stop by an agent leaves the block of H186, so the end is looked at. The design unit DES-B6 builds it.
 
 Cost if wrong: a small build change. Undo: stop with Ctrl+C.
+
+## H190 (2026-12-22): The keyboard board reports a truthful identity, not another maker's (ruled by the orchestrator under H176)
+
+Not adjudicated; ruled in `ledger-DES.md`, case in `notes/DES-A-R.md` and `notes/DES-A-F.md`.
+
+Ruling: the board reports Espressif's Bluetooth SIG company id `0x02E5` with product 0. It does not report Apple's `0x05AC` (the library's default today), nor `303A:1001`, which belongs to the chip's USB debug unit and not to a keyboard.
+
+Reason: a truthful identity, and no copy of another maker's. State: not built; it needs a change in the board's library. Cost if wrong: a later small change and one reflash.
+
+## H191 (2026-12-22): A rune sign-off run with no labelled case is skipped, and an agent that has not seen the solver's answer makes the labels (ruled by the orchestrator under H176)
+
+The first part is page question orch259-2, adjudicated in `notes/R0.md`; the labels were ruled in `ledger-DES.md` without adjudication. It amends H158.
+
+Ruling: a sign-off run with no labelled case is skipped, not failed, and there must be at least 1 labelled case over all sign-off runs. An agent makes the labels from the saved pictures without seeing what the solver answered. The solver keeps its "accuracy unverified" label until Hong takes it off (H126).
+
+Cost if wrong: a run nobody labelled is skipped, or labels have to be redone. Undo: one sentence of plan text.
+
+## H192 (2026-12-22): Five fixes to how the bot handles a rune (ruled by the orchestrator under H176)
+
+Page questions orch263-1, -3, -4, -5 and orch259b-1, adjudicated in `notes/R0.md`.
+
+After the last arrow she steps away from the rune icon, then looks whether it is gone (orch263-1; his own idea of 14 December; about 1.5 s more per try). A look with the character within about 9 pixels of the rune does not count as "gone" (orch263-3). The step is sized as if a pet or summon is always out (orch263-4; an assumption of the orchestrator's, not a game fact from Hong). When Space opens no panel, she walks to the rune's spot and presses again, and the record notes it (orch263-5). The height check before Space stays (orch259b-1).
+
+None of it is built yet. Cost if wrong: a few seconds per try, or a solve noticed late. Undo: revert each change.
+
+## H193 (2026-12-22): A rune is tried again 2 s after a failed solve, and 0.5 s after "not reached" (ruled by the orchestrator under H176)
+
+Page question orch258-1, adjudicated in `notes/R0.md`. It amends the "every 8 seconds" of H157.
+
+Ruling: wait 2 s after a failed solve and 0.5 s after "not reached", in both kinds of run. Hong wrote on 14 December: "If fail, wait 2 seconds then retry step 2". With the 3 s spent looking for the outcome, that is 5 s, longer than the game's 4 s wait (H167).
+
+Cost if wrong: some presses land in the game's wait and open no panel. Undo: two numbers.
+
+## H194 (2026-12-22): After a solved rune the bot goes to stop 1, waits 7 s and starts the lap again from stop 1 (ruled by the orchestrator under H176)
+
+Page question orch258-2; adjudicated in `notes/R0.md`, where the adjudicator advised carrying on at once. The orchestrator overruled that and kept Hong's words.
+
+Hong wrote on 14 December: "If pass, return to the first most rotation node, wait 7 seconds (to guarantee all the mobs respawn), and start the traversal again". Ruling: that whole wish, including that the lap starts again from stop 1 (not with the next leg). The wait is the profile number `after_rune_wait_s`, 7; 0 means carry on at once. A measurement compares both on EXP per hour.
+
+Why not carry on at once: the gain is under 1% (about 7 to 10 s every 15 minutes) and rests on a community figure. It opens the walker's main loop (amends H76 and H157) through a second hook, `next_rotation`. Cost if wrong: those seconds per rune. Undo: set the wait to 0.
+
+## H195 (2026-12-22): When the bot cannot watch for other players, a supervised walk goes on with a warning and an unattended farm run ends (ruled by the orchestrator under H176)
+
+Page question orch264-2, adjudicated in `notes/R0.md`.
+
+Ruling: a walk with a person at the PC goes on and says "Not watching for other players: <reason>. The walk goes on, but it will not stop if another player comes." The second sentence's last part is not built yet. An unattended farm run ends instead and needs a look (H186).
+
+Cost if wrong: a supervised walk goes on unprotected until F12. Undo: end the walk with its own reason.
+
+## H196 (2026-12-22): The minimap-search lines wait for the one-tab screen, and the last line after 3 failed tries names the stop (ruled by the orchestrator under H176)
+
+Page questions orch262-1, orch262-2 and orch241-1, adjudicated in `notes/R0.md`. It amends H161.
+
+Nothing in the app shows the four minimap-search lines until the one-tab screen exists (design unit DES-B7); the terminal still prints them. During a run they go to the message list only, and the status line keeps "Running..." and the warnings. After 3 failed tries the last line says which stop, for example "stop 5", also built in DES-B7.
+
+Cost if wrong: the lines show only in the terminal until then. Undo: build the window side now.
+
+## H197 (2026-12-22): `p1-share`, the copy of Helix for sharing with other people, stays out of this run (ruled by the orchestrator under H176)
+
+Not adjudicated; a ruling from a standing fact in `ledger-DES.md`.
+
+Ruling: the branch is not merged into `p2-bot`, because Hong said "It only needs to work on my computer" (H168). The branch is kept, and his earlier wish to share Helix with other people is not removed.
+
+Cost if wrong: a later merge. Undo: merge it then.
+
+## H198 (2026-12-22): The bot is designed for every class, with only Kanna filled in and tested in this run (Hong, in chat)
+
+Decision (Hong), first message, verbatim: "keep in mind, the bot should work for all 40 characters of the game. So the bot shouldnt be harcoded to work with only kanna in mind, it should be flexible."
+
+Second message, verbatim: "we only have kanna to test currently so we wont be able to test other classes, i jsut wanted you ot keep in mind that we needed to design the bot such that we could select a character, customise the settings but have the main flow of it working in accordance to the specific setting of that character"
+
+In plain words (the orchestrator's reading): in the app Hong picks a character and changes its settings, and one shared main flow runs by those settings. Whatever differs between classes is data that a class brings; no part of the engine, routes, runes, safety, app or files may assume Kanna. Only Kanna is filled in and tested in this run; a test of another class needs that character on his account. It amends H168. Undo: Hong says so.
