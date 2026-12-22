@@ -65,6 +65,8 @@ BROKEN = {
     "fonts.hpmp": lambda d: d["fonts"]["hpmp"].update({"1": [".#/##"]}),        # 2 rows in a box of 8
     "fonts.exp": lambda d: d["fonts"]["exp"].update({"1": [".#/##/.#/.#/.#/.#/.##"]}),   # rows of unequal length
     "fonts.level": lambda d: d["fonts"].update(level={}),
+    "fonts.hpmp: no shape of '7'": lambda d: d["fonts"]["hpmp"].pop("7"),
+    "fonts.exp: no shape of '%'": lambda d: d["fonts"]["exp"].pop("%"),
     "exact_boxes": lambda d: d.update(exact_boxes=[[0, 0, 10]]),
     "gauges.kanna.oni": lambda d: d.update(gauges={"kanna": {"oni": {"box": [63, 310, 208, 535], "axis": "z",
                                                                        "fill": 100}}}),
@@ -78,6 +80,11 @@ def test_load_layout_names_file_and_entry(tmp_path, entry):
     assert not is_successful(result)
     message = result.failure()
     assert str(path) in message and entry in message, message
+
+
+def test_landmark_min_may_be_written_as_a_whole_1(tmp_path):
+    path = changed(tmp_path, lambda d: d.update(landmark_min=1))
+    assert load_layout(path).unwrap().landmark_min == 1
 
 
 def test_load_layout_names_a_missing_entry_and_an_unreadable_file(tmp_path):

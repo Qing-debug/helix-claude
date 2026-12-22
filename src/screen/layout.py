@@ -23,6 +23,7 @@ from src.screen.glyphs import LEVEL_MAX_DIFF, Font, Glyph, glyph, lit, picture_o
 from src.screen.types import Box
 
 DEFAULT_LAYOUT = Path(__file__).resolve().parents[2] / "assets" / "hud" / "gms_hud.json"
+NEEDED = {"hpmp": "0123456789/", "exp": "0123456789,.[]%", "level": ""}     # the level's digits are learnt as seen
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ def _layout(data: object, folder: Path) -> HudLayout:
     if not mask.any():
         raise _Wrong("landmark_mask: no pixel is set")
     share = value("landmark_min")
-    if not isinstance(share, float) or not 0 < share <= 1:
+    if not isinstance(share, (int, float)) or isinstance(share, bool) or not 0 < share <= 1:
         raise _Wrong(f"landmark_min: {share!r} is not a part from 0 to 1")
     hp, mp, exp = (_bar(data, key, size) for key in ("hp", "mp", "exp"))
     level_box = _box(value("level_box"), "level_box", size)
@@ -191,6 +192,10 @@ def _layout(data: object, folder: Path) -> HudLayout:
                "level": level_box[3] - level_box[1]}
     loaded = {name: _font(_entry(fonts, name, f"fonts.{name}"), f"fonts.{name}", height)
               for name, height in heights.items()}
+    for name, chars in NEEDED.items():
+        missing = set(chars) - {g.char for g in loaded[name]}
+        if missing:
+            raise _Wrong(f"fonts.{name}: no shape of {', '.join(map(repr, sorted(missing)))}")
     if mp.number_box[3] - mp.number_box[1] != heights["hpmp"]:
         raise _Wrong("mp.number_box: not as high as the hp one, which shares its font")
     exact = value("exact_boxes")

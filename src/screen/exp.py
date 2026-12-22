@@ -23,7 +23,9 @@ def accept_points(points: int, percent: float, bar_low: float, bar_high: float, 
     """Whether the printed number is believed, and the size to compare the next one with. `percent` is the printed
     percentage as a fraction; the bar lies from `bar_low` to `bar_high` (a bar with nothing filled says only "at most").
     A size off by more than 2 % is a misread digit, unless the level changed: the next level needs more."""
-    if percent >= 1 or not bar_low - BAR_AGREES <= percent <= bar_high + BAR_AGREES:
+    if percent >= 1 or points == 0 and percent >= SMALL_PERCENT:
+        return False, last
+    if not bar_low - BAR_AGREES <= percent <= bar_high + BAR_AGREES:
         return False, last
     if percent < SMALL_PERCENT:
         return True, last

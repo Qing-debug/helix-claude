@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from src.screen.bars import ReadMemory, read_bar, read_hud
+from src.screen.glyphs import lit
 from src.screen.layout import DEFAULT_LAYOUT, load_layout
 
 LAYOUT = load_layout(DEFAULT_LAYOUT).unwrap()
@@ -161,6 +162,24 @@ def test_fill_end_through_the_number_gives_the_bar(name):
     assert read(game, hp_max=2243).hp is None
 
 
+def test_rule_c_needs_a_bar_that_is_clean():
+    """A bar with a hole (a pale flash, a window) may end anywhere: it does not stand in for the number."""
+    game = hud.picture("wb-00708")
+    for row in LAYOUT.hp.bar_rows:
+        game[row, 600:606] = 100
+    assert read_bar(game, LAYOUT.hp).misfit == 6
+    assert read(game, hp_max=2268).hp is None
+
+
+def test_rule_c_needs_a_number_that_agrees_with_the_bar():
+    """A window that leaves the whole number but shortens the bar: forgiving its edge would read 2268/2268 beside a bar
+    at 80 %, so nothing is told."""
+    game = paint_hp("2268/2268", 0.8)
+    end = HP_X0 + read_bar(game, LAYOUT.hp).filled
+    game[718:723, end] = 255                                # the window's edge, lit in the number box
+    assert read(game, hp_max=2268).hp is None
+
+
 def test_the_maximum_is_remembered_from_a_number_that_agrees_with_its_bar():
     memory = ReadMemory()
     _, memory = read_hud(hud.picture("wb-00708"), LAYOUT, memory)
@@ -221,6 +240,31 @@ def test_exp_points_after_a_level_up():
     assert (readings.level, readings.exp_points) == (None, None)
     readings, memory = read_hud(bigger, LAYOUT, memory)
     assert (readings.level, readings.exp_points, memory.exp_level) == (53, 10_000, 53)
+
+
+def test_a_window_over_the_first_digit_is_not_believed():
+    """The first digit hidden, "98,602" reads "8,602": believed once, it would refuse every right number after it. A
+    window over the number lies over the bar too, so the bar is not clean."""
+    game = hud.picture("wb-00000")                          # 98,602 [82.35%]
+    first = int(np.flatnonzero(lit(game[759:766, 600:766], LAYOUT.white_min).any(axis=0))[0]) + 600
+    game[757:768, first - 1:first + 6] = 20
+    readings, memory = read_hud(game, LAYOUT, ReadMemory())
+    assert readings.exp_points is None and memory.exp_quotient is None
+    assert readings.exp == pytest.approx(0.8235)            # the percentage itself is whole
+
+
+@pytest.mark.parametrize("printed", ["0,900[16.16%]", "20,90[16.16%]", "20900,[16.16%]", "0[16.16%]"])
+def test_a_number_the_game_would_not_print_is_not_believed(printed):
+    game = paint_exp(hud.picture("wb-00430"), printed)
+    assert read(game).exp_points is None
+
+
+def test_exp_bar_with_a_hole_does_not_stand_in():
+    game = hud.picture("wb-00000")
+    hud.blank_box(game, LAYOUT.exp.number_box, LAYOUT.exp.bar_rows[0])
+    for row in LAYOUT.exp.bar_rows:
+        game[row, 300:310] = 100
+    assert read(game).exp is None
 
 
 def test_exp_falls_back_to_the_bar():

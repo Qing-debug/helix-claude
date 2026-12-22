@@ -20,7 +20,8 @@ DEAD_BAR_MAX = 0.02          # the printed 0 counts as death only with an empty 
 FILL_END_NEAR = 2            # rule c: columns around the bar's end that the fill's bright end may sit in
 
 _PAIR = re.compile(r"(0|[1-9]\d*)/([1-9]\d*)")              # no leading zero: the game prints none
-_EXP = re.compile(r"(\d[\d,]*)\[(\d+\.\d\d)%\]")
+# The number as the game prints it (thousands set off by commas, no leading zero): with a digit hidden it seldom is one.
+_EXP = re.compile(r"(0|[1-9]\d{0,2}(?:,\d{3})*)\[(\d+\.\d\d)%\]")
 
 
 @dataclass(frozen=True)
@@ -162,9 +163,10 @@ def read_hud(game: np.ndarray, layout: HudLayout, memory: ReadMemory) -> tuple[R
         exp = bar.fraction if bar.filled and bar.misfit <= MISFIT_MAX else None
     else:
         points, exp = printed
-        believed, exp_size = accept_points(points, exp, bar.low, bar.fraction, level, exp_size)
-        if believed:
-            exp_points = points
+        if bar.misfit <= MISFIT_MAX:       # a window over the number lies over the bar too
+            believed, exp_size = accept_points(points, exp, bar.low, bar.fraction, level, exp_size)
+            if believed:
+                exp_points = points
 
     remembered = ReadMemory(memory.hp_max if hp_max is None else hp_max, memory.mp_max if mp_max is None else mp_max,
                             level_now, exp_size, texts)
