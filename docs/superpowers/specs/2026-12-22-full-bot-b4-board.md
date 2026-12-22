@@ -124,7 +124,7 @@ Changes in `link.py` (all on the loop thread, no new lock):
 - `_on_notify`, `Rejected` branch: if `msg.reason == RejectReason.BAD_VERSION`, set `self._refused_by_version = msg.board_ver` before resolving. The field is `None` at the start of every `_connect_once`.
 - `_ready_wait`: after each `_ping_cmd`, if `self._refused_by_version is not None` return the sentence above at once. Other failures go on as today until `READY_TIMEOUT_S`.
 - `_public_ping`, `_keepalive_ping`: a refused PING is `Failure(REJECTED)`. The keepalive counts it as a soft miss (the board answered the write), as any missing PONG; this cannot happen inside a session, because the version was proved at connect.
-The refused PING logs the existing WARNING with the tag `REFUSED` once per connect, since the wait ends at the first one.
+The refused PING logs the existing WARNING once per connect, since the wait ends at the first one. It carries no tag (ruled after the review B4-U2R): a PING is no key press, so the app must not say that one was refused. A refused PLAY or RELEASE_ALL keeps the tag `REFUSED`.
 
 ### 2.5 No key may stay down: release-all and lost link in every state
 

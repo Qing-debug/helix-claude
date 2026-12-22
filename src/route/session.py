@@ -70,9 +70,10 @@ Rulings this builds on top of the plan text:
   ran out of `LEG_TIMEOUT_S`, and the link's `refused` and `missed` (STATUS261-T2b): for the length of `run()`
   (installed before connect, removed after the cleanup's last step) `_LinkWarnings` sits on the `src.input.link` logger
   at level WARNING, writes every link warning as one `Bluetooth: ...` console line and asks `_warn` for a record that
-  `link.py` tagged `refused` or `missed` (`link.WARNING_KIND`: a REJECTED, a missed ACCEPTED or DONE, a DONE with a
-  status it cannot use, a keepalive soft miss). A record tagged `quiet` (the PONG log is full, harmless) gets no line
-  and no warning (STATUS263-R-D1). The recorder's "Recording stopped" warning does not go through `_warn`.
+  `link.py` tagged `refused` or `missed` (`link.WARNING_KIND`: a REJECTED PLAY or RELEASE_ALL, a missed ACCEPTED or
+  DONE, a DONE with a status it cannot use, a keepalive soft miss). A record tagged `quiet` (the PONG log is full,
+  harmless) gets no line and no warning (STATUS263-R-D1). The recorder's "Recording stopped" warning does not go
+  through `_warn`.
 - B19-D2 (re-run into a used --out): the CLI refuses with exit 2, before capture starts or any file is written, when
   `--out` is an existing file or holds any of `OUT_FILES`'s eight names (`check_out`).
 

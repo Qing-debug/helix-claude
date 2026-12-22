@@ -25,13 +25,13 @@ from src.input.protocol import (MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, VER,
 log = logging.getLogger("src.input.link")
 
 # A tag on some WARNING records, `extra={WARNING_KIND: ...}`, that tells the app's run what to show (H160,
-# STATUS261-T2b): REFUSED or MISSED gets a warning beside "Running" (a refused command; an answer from the board that
+# STATUS261-T2b): REFUSED or MISSED gets a warning beside "Running" (a refused key press; an answer from the board that
 # did not come, which for a keepalive soft miss is no key press at all, A-FCdbg-D1); QUIET gets nothing shown
 # (STATUS263-R-D1). `RunSession` reads it off the record. The key is no LogRecord attribute, "message", "asctime"
 # (`Logger.makeRecord` raises KeyError for those) or "perf_ns" (the soak's filter writes that one). The tag does not
 # change a record's text, so the harness tools' log files read as before.
 WARNING_KIND = "helix_warning"
-REFUSED = "refused"  # the board refused a command (REJECTED)
+REFUSED = "refused"  # the board refused a PLAY or RELEASE_ALL (REJECTED); a refused PING, no key press, has no tag
 MISSED = "missed"    # an ACCEPTED, DONE or keepalive PONG did not come (or a DONE came with a status we cannot use)
 QUIET = "quiet"      # harmless bookkeeping (the PONG log is full): logged, not shown in the app
 
@@ -245,7 +245,7 @@ class BleLink:
             entry.accepted_evt.set()
         elif isinstance(msg, Rejected):
             log.warning("seq=%d %s REJECTED reason=%d", msg.seq, entry.kind, msg.reason,
-                        extra={WARNING_KIND: REFUSED})
+                        extra={WARNING_KIND: REFUSED} if entry.kind != _PING else None)
             if msg.reason == RejectReason.BAD_VERSION:
                 self._refused_by_version = msg.board_ver
             self._resolve(entry, Failure(InputError.REJECTED))

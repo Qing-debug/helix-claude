@@ -518,7 +518,8 @@ NEWER = "The board has newer firmware (wire version 3) than this Helix (version 
 
 
 def assert_connect_names_the_version(board, caplog, ver, text, early):
-    """The first refused PING ends connect(): one PING, one WARNING, nothing else written, the client let go."""
+    """The first refused PING ends connect(): one PING, one untagged WARNING (a PING is no key press, so the app must not
+    say that one was refused), nothing else written, the client let go."""
     board.ping = refusing(RejectReason.BAD_VERSION, ver, early)
     lk = make_link(board)
     t = time.perf_counter()
@@ -528,7 +529,8 @@ def assert_connect_names_the_version(board, caplog, ver, text, early):
     assert r.failure() == text
     assert [w.op for w in board.writes] == [OP_PING]
     assert board.client.disconnect_calls == 1
-    assert tags(link_warnings(caplog)) == [L.REFUSED]
+    assert [(r.getMessage(), getattr(r, L.WARNING_KIND, None)) for r in link_warnings(caplog)] == [
+        ("seq=1 ping REJECTED reason=1", None)]
     assert lk.faults() == []
 
 
@@ -960,6 +962,7 @@ def test_a_refused_keepalive_ping_is_a_soft_miss(link, board, caplog, early):
     assert link.faults() == []
     assert [r.getMessage() for r in soft_miss_warnings(caplog)] == [
         "keepalive PING: board answered the write but no PONG (REJECTED): soft miss 1 of 3"]
+    assert tags(link_warnings(caplog)) == [None, L.MISSED]  # no key press was refused
     assert is_successful(link.play(tap_steps()))
 
 
