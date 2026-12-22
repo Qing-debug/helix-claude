@@ -3101,7 +3101,7 @@ Undo: Hong says so.
 
 Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:78` (chat) and `:95-99` (pd192); question bank QB330 to QB333; orchestrator notes `PDSCOPE192.md`, `PD194-REPLAN.md`.
 
-Amended by H164 (2026-12-14): another player who joins the map ends the walk and no more keys are sent, instead of "Show it in the Route tab and keep walking" (pd192-4). Built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121); the paragraphs above are the first design.
+Amended by H164 (2026-12-14): another player who joins the map ends the walk and the keys are let go (one move already waiting can still start and is cut off), instead of "Show it in the Route tab and keep walking" (pd192-4). Built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121); the paragraphs above are the first design.
 
 ## H110 (2026-11-17): H4's merge rule is changed for Feature D only (Hong's pd192-5)
 
@@ -4047,15 +4047,15 @@ Cost if wrong: after such a change he has to give his half minute with the game 
 
 DES-B1R2-D1, adjudicated in `notes/ADJ273.md` item 1. It replaces the design's one number, 1.5 s for every window.
 
-Ruling: the finder also looks for the title "LIE DETECTOR" in every picture. Bars: the Lie Detector is always noticed within 1.5 s; a small window that opens in a clear view within 1.5 s; any other small window in 8 of 10 cases within 10 s while she walks. The same bars hold in the covered-window test of the false-alarm command. Why: 1.5 s for every window cannot be reached and would block every unattended run for ever.
+Ruling: the finder also looks for the title "LIE DETECTOR" in every picture. Bars: the Lie Detector is always noticed within 1.5 s; any other window of the tested sizes (200x150, 400x300, 767x597) that opens in a clear view within 1.5 s; any other small window (200x150, 400x300) in 8 of 10 cases within 10 s while she walks. An unknown window as big as the Lie Detector's test (767x597) that does not open in a clear view has no bar, because it is mostly missed. The covered-window test of the false-alarm command uses the first two bars; the third is measured only in the missed-windows test of the window finder (B1b, unit U5). Why: 1.5 s for every window cannot be reached and would block every unattended run for ever.
 
-Cost if wrong: her keys go on for some seconds under a small window, longer while she stands still. Not proved on Hong's own client: the title comes from two third-party screenshots. Undo: put the old rows back in `docs/superpowers/specs/2026-12-22-full-bot-b1b-windows.md` and `docs/superpowers/specs/2026-12-22-full-bot-b6a-safety.md`.
+Cost if wrong: her keys go on for some seconds under a small window, and while she stands still until she walks again. Not proved on Hong's own client: the title comes from two third-party screenshots. If it looks different there, the Lie Detector is not noticed and her keys can go on through the whole test, also in a run that nobody watches. Undo: put the old rows back in `docs/superpowers/specs/2026-12-22-full-bot-b1b-windows.md` and `docs/superpowers/specs/2026-12-22-full-bot-b6a-safety.md`.
 
 ## H206 (2026-12-22): "Opened in a clear view" means clear until the window stands at full strength (ruled by the orchestrator, as Hong, under H176)
 
 DES-B1R3-D1, a detail of H205; weighed and confirmed in `notes/DES-B1-F4.md`.
 
-Ruling: a window that the camera jumps past while it is still fading in does not count as opened in a clear view; it falls under 8 of 10 within 10 s. Why: there is then nothing left to compare it with, and the Lie Detector is found by its title.
+Ruling: a window that is still fading in when the camera jumps (or the picture scrolls in a way the finder cannot follow) does not count as opened in a clear view; a small one falls under 8 of 10 within 10 s while she walks, one as big as 767x597 has no bar (H205). Why: there is then nothing left to compare it with, and the Lie Detector is found by its title.
 
 Cost if wrong: keys go on for some seconds under such a window. Undo: one sentence in `docs/superpowers/specs/2026-12-22-full-bot-b1b-windows.md`.
 
@@ -4069,11 +4069,11 @@ Cost if wrong: about 20k tokens of building and one more window for Hong. Undo: 
 
 ## H208 (2026-12-22): The sentences after another player was seen say what happened and what to do (ruled by the orchestrator)
 
-OTHERSTOP-R findings M1 and M2, adjudicated in `notes/ADJ273.md` item 3 (it amends no earlier entry; H164 did not fix the wording).
+OTHERSTOP-R findings M1 and M2, adjudicated in `notes/ADJ273.md` item 3 (it changes no ruling; H164 did not fix the wording, and the "Amended by H164" line under H109 is corrected with it).
 
 Ruling: the status line reads "Ended: Helix saw another player on this map{ at HH:MM:SS}, so it stopped the walk and let go of the keys. Press Start again when you are alone on the map, or change the channel first. If it was a member of your party, untick "Also count party members as other players" before you press Start. Details: the console box on the Setup tab." The console line after "Another player is on this map: ..." reads "Helix ends the walk when another player is on this map, and lets go of the keys." Why: the old sentence was false in one stop of four (one more move can start and be cut off) and did not say what to do.
 
-Cost if wrong: words only. Undo: put the two old constants back.
+Not built yet. Cost if wrong: words only. Undo: put the two old constants back.
 
 ## H209 (2026-12-22): A farm file whose `map_csv` names another map is refused (ruled by the orchestrator)
 
