@@ -5,6 +5,7 @@ a top-level JSON array; a valid PLAY lists `expect.steps`; the schedule-rule rej
 `steps` at top level.
 """
 import json
+import string
 import struct
 from pathlib import Path
 
@@ -12,9 +13,11 @@ import pytest
 from returns.pipeline import is_successful
 
 from src.input.protocol import (
+    CODE_BY_KEY,
     Accepted,
     Done,
     Key,
+    MoveKeys,
     Pong,
     Rejected,
     Step,
@@ -22,6 +25,8 @@ from src.input.protocol import (
     encode_ping,
     encode_play,
     encode_release_all,
+    key_from_name,
+    key_name,
     transitions,
     validate_schedule,
 )
@@ -174,6 +179,57 @@ def test_out_of_range_mask_bits_never_raise_struct_error():
         steps = [Step(0, Key(bad_mask)), Step(100, Key(0))]
         assert "bit 7" in failure_msg(validate_schedule(steps))
         assert "bit 7" in failure_msg(encode_play(1, steps))
+
+
+# --- keys: bits, wire codes, names -----------------------------------------------------------------------------
+
+def test_the_seven_old_keys_keep_their_bits():
+    # steps.jsonl and commands.jsonl of every saved run hold these numbers; new keys are only ever appended
+    old = {"LEFT": 1, "RIGHT": 2, "UP": 4, "DOWN": 8, "E": 16, "ALT": 32, "SPACE": 64}
+    assert {name: Key[name].value for name in old} == old
+    assert Key.A == 128
+    assert Key.SLASH == 1 << 74
+    assert [k.value for k in Key] == [1 << i for i in range(75)]
+
+
+def test_every_key_has_its_hid_usage():
+    # HID usage page 0x07; the modifiers are 0x78 + their bit in byte 0 of the report (protocol.h)
+    codes = {Key.LEFT: 0x50, Key.RIGHT: 0x4F, Key.UP: 0x52, Key.DOWN: 0x51, Key.SPACE: 0x2C, Key.TAB: 0x2B,
+             Key.ENTER: 0x28, Key.ESC: 0x29, Key.CTRL: 0x78, Key.SHIFT: 0x79, Key.ALT: 0x7A,
+             Key.INSERT: 0x49, Key.HOME: 0x4A, Key.PAGE_UP: 0x4B, Key.DELETE: 0x4C, Key.END: 0x4D, Key.PAGE_DOWN: 0x4E,
+             Key.MINUS: 0x2D, Key.EQUALS: 0x2E, Key.LEFT_BRACKET: 0x2F, Key.RIGHT_BRACKET: 0x30, Key.BACKSLASH: 0x31,
+             Key.SEMICOLON: 0x33, Key.QUOTE: 0x34, Key.GRAVE: 0x35, Key.COMMA: 0x36, Key.PERIOD: 0x37, Key.SLASH: 0x38}
+    codes |= {Key[letter]: 0x04 + i for i, letter in enumerate(string.ascii_uppercase)}
+    codes |= {Key[f"N{digit}"]: 0x1E + i for i, digit in enumerate("1234567890")}
+    codes |= {Key[f"F{n}"]: 0x39 + n for n in range(1, 12)}
+    assert CODE_BY_KEY == codes
+
+
+def test_every_key_has_one_code_and_one_name():
+    assert CODE_BY_KEY.keys() == set(Key)
+    assert len(set(CODE_BY_KEY.values())) == len(Key) == 75
+    assert len({key_name(k) for k in Key}) == 75
+    for k in Key:
+        assert key_from_name(key_name(k)).unwrap() is k
+    assert key_name(Key.N1) == "1"
+    assert key_name(Key.PAGE_UP) == "PAGE_UP"
+    assert key_from_name("q").unwrap() is Key.Q
+    assert key_from_name(" ctrl ").unwrap() is Key.CTRL
+    assert key_from_name("0").unwrap() is Key.N0
+    for name in ("N1", "", "XY"):
+        assert failure_msg(key_from_name(name)) == f"unknown key '{name}'"
+    for name in ("F12", "f12"):
+        assert failure_msg(key_from_name(name)) == "unknown key 'F12': F12 ends the run and cannot be used"
+
+
+@pytest.mark.parametrize("keys", [Key(0), Key.A | Key.B, Key(1 << 75)])
+def test_key_name_is_for_exactly_one_key(keys):
+    with pytest.raises(ValueError):
+        key_name(keys)
+
+
+def test_default_move_keys_are_todays_keys():
+    assert MoveKeys() == MoveKeys(jump=Key.ALT, teleport=Key.E, up=None)
 
 
 def test_total_delta_boundary():

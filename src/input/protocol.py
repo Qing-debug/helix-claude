@@ -52,6 +52,11 @@ class RejectReason(IntEnum):
 
 
 class Key(IntFlag):
+    """The keys the bot can send, one bit each; a set of keys that are down is a mask of them.
+
+    Append only: saved runs hold these numbers. Left out on purpose: F12 (it ends the run), Windows, Menu and Print
+    Screen (they open windows and take the focus), Caps, Num and Scroll Lock (they stay switched after the run). A mask
+    can be wider than 64 bits, so never put one into a numpy array. For a key's name use `key_name`, not `.name`."""
     LEFT = 1
     RIGHT = 2
     UP = 4
@@ -59,6 +64,123 @@ class Key(IntFlag):
     E = 16
     ALT = 32
     SPACE = 64
+    A = 1 << 7
+    B = 1 << 8
+    C = 1 << 9
+    D = 1 << 10
+    F = 1 << 11
+    G = 1 << 12
+    H = 1 << 13
+    I = 1 << 14
+    J = 1 << 15
+    K = 1 << 16
+    L = 1 << 17
+    M = 1 << 18
+    N = 1 << 19
+    O = 1 << 20
+    P = 1 << 21
+    Q = 1 << 22
+    R = 1 << 23
+    S = 1 << 24
+    T = 1 << 25
+    U = 1 << 26
+    V = 1 << 27
+    W = 1 << 28
+    X = 1 << 29
+    Y = 1 << 30
+    Z = 1 << 31
+    N0 = 1 << 32
+    N1 = 1 << 33
+    N2 = 1 << 34
+    N3 = 1 << 35
+    N4 = 1 << 36
+    N5 = 1 << 37
+    N6 = 1 << 38
+    N7 = 1 << 39
+    N8 = 1 << 40
+    N9 = 1 << 41
+    F1 = 1 << 42
+    F2 = 1 << 43
+    F3 = 1 << 44
+    F4 = 1 << 45
+    F5 = 1 << 46
+    F6 = 1 << 47
+    F7 = 1 << 48
+    F8 = 1 << 49
+    F9 = 1 << 50
+    F10 = 1 << 51
+    F11 = 1 << 52
+    CTRL = 1 << 53
+    SHIFT = 1 << 54
+    TAB = 1 << 55
+    ENTER = 1 << 56
+    ESC = 1 << 57
+    INSERT = 1 << 58
+    DELETE = 1 << 59
+    HOME = 1 << 60
+    END = 1 << 61
+    PAGE_UP = 1 << 62
+    PAGE_DOWN = 1 << 63
+    MINUS = 1 << 64
+    EQUALS = 1 << 65
+    LEFT_BRACKET = 1 << 66
+    RIGHT_BRACKET = 1 << 67
+    BACKSLASH = 1 << 68
+    SEMICOLON = 1 << 69
+    QUOTE = 1 << 70
+    GRAVE = 1 << 71
+    COMMA = 1 << 72
+    PERIOD = 1 << 73
+    SLASH = 1 << 74
+
+
+# HID usage of page 0x07 (0x04 to 0x65), or 0x78 + n for modifier bit n of report byte 0. Wire version 1 carries only
+# the seven old keys: validate_schedule refuses the others.
+CODE_BY_KEY: dict[Key, int] = {
+    Key.LEFT: 0x50, Key.RIGHT: 0x4F, Key.UP: 0x52, Key.DOWN: 0x51, Key.E: 0x08, Key.ALT: 0x7A, Key.SPACE: 0x2C,
+    Key.A: 0x04, Key.B: 0x05, Key.C: 0x06, Key.D: 0x07, Key.F: 0x09, Key.G: 0x0A, Key.H: 0x0B, Key.I: 0x0C, Key.J: 0x0D,
+    Key.K: 0x0E, Key.L: 0x0F, Key.M: 0x10,
+    Key.N: 0x11, Key.O: 0x12, Key.P: 0x13, Key.Q: 0x14, Key.R: 0x15, Key.S: 0x16, Key.T: 0x17, Key.U: 0x18, Key.V: 0x19,
+    Key.W: 0x1A, Key.X: 0x1B, Key.Y: 0x1C, Key.Z: 0x1D,
+    Key.N1: 0x1E, Key.N2: 0x1F, Key.N3: 0x20, Key.N4: 0x21, Key.N5: 0x22, Key.N6: 0x23, Key.N7: 0x24, Key.N8: 0x25,
+    Key.N9: 0x26, Key.N0: 0x27,
+    Key.F1: 0x3A, Key.F2: 0x3B, Key.F3: 0x3C, Key.F4: 0x3D, Key.F5: 0x3E, Key.F6: 0x3F, Key.F7: 0x40, Key.F8: 0x41,
+    Key.F9: 0x42, Key.F10: 0x43, Key.F11: 0x44,
+    Key.CTRL: 0x78, Key.SHIFT: 0x79, Key.TAB: 0x2B, Key.ENTER: 0x28, Key.ESC: 0x29,
+    Key.INSERT: 0x49, Key.DELETE: 0x4C, Key.HOME: 0x4A, Key.END: 0x4D, Key.PAGE_UP: 0x4B, Key.PAGE_DOWN: 0x4E,
+    Key.MINUS: 0x2D, Key.EQUALS: 0x2E, Key.LEFT_BRACKET: 0x2F, Key.RIGHT_BRACKET: 0x30, Key.BACKSLASH: 0x31,
+    Key.SEMICOLON: 0x33, Key.QUOTE: 0x34, Key.GRAVE: 0x35, Key.COMMA: 0x36, Key.PERIOD: 0x37, Key.SLASH: 0x38,
+}
+
+# A key's name is its member name, except the digits: "1", never "N1".
+_KEY_BY_NAME: dict[str, Key] = {
+    name[1:] if name[0] == "N" and name[1:].isdigit() else name: key for name, key in Key.__members__.items()}
+_NAME_BY_KEY: dict[Key, str] = {key: name for name, key in _KEY_BY_NAME.items()}
+
+
+def key_from_name(name: str) -> Result[Key, str]:
+    """The key of a name a person may have typed ("Q", "1", "ctrl")."""
+    wanted = name.strip().upper()
+    if wanted == "F12":
+        return Failure("unknown key 'F12': F12 ends the run and cannot be used")
+    key = _KEY_BY_NAME.get(wanted)
+    return Failure(f"unknown key '{name.strip()}'") if key is None else Success(key)
+
+
+def key_name(key: Key) -> str:
+    """The reverse of `key_from_name`, for exactly one key; ValueError for none or several."""
+    name = _NAME_BY_KEY.get(key)
+    if name is None:
+        raise ValueError(f"key_name needs exactly one key, got {key!r}")
+    return name
+
+
+@dataclass(frozen=True)
+class MoveKeys:
+    """The keys of a character class's own moves. Which of them a class needs follows from its moves."""
+    jump: Key = Key.ALT
+    teleport: Key | None = Key.E  # None: the class has no teleport
+    up: Key | None = None  # the key of an up jump that has one of its own, or of the skill that serves as one
 
 
 @dataclass(frozen=True)

@@ -284,11 +284,11 @@ def _seqs(rows: Sequence[Row]) -> str:
 
 
 def _events(events: Iterable[tuple[int, bool]]) -> str:
-    """``E 0x45 down`` for a bot key, ``0x41 down (not a bot key)`` for any other (an operator or the OS)."""
+    """``E 0x45 down`` for one of the soak's seven keys, ``0x41 down (not a bot key)`` for any other (operator, OS)."""
     out = []
     for vk, down in events:
         label = f"0x{vk:02X} {'down' if down else 'up'}"
-        out.append(f"{KEY_BY_VK[vk].name} {label}" if vk in KEY_BY_VK else f"{label} (not a bot key)")
+        out.append(f"{KEY_BY_VK[vk].name} {label}" if vk in BOT_VKS else f"{label} (not a bot key)")
     return ", ".join(out)
 
 
