@@ -653,6 +653,41 @@ def test_a_save_that_the_next_read_would_refuse_writes_nothing(tmp_path, spoil, 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["test_map.csv", "test_map.kanna.farm.json"]
 
 
+@pytest.mark.parametrize("name, changes", [
+    ("test_map.kanna.farm.json", {"class_key": "hero"}),
+    ("test_map.kanna.farm.json", {"map_csv": "q.csv"}),
+    ("z.json", {}),
+], ids=["class", "map", "no_farm_name"])
+def test_a_save_under_a_name_that_is_not_the_plans_writes_nothing(tmp_path, name, changes):
+    """RECHECK1 m1: the next read refuses such a file, so a good one must not be replaced by it."""
+    _, farm, plan = saved(tmp_path)
+    target = tmp_path / name
+    if target != farm:
+        target.write_bytes(farm.read_bytes())
+    before = target.read_bytes()
+    plan = dataclasses.replace(plan, **changes)
+    own = farm_path_for(tmp_path / plan.map_csv, plan.class_key).name
+
+    message = refused(save_farm_file(plan, target))
+
+    assert message.startswith(str(target)) and f"the plan is for {own}" in message
+    assert "nothing was written; save it under that name" in message
+    assert target.read_bytes() == before
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_value_nested_too_deep_to_show_is_refused_in_words(tmp_path):
+    """RECHECK1 m2: `json.dumps` of the bad value raised RecursionError out of the reader."""
+    csv_path, farm, _ = saved(tmp_path)
+    deep = '{"a": ' * 11_000 + "1" + "}" * 11_000
+    text = farm.read_text(encoding="utf-8").replace('"stops": [', '"stops": ' + deep + ', "unused": [', 1)
+    farm.write_text(text, encoding="utf-8")
+
+    message = refused(load(farm, csv_path))
+
+    assert "a value nested too deep" in message
+
+
 def test_a_first_save_that_fails_leaves_nothing(tmp_path, monkeypatch):
     csv_path = make_map(tmp_path)
     monkeypatch.setattr(os, "replace", _no_replace)

@@ -163,6 +163,9 @@ def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]:
     problems: list[str] = []
     if _plan_of(json.loads(text), problems) is None:
         return _refused(path, problems, "nothing was written; correct these values and save again")
+    own_name = farm_path_for(path.with_name(plan.map_csv), plan.class_key).name
+    if os.path.normcase(path.name) != os.path.normcase(own_name):
+        return _refused(path, [f"the plan is for {own_name}"], "nothing was written; save it under that name")
     content = text.encode("utf-8")
     tmp = path.with_suffix(".tmp")
     try:
@@ -316,7 +319,10 @@ def _each_key_once(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _shown(value: object) -> str:
     """A bad value as the file writes it, cut so that it does not fill the message."""
-    text = json.dumps(value)
+    try:
+        text = json.dumps(value)
+    except RecursionError:   # a value nested some 10,000 deep
+        return "a value nested too deep"
     return text if len(text) <= MAX_SHOWN_VALUE else text[:MAX_SHOWN_VALUE] + "..."
 
 
