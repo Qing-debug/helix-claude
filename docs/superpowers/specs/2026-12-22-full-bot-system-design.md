@@ -767,10 +767,10 @@ class RunExtras(Protocol):                                     # seven new membe
     def ready(self) -> Result[None, StopReport]                                              # after the countdown, before walker.run()  | Success(None)
     def body(self) -> Callable[[], None] | None                                              # what runs in place of walker.run()             | None
     def stop_report(self, trigger_source: str | None) -> StopReport | None                   # asked by the exit mapping                 | None
-    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None       # the last cleanup step                     | does nothing
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None       # after link.close, before stop.close     | does nothing
 @dataclass(frozen=True)
 class RunEvent: ...                                            # exists; two more kinds, "farm" and "rune", and one new last field
-    data: object | None = None                                 # a FarmStatus for "farm"; the session itself never reads it
+    data: object | None = None                                 # a FarmStatus for "farm", a RuneView for "rune", the StopReport for "ended" when one ended the run (B2b S3); the session itself never reads it
 ```
 
 - **`ready()`** runs on the session's thread after the countdown's cancel check and before the recorder, the time limit and `walker.run()`. A `Failure` ends the run with the report's code and reason, and the walker never starts.
@@ -778,7 +778,8 @@ class RunEvent: ...                                            # exists; two mor
   so do the two places that give `cancelled` (the end of the countdown and a stop during `ready()`).
 - **Precedence of the exit mapping.** First `stop_report`, when it is not `None`: its code and reason win over `link_down`, `no_route`, `bad_minimap`, `off_map`, `unreached`, `stopped` and `cancelled`, and also over a crash (6, 7), whose error text is then added to `stop.json`. After it the order of today, unchanged.
   `stop_report` answers only when `trigger_source` is one of `StopCause`'s reasons, so F12, the Stop button and the time limit keep exit 0. One addition (B2a P3): after three refused schedules the engine ends the run with `RunSession.stop(source="link_down")`, and `stop_report("link_down")` answers `StopReport(1, "link_down", text)`; `restart_rule` treats it as exit 1.
-- **`ended()`** is called once, for every run whose `prepare()` was called and did not refuse, after `release_all` and after `stop.json` is written, also when the walker crashed. It does the final look, applies `restart_rule` and then stops the watches.
+- **`ended()`** is called once, for every run whose `prepare()` was called and did not refuse, after `release_all` and after `stop.json` is written, also when the walker crashed; in the clean-up it comes after `link.close` and before `stop.close` (B2b S7). It does the final look, applies `restart_rule` and then stops the watches.
+- **`RunParts` gets two last fields with defaults** (B2b S16), `trigger: Callable[[], tuple[int | None, str | None]]` and `released: Callable[[], SendReport | None]`, from which `FarmExtras` writes the one `ReleaseRecord` (§4.11).
 - **Instead of the walker (measurements).** When `body()` gives a callable, the session runs it on route-run in the place of `walker.run()`, after the recorder and the time limit have started. When it returns by itself the run ends with exit 0 and the reason `plan_done`; a stop, a safety cause and an exception in it map as they do for the walker.
   The walker's release guard lives in `RouteWalker.run`, so `FarmExtras` brings its own for this case: after a stop it calls `InputLayer.release_all()` every 50 ms until the callable has returned.
 - **Who starts the capture and who gives the rune solver its camera.** There is one camera and one capture thread per process (§2.4), and the two ways to start differ:
@@ -1062,6 +1063,7 @@ class RuneHooks:                            # filled by FarmExtras; every call c
     may_press: Callable[[int], bool]        # after_ns → True = the key may go out now (§4.5)
     panel_seen: Callable[[Box, int], None]  # box (the panel model's, screen px), until_ns; on the first box, also of a WRONG_COUNT read
     idle: Callable[[bool], None]            # before_interact; the engine's rows 1 and 2 while the trip waits; returns early when the run ends
+def farm_rune_extras(trips: Path, params: RuneParams = RuneParams()) -> RuneRunExtras      # in run.py: fills in the module's own seams; FarmParts.rune is called the same way, with trips alone (B2b S1)
 class RuneRunExtras: ...                    # exists
     def farm_hooks(self, hooks: RuneHooks) -> None                      # once, before the first visit; without it everything is as today
     def use_running_capture(self) -> None                               # the app's case, before run(): keep the shared camera, start nothing (§4.10)
@@ -1185,10 +1187,12 @@ class FarmParts:                                                # for the simula
     rune: Callable[..., RuneRunExtras] | None = None; idle_seconds: Callable[[], float | None] | None = None
     state_dir: Path | None = None                               # must be set in the simulator and in tests: a simulated run that ends well would otherwise remove the real needs-a-look file
 def make_farm_session(settings: FarmSettings, shared: FrameHolder, *, capture_running: bool, on_event: Callable[[RunEvent], None], log: Callable[[str, bool], None],
-                      plan: Callable[[MeasureParts], None] | None = None, parts: FarmParts = FarmParts(), **session_args) -> Result[RunSession, str]
+                      plan: Callable[[MeasureParts], None] | None = None, measurement: str | None = None, parts: FarmParts = FarmParts(), **session_args) -> Result[RunSession, str]
     # capture_running: True in the app and in the simulator (its pictures come from the simulator, its rune object from parts.rune), False on the command line; who then starts the capture and gives the rune solver its camera: §4.10
     # plan: a measurement. It runs on route-run after ready() in place of walker.run() (RunExtras.body); when it returns, the run ends with exit 0, plan_done
-    # session_args go to RunSession unchanged: the app passes may_walk (H64), the simulator make_link, make_clock and make_stop. start_capture is not among them
+    # session_args go to RunSession unchanged: the app passes may_walk (H64) and sigint (as the command line does), the simulator make_link, make_clock, make_stop,
+    # make_positions, wait_first_frame, sleep and use_stimulus; RunSession gets gate_sends and use_stimulus (B2b S6). start_capture is not among them
+    # measurement: its name ("M6"), given together with plan, because session.json is written before the plan's first record (B2b S8)
     # builds FarmExtras, then the session with it, then calls SafetyMonitor.bind(stop=session.stop). Presses nothing; run() starts the run
 class FarmExtras: ...                                           # implements RunExtras (§4.10); holds the RuneRunExtras; made only by make_farm_session
 
