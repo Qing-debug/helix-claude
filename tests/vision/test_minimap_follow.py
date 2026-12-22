@@ -245,10 +245,11 @@ class FakeScreen:
 
 
 def stand_in_camera(grab):
-    """The shared camera (`camera.get_camera`) for the loop tests: its `grab_frame` is the whole-screen search's grab,
-    `grab(camera, None)`; the minimap grabs go through the patched `vision._grab_stamped`."""
+    """The shared camera (`camera.get_camera`) for the loop tests: `grab_stamped` is every grab of the loop, a search's
+    (region None, the whole screen) and a minimap's; its stamp is the number of the grab."""
+    stamps = itertools.count(1)
     camera = SimpleNamespace()
-    camera.grab_frame = lambda: grab(camera, None)
+    camera.grab_stamped = lambda region: (grab(camera, region), next(stamps))
     return camera
 
 
@@ -278,7 +279,6 @@ def run_loop(monkeypatch, capsys):
 
     def run(screen, shared, seconds_per_grab=0.0):
         sleeps = []
-        stamps = itertools.count(1)
         clock = {"now": 0.0}  # the fake monotonic clock behind the 22 s re-find (WALKFIX Task 8): each grab moves it on
 
         def ticking_grab(camera, region=None):
@@ -286,9 +286,8 @@ def run_loop(monkeypatch, capsys):
             return screen.grab(camera, region)
 
         checked_grab = refuse_under_the_lock(shared, ticking_grab)  # both the search and the minimap grabs go through it
-        camera = stand_in_camera(checked_grab)  # grab_frame is the whole-screen search
+        camera = stand_in_camera(checked_grab)
         monkeypatch.setattr(vision_mod, "get_camera", stand_in_get_camera(camera))
-        monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (checked_grab(camera, region), next(stamps)))
         monkeypatch.setattr(vision_mod, "_monotonic", lambda: clock["now"])
         monkeypatch.setattr(vision_mod.time, "sleep", sleeps.append)
         with pytest.raises(Stop):
@@ -507,9 +506,9 @@ def test_loop_pause_is_the_setting(run_loop, monkeypatch):
 
 
 def test_grab_stamped_retries_without_sleeping(monkeypatch):
-    """WALKFIX Task 9 (T89R-m1): `run_loop` replaces `_grab_stamped`, so `test_loop_pause_is_the_setting` cannot see a
-    `time.sleep` inside it. This runs the real one over a camera whose `grab_stamped` returns no picture once: it asks
-    again at once, with no sleep. (A wait made some other way than `time.sleep` is not seen; the measured arms of the
+    """WALKFIX Task 9 (T89R-m1): the camera of `run_loop` always has a picture, so `test_loop_pause_is_the_setting` cannot
+    see a `time.sleep` between two tries of `_grab_stamped`. This camera's `grab_stamped` returns no picture once: it is
+    asked again at once, with no sleep. (A wait made some other way than `time.sleep` is not seen; the measured arms of the
     key-timing check are the real check of the timing.)"""
     vision_mod = pytest.importorskip("src.vision.vision")
     answers = iter([None, ("picture", 123)])
@@ -551,8 +550,7 @@ def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypat
     monkeypatch.setattr(camera_mod, "_cameras", {})
     monkeypatch.setattr(camera_mod.bettercam, "create", lambda **kw: creates.append(kw) or Camera())
     monkeypatch.setattr(camera_mod.frame_wait, "grab_new_frame_stamped",
-                        lambda cam, region=None: (screen.grab(cam, region), next(stamps)))  # the whole-screen search
-    monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (screen.grab(camera, region), next(stamps)))
+                        lambda cam, region=None: (screen.grab(cam, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
     with pytest.raises(Stop):
         vision_mod.capture_with_restarts(shared)

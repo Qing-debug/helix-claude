@@ -1,5 +1,6 @@
 """Following the minimap (VIS162-FIX): the check, on every grab, that the minimap is still where it was found, and the
 lost flag with its console lines. Only cv2 and numpy, no camera, so tests drive it with arrays (`vision.py` is the loop).
+`LostTracker.publish_screen` also hands over the whole-monitor picture (DES-B1a 2.1).
 
 A lock is made from the whole-screen picture the search just matched on. For each of the four border corners it keeps the
 gray value of every pixel the corner's mask selects (the border line itself, never the minimap's inside). The loop then
@@ -12,6 +13,8 @@ there" from "something flat is there". The border is drawn by the game and does 
 from typing import NamedTuple
 
 import numpy as np
+
+from src.screen.types import Box, ScreenFrame
 
 PIXEL_TOLERANCE = 8  # gray levels a masked corner pixel may differ from the pixel seen at lock time (capture noise)
 MAX_CHANGED_FRACTION = 0.04  # share of a corner's masked pixels that may differ by more: one pixel of 37 to 49
@@ -56,6 +59,13 @@ def make_lock(screen_gray, matched, templates, masks, corners, region) -> Minima
     return MinimapLock((left, top, right, bottom), (x1 - left, y1 - top, x2 - left, y2 - top), tuple(parts))
 
 
+def minimap_box(lock: MinimapLock) -> Box:
+    """The minimap in screen px: `lock.crop` moved by the top left of `lock.box`, so the `region` of `make_lock`."""
+    left, top, _, _ = lock.box
+    x1, y1, x2, y2 = lock.crop
+    return x1 + left, y1 + top, x2 + left, y2 + top
+
+
 def still_there(lock: MinimapLock, box_gray) -> bool:
     """True when every corner's masked pixels are (almost) what they were at lock time. `box_gray` is the gray picture
     of `lock.box`. Costs four small fancy-index reads, a few microseconds."""
@@ -70,7 +80,7 @@ def still_there(lock: MinimapLock, box_gray) -> bool:
 
 
 class LostTracker:
-    """The capture thread's one writer of the lost flag, of the capture's state and of their lines. `shared` is the
+    """The capture thread's one writer of both pictures, of the lost flag, of the capture's state and of their lines. `shared` is the
     `SharedInfo` (anything with `minimap_frame_lock`, `minimap_frame`, `minimap_frame_ns`, `minimap_frame_new` and
     `minimap_lost`; the capture's `capture_down`, `capture_gave_up` and `capture_restarts` are written here and read
     elsewhere with `getattr` defaults None, False and 0, so a holder need not declare them). A failed search says so once
@@ -150,3 +160,18 @@ class LostTracker:
             self._searching = False
             self._say(FOUND_AGAIN_LINE if self._published_before else FOUND_LINE)
         self._published_before = True
+
+    def publish_screen(self, frame: ScreenFrame | None) -> None:
+        """Hand over the whole-monitor picture, or None when the period was switched off, and wake whoever waits on
+        `screen_new`. Never waits for a reader: while one holds `screen_lock` nothing is stored, and the caller sees that
+        in `shared.screen`. Only the capture thread writes `screen`, so it reads it without the lock. No copy: nobody
+        writes into the array. Never call this with `minimap_frame_lock` held, nor `publish` with `screen_lock` held.
+        A holder without the fields is left alone."""
+        new = getattr(self._shared, "screen_new", None)
+        if new is None or not new.acquire(blocking=False):
+            return
+        try:
+            self._shared.screen = frame
+            new.notify_all()
+        finally:
+            new.release()
