@@ -7,7 +7,7 @@ The rig: `FakeClock`; `TimedShared` with a new minimap every 30 ms from the keys
 `RecordingPanelDetector`; and a real `RuneLocator` on test_spawn.py's synthetic icon pasted on its seeded-noise
 minimaps (ruling RUNE221-PLAN-D3 = A, as C14 test 12), behind `_Spy`, which records each call and can fail chosen
 ones. `RuneParams()` defaults: `gone_frames=5`, `outcome_window_s=3`, `outcome_poll_s=0.02`, `outcome_spot_px=4`.
-`MIN_SCORE` is the 0.9 placeholder, so nothing here says anything about the real icon.
+The icon is made up, so nothing here says anything about the real one.
 
 Tests 1-11 are the plan's numbered tests (4b included). Test 5 follows the plan's test text where it and step 3
 disagree (a frozen minimap is matched once and reads "no new minimap frame"; DECISION NEEDED RUNE232-U19-D1).

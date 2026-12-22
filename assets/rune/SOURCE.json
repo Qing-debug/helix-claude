@@ -1,0 +1,20 @@
+{
+ "set": "data/runes/spawn/icon2",
+ "boxes": {
+  "00004": [54, 4, 65, 15],
+  "90001": [99, 9, 110, 20],
+  "90002": [99, 9, 110, 20],
+  "90003": [99, 9, 110, 20],
+  "90004": [99, 9, 110, 20]
+ },
+ "sources": {
+  "00004": "data/runes/spawn_frames/Zipangu/Zipangu - Deserted Forest x 1 - English/Zipangu - Deserted Forest_001.png",
+  "90001": "data/recordings/wild_boar_land_rune_2026-12-14/frame_000000.png",
+  "90002": "data/recordings/wild_boar_land_rune_2026-12-14/frame_001000.png",
+  "90003": "data/recordings/wild_boar_land_rune_2026-12-14/frame_002000.png",
+  "90004": "data/recordings/wild_boar_land_rune_2026-12-14/frame_005600.png"
+ },
+ "spread_max": 24,
+ "mask_px": 55,
+ "box_px": 121
+}

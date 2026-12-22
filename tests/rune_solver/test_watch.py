@@ -4,7 +4,7 @@ minimap frame about once a second, numbers the runes it sees and keeps the lates
 `look()` is driven directly (no thread) unless the test is about the thread. The fakes are `rune_fakes.py`'s:
 `FakeShared` (the frame and its lock), `FakeLocator` (scripted `locate_all` results) and `FakeClock`. Test 12 uses
 one real `RuneLocator` on a synthetic icon built with its constructor (ruling RUNE221-PLAN-D3 = A; the icon is
-test_spawn.py's design), so `MIN_SCORE` is the 0.9 placeholder and nothing here says anything about the real icon.
+test_spawn.py's design), so nothing here says anything about the real icon.
 
 Tests 1-14 are the plan's numbered tests; 15-17 pin what the plan's text states but no numbered test does: `log=None`
 prints to stderr, a move on the y axis counts as a move, and a look that is not a look (a frozen frame or a locator

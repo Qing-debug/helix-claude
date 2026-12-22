@@ -68,7 +68,7 @@ CROSS_ARM = 12         # px of the draft cross on each side of the label
 CROSS_BGR = (255, 255, 0)  # cyan
 
 MIN_BOXES = 5          # boxes `cut` needs ...
-MIN_MAPS = 3           # ... on at least this many maps
+MIN_MAPS = 2           # ... on at least this many maps (only two show the icon uncovered, DES-B5a 2.3)
 MAX_SHIFT = 2          # px each box may be moved on each axis to line up with the first
 SPREAD_MAX = 24        # a pixel is in the mask when max - min over the cuts is at most this on every channel
 MIN_MASK_SHARE = 4     # the mask must keep at least 1 / MIN_MASK_SHARE of the box's pixels
