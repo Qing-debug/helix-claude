@@ -8,6 +8,7 @@ holds a code the PC has no `Key` for, so only its frame is checked here; the boa
 import json
 import string
 import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -271,6 +272,7 @@ def test_every_key_has_one_code_and_one_name():
     assert key_from_name("0").unwrap() is Key.N0
     for name in ("N1", "", "XY"):
         assert failure_msg(key_from_name(name)) == f"unknown key '{name}'"
+    assert failure_msg(key_from_name(" xy ")) == "unknown key 'xy'"
     for name in ("F12", "f12"):
         assert failure_msg(key_from_name(name)) == "unknown key 'F12': F12 ends the run and cannot be used"
 
@@ -371,6 +373,31 @@ def test_transitions_of_teleport_vector():
 def test_transitions_tap():
     steps = [Step(0, Key.E), Step(800, Key(0))]
     assert transitions(steps) == [(0, Key.E, True), (800, Key.E, False)]
+
+
+def test_transitions_work_per_step_does_not_grow_with_the_key_table():
+    # The route view calls transitions for every sent move of a saved run it loads, so a loop over all of Key made a
+    # long run slow to open. Counted in the bytecode instructions protocol.py runs, not in seconds, so load on the PC
+    # cannot fail it: a loop over the key table runs several of them for each key.
+    steps = [Step(1, Key.LEFT), Step(1, Key(0)), Step(1, Key.SLASH), Step(1, Key(0))]
+    ran = 0
+
+    def count(frame, event, arg):
+        nonlocal ran
+        if frame.f_code.co_filename != transitions.__code__.co_filename:
+            return None
+        frame.f_trace_opcodes = True
+        ran += event == "opcode"
+        return count
+
+    before = sys.gettrace()
+    sys.settrace(count)
+    try:
+        changes = transitions(steps)
+    finally:
+        sys.settrace(before)
+    assert changes == [(1, Key.LEFT, True), (2, Key.LEFT, False), (3, Key.SLASH, True), (4, Key.SLASH, False)]
+    assert 0 < ran / len(steps) < 2 * len(Key)
 
 
 def test_rule_order_for_multi_rule_schedules():

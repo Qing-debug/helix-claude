@@ -326,8 +326,10 @@ def transitions(steps: Sequence[Step]) -> list[tuple[int, Key, bool]]:
     t = 0
     for s in steps:
         t += s.delta_100us
-        for key in Key:
-            if (prev ^ s.mask) & key:
-                out.append((t, key, bool(s.mask & key)))
+        changed = int(prev ^ s.mask) & _ALL_KEYS
+        while changed:  # by set bit, lowest first, not a loop over all 75 keys: the route view calls this per sent move
+            bit = changed & -changed
+            out.append((t, Key(bit), bool(s.mask & bit)))
+            changed ^= bit
         prev = s.mask
     return out
