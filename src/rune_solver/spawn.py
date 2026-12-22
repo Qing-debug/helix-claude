@@ -13,14 +13,18 @@ Differences from the character locator:
   * More than one rune can show, so `locate_all` returns up to `max_matches` matches, strongest first: take the best
     score at or above `min_score`, record it, scrub the square of side `2 * max(icon_w, icon_h) + 1` around it (in
     top-left score coordinates), repeat. There is no ambiguity check: the watch (C14) decides what two matches mean.
+  * The score is made on grey pictures, so it judges the shape only. With a `colour`, a match also needs
+    `MIN_COLOUR_PX` pixels within `COLOUR_TOL` levels per channel of it in the icon-sized window at the match; a place
+    that fails is scrubbed like a match, is not returned and does not count.
 
 The locator keeps no mutable state: `__init__` stores read-only arrays and every call works on locals, so the watch
 thread and the trip thread can call one locator at the same time (R8).
 
-`MIN_SCORE` is the placeholder 0.9 until C13's real run (`tune`, on Hong-checked labels) replaces it; ruling
-RUNE221-PLAN-D3 = A built and tested this matcher on a synthetic icon, so no test pins it beyond `0 < MIN_SCORE <= 1`
-and the number says nothing about the real icon. `RUNE_ICON` and `RUNE_MASK` are where C12's `cut` writes the real
-icon (`assets/rune/`), resolved from this file's location so they work from any working directory.
+`MIN_SCORE` is 0.75 (DES-B5a 2.3): the middle between the best wrong match measured (0.60) and the real icon with
+the character's dot 7.5 px beside it (0.90). `ICON_RGB` is the purple of the real icon's fill: the real icon showed at
+least 18 of its 25 purple pixels wherever it scored `MIN_SCORE`, the best wrong matches none. `RUNE_ICON` and
+`RUNE_MASK` are the real icon C12's `cut` wrote (`assets/rune/`), resolved from this file's location so they work from
+any working directory.
 """
 
 from dataclasses import dataclass
@@ -33,7 +37,10 @@ from returns.result import Failure, Result, Success
 _REPO = Path(__file__).resolve().parent.parent.parent
 RUNE_ICON = _REPO / "assets" / "rune" / "rune.png"
 RUNE_MASK = _REPO / "assets" / "rune" / "rune_mask.png"
-MIN_SCORE: float = 0.9  # placeholder (C13 `tune` sets the real value); see the module docstring
+MIN_SCORE: float = 0.75
+ICON_RGB: tuple[int, int, int] = (221, 102, 255)
+COLOUR_TOL = 40      # levels per channel
+MIN_COLOUR_PX = 12   # of the icon's 25 purple pixels
 
 # Masked correlation divides by the energy of the image patch; on flat patches that gives nan or inf. Those are not
 # scores, so they become _SCRUBBED. A perfect match can come out a rounding error above 1 (float32), so the ceiling
@@ -55,10 +62,12 @@ class RuneLocator:
         mask: np.ndarray,
         min_score: float = MIN_SCORE,
         max_matches: int = 3,
+        colour: tuple[int, int, int] | None = None,
     ) -> None:
         """`icon_gray` and `mask` are 2-D uint8 arrays of one shape; the match uses the pixels where mask > 0.
 
-        `min_score`: a match must reach it. `max_matches`: `locate_all` returns at most that many.
+        `min_score`: a match must reach it. `max_matches`: `locate_all` returns at most that many. `colour` (RGB): a
+        match must also show it (`MIN_COLOUR_PX`); None: the shape alone decides.
         Raises ValueError for arguments that cannot work (programmer error).
         """
         if not (isinstance(icon_gray, np.ndarray) and icon_gray.dtype == np.uint8
@@ -77,9 +86,11 @@ class RuneLocator:
         self._mask = np.ascontiguousarray(mask).copy()
         self._min_score = float(min_score)
         self._max_matches = int(max_matches)
+        self._colour = None if colour is None else np.array(colour, dtype=np.int16)
 
     @classmethod
-    def from_files(cls, icon: Path = RUNE_ICON, mask: Path = RUNE_MASK) -> Result["RuneLocator", str]:
+    def from_files(cls, icon: Path = RUNE_ICON, mask: Path = RUNE_MASK,
+                   colour: tuple[int, int, int] | None = ICON_RGB) -> Result["RuneLocator", str]:
         icon_bgr = cv2.imread(str(icon), cv2.IMREAD_COLOR)
         if icon_bgr is None:
             return Failure(f"cannot read the icon image {icon}")
@@ -90,7 +101,7 @@ class RuneLocator:
         # with cvtColor (`character.py:75-77`).
         icon_gray = cv2.cvtColor(icon_bgr, cv2.COLOR_BGR2GRAY)
         try:
-            return Success(cls(icon_gray, mask_gray))
+            return Success(cls(icon_gray, mask_gray, colour=colour))
         except ValueError as error:
             return Failure(str(error))
 
@@ -103,7 +114,8 @@ class RuneLocator:
         return Success(matches[0].pos if matches else None)
 
     def locate_all(self, minimap_rgb: np.ndarray) -> Result[tuple[RuneMatch, ...], str]:
-        """Every rune icon on `minimap_rgb` scoring at least `min_score`, strongest first, at most `max_matches`."""
+        """Every rune icon on `minimap_rgb` scoring at least `min_score` (and showing the locator's colour), strongest
+        first, at most `max_matches`."""
         return self._find(minimap_rgb, self._max_matches)
 
     def _find(self, minimap_rgb: np.ndarray, limit: int) -> Result[tuple[RuneMatch, ...], str]:
@@ -120,9 +132,16 @@ class RuneLocator:
             _, best, _, (left, top) = cv2.minMaxLoc(scores)  # the best match's top-left corner
             if best < self._min_score:
                 break
-            matches.append(RuneMatch((left + icon_w // 2, top + icon_h // 2), float(best)))
+            if self._shows_colour(minimap_rgb[top:top + icon_h, left:left + icon_w]):
+                matches.append(RuneMatch((left + icon_w // 2, top + icon_h // 2), float(best)))
             scores[max(0, top - reach):top + reach + 1, max(0, left - reach):left + reach + 1] = _SCRUBBED
         return Success(tuple(matches))
+
+    def _shows_colour(self, window_rgb: np.ndarray) -> bool:
+        if self._colour is None:
+            return True
+        near = (np.abs(window_rgb.astype(np.int16) - self._colour) <= COLOUR_TOL).all(axis=2)
+        return int(near.sum()) >= MIN_COLOUR_PX
 
     def _frame_problem(self, frame: object) -> str | None:
         if not (isinstance(frame, np.ndarray) and frame.dtype == np.uint8 and frame.ndim == 3

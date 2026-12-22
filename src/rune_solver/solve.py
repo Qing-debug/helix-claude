@@ -6,6 +6,10 @@ can fail comes back as an `AttemptResult` whose `outcome` names it; it never rai
 every call it makes returns a `Result`. A stop seen at any step before the arrow keys ends it `STOPPED` with nothing
 more sent. `outcome is None` means the arrow keys were sent and C17 reads what happened.
 
+Refused is not sent (H154): a list the board surely did not play (`_REFUSED`) is no key press. The arrow keys end
+`ARROWS_IGNORED` with `pressed` None (the chosen answer is in `detail`); Space ends `NO_PANEL` at once, with no panel
+wait. A list the board played only in part (`NOTIFY_FAILED`) is still a try, marked `arrows_cut`.
+
 No repeated failed answer (DC9, PC201; build unit U18): `avoid` holds the rune's `(read, pressed)` pairs that already
 failed (C18 passes them). When a read with a spinning arrow would press one of them again, the next methods of
 `spinning.RETRY_ORDER` solve the same burst, in order, and the first new answer is pressed ("retry method <name>" in
@@ -54,27 +58,32 @@ from src.rune_solver.spinning import SpinSolver
 
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})  # as trip.py's and the walker's
+_REFUSED = frozenset({InputError.REJECTED, InputError.TOO_LONG})  # H154: the key list surely did not play (the board
+#   answered so, or the PC never sent it)
 _NO_NEW_ANSWER = "no retry method gives a new answer: pressed the shipped answer again"
 
 
 @dataclass(frozen=True)
 class AttemptResult:
     outcome: AttemptOutcome | None  # None: the arrow keys were sent and C17 reads the result; else NO_PANEL,
-    #   BAD_READ, STOPPED or LINK_DOWN (SOLVED / FAILED / UNKNOWN are C17's)
+    #   BAD_READ, ARROWS_IGNORED, STOPPED or LINK_DOWN (SOLVED / FAILED / UNKNOWN are C17's)
     read: tuple[str, ...] | None  # Arrow names of the last read that found a panel (a WRONG_COUNT read too)
-    pressed: tuple[str, ...] | None  # Key names passed to sequence; None if sequence was not called
+    pressed: tuple[str, ...] | None  # Key names passed to sequence; None if nothing was sent (not called, or the list
+    #   was refused, H154)
     detail: str  # "" or the reason; an input error that did not end the attempt is named here
     spinning_method: str | None  # spin.name when any arrow read SPINNING
     accuracy_unverified: bool  # False when no arrow spun; else not (spin.name == METHOD_NAME and not ACCURACY_UNVERIFIED)
     panel_xyxy: tuple[int, int, int, int] | None  # full-frame px of the panel read (C17's "panel gone" check)
     burst: tuple[tuple[np.ndarray, int], ...]  # the burst frames, () when none was taken (C18 saves them)
     burst_region: tuple[int, int, int, int] | None
-    t_space_ns: int | None  # clock time when the Space tap returned
+    t_space_ns: int | None  # clock time when the Space tap returned; None when nothing went out (not called, refused)
     t_panel_ns: int | None  # the stamp of the frame read_panel succeeded on (C22 measures panel_wait_s, N4 B21)
     t_read_ns: int | None  # the arrows' stimulus (DC6): the panel frame's stamp, or the last burst frame's
     t_keys_done_ns: int | None  # clock time when sequence returned: C17's outcome window starts here
-    space_failed: bool = False  # the Space tap returned an error that did not end the attempt (C16 step 2): the key may
-    #   never have reached the game, so C18 step 4 sends no rope key after it (RUNE225-F1R-m1)
+    space_failed: bool = False  # the Space tap was refused, or returned an error that did not end the attempt (C16
+    #   step 2): the key may never have reached the game, so C18 step 4 sends no rope key after it (RUNE225-F1R-m1)
+    arrows_cut: bool = False  # NOTIFY_FAILED on the arrow keys: the board played only part of the list, so the answer
+    #   was never fully typed and C18 rules it out for no later attempt (H154)
 
 
 @dataclass
@@ -93,6 +102,7 @@ class _Progress:
     t_read_ns: int | None = None
     t_keys_done_ns: int | None = None
     space_failed: bool = False
+    arrows_cut: bool = False
 
     def end(self, outcome: AttemptOutcome | None, detail: str = "") -> AttemptResult:
         spun = self.read is not None and Arrow.SPINNING.name in self.read
@@ -104,7 +114,7 @@ class _Progress:
             spinning_method=self.spin_name if spun else None, accuracy_unverified=spun and not verified,
             panel_xyxy=self.panel_xyxy, burst=self.burst, burst_region=self.burst_region, t_space_ns=self.t_space_ns,
             t_panel_ns=self.t_panel_ns, t_read_ns=self.t_read_ns, t_keys_done_ns=self.t_keys_done_ns,
-            space_failed=self.space_failed)
+            space_failed=self.space_failed, arrows_cut=self.arrows_cut)
 
 
 def _names(boxes: tuple[ArrowBox, ...]) -> tuple[str, ...]:
@@ -135,6 +145,9 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
 
     # 2. Space, with the read that put the character in reach as its stimulus (DC6)
     tapped = layer.tap(Key.SPACE, stimulus_ns=t_arrived_ns)
+    if not is_successful(tapped) and tapped.failure() in _REFUSED:
+        progress.space_failed = True  # H154: nothing went out, so no panel wait and no rope key after it
+        return progress.end(AttemptOutcome.NO_PANEL, f"interact key refused: {tapped.failure()}")
     progress.t_space_ns = clock.now_ns()
     if not is_successful(tapped):
         error = tapped.failure()
@@ -199,7 +212,8 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
         return progress.end(AttemptOutcome.STOPPED, "stopped before the arrow keys")
 
     # 7. The arrow keys: one sequence, the read as its stimulus (DC6)
-    progress.pressed = _key_names(chosen)
+    names = _key_names(chosen)
+    progress.pressed = names
     sent = layer.sequence(chosen, stimulus_ns=progress.t_read_ns)
     progress.t_keys_done_ns = clock.now_ns()
     if not is_successful(sent):
@@ -208,6 +222,10 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
             return progress.end(AttemptOutcome.STOPPED, f"arrow keys: {error}")
         if error in _LINK_DOWN:
             return progress.end(AttemptOutcome.LINK_DOWN, f"arrow keys: {error}")
+        if error in _REFUSED:  # H154: nothing was pressed, so no outcome to read and no answer to rule out
+            progress.pressed = None
+            return progress.end(AttemptOutcome.ARROWS_IGNORED, f"arrow keys: {error}; chose {' '.join(names)}")
+        progress.arrows_cut = error is InputError.NOTIFY_FAILED
         return progress.end(None, f"arrow keys: {error}")  # the keys may have reached the game: C17 reads it
     return progress.end(None)
 

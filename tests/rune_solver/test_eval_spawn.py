@@ -503,6 +503,7 @@ def test_6_the_real_locator_finds_the_icon_through_the_sets_and_the_colour_order
     assert cv2.imwrite(str(tmp_path / "rune.png"), icon) and cv2.imwrite(str(tmp_path / "rune_mask.png"), mask)
     monkeypatch.setattr(spawn, "RUNE_ICON", tmp_path / "rune.png")
     monkeypatch.setattr(spawn, "RUNE_MASK", tmp_path / "rune_mask.png")
+    monkeypatch.setattr(spawn, "ICON_RGB", None, raising=False)  # a made-up icon: shape only
     set_dir = tmp_path / "data" / "runes" / "spawn" / "real"
     (set_dir / "minimaps").mkdir(parents=True)
     spots = [(5, 5), (40, 30), (70, 45), (20, 40), (60, 10), (30, 20)]

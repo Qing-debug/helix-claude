@@ -1,13 +1,12 @@
 """Tests for src.rune_solver.spawn (plan task C13, matcher part, build unit U06): the locator finds the rune icon on a
 synthetic minimap frame, or says there is none; it never raises on a bad frame and keeps no state between calls.
 
-Ruling RUNE221-PLAN-D3 = A: the real icon (`assets/rune/`, C12 piece 3b) does not exist yet, so the icon here is
+Ruling RUNE221-PLAN-D3 = A: the real icon (`assets/rune/`, C12 piece 3b) did not exist yet, so the icon here is
 drawn in this file: a 13 x 11 (wider than tall, so a width/height mix-up shows) ellipse with a colour gradient, a
 bright ring and an off-centre dark mark, given to the locator through its constructor (the C14 test 12 pattern).
 Frames are 162 x 82 RGB: a (30, 30, 30) background with seeded per-pixel noise in [-10, 10] and three grey
-(120, 120, 120) 1-px horizontal lines (the platforms), as `tests/route/test_character.py`. `MIN_SCORE` is the 0.9
-placeholder, so every "default" test here says nothing about the real icon; the real-icon tests come with C13's
-real run.
+(120, 120, 120) 1-px horizontal lines (the platforms), as `tests/route/test_character.py`. The "default" tests
+use a made-up icon and say nothing about the real one; the tests on the real icon are at the end (DES-B5a 2.3).
 
 Tests 1-6 are the plan's six numbered tests (the plan's wording says "committed `assets/rune` icon", which D3 = A
 replaces by the synthetic one). Tests 7-15 pin what the plan's matcher paragraph states but no numbered test does:
@@ -104,7 +103,7 @@ def _ok(result: Result) -> object:
 
 @pytest.fixture(scope="module")
 def locator() -> RuneLocator:
-    """Default min_score (the 0.9 placeholder) and max_matches (3)."""
+    """Default min_score (`MIN_SCORE`) and max_matches (3), shape only."""
     return RuneLocator(ICON_GRAY, ICON_MASK)
 
 
@@ -363,7 +362,7 @@ def test_12_from_files_greys_the_icon_with_cvtcolor_and_finds_it(tmp_path):
     icon_path, mask_path = tmp_path / "icon.png", tmp_path / "mask.png"
     cv2.imwrite(str(icon_path), cv2.cvtColor(ICON_RGB, cv2.COLOR_RGB2BGR))
     cv2.imwrite(str(mask_path), ICON_MASK)
-    from_files = _ok(RuneLocator.from_files(icon_path, mask_path))
+    from_files = _ok(RuneLocator.from_files(icon_path, mask_path, colour=None))  # a made-up icon: shape only
     assert isinstance(from_files, RuneLocator)
     frame = _paste(_background(120), 77, 33)
     assert _ok(from_files.locate(frame)) == _centre(77, 33)
@@ -381,7 +380,8 @@ def test_12_from_files_greys_the_icon_with_cvtcolor_and_finds_it(tmp_path):
 
 
 def test_13_the_constants_the_plan_names():
-    assert 0.0 < MIN_SCORE <= 1.0
+    assert MIN_SCORE == 0.75
+    assert (spawn.ICON_RGB, spawn.COLOUR_TOL, spawn.MIN_COLOUR_PX) == ((221, 102, 255), 40, 12)
     assert RUNE_ICON.is_absolute() and RUNE_MASK.is_absolute()
     assert RUNE_ICON == REPO / "assets" / "rune" / "rune.png"
     assert RUNE_MASK == REPO / "assets" / "rune" / "rune_mask.png"
@@ -415,3 +415,65 @@ def test_15_the_score_is_a_mean_subtracted_correlation():
     dim = (ICON_RGB.astype(np.float32) * 0.5 + 40).round().astype(np.uint8)  # half the contrast, 40 brighter
     match = _ok(loose.locate_all(_paste(_background(150), 60, 30, dim, ICON_ON)))[0]
     assert match.pos == _centre(60, 30) and match.score > 0.999
+
+
+# ---- the real icon (DES-B5a 2.3): assets/rune/ on minimap crops under tests/fixtures/runes/icon/ ---------------------
+
+ICON_DIR = REPO / "tests" / "fixtures" / "runes" / "icon"
+UNCOVERED_AT = (59, 9)       # uncovered.png (crop 00004 of the spawn set): nothing covers the rune
+RECORDING_AT = (104, 14)     # where the rune stands in the four crops of the recording of 2026-12-14
+PURPLE = np.array((221, 102, 255))  # the icon's fill, RGB
+GREEN = (80, 200, 80)        # about as grey as the purple, so the shape score stays high
+
+
+def _crop(name: str) -> np.ndarray:
+    image = cv2.imread(str(ICON_DIR / f"{name}.png"), cv2.IMREAD_COLOR)
+    assert image is not None, name
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+
+def _repainted(frame: np.ndarray, at: tuple[int, int]) -> np.ndarray:
+    """`frame` with the purple pixels of the rune centred at `at` painted green: the same shape, another colour."""
+    out = frame.copy()
+    x, y = at
+    window = out[y - 5:y + 6, x - 5:x + 6]
+    window[(np.abs(window.astype(int) - PURPLE) <= 40).all(axis=2)] = GREEN
+    return out
+
+
+@pytest.fixture(scope="module")
+def real() -> RuneLocator:
+    return _ok(RuneLocator.from_files())
+
+
+def test_real_icon_found_uncovered(real):
+    assert _ok(real.locate(_crop("uncovered"))) == UNCOVERED_AT
+
+
+def test_real_icon_found_with_the_dot_at_7_5(real):
+    """The character's dot 7.5 px right of the icon covers its right edge: the shape scores below 0.9."""
+    matches = _ok(real.locate_all(_crop("dot_beside")))
+    assert [m.pos for m in matches] == [RECORDING_AT]
+    assert 0.75 <= matches[0].score < 0.9
+
+
+@pytest.mark.parametrize("name", ["dot_on_it", "pet_over_it", "after_solve"])
+def test_hidden_and_solved_pictures_have_none(real, name):
+    assert _ok(real.locate_all(_crop(name))) == ()
+
+
+def test_same_shape_in_another_colour_is_no_rune(real):
+    green = _repainted(_crop("uncovered"), UNCOVERED_AT)
+    assert _ok(real.locate_all(green)) == ()
+    shape_only = _ok(RuneLocator.from_files(colour=None))
+    matches = _ok(shape_only.locate_all(green))
+    assert [m.pos for m in matches] == [UNCOVERED_AT] and matches[0].score > 0.9  # only the colour tells them apart
+
+
+def test_wrong_colour_does_not_hide_the_real_icon(real):
+    """A green copy that scores higher than the real icon (the dot covers that one's edge): it is dropped and does not
+    count against `locate`'s one match."""
+    x, y = UNCOVERED_AT
+    frame = _crop("dot_beside")
+    frame[2:19, 20:37] = _repainted(_crop("uncovered"), UNCOVERED_AT)[y - 8:y + 9, x - 8:x + 9]
+    assert _ok(real.locate(frame)) == RECORDING_AT

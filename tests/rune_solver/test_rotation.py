@@ -221,7 +221,7 @@ def test_11a_a_trip_that_ends_the_run_stops_the_walker_once(outcome):
     assert rig.rotation.trips == (done,)
 
 
-@pytest.mark.parametrize("outcome", [O.SOLVED, O.RUNE_GONE, O.UNREACHED])
+@pytest.mark.parametrize("outcome", [O.SOLVED, O.RUNE_GONE, O.UNREACHED, O.ARROWS_IGNORED])
 def test_11b_any_other_trip_end_leaves_the_walker_going(outcome):
     done = result(outcome)
     rig = Rig([(S, sighting())], [done])

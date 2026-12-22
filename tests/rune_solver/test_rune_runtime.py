@@ -150,6 +150,15 @@ def test_4_printing_sink_writes_first_adds_no_brackets_for_an_empty_detail_and_r
     assert log.lines == [("rune 1 attempt 1: solved", False)]
 
 
+def test_4_printing_sink_tells_refused_arrow_keys_by_their_value():
+    log = Log()
+    rec = record(3, 2, O.ARROWS_IGNORED, "arrow keys: REJECTED; chose UP")
+
+    PrintingRuneSink(OrderedSink([], Success(None)), log).write_attempt(rec)
+
+    assert log.lines == [("rune 3 attempt 2: arrow_input_ignored (arrow keys: REJECTED; chose UP)", False)]
+
+
 # ---- Test 4b: TripLog ----
 
 
