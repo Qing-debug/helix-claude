@@ -148,12 +148,13 @@ def test_title_under_a_mask_and_while_not_anchored(empty):
     assert [o.box for o in look.overlays] == [title_box((x1, y1), wp.MADE_TITLE_IN_WINDOW)]
 
 
-def test_no_picture_changes_nothing(shown):
+def test_no_picture_changes_nothing(empty, shown):
     finder = OverlayFinder()
     looks(finder, [shown, shown])
     for _ in range(3):
         assert finder.look(None, anchored=False) == windows.WindowLook((), None, False)
-    assert [o.first_seen_ns for o in looks(finder, [shown], start=5)[0]] == [0]
+    # The first picture afterwards is the one without the title that is passed over: only the kept state lists it.
+    assert [[o.first_seen_ns for o in s] for s in looks(finder, [empty, shown], start=5)] == [[0], [0]]
 
 
 def test_flat_pictures_have_no_title():
@@ -169,7 +170,7 @@ def test_flat_pictures_have_no_title():
 def test_expect_is_only_kept(shown):
     finder = OverlayFinder()
     finder.expect("rune_panel", SHOWN_BOX, 10 * S)
-    assert [o.kind for o in looks(finder, [shown, shown])[1]] == ["unknown"]
+    assert [[o.kind for o in s] for s in looks(finder, [shown, shown])] == [[], ["unknown"]]
 
 
 @pytest.mark.parametrize("content", [None, b"", b"no picture"])
