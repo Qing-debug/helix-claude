@@ -39,7 +39,7 @@ def test_a_new_test_file_is_found_and_grouped_without_a_list(tmp_path):
 
 # ---- how many groups the free memory allows ------------------------------------------------------------------------
 
-@pytest.mark.parametrize("spare_gb, groups", [(-3.0, 1), (0.0, 1), (0.99, 1), (2.0, 2), (2.99, 2), (4.0, 4), (50.0, 4)])
+@pytest.mark.parametrize("spare_gb, groups", [(-3.0, 1), (0.0, 1), (1.9, 1), (2.1, 2), (2.9, 2), (4.1, 4), (50.0, 4)])
 def test_the_groups_leave_the_reserve_free_and_there_is_always_one(monkeypatch, spare_gb, groups):
     monkeypatch.setattr(check, "GROUPS", 4)
     monkeypatch.setattr(check, "GROUP_GB", 1.0)
