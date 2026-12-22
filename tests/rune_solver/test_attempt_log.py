@@ -291,8 +291,24 @@ def test_rune_attempt_is_frozen():
 def test_attempt_outcome_values_are_the_r3_strings():
     # The nine of R3, then H150's "bad_minimap" (the approach's rope hold on a bad minimap picture ends the run), then
     # H157's "no_route" (C18b: the map has no route to the rune; ends the run).
+    # Then H154's "arrow_input_ignored" (the board refused the four arrow keys, so nothing was pressed).
     assert [o.value for o in AttemptOutcome] == ["solved", "failed", "unknown", "no_panel", "bad_read", "rune_gone",
-                                                 "unreached", "stopped", "link_down", "bad_minimap", "no_route"]
+                                                 "unreached", "stopped", "link_down", "bad_minimap", "no_route",
+                                                 "arrow_input_ignored"]
+
+
+def test_arrows_ignored_goes_through_the_file_with_nothing_pressed(tmp_path):
+    rec = dataclasses.replace(_attempt(), outcome=AttemptOutcome.ARROWS_IGNORED, pressed=None,
+                              detail="arrow keys: REJECTED; chose UP RIGHT LEFT DOWN")
+    log = JsonlRuneLog.open(tmp_path).unwrap()
+    try:
+        assert log.write_attempt(rec) == Success(None)
+    finally:
+        log.close()
+    [line] = _lines(tmp_path / "rune_attempts.jsonl")
+    got = json.loads(line)
+    assert got["outcome"] == "arrow_input_ignored" and got["pressed"] is None
+    assert got["detail"] == "arrow keys: REJECTED; chose UP RIGHT LEFT DOWN"
 
 
 # 8. A torn last line (same repair as the leg log)

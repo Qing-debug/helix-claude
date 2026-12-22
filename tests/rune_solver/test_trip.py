@@ -1414,6 +1414,51 @@ def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
         frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
 
 
+# ---- H154: arrows the board refused, or played in part, rule out no answer (DES-B5a 2.2) ----
+
+
+def refused_parts(clock):
+    """As `real_parts`, but the rune stays on the minimap for 8 s, then new frames without it every 30 ms: the first
+    attempt's keys are refused, so the second attempt (after the retry wait) is the one whose outcome is read."""
+    frames, _, locator, a, b, spin = real_parts(clock)
+    timeline = [(0, np.ones((8, 8, 3), np.uint8))]
+    timeline += [(9 * S + k * 30_000_000, np.zeros((8, 8, 3), np.uint8)) for k in range(400)]
+    return frames, TimedShared(clock, timeline), locator, a, b, spin
+
+
+@pytest.mark.parametrize("error", [InputError.REJECTED, InputError.TOO_LONG])
+def test_refused_arrows_rule_out_no_answer_and_save_no_case(rg, monkeypatch, tmp_path, error):
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], parts=refused_parts, save_dir=save_dir)
+    real = trip_module.attempt
+    avoids: list[frozenset] = []
+
+    def spy(*args, **kwargs):
+        avoids.append(kwargs["avoid"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(trip_module, "attempt", spy)
+    rig.layer.fail_next["sequence"] = [error]
+    result, records = run(rig)
+    assert result.outcome is O.SOLVED
+    assert [rec.outcome for rec in records] == [O.ARROWS_IGNORED, O.SOLVED]
+    assert records[0].pressed is None and records[0].detail.startswith(f"arrow keys: {error}; chose ")
+    assert avoids == [frozenset(), frozenset()]  # a refused send rules out no answer
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt002/outcome"]
+
+
+def test_arrows_played_in_part_rule_out_no_answer(rg, monkeypatch):
+    """NOTIFY_FAILED: the board played part of the list, so it is a try (the outcome is read) but the whole answer was
+    never typed and stays allowed."""
+    cut = attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True)
+    rig = make(rg, monkeypatch, [IN], [(cut, outcome_read(O.FAILED)), tried(READ_1, KEYS_2, O.SOLVED)])
+    result, records = run(rig)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and result.outcome is O.SOLVED
+    assert records[0].pressed == KEYS_1
+    assert [call["avoid"] for call in rig.attempts.attempts] == [frozenset(), frozenset()]
+
+
 # ---- Test 10: the sink ----
 
 def test_failing_sink_prints_once_per_trip(rg, monkeypatch, capsys):

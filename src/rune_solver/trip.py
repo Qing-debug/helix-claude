@@ -41,7 +41,8 @@ stop or link down is told as `Approach.run` tells it, RUNE236-U22R2-D1 = A). Bui
 first one's folders, RUNE246-U23aR-D1 = A); a save that fails is told in the record's `detail` and the trip goes on.
 Build unit U23b added the trip number and the rune's failed answers (DC9, PC201): every attempt gets as `avoid` the
 `(read, pressed)` of each earlier attempt of the same trip that sent its keys and did not end SOLVED; a new trip
-starts with none.
+starts with none. H154: an attempt whose arrow keys were refused (`ARROWS_IGNORED`, nothing pressed) or played only in
+part (`arrows_cut`) rules out no answer.
 """
 
 import sys
@@ -748,8 +749,8 @@ class RuneTrip:
                     continue
                 t_arrived_ns = approached.t_arrived_ns
                 assert t_arrived_ns is not None  # an approach that ends in reach gives its read's time (R9)
-            # Step 4: the attempt, then its outcome read when the arrow keys were sent. TOO_LONG / REJECTED stay as
-            # C16 step 7 returns them (outcome None, so read_outcome reads them).
+            # Step 4: the attempt, then its outcome read when the arrow keys were sent. A refused list (TOO_LONG,
+            # REJECTED) comes back as ARROWS_IGNORED (H154), so nothing is read and the next cycle follows.
             res = attempt(self._frames, self._layer, self._a, self._b, self._spin, clock, self._stop, params,
                           t_arrived_ns, avoid=trip.failed)  # the trip's failed answers (DC9, PC201; U23b)
             trip.no_key_yet = False  # an attempt was made (C18b rule 4), for this rune number in the run
@@ -787,8 +788,9 @@ class RuneTrip:
             # Step 6: the record.
             self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
             # The rune's failed answers (DC9, PC201): an attempt that sent its keys (outcome None, a try) and did not
-            # end SOLVED; every later attempt of this trip gets its (read, pressed) in `avoid`.
-            if (res.outcome is None and outcome is not AttemptOutcome.SOLVED
+            # end SOLVED; every later attempt of this trip gets its (read, pressed) in `avoid`. Not after a list the
+            # board played only in part (`arrows_cut`, H154): that answer was never fully typed.
+            if (res.outcome is None and outcome is not AttemptOutcome.SOLVED and not res.arrows_cut
                     and res.read is not None and res.pressed is not None):
                 trip.failed |= {(res.read, res.pressed)}
             # Step 7: the end, or the next cycle.
