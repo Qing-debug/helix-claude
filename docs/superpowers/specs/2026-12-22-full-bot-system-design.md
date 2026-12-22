@@ -189,7 +189,7 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
 | `watch` (players) | on `p1d-detect` | presence events | `SafetyMonitor.report` | press a key |
 | `hud-watch` | new | `HudState` | read `shared.screen`, `SafetyMonitor.report` | grab from the camera; press a key |
 | `human-input` | new | the fact "a device that is not the board was used" | `SafetyMonitor.report` | record which key; press a key |
-| F12 hook and stop worker | exists (`runtime.py:82`) | the one way to end a run | session `_on_stop` | anything slow |
+| F12 hook and stop worker | exists (`src/route/runtime.py:82`) | the one way to end a run | session `_on_stop` | anything slow |
 | recorder | exists | minimap pictures of the run (H62) | file writes | |
 | BLE loop | exists (`src/input/link.py`) | the Bluetooth link | board commands | |
 
