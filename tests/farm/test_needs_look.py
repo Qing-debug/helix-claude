@@ -347,6 +347,21 @@ def test_two_runs_that_end_at_once(state, run, meanwhile, gap):
     assert text_of(loser) == OTHER_RUN
 
 
+def test_a_run_that_starts_while_this_one_is_removed_keeps_its_note(state, run, meanwhile):
+    mark_running(str(run), state)
+    b_started = []
+
+    def b_starts() -> None:
+        clear_after_person_looked(state)
+        b_started.append(is_successful(mark_running(str(run.parent / "B"), state)))
+
+    meanwhile("unlink", b_starts)
+    assert remove_needs_look(run, state) == Success(None)
+    wait_for_the_other()
+    assert b_started == [True]
+    assert saved(state / NOTE)["run_folder"] == str(run.parent / "B")
+
+
 def test_another_process_has_the_lock(state, run):
     """Nothing is changed while it does; when it dies, however it dies, the lock is free."""
     mark_running(str(run), state)
