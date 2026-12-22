@@ -27,6 +27,7 @@ maps/
 
 # Internal — everything except what runs the project (2026-07-06 reorg)
 data/
+!tests/screen/data/
 scripts/
 debugging_scripts/
 modeltraining/

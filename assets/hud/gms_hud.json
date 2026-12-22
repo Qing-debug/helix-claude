@@ -13,7 +13,7 @@
   "bar_x": [589, 786],
   "scale": [589, 786],
   "bar_rows": [716, 727],
-  "fill": 100
+  "fill": 60
  },
  "mp": {
   "number_box": [604, 738, 766, 746],
@@ -30,7 +30,7 @@
   "fill": 100
  },
  "level_box": [28, 731, 60, 746],
- "white_min": 200,
+ "white_min": 245,
  "level_white_min": 170,
  "fonts": {
   "hpmp": {

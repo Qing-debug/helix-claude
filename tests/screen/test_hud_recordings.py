@@ -17,10 +17,7 @@ UNREADABLE = {
     "hp": {
         "00255",                                          # a window over the numbers from x 660 on
         "00322",                                          # a window dims the HUD
-        "00824", "00827", "00830", "00988", "00993",      # the bar flashes pale (low HP): the number reads, the bar
-                                                          # reads 0, so neither is believed (spec F3)
-        "00918",                                          # the fill's end through a digit, the bar pale: rule c
-    },                                                    # needs a clean bar
+    },
     "mp": {"00255"},
     "exp": {"00255"},
 }

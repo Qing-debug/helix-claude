@@ -213,3 +213,22 @@ def test_glyph_refuses_a_broken_picture():
     for picture in ("#./#", "", "#x/##", "##/"):
         with pytest.raises(ValueError):
             glyph("1", picture)
+
+
+def test_one_extra_pixel_inside_a_digit_still_reads():
+    """The pixel is taken out with its digit; left behind, it would be a shape of its own and nothing would read."""
+    on = without_fill_ends(number_on("wb-00618", "hp"))                 # 2032/2268
+    zero = int(np.flatnonzero(on.any(axis=0))[0]) + 7                   # the second digit starts seven columns on
+    assert on[1:7, zero].all() and not on[3, zero + 2]
+    on[3, zero + 2] = True
+    assert read_text(on, LAYOUT.fonts["hpmp"]) == "2032/2268"
+
+
+def test_only_the_forgiven_column_is_forgiven():
+    font = LAYOUT.fonts["hpmp"]
+    on = without_fill_ends(number_on("wb-00618", "hp"))
+    zero = int(np.flatnonzero(on.any(axis=0))[0]) + 7
+    on[:, zero + 2] = True                                              # a line through the 0
+    assert read_text(on, font) is None
+    assert read_text(on, font, forgiven=zero + 2) == "2032/2268"
+    assert read_text(on, font, forgiven=zero + 1) is None

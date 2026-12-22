@@ -37,10 +37,10 @@ def test_the_default_layout_holds_the_places_of_the_hud():
     assert LAYOUT.landmark_box == (325, 730, 579, 752)
     assert int(LAYOUT.landmark_mask.sum()) == 1393
     assert (LAYOUT.hp.number_box, LAYOUT.hp.bar_x, LAYOUT.hp.bar_rows, LAYOUT.hp.fill) == (
-        (604, 717, 766, 725), (589, 786), (716, 727), 100)
+        (604, 717, 766, 725), (589, 786), (716, 727), 60)
     assert (LAYOUT.mp.number_box, LAYOUT.mp.bar_rows) == ((604, 738, 766, 746), (737, 747))
     assert (LAYOUT.exp.number_box, LAYOUT.exp.bar_x, LAYOUT.exp.scale) == ((600, 759, 766, 766), (8, 1358), (0, 1366))
-    assert (LAYOUT.level_box, LAYOUT.white_min, LAYOUT.level_white_min) == ((28, 731, 60, 746), 200, 170)
+    assert (LAYOUT.level_box, LAYOUT.white_min, LAYOUT.level_white_min) == ((28, 731, 60, 746), 245, 170)
     assert LAYOUT.exact_boxes == ((24, 729, 64, 748), (589, 709, 786, 756), (0, 757, 1366, 768), (325, 729, 579, 752))
     assert LAYOUT.gauges == {}
     assert {g.char for g in LAYOUT.fonts["hpmp"]} == set("0123456789/")
@@ -184,3 +184,9 @@ def test_learn_refuses_a_shape_of_another_digit_and_a_wrong_count(tmp_path, caps
     assert layout_module.main([*base, "--level", "7"]) == 1               # two shapes, one digit
     assert layout_module.main([*base[:1], str(tmp_path / "none.png"), *base[2:], "--level", "51"]) == 1
     assert path.read_bytes() == before
+
+
+def test_find_game_refuses_a_dimmed_hud():
+    """The landmark still fits best at its own place, but the HUD is not readable there."""
+    dimmed = (hud.picture("wb-00000") * 0.6).astype(np.uint8)
+    assert layout_module.find_game(screen_with(dimmed), LAYOUT) is None

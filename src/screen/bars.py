@@ -17,6 +17,7 @@ NUMBER_LAGS = 0.15           # rule b: the bar runs after the number for a momen
 MISFIT_MAX = 4               # columns that do not fit "filled, then empty" in a bar that may stand alone
 BAR_ALONE_MIN = 0.05         # a window over a bar reads as 0, so a bar alone never says anything near 0
 DEAD_BAR_MAX = 0.02          # the printed 0 counts as death only with an empty bar beside it
+EXP_OFF_CENTRE = 2           # first plus last column of the EXP text against the middle of the bar (recorded: at most 1)
 FILL_END_NEAR = 2            # rule c: columns around the bar's end that the fill's bright end may sit in
 
 _PAIR = re.compile(r"(0|[1-9]\d*)/([1-9]\d*)")              # no leading zero: the game prints none
@@ -86,6 +87,13 @@ def _exp_number(text: str | None) -> tuple[int, float] | None:
     return int(match[1].replace(",", "")), float(match[2]) / 100
 
 
+def _centred(on: np.ndarray, spec: BarSpec) -> bool:
+    """The game centres the EXP text on the bar. With its first digits hidden the rest is off centre; the bar does not
+    show such a window where it is empty anyway."""
+    columns = np.flatnonzero(on.any(axis=0))
+    return abs(2 * spec.number_box[0] + int(columns[0]) + int(columns[-1]) - sum(spec.scale)) <= EXP_OFF_CENTRE
+
+
 def _pair(text: str | None) -> tuple[int, int] | None:
     match = _PAIR.fullmatch(text or "")
     if match is None:
@@ -146,7 +154,7 @@ def read_hud(game: np.ndarray, layout: HudLayout, memory: ReadMemory) -> tuple[R
     mp, mp_max = _hp_or_mp(mp_text, mp_on, read_bar(game, layout.mp), layout.mp, hpmp, memory.mp_max)
 
     number = _pair(hp_text)
-    if number is not None and number[0] == 0 and hp_bar.fraction < DEAD_BAR_MAX:
+    if number is not None and number[0] == 0 and hp_bar.fraction < DEAD_BAR_MAX and hp_bar.misfit <= MISFIT_MAX:
         dead: bool | None = True
     else:
         dead = False if hp else None
@@ -155,15 +163,14 @@ def read_hud(game: np.ndarray, layout: HudLayout, memory: ReadMemory) -> tuple[R
     level_now = read_level(lit(game[y1:y2, x1:x2], layout.level_white_min), layout.fonts["level"])
     level = level_now if level_now == memory.level_before else None
 
-    _, exp_text = text_of("exp", layout.exp, layout.fonts["exp"])
+    exp_on, exp_text = text_of("exp", layout.exp, layout.fonts["exp"])
     bar = read_bar(game, layout.exp)
     printed = _exp_number(exp_text)
     exp_points, exp_size = None, memory.exp_size
-    if printed is None:
-        exp = bar.fraction if bar.filled and bar.misfit <= MISFIT_MAX else None
-    else:
+    exp = None                             # the bar alone is not told: a dark window over it only makes it shorter
+    if printed is not None:
         points, exp = printed
-        if bar.misfit <= MISFIT_MAX:       # a window over the number lies over the bar too
+        if bar.misfit <= MISFIT_MAX and _centred(exp_on, layout.exp):       # no window over the bar or a digit
             believed, exp_size = accept_points(points, exp, bar.low, bar.fraction, level, exp_size)
             if believed:
                 exp_points = points

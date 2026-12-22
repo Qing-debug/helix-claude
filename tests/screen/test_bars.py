@@ -1,6 +1,8 @@
 """The bars, their numbers and the level as one picture and the ones before it say them (B1a spec 2.4)."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import cv2
 import hud_pictures as hud
 import numpy as np
@@ -12,10 +14,13 @@ from src.screen.layout import DEFAULT_LAYOUT, load_layout
 
 LAYOUT = load_layout(DEFAULT_LAYOUT).unwrap()
 HP_X0, HP_X1 = LAYOUT.hp.bar_x
+# With these limits the bright end of the fill (200 to 244 grey) counts as text and a pale flash as an empty bar: they
+# make the pictures for rules b and c, which the layout's own limits read without them.
+DIM = replace(LAYOUT, white_min=200, hp=replace(LAYOUT.hp, fill=100))
 
 
-def read(game, **memory):
-    return read_hud(game, LAYOUT, ReadMemory(**memory))[0]
+def read(game, layout=LAYOUT, **memory):
+    return read_hud(game, layout, ReadMemory(**memory))[0]
 
 
 def with_hp():
@@ -139,13 +144,29 @@ def test_printed_zero_with_a_filled_bar_is_not_dead():
     assert (near.hp, near.dead) == (0.0, None)
 
 
+def test_a_number_with_a_leading_zero_is_not_believed():
+    """What a window leaves of 1068/2268 when it hides the 1 and the start of the bar."""
+    assert read(paint_hp("68/2268", 0.03), hp_max=2268).hp == pytest.approx(68 / 2268)
+    assert read(paint_hp("068/2268", 0.03), hp_max=2268).hp is None
+
+
+def test_a_window_over_the_start_of_a_full_bar_is_not_dead():
+    """A window up to the last digit of 1300/2268: "0/2268" is left, and the bar's end shows that it is not empty."""
+    game = paint_hp("", 0.573)
+    game[700:768, 585:680] = 30
+    hud.write_text(game, LAYOUT.hp.number_box, "0/2268", LAYOUT.fonts["hpmp"], x=78)
+    bar = read_bar(game, LAYOUT.hp)
+    assert bar.filled == 0 and bar.misfit > 4
+    assert read(game, hp_max=2268).dead is not True
+
+
 def test_bar_lags_behind_number():
     game = hud.picture("wb-00864")                          # 1073/2268 with the bar, pale for a moment, at 0.381
-    assert read_bar(game, LAYOUT.hp).fraction == pytest.approx(0.381, abs=0.002)
-    assert read(game, hp_max=2268).hp == pytest.approx(1073 / 2268)
-    assert read(game, hp_max=None).hp is None               # no maximum of an earlier picture: not believed
-    assert read(game, hp_max=2243).hp is None
-    assert read(game).dead is None
+    assert read_bar(game, DIM.hp).fraction == pytest.approx(0.381, abs=0.002)
+    assert read(game, DIM, hp_max=2268).hp == pytest.approx(1073 / 2268)
+    assert read(game, DIM, hp_max=None).hp is None               # no maximum of an earlier picture: not believed
+    assert read(game, DIM, hp_max=2243).hp is None
+    assert read(game, DIM).dead is None
 
 
 def hidden():
@@ -156,10 +177,11 @@ def hidden():
 def test_fill_end_through_the_number_gives_the_bar(name):
     entry = hud.truth(name)
     game = hud.picture(name)
-    bar = read_bar(game, LAYOUT.hp)
-    assert read(game, hp_max=2268).hp == bar.fraction == pytest.approx(hud.share(entry["hp"]), abs=0.012)
-    assert read(game).hp is None                            # rule c needs the maximum of a picture that passed rule a
-    assert read(game, hp_max=2243).hp is None
+    assert read(game).hp == pytest.approx(hud.share(entry["hp"]), abs=1e-9)     # the layout's limits read the number
+    bar = read_bar(game, DIM.hp)
+    assert read(game, DIM, hp_max=2268).hp == bar.fraction == pytest.approx(hud.share(entry["hp"]), abs=0.012)
+    assert read(game, DIM).hp is None                            # rule c needs the maximum of a picture that passed rule a
+    assert read(game, DIM, hp_max=2243).hp is None
 
 
 def test_rule_c_needs_a_bar_that_is_clean():
@@ -167,8 +189,8 @@ def test_rule_c_needs_a_bar_that_is_clean():
     game = hud.picture("wb-00708")
     for row in LAYOUT.hp.bar_rows:
         game[row, 600:606] = 100
-    assert read_bar(game, LAYOUT.hp).misfit == 6
-    assert read(game, hp_max=2268).hp is None
+    assert read_bar(game, DIM.hp).misfit == 6
+    assert read(game, DIM, hp_max=2268).hp is None
 
 
 def test_rule_c_needs_a_number_that_agrees_with_the_bar():
@@ -182,19 +204,22 @@ def test_rule_c_needs_a_number_that_agrees_with_the_bar():
 
 def test_the_maximum_is_remembered_from_a_number_that_agrees_with_its_bar():
     memory = ReadMemory()
-    _, memory = read_hud(hud.picture("wb-00708"), LAYOUT, memory)
+    _, memory = read_hud(hud.picture("wb-00708"), DIM, memory)
     assert memory.hp_max is None and memory.mp_max == 8225
-    _, memory = read_hud(hud.picture("wb-00430"), LAYOUT, memory)
+    _, memory = read_hud(hud.picture("wb-00430"), DIM, memory)
     assert memory.hp_max == 2268
-    readings, memory = read_hud(hud.picture("wb-00708"), LAYOUT, memory)
+    readings, memory = read_hud(hud.picture("wb-00708"), DIM, memory)
     assert readings.hp == pytest.approx(1501 / 2268, abs=0.012)
-    readings, after = read_hud(hud.picture("wb-00864"), LAYOUT, memory)     # rule b uses it and keeps it
+    readings, after = read_hud(hud.picture("wb-00864"), DIM, memory)     # rule b uses it and keeps it
     assert after.hp_max == 2268
 
 
 def paint_exp(game, text, filled=None):
     hud.blank_box(game, LAYOUT.exp.number_box, LAYOUT.exp.bar_rows[0])
-    hud.write_text(game, LAYOUT.exp.number_box, text, LAYOUT.fonts["exp"], x=20)
+    widths = {g.char: g.rows.shape[1] for g in LAYOUT.fonts["exp"]}
+    width = sum(widths[char] + 1 for char in text) - 1
+    hud.write_text(game, LAYOUT.exp.number_box, text, LAYOUT.fonts["exp"],
+                   x=(sum(LAYOUT.exp.scale) - width) // 2 - LAYOUT.exp.number_box[0])       # centred, as the game does
     if filled is not None:
         hud.set_bar(game, LAYOUT.exp.bar_rows, *LAYOUT.exp.bar_x, (filled * 1366 - 8) / 1350)
     return game
@@ -253,26 +278,32 @@ def test_a_window_over_the_first_digit_is_not_believed():
     assert readings.exp == pytest.approx(0.8235)            # the percentage itself is whole
 
 
+def test_a_hidden_first_digit_where_the_bar_is_empty_is_not_believed():
+    """Below about 45 % the number stands over the empty part of the bar, so a window there leaves the bar clean:
+    "87,259" read "7,259", and that size refused every right number until the next level."""
+    whole = paint_exp(hud.picture("wb-00430"), "87,259[30.00%]", filled=0.30)
+    first = int(np.flatnonzero(lit(whole[759:766, 600:766], LAYOUT.white_min).any(axis=0))[0]) + 600
+    covered = whole.copy()
+    covered[757:768, first - 1:first + 5] = 30
+    readings, memory = read_hud(covered, LAYOUT, ReadMemory())
+    assert (readings.exp, readings.exp_points, memory.exp_quotient) == (0.30, None, None)
+    assert read_hud(whole, LAYOUT, memory)[0].exp_points == 87_259
+
+
 @pytest.mark.parametrize("printed", ["0,900[16.16%]", "20,90[16.16%]", "20900,[16.16%]", "0[16.16%]"])
 def test_a_number_the_game_would_not_print_is_not_believed(printed):
     game = paint_exp(hud.picture("wb-00430"), printed)
     assert read(game).exp_points is None
 
 
-def test_exp_bar_with_a_hole_does_not_stand_in():
+def test_the_exp_bar_does_not_stand_in_for_the_number():
+    """A dark window over the EXP row from inside the bar on: the bar ends at the window, clean, at 0.48 of 0.8235."""
     game = hud.picture("wb-00000")
-    hud.blank_box(game, LAYOUT.exp.number_box, LAYOUT.exp.bar_rows[0])
-    for row in LAYOUT.exp.bar_rows:
-        game[row, 300:310] = 100
-    assert read(game).exp is None
-
-
-def test_exp_falls_back_to_the_bar():
-    game = hud.picture("wb-00430")
-    hud.blank_box(game, LAYOUT.exp.number_box, LAYOUT.exp.bar_rows[0])
+    game[757:768, 660:] = 30
+    bar = read_bar(game, LAYOUT.exp)
+    assert bar.misfit == 0 and bar.fraction == pytest.approx(0.483, abs=0.001)
     readings = read(game)
-    assert readings.exp == read_bar(game, LAYOUT.exp).fraction == pytest.approx(0.1616, abs=0.001)
-    assert readings.exp_points is None
+    assert (readings.exp, readings.exp_points) == (None, None)
 
 
 def test_level_needs_two_pictures():
