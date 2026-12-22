@@ -11,10 +11,12 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 import test_session
+from returns.result import Success
 from test_walk_cli import FIXTURE, _alive_names, _json
 
 from src.route import runtime, session, walk
 from src.route.session import PLAYERS_FILE, RunEvent
+from src.route.walker import RouteWalker, RunSummary
 from src.watch.dots import Dot
 from src.watch.presence import PresenceEvent
 from src.watch.watcher import Watcher
@@ -30,6 +32,7 @@ LEFT = PresenceEvent("left", 456, ())
 JOINED_LINE = f"Another player is on this map: 1 stranger, seen for 2 s ({HHMMSS})."
 JOINED_TEXT = f"Another player is on this map (since {HHMMSS})."
 LEFT_LINE = f"The other player has left the map ({HHMMSS})."
+STOP_LINE = "So the walk stops here. No more keys are sent."
 
 
 class FakeWatcher:
@@ -117,6 +120,47 @@ def _assert_walk_as_without(env, code: int) -> None:
     assert _json(env.out / "stop.json") == {"reason": "max_laps", "trigger_ns": None, "trigger_source": None}
 
 
+def _assert_ended_by_other_player(env, code: int) -> None:
+    """The run ended because of a "joined" (H164): its own reason, trigger source and exit code, and no thread left."""
+    assert code == 15
+    assert env.walks == 1
+    ended = test_session._ended(env.events)
+    assert (ended.code, ended.text) == (15, "other_player/other_player")
+    stop_json = _json(env.out / "stop.json")
+    assert isinstance(stop_json["trigger_ns"], int)
+    assert stop_json == {"reason": "other_player", "trigger_ns": stop_json["trigger_ns"],
+                         "trigger_source": "other_player"}
+    assert test_session._no_run_thread_left()
+
+
+def _wrap_walk(monkeypatch, before: Callable[[], None] | None = None, after: Callable[[], None] | None = None,
+               reason: str | None = None) -> None:
+    """Call `before` once the walker is handed over, before its first move, and `after` when the real walk has ended,
+    before the session reads how; with `reason` the walk's summary then carries that reason, as if the walker's own
+    rule had ended it. The real `run` always runs, so the walker's stop guard ends as in a real run."""
+    counting_run = RouteWalker.run  # the env's counting wrapper
+
+    def run(self):
+        if before is not None:
+            before()
+        result = counting_run(self)
+        if after is not None:
+            after()
+        return result if reason is None else Success(RunSummary(0, 4, reason))
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+
+
+class RealStop(runtime.StopControl):
+    """The real stop control with its worker thread, without the F12 hook and the SIGINT handler."""
+
+    def _install_hook(self) -> Callable[[], None]:
+        return lambda: None
+
+    def start(self, sigint: bool = True):
+        return super().start(sigint=False)
+
+
 @pytest.fixture
 def wall(monkeypatch):
     monkeypatch.setattr(session, "_wall_now", lambda: WALL)
@@ -188,7 +232,7 @@ def test_the_real_watcher_runs_and_ends_with_the_run(env, count_party):
 def test_joined_logs_a_line_posts_players_and_writes_the_file(env, wall):
     env.lines = []
     env.make_watcher = Factory(lambda w: _on_thread(lambda: w.on_event(JOINED)))
-    _assert_walk_as_without(env, env.run())
+    _assert_ended_by_other_player(env, env.run())
     assert env.lines.count((JOINED_LINE, False)) == 1
     assert _players(env.events) == [JOINED_TEXT]
     assert _players_lines(env.out) == [{"event": "joined", "t_ns": 123, "wall_utc": WALL.isoformat(),
@@ -209,7 +253,7 @@ def test_the_clock_in_the_lines_is_local_time_whatever_zone_the_wall_clock_has(e
         _on_thread(lambda: w.on_event(LEFT))
 
     env.make_watcher = Factory(both)
-    _assert_walk_as_without(env, env.run())
+    _assert_ended_by_other_player(env, env.run())
     assert env.lines.count((JOINED_LINE, False)) == 1 and env.lines.count((LEFT_LINE, False)) == 1
     assert _players(env.events) == [JOINED_TEXT, ""]
 
@@ -228,27 +272,263 @@ def test_left_logs_a_line_and_posts_an_empty_players_event(env, wall):
         _on_thread(lambda: w.on_event(LEFT))
 
     env.make_watcher = Factory(both)
-    _assert_walk_as_without(env, env.run())
+    _assert_ended_by_other_player(env, env.run())
     assert env.lines.count((LEFT_LINE, False)) == 1
     assert _players(env.events) == [JOINED_TEXT, ""]
     assert _players_lines(env.out)[1] == {"event": "left", "t_ns": 456, "wall_utc": WALL.isoformat(), "dots": []}
 
 
-def test_a_detection_does_not_change_the_exit_code_or_stop_json(env, monkeypatch, wall):
-    """"joined" and "left" arrive on another thread while the walker runs; the run ends as one without them."""
-    factory = env.make_watcher = Factory()
-    counting_run = test_session.RouteWalker.run  # the env's counting wrapper
+# ---- a "joined" ends the walk (H164) ------------------------------------------------------------------------------------
 
-    def run_with_reports(self):
+def test_joined_ends_the_walk_with_other_player_exit_15(env, monkeypatch, wall):
+    """"joined" arrives on the watcher's thread while the walker runs: the walker is stopped, as F12 stops it."""
+    env.lines = []
+    factory = env.make_watcher = Factory()
+    summaries: list[RunSummary] = []
+    counting_run = RouteWalker.run
+
+    def run(self):
         _on_thread(lambda: factory.built[0].on_event(JOINED))
         result = counting_run(self)
-        _on_thread(lambda: factory.built[0].on_event(LEFT))
+        summaries.append(result.unwrap())
         return result
 
-    monkeypatch.setattr(test_session.RouteWalker, "run", run_with_reports)
-    _assert_walk_as_without(env, env.run())
-    assert _players(env.events) == [JOINED_TEXT, ""]
-    assert [line["event"] for line in _players_lines(env.out)] == ["joined", "left"]
+    monkeypatch.setattr(RouteWalker, "run", run)
+    _assert_ended_by_other_player(env, env.run())
+    assert [summary.reason for summary in summaries] == ["stopped"]
+    assert env.stops[0].triggers == ["other_player"]
+    assert _players(env.events) == [JOINED_TEXT]
+    assert [line["event"] for line in _players_lines(env.out)] == ["joined"]
+    at = env.lines.index((JOINED_LINE, False))
+    assert env.lines[at + 1] == (STOP_LINE, False)
+    assert env.lines.count((STOP_LINE, False)) == 1
+    assert env.lines[-1] == ("stopped: other_player (other_player)", False)
+
+
+def test_the_stop_is_asked_before_anything_is_reported(env, monkeypatch, wall):
+    """A report that fails cannot keep the walk going."""
+    class Breaking(list):
+        def append(self, item) -> None:  # the env's log appends (text, error)
+            if item[0] == JOINED_LINE:
+                raise RuntimeError("log broke")
+            super().append(item)
+
+    env.lines = Breaking()
+    factory = env.make_watcher = Factory()
+
+    def deliver() -> None:  # stands in for `Watcher._deliver` (src/watch/watcher.py), which FakeWatcher lacks
+        watcher = factory.built[0]
+        try:
+            watcher.on_event(JOINED)
+        except Exception as exc:
+            watcher.on_error(f"{type(exc).__name__}: {exc}", False)
+
+    _wrap_walk(monkeypatch, before=lambda: _on_thread(deliver))
+    _assert_ended_by_other_player(env, env.run())
+    line = "Could not report another player: RuntimeError: log broke. The walk stops all the same."
+    assert env.lines.count((line, True)) == 1
+    assert _warnings(env.events) == [line]
+
+
+@pytest.mark.parametrize("first", ["hotkey", "joined"])
+def test_the_first_stop_keeps_its_source(env, monkeypatch, first):
+    """F12 and "joined" one after the other: the one that came first is the run's end, whole (reason, source, code)."""
+    factory = env.make_watcher = Factory()
+
+    def both() -> None:
+        if first == "hotkey":
+            env.stops[0].trigger("hotkey")
+        _on_thread(lambda: factory.built[0].on_event(JOINED))
+        if first == "joined":
+            env.session.stop("button")
+
+    _wrap_walk(monkeypatch, before=both)
+    code = env.run()
+    if first == "joined":
+        assert env.stops[0].triggers == ["other_player", "button"]
+        _assert_ended_by_other_player(env, code)
+    else:
+        assert env.stops[0].triggers == ["hotkey", "other_player"]
+        assert code == 0 and test_session._ended(env.events).text == "stopped/hotkey"
+        stop_json = _json(env.out / "stop.json")
+        assert (stop_json["reason"], stop_json["trigger_source"]) == ("stopped", "hotkey")
+
+
+def test_f12_and_joined_at_the_same_moment_give_one_whole_end(env, monkeypatch):
+    """Two threads ask the real stop control at once: either may win, but reason, source and code are one stop's."""
+    factory = env.make_watcher = Factory()
+    controls: list[RealStop] = []
+
+    def make_stop(on_stop, *, log):
+        controls.append(RealStop(on_stop, log=log))
+        return controls[-1]
+
+    def both() -> None:
+        barrier = threading.Barrier(2)
+
+        def ask(call: Callable[[], None]) -> None:
+            barrier.wait(5)
+            call()
+
+        asks = [threading.Thread(target=ask, args=(call,)) for call in (
+            lambda: controls[0].trigger("hotkey"), lambda: factory.built[0].on_event(JOINED))]
+        for thread in asks:
+            thread.start()
+        for thread in asks:
+            thread.join()
+        assert stopped.wait(5)  # `stop_now` has run, so the walk stops at its first check
+
+    stopped = _watch_stop_now(monkeypatch, [])
+    _wrap_walk(monkeypatch, before=both)
+    run_session = env.build()
+    run_session._make_stop = make_stop
+    code = run_session.run()
+    stop_json = _json(env.out / "stop.json")
+    end = (code, stop_json["reason"], stop_json["trigger_source"])
+    assert end in {(0, "stopped", "hotkey"), (15, "other_player", "other_player")}
+    assert test_session._ended(env.events).text == f"{end[1]}/{end[2]}"
+    assert env.link.plays == 0
+    assert test_session._no_run_thread_left()
+
+
+@pytest.mark.parametrize(("reason", "code"), [("link_down", 1), ("off_map", 10), ("bad_minimap", 12), ("max_laps", 0)])
+def test_the_walkers_own_end_wins_over_other_player(env, monkeypatch, reason, code):
+    """A "joined" that lands after the walker's last stop check, in the moment its own rule ends the run: the walker's
+    end stays; `stop.json` still says who asked for a stop."""
+    factory = env.make_watcher = Factory()
+    _wrap_walk(monkeypatch, after=lambda: _on_thread(lambda: factory.built[0].on_event(JOINED)), reason=reason)
+    assert env.run() == code
+    stop_json = _json(env.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == (reason, "other_player")
+    assert test_session._ended(env.events).text == f"{reason}/other_player"
+
+
+@pytest.mark.parametrize(("reason", "code", "stop_reason"), [("bad_minimap", 12, "bad_minimap"),
+                                                             ("unreached", 0, "stopped")])
+def test_f12_before_joined_at_the_walkers_own_end(env, monkeypatch, reason, code, stop_reason):
+    """F12, then "joined", both in the moment the walker's own rule ends the run: the end is as with F12 alone."""
+    factory = env.make_watcher = Factory()
+
+    def both() -> None:
+        env.stops[0].trigger("hotkey")
+        _on_thread(lambda: factory.built[0].on_event(JOINED))
+
+    _wrap_walk(monkeypatch, after=both, reason=reason)
+    assert env.run() == code
+    assert test_session._ended(env.events).text == f"{stop_reason}/hotkey"
+
+
+def test_other_player_wins_over_unreached(env, monkeypatch):
+    """As a user's stop does (test_session.py `test_a_users_stop_wins_over_unreached`)."""
+    factory = env.make_watcher = Factory()
+    _wrap_walk(monkeypatch, after=lambda: _on_thread(lambda: factory.built[0].on_event(JOINED)), reason="unreached")
+    _assert_ended_by_other_player(env, env.run())
+
+
+def test_a_joined_while_the_end_is_worked_out_does_not_mix_two_ends(env, monkeypatch):
+    """The stop's source is read once: a "joined" right after that read leaves the walker's `unreached` end whole. Read
+    a second time, it would turn the run into `stopped`, exit 0, as if the user had stopped it."""
+    factory = env.make_watcher = Factory()
+
+    class LateJoin(test_session.HookStop):
+        armed = False
+        _source: str | None = None
+
+        @property
+        def trigger_source(self) -> str | None:
+            source = self._source
+            if self.armed:
+                self.armed = False
+                _on_thread(lambda: factory.built[0].on_event(JOINED))
+            return source
+
+        @trigger_source.setter
+        def trigger_source(self, source: str | None) -> None:
+            self._source = source
+
+    monkeypatch.setattr(test_session, "HookStop", LateJoin)
+
+    def arm() -> None:
+        env.stops[0].armed = True
+
+    _wrap_walk(monkeypatch, after=arm, reason="unreached")
+    assert env.run() == 13
+    assert env.stops[0].triggers == ["other_player"]  # it did land
+    assert _json(env.out / "stop.json")["reason"] == "unreached"
+
+
+@pytest.mark.parametrize("when", ["the watcher starts", "running is posted", "the walk begins"])
+def test_joined_before_the_first_key_sends_no_key(env, monkeypatch, when):
+    factory = env.make_watcher = Factory()
+
+    def joined() -> None:
+        _on_thread(lambda: factory.built[0].on_event(JOINED))
+
+    def on_event(event: RunEvent) -> None:
+        env.events.append(event)
+        if event.kind == "running" and when == "running is posted":
+            joined()
+
+    env.on_event = on_event
+    if when == "the watcher starts":
+        factory.on_start = lambda watcher: _on_thread(lambda: watcher.on_event(JOINED))
+    if when == "the walk begins":
+        _wrap_walk(monkeypatch, before=joined)
+    _assert_ended_by_other_player(env, env.run())
+    assert env.link.plays == 0
+
+
+def test_no_key_is_sent_after_the_stop(env):
+    """"joined" lands after the third move: the keys are let go during the call itself and no move follows."""
+    factory = env.make_watcher = Factory()
+    real_play = env.link.play
+    releases: list[int] = []
+
+    def play(steps):
+        played = real_play(steps)
+        if env.link.plays == 3:
+            releases.append(env.link.release_calls)
+            _on_thread(lambda: factory.built[0].on_event(JOINED))
+            releases.append(env.link.release_calls)
+        return played
+
+    env.link.play = play
+    _assert_ended_by_other_player(env, env.run())
+    assert env.stops[0].plays_at_trigger == 3  # the stop came after real moves
+    assert env.link.plays == 3
+    assert releases[1] > releases[0]  # `stop_now`'s own release, not the cleanup's
+
+
+def _watch_stop_now(monkeypatch, names: list[str]) -> threading.Event:
+    """Record the name of each thread that calls the walker's `stop_now`; the event is set once a call has ended."""
+    stopped = threading.Event()
+    real_stop_now = RouteWalker.stop_now
+
+    def stop_now(self) -> None:
+        names.append(threading.current_thread().name)
+        real_stop_now(self)
+        stopped.set()
+
+    monkeypatch.setattr(RouteWalker, "stop_now", stop_now)
+    return stopped
+
+
+def test_the_real_stop_control_stops_the_walker_off_the_watch_thread(env, monkeypatch):
+    """The watcher's thread only asks; `stop_now`, which talks to the link, runs on the stop control's worker."""
+    factory = env.make_watcher = Factory()
+    names: list[str] = []
+    stopped = _watch_stop_now(monkeypatch, names)
+
+    def joined() -> None:
+        _on_thread(lambda: factory.built[0].on_event(JOINED))
+        assert stopped.wait(5)
+
+    _wrap_walk(monkeypatch, before=joined)
+    run_session = env.build()
+    run_session._make_stop = RealStop
+    _assert_ended_by_other_player(env, run_session.run())
+    assert names == ["stop-control"]
+    assert env.link.plays == 0
 
 
 # ---- failures ---------------------------------------------------------------------------------------------------------
@@ -260,7 +540,8 @@ def test_a_watcher_that_raises_on_start_does_not_stop_the_walk(env, monkeypatch,
     boom = RuntimeError("no watcher")
     factory = env.make_watcher = Factory(raises=boom) if where == "make_watcher" else Factory(start_raises=boom)
     _assert_walk_as_without(env, env.run())
-    line = "Not watching for other players: RuntimeError: no watcher. The walk goes on."
+    line = ("Not watching for other players: RuntimeError: no watcher. The walk goes on, but it will not stop if "
+            "another player comes.")
     assert env.lines.count((line, True)) == 1
     assert _warnings(env.events) == [line]
     kinds = test_session._kinds(env.events)
@@ -276,7 +557,7 @@ def test_watcher_error_logs_one_line_and_posts_a_warning(env):
     env.lines = []
     env.make_watcher = Factory(lambda w: _on_thread(lambda: w.on_error("x", True)))
     _assert_walk_as_without(env, env.run())
-    line = "Not watching for other players: x. The walk goes on."
+    line = "Not watching for other players: x. The walk goes on, but it will not stop if another player comes."
     assert [entry for entry in env.lines if "x." in entry[0]] == [(line, True)]
     assert _warnings(env.events) == [line]
 
@@ -285,7 +566,7 @@ def test_a_report_failure_does_not_say_not_watching(env):
     env.lines = []
     env.make_watcher = Factory(lambda w: _on_thread(lambda: w.on_error("x", False)))
     _assert_walk_as_without(env, env.run())
-    line = "Could not report another player: x. Watching and the walk go on."
+    line = "Could not report another player: x. The walk stops all the same."
     assert [entry for entry in env.lines if "x." in entry[0]] == [(line, True)]
     assert _warnings(env.events) == [line]
     assert not [text for text, _ in env.lines if "Not watching" in text]
@@ -323,7 +604,7 @@ def test_the_watch_error_sink_never_raises(env, which):
     env.make_watcher = Factory(lambda w: _on_thread(lambda: report(w)))
     _assert_walk_as_without(env, env.run())
     assert raised == []
-    line = "Not watching for other players: x. The walk goes on."
+    line = "Not watching for other players: x. The walk goes on, but it will not stop if another player comes."
     if which == "log":  # the warning still reaches the Route tab
         assert _warnings(env.events) == [line]
     else:  # the line is still logged
@@ -345,7 +626,7 @@ def test_a_players_file_write_error_is_one_line(env, monkeypatch, wall):
         _on_thread(lambda: w.on_event(LEFT))
 
     env.make_watcher = Factory(both)
-    _assert_walk_as_without(env, env.run())
+    _assert_ended_by_other_player(env, env.run())
     errors = [text for text, error in env.lines if error and PLAYERS_FILE in text]
     assert errors == [f"cannot write {PLAYERS_FILE}: PermissionError: denied; other players are not recorded in the "
                       "run folder from here on"]

@@ -1,6 +1,6 @@
 # src/watch: notice another player on the map (Feature D)
 
-Plan: `docs/superpowers/plans/2026-11-17-p1d-detect.md`; spec: `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`. While a walk runs, the watcher reads the minimap frame Helix already captures, finds other players' dots by colour and size, and reports "joined" when a counted dot has been seen for 2 s and "left" when none has been seen for 2 s. A detection never stops the run and nothing here presses a key.
+Plan: `docs/superpowers/plans/2026-11-17-p1d-detect.md`; spec: `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`. While a walk runs, the watcher reads the minimap frame Helix already captures, finds other players' dots by colour and size, and reports "joined" when a counted dot has been seen for 2 s and "left" when none has been seen for 2 s. Nothing here stops the run or presses a key: `RunSession` ends the walk when the watcher reports "joined" (H164; how, in `src/route/CLAUDE.md`).
 
 - `dots.py`: `find_dots(rgb)`, the pure finder (HSV colour classes, 8-connected blobs, the bounds of one dot, the own-marker rule), `counted_classes(count_party)`, which classes count, and `counted(found, only=None)`, the dots whose class counts.
 - `presence.py`: `Presence.feed(t_ns, dots)`, the pure 2-second rule.
@@ -32,7 +32,7 @@ The watcher reads only `minimap_frame`, under `minimap_frame_lock`, and nothing 
 - Known limit (PD196-RR): a party member whose dot touches or lies within 2 px of the own dot is dropped by the own-marker rule for as long as they stand there, so with party counted a party member standing on or beside Hong is missed while they touch (the 0.5 s gap bridges only a brief touch). A stranger beside the own dot is never dropped.
 - With party counted (the default), the own dot and the orange diamond beside it must never raise "joined": the own-marker rule is what stops it (the diamond's edge is a party-range blob in 1,821 of the 2,044 frames of run `2026-11-12T152109Z`); measured with the default on, the real `Watcher` over the 2,109 recorded negatives raises no event and the scorer's `negatives (all classes)` line reads 0 dots (PD201-TOGGLE). Orange map art of one dot's size would count too; none is in those frames (all Fossil Foundry 2), other maps are not measured.
 - The orange diamond icon that moves near the own dot (an 8x8 party-range core inside a 1 px yellow rim; not part of the own dot) is a party-range blob. The own-marker rule drops it, through its own rim or the own dot, and only an own-dot-sized yellow blob may drop a party blob: a party dot's own shaded rim is a small yellow-range blob. The yellow bounds have a ceiling, `OWN_MIN_AREA` at most 20 and `OWN_MIN_SIDE` at most 6, above which the diamond's core comes back on the negatives (plan Task 2 "Own marker").
-- What a detection does today is only shown and written down. Hong decided on 2026-12-14 that another player ends the walk with no more keys sent (H164, which amends H109); that is not built, and neither is the end of an unattended farm run that cannot watch (H195).
+- A detection ends the walk and no more keys are sent (H164, which amends H109; `RunSession._on_players`, exit 15). Not built: the end of an unattended farm run that cannot watch (H195).
 
 ## Commands
 

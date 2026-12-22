@@ -203,6 +203,7 @@ def test_ended_text_walker_failed_names_the_folder_once(code, text, folder):
     (0, "cancelled/hotkey"), (0, "cancelled/button"), (1, "link_down/"), (10, "off_graph/"), (10, "no_position/"),
     (0, "stopped/app_focus"), (0, "cancelled/app_focus"), (0, "cancelled/countdown_focus"), (0, "stopped/window_close"),
     (0, "xyz/abc"), (0, "none/"), (2, "none/"), (3, "none/"), (4, "none/"), (5, "none/"), (9, "none/"), (11, "none/"),
+    (15, "other_player/other_player"),
 ])
 def test_ended_texts_never_name_the_folder(code, text, folder):
     """H68 removed choice 7 and ruling orch 110 the folder's name: no text gets the name or " Replay is open.", even
@@ -1181,7 +1182,7 @@ def test_a_bad_picture_or_failed_leg_end_shows_its_sentence_on_the_status_line(m
 
 PLAYER = "Another player is on this map (since 12:34:56)."
 RECORD_WARNING = "Recording stopped: x. The walk goes on."
-WATCH_WARNING = "Not watching for other players: x. The walk goes on."
+WATCH_WARNING = "Not watching for other players: x. The walk goes on, but it will not stop if another player comes."
 
 
 def _running(rig):
@@ -3613,6 +3614,84 @@ def test_a_capture_broken_end_shows_its_sentence_on_the_status_line(make_rig):
     made.on_event(_event("ended", "capture_broken/", code=12))
     rig.tab.drainEvents()
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", CAPTURE_BROKEN_SENTENCE.format(error=""))
+
+
+# ---- OTHERSTOP-T2 (H164): the walk ended because another player was seen -----------------------------------------------
+
+OTHER_PLAYER_SENTENCE = ("Ended: Helix saw another player on this map{when}, so the walk stopped. No more keys were sent. "
+                         "Details: the console box on the Setup tab.")
+OTHER_PLAYER_END = "other_player/other_player"  # the `ended` event's reason and source, exit 15
+
+
+def _wall_utc(minute):
+    """The `wall_utc` of a moment on 2026-12-22, written in a zone one hour east of the PC's own, and that moment's local
+    HH:MM:SS: a reader that prints the stored hour fails on any PC, one at UTC+0 included."""
+    local = datetime(2026, 12, 22, 14, minute, 7).astimezone()
+    written = local.astimezone(timezone(local.utcoffset() + timedelta(hours=1)))
+    assert written.strftime("%H:%M:%S") != local.strftime("%H:%M:%S")
+    return written.isoformat(), local.strftime("%H:%M:%S")
+
+
+def _player_line(wall_utc, event="joined"):
+    """One line of `players.jsonl`, as the session writes it."""
+    return json.dumps({"event": event, "t_ns": 1, "wall_utc": wall_utc, "dots": [{"class": "stranger", "x": 40.0, "y": 30.0}]})
+
+
+def _write_players(folder, *lines):
+    (folder / session.PLAYERS_FILE).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def test_ended_text_for_other_player_names_the_time(folder):
+    first, first_clock = _wall_utc(3)
+    _write_players(folder, _player_line(first))
+    text = endedText(15, OTHER_PLAYER_END, folder)
+    assert text == OTHER_PLAYER_SENTENCE.format(when=f" at {first_clock}")
+    assert folder.name not in text
+    later, _ = _wall_utc(5)  # the first "joined" asked for the stop, so a later one does not move the time
+    _write_players(folder, _player_line(first), _player_line(later, "left"), _player_line(later))
+    assert endedText(15, OTHER_PLAYER_END, folder) == text
+
+
+def test_ended_text_for_other_player_without_the_time_leaves_it_out(folder, tmp_path):
+    plain = OTHER_PLAYER_SENTENCE.format(when="")
+    for where in (None, tmp_path / "never_made", folder):  # no folder, no run folder, no players.jsonl
+        assert endedText(15, OTHER_PLAYER_END, where) == plain
+    good, _ = _wall_utc(3)
+    for lines in ((), ("not json",), ("[1]",), (_player_line(good, "left"),), (json.dumps({"event": "joined"}),),
+                  (_player_line(5),), (_player_line("not a time"),),
+                  (_player_line("1900-01-01T00:00:00+00:00"),)):  # the last: Windows cannot turn it into local time
+        _write_players(folder, *lines)
+        assert endedText(15, OTHER_PLAYER_END, folder) == plain, lines
+    (folder / session.PLAYERS_FILE).write_bytes(b"\xff\xfe\x00")  # not UTF-8
+    assert endedText(15, OTHER_PLAYER_END, folder) == plain
+    (folder / session.PLAYERS_FILE).unlink()
+    (folder / session.PLAYERS_FILE).mkdir()  # a read that fails
+    assert endedText(15, OTHER_PLAYER_END, folder) == plain
+
+
+@pytest.mark.parametrize("code", [15, 0, 99])
+def test_ended_text_for_other_player_goes_by_the_reason_under_any_code(code, folder):
+    wall_utc, clock = _wall_utc(3)
+    _write_players(folder, _player_line(wall_utc))
+    assert endedText(code, OTHER_PLAYER_END, folder) == OTHER_PLAYER_SENTENCE.format(when=f" at {clock}")
+    assert endedText(code, OTHER_PLAYER_END, None) == OTHER_PLAYER_SENTENCE.format(when="")
+
+
+def test_code_15_alone_gives_the_other_player_sentence(folder):
+    plain = OTHER_PLAYER_SENTENCE.format(when="")
+    assert endedText(15, "none/", folder) == plain == endedText(15, "none/", None)
+
+
+def test_an_other_player_end_shows_its_sentence_on_the_status_line(make_rig):
+    rig = make_rig()
+    made, thread = _running(rig)
+    wall_utc, clock = _wall_utc(3)
+    rig.out.mkdir(parents=True, exist_ok=True)
+    _write_players(rig.out, _player_line(wall_utc))
+    _post(rig, made, _event("players", PLAYER))
+    assert PLAYER in rig.tab.status_var.get()
+    _finish(rig, made, thread, OTHER_PLAYER_END, code=15)
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", OTHER_PLAYER_SENTENCE.format(when=f" at {clock}"))
 
 
 # ---- STATUS262-T1 (H162, orch244-1 = B): a size-change stop names both sizes ---------------------------------------------
