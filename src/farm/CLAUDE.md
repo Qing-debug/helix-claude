@@ -1,0 +1,28 @@
+# src/farm: the farm run
+
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far only the needs-a-look file is built.
+
+- `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
+
+## Seams
+
+- `STATE_DIR` = `data/farm` of the **main checkout**, whatever worktree or folder the code runs from (`_main_checkout` reads the worktree's `.git` file). Every function takes `state_dir` last; the simulator and every test must pass their own.
+- The run: `mark_running` (last step before a run; a Failure = no start) → `complete_needs_look` (the end needs a look) or `remove_needs_look` (only when the end may restart). Both give `Failure(OTHER_RUN)` and change nothing when the note names another run folder.
+- After the look: `clear_after_person_looked` only from a person's click; `clear_after_agent_look` for agents, through the command. Both leave a copy `needs_look_cleared.json` in the run folder; a later copy, or one for a note without a run folder (then in `state_dir`), has a time stamp in its name. No copy is ever overwritten.
+- `stop_asked`, `remove_stop_file`: the file `stop_now`. An agent makes it only while the note says "running": `mark_running` removes an older one.
+
+## The rule behind every branch
+
+Doubt blocks. `read_needs_look` gives `None` only when there is no file; one that is damaged or cannot be opened comes back as "running" with `run_folder == ""` and the error in `detail` (`run_folder == ""` is how the other functions tell a damaged note).
+
+## Traps
+
+- Windows refuses to replace or remove a file that anybody has open (WinError 5, 32), and the app reads this one: 10 tries, 50 ms apart (`_tries`). So never read the note in a fast loop.
+- Between a run's look at the note and its writing, a person may clear it and start the next run, in another process. So whoever starts a run or changes the note holds `_locked(state_dir)` from the look to the change: Windows' own lock on the empty file `needs_look.lock`, which is free again when its holder dies (never delete the file to "free" it). A new function that changes the note needs it too. Taken anew for each try, so a later try must read the note again. Without it four processes lost 20 of 454 ends, with it 0 of 474.
+- `needs_look.json.tmp` that stays behind is an end that could not be written into the note.
+- `_seems_live` asks each file with `os.stat`. `DirEntry.stat()` is wrong here: Windows brings a folder's list up to date only when the file is closed, so a log that is being written looks old (3 s behind after 3 s, measured).
+- `Path("")` is the current folder: a note with an empty `run_folder` counts as damaged.
+
+## Tests
+
+`python -m pytest tests/farm -q`. `tests/farm/conftest.py` fails a test that opens, writes, lists or removes anything in the real `STATE_DIR` (an audit hook, so in any module and on any thread; a bare `exists()` is not seen).
