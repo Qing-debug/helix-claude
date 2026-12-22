@@ -548,6 +548,18 @@ def test_exit_codes(env, monkeypatch, tmp_path, case):
     assert _no_run_thread_left()
 
 
+def test_a_board_of_another_version_is_named_in_the_connect_line(env):
+    """B4-U2: `BleLink.connect`'s sentence stands word for word in the run's last line, and no key was sent."""
+    env.lines = []
+    sentence = link._wrong_version(1)
+    env.link.connect_result = Failure(sentence)
+    assert env.run() == 4
+    assert "wire version 1" in sentence and "needs version 2" in sentence
+    assert [line for line in env.lines if line[1]] == [(f"error: connect failed: {sentence}", True)]
+    assert env.lines[-1] == (f"error: connect failed: {sentence}", True)
+    assert env.walks == 0 and "release_all" not in env.log
+
+
 def test_off_map_run_exits_10(env, monkeypatch):
     """Off-graph fix Task 7 (QB213, QB215 "Console line only"): a walker that ends `off_map` makes the walk exit 10
     (the character was lost), `stop.json` reason `off_map` and `ended` text `off_map/`. The walker's own line is the
