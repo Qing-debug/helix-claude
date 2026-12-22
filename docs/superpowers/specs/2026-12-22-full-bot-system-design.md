@@ -1,7 +1,7 @@
 # Full farming bot: top-level system design (DES-A)
 
 Status: top layer of a top-down design, written 2026-12-22 on branch `p2-design`, based on code commit `eb2df2a` (`p2-bot`).
-Corrected the same day after the reviews `DES-A-R` and `DES-A-R2` and the adjudications `ADJ267` and `ADJ268`. The names the subsystems share are in §4.11.
+Corrected the same day after the reviews `DES-A-R`, `DES-A-R2` and `DES-A-R3` and the adjudications `ADJ267` and `ADJ268`. The names the subsystems share are in §4.11.
 Readers: agents that write the subsystem designs (DES-B), the plans and the code. This file fixes what each subsystem
 promises the others. It does not design the inside of any subsystem.
 
@@ -11,18 +11,18 @@ promises the others. It does not design the inside of any subsystem.
 |---|---|---|---|
 | 1 | 48 | Feature list | every feature with phase, state today and mania.bot counterpart |
 | 2 | 90 | Architecture | where the farming loop sits, diagrams, threads, camera ownership, packages: 2.1 L92, 2.2 L101, 2.3 L158, 2.4 L224, 2.5 L258 |
-| 3 | 304 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L306, 3.2 L351, 3.3 L400 |
-| 4 | 452 | Contracts | types and promises per subsystem: 4.1 L460, 4.2 L496, 4.3 L519, 4.4 L549, 4.5 L595, 4.6 L626, 4.7 L696, 4.8 L723, 4.9 L735, 4.10 L748, 4.11 L790, 4.12 L1193 |
-| 5 | 1274 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
-| 6 | 1336 | In-game measurement plan | what must be measured in the game, how, for which phase |
-| 7 | 1366 | Phases | phases with gates |
-| 8 | 1401 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L1403, 8.2 L1433 |
-| 9 | 1454 | Subsystem designs to write next | DES-B1 to B10 with sizes and order |
-| 10 | 1476 | Risks and open facts | risks and open facts O1 to O20: 10.1 L1478, 10.2 L1499 |
+| 3 | 306 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L308, 3.2 L353, 3.3 L402 |
+| 4 | 454 | Contracts | types and promises per subsystem: 4.1 L462, 4.2 L498, 4.3 L522, 4.4 L552, 4.5 L598, 4.6 L629, 4.7 L699, 4.8 L726, 4.9 L738, 4.10 L751, 4.11 L796, 4.12 L1201 |
+| 5 | 1282 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
+| 6 | 1346 | In-game measurement plan | what must be measured in the game, how, for which phase |
+| 7 | 1376 | Phases | phases with gates |
+| 8 | 1411 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L1413, 8.2 L1443 |
+| 9 | 1464 | Subsystem designs to write next | DES-B1 to B10 with sizes and order |
+| 10 | 1486 | Risks and open facts | risks and open facts O1 to O20: 10.1 L1488, 10.2 L1509 |
 
 **Source keys.** Every fact carries one of these. `R1a` to `R1g`, `R2a`, `R2b` and `INT1` are the research and
 integration notes in `.superpowers/orchestrator/2026-12-22-full-bot/notes/` (`R1a-mania.md`, `R1b-farming.md`,
-`R1c-kanna.md`, `R1d-anticheat.md`, `R1f-capabilities.md`, `R1g-screen.md`, `R2a-game.md`, `R2b-kanna-mania.md`, `R3a-movement.md`, `R3b-skills.md`, `R3c-kanna-assumptions.md`, `INT1.md`); `DES-A-R`, `DES-A-R2`, `ADJ267` and `ADJ268` are the reviews and adjudications of this file and `R0` the weighing of Hong's open questions, in the same folder. R2a and R2b win where they differ from R1b and R1c (R1b §5e on the Lie Detector is wrong, R2b §7 corrects R1c); a section follows as `R1b §2.4`.
+`R1c-kanna.md`, `R1d-anticheat.md`, `R1f-capabilities.md`, `R1g-screen.md`, `R2a-game.md`, `R2b-kanna-mania.md`, `R3a-movement.md`, `R3b-skills.md`, `R3c-kanna-assumptions.md`, `INT1.md`); `DES-A-R`, `DES-A-R2`, `DES-A-R3`, `ADJ267` and `ADJ268` are the reviews and adjudications of this file and `R0` the weighing of Hong's open questions, in the same folder. R2a and R2b win where they differ from R1b and R1c (R1b §5e on the Lie Detector is wrong, R2b §7 corrects R1c); a section follows as `R1b §2.4`.
 `H…` is a heading in `docs/decisions.md`; H160 to H198 are being written into it on branch `p2-docs`; until that is merged they stand in that run's
 `ledger-run.md`, `ledger-R.md` and `ledger-DES.md`. `file:line` is the code at `eb2df2a`. `[inference]` is this design's own deduction.
 `[first value]` is a number nobody has measured or published: it is a named parameter and its measurement is in section 6.
@@ -152,7 +152,7 @@ The hook does not run after a failed position read, while the still rule or the 
 **`next_rotation`** (ruling DES-A-F3-D1 = B, 2026-12-22: after a solved rune the lap starts again at stop 1, H194).
 - The engine answers `RESTART` only when a rune was solved in the `between_legs` call just before and `walk_to_stop` brought her to stop 1; in every other case `GO_ON`. So with `after_rune_wait_s` = 0, or a stop 1 that was not reached, the rotation goes on with its next leg.
 - After `RESTART` the walker leaves the rest of the lap out, also a slot that would walk the same stop again (H153), and begins lap + 1 with leg 0, which leads from stop 1 to stop 2 (`RouteWalker._run_laps`). The count of failed legs starts again, because she reached a stop. In lap 0, whose only leg leads to stop 1, `RESTART` and `GO_ON` are the same.
-- A lap cut short is written with a new last field `cut: bool = False` of `LapRecord` set to True. It does not count for the lap time of the pace rule (§3.2) or for `max_laps`.
+- A lap cut short is written with a new last field `cut: bool = False` of `LapRecord` set to True. `lap_to_json` writes `cut` only when it is True, so today's lap lines stay as they are. It does not count for the lap time of the pace rule (§3.2) or for `max_laps`.
 - Hook `None` is today's walker, as in rule 6.
 
 ### 2.3 Diagrams
@@ -212,9 +212,9 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
         └─ rune.prepare()                           returns Result[None, str]
 3   [object: farm_extras : FarmExtras].ready()
         └─ run_start_checks(p=StartParts(...))      returns Result[FarmPlan, StopReport] → stored as plan   (steps a to e of §3.1, src/farm/start.py)
-             ├─ load_farm_file(path=farm_path, node_map=parts.node_map)              returns Result[FarmPlan, str] → stored as plan
+             ├─ load_farm_file(path=farm_path, node_map=parts.node_map, class_key=p.class_key)   returns Result[FarmPlan, str] → stored as plan
              ├─ validate_farm(plan=plan, rg=parts.rg, ropes=parts.ropes, kit=kit)    returns list[Problem] → stored as problems
-             └─ focus.bring_to_front()                                               returns Result[None, str] → stored as in_front
+             └─ focus.bring_to_front(mode=p.focus_mode)                              returns Result[None, str] → stored as in_front
 9   [object: layer : InputLayer].cast(key, stimulus_ns)
         └─ link.play(steps=plan.steps)              returns Result[SendReport, InputError] → stored as played   (src/input/input_layer.py:97)
 11  [object: tracker : LostTracker].publish(frame, frame_ns)   exists;  new beside it: publish_screen(frame=ScreenFrame(bgr, t_ns, minimap_box))
@@ -295,6 +295,8 @@ Import-linter contracts in `pyproject.toml` (owner DES-B2, in the first build un
 | o rune_solver not screen/watch | `src.rune_solver` | `src.screen`, `src.watch` | allowed |
 | p gui reaches farm only through three modules | `src.gui` | every module of `src.farm` but `session`, `plan`, `needs_look` | allowed |
 
+For contract p, DES-B7 imports `FarmStatus`, `FarmSettings` and `Mode` from `src.farm.session`, which re-exports them.
+
 Checked on 2026-12-22 with `lint-imports` on a copy of 9e08d7d that has small stand-ins for the new modules and the imports of the table: 19 contracts kept, 0 broken.
 The farm simulator lives in `src/farm/sim/`, because `src/route/sim/` may not import the kit's profile or the farm. Of `src/route/sim/` only `link.py` changes: it takes the run's `MoveKeys` instead of the fixed `Key.E` and `Key.ALT`, and hands every other key to a callback instead of treating it as "nothing".
 
@@ -315,7 +317,7 @@ Swappable ends: the capture is reached only through `SharedInfo` and the `Camera
 | 4 | Capture starts, the first minimap picture arrives, the character's dot is found on it | `_run` | 3 |
 | 5 | The board connects. `BleLink.connect` returns only after the board has answered a ping, so no other ping is needed. `InputLayer` is built with the profile's keys for the class's moves | `_run`, `move_keys()` | 4 |
 | 6 | Run folder, leg log, farm log | `open(out)` | 2 |
-| 7 | The walker is built with both hooks and handed over with the other parts. `attach` only keeps the parts: it has no way to fail | `attach(parts)` | |
+| 7 | The walker is built with its three hooks (`between_legs`, `between_moves`, `next_rotation`; §2.2, §4.10) and handed over with the other parts. `attach` only keeps the parts: it has no way to fail | `attach(parts)` | |
 | 8 | F12 and the one way to end a run start. Every later end goes through it | `StopControl.start` | 9 |
 | 9 | Run files; the rune watch, `HudWatch`, the player watch and the watch for a person start. They only look until step 11c arms them, so the click on Start and the click into the game do not end the run. This method has no way to fail, so a watch that did not start is found in step 11c | `before_countdown()` | |
 | 10 | Countdown: 0 s with `focus = "auto"`; with `focus = "manual"` the person clicks the game during it | `_run` | 0, `cancelled` |
@@ -326,7 +328,7 @@ Swappable ends: the capture is reached only through `SharedInfo` and the `Camera
 
 | Step | What | A failure ends the start with |
 |---|---|---|
-| a. Files against the map | `load_farm_file` with `parts.node_map`, `validate_farm` with `parts.rg` and `parts.ropes`, and the map size against the live minimap. An unattended run is also refused here, with the reason `not_measured`, when a movement number that its route uses has no source (§4.12). It cannot run earlier, because `prepare()` has neither map nor picture | 5, `farm_file` |
+| a. Files against the map | `load_farm_file` with `parts.node_map` and the profile's `class_key`, `validate_farm` with `parts.rg` and `parts.ropes`, and the map size against the live minimap. An unattended run that is not a measurement is also refused here, with the reason `not_measured`, when a movement number that its route uses has no source in `StartParts.moves` (§4.12). It cannot run earlier, because `prepare()` has neither map nor picture | 5, `farm_file` |
 | b. See | Within 5 s [first value] a fresh `HudState` with HP, MP and EXP readable, minimap and HUD uncovered, `dead == False`, and no unknown overlay that is `UNKNOWN_WINDOW_S` = 1.0 s old; `HudWatch` must have looked for at least that long. A level on the screen that differs from the profile's is one log line, not a refusal | 28, 20 or 21 |
 | c. Arm | The watch for a person, the player watch and the HUD safety rules are on (`FOCUS_LOST` only from the proof of step e on, §5), and each has reported at least once (`SafetyMonitor.beat`). The player watch has looked for 2 s; a player who is already there means no start | 29, 15 |
 | d. Idle, again | Unattended starts only: the PC has been idle for 10 minutes, measured right before the first key. After the first key only the watch counts, because the board's own keys reset the idle time | 23 |
@@ -447,7 +449,7 @@ as it costs under 180 s of farming, and every minute of waiting pushes all later
 
 **During a visit** the engine is in mode `RUNE`: only rows 0, 1 and 2 act. Skills whose kit row says `before_rune` are cast just before the visit when they are off cooldown (Kanna: Oni, who protects and heals on the way); this is the one place where row 4 goes before row 3.
 The rune panel is an expected window during a try. The solver reports the place of the panel only after its own detector has recognised it, and the overlay finder accepts a window at that place and for that time only (§4.1). Before the arrows the guard needs two pictures newer than the burst (§4.5). So a window that is in both of these pictures, for example one that opened during the burst, stops the arrows.
-A window that opens later, or is still too faint in them, does not: the four arrows are one schedule and go out. It ends the run by the 1.0 s rule (§4.6), which cuts the schedule if it is still playing, and the needs-a-look file stays. No design can close this gap fully.
+A window that opens later, or is still too faint in them, does not: the four arrows are one schedule and go out. It ends the run by the 1.0 s rule (§4.6), which cuts the schedule if it is still playing, and the needs-a-look file stays. The same holds for the one press of the interact key. No design can close this gap fully.
 
 ## 4. Contracts
 
@@ -503,6 +505,7 @@ Shared names (§4.11): `FarmExtras`, `Mode`, `FarmStatus`, the records, `FarmSet
 class FarmEngine:
     def between_moves(self, ev: BetweenMoves) -> HookDid
     def between_legs(self, ev: BetweenLegs) -> None
+    def next_rotation(self, ev: BetweenLegs) -> LapStep                    # RESTART only after a solved rune and a reached stop 1 (§2.2)
 def choose(state: HudState | None, due: Sequence[ActiveSkill], rune: RuneStep, mode: Mode, where: Where, rules: FarmRules) -> Action | None   # pure
 class CooldownBook:                      # one per run, route-run only
     def due(self, now_ns: int) -> tuple[ActiveSkill, ...]                  # what may be pressed now, longest cooldown first
@@ -726,7 +729,7 @@ Responsibility: a validated pair of map CSV and farm file for the map the charac
 
 Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `validate_farm`, `save_farm_file`.
 
-- The validator refuses: a farm file for another class; a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
+- The validator refuses: a farm file for another class (`load_farm_file` compares its `class_key`); a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
 - P1 maps are drafted by an agent from a saved minimap picture, with the existing rope finder, then checked by the validator and by a simulator run on that map. No map file exists for the map the character is on now (R1g §5).
 - Nodes whose platform the class cannot reach, or cannot leave again, are no reason to refuse: one line at the start names them, because a rune there would end the run (§3.3, point 7).
 - Choosing a map. Only maps with monsters of level 60 or more are private copies, and up to 4 players can still share one; below that anybody can walk in (R2a §9). For the character of this run (Kanna, level 53), monsters of level 58 to 62 give 1.05x EXP (R1b §1f). So the rule is: a compact map with level 60+ monsters if she kills them fast enough, else the map she stands on, accepting more run ends by other players.
@@ -752,10 +755,12 @@ Responsibility: the session gives a farm run the places it needs and turns its e
 ```python
 @dataclass(frozen=True)
 class StopReport: code: int; reason: str; detail: str          # reason goes into stop.json, detail is the sentence for the user (H151)
-class RunExtras(Protocol):                                     # six new members. On the right: what RuneRunExtras answers, so the rune run stays as it is
+class RunExtras(Protocol):                                     # seven new members. On the right: what RuneRunExtras answers, so the rune run stays as it is
     def move_keys(self) -> MoveKeys                                                          # asked when InputLayer is built           | MoveKeys()
     @property
     def between_moves(self) -> Callable[[BetweenMoves], HookDid] | None                      # goes into WalkerConfig                    | None
+    @property
+    def next_rotation(self) -> Callable[[BetweenLegs], LapStep] | None                       # goes into WalkerConfig                    | None
     def ready(self) -> Result[None, StopReport]                                              # after the countdown, before walker.run()  | Success(None)
     def body(self) -> Callable[[], None] | None                                              # what runs in place of walker.run()             | None
     def stop_report(self, trigger_source: str | None) -> StopReport | None                   # asked by the exit mapping                 | None
@@ -784,7 +789,8 @@ class RunEvent: ...                                            # exists; two mor
   `use_running_capture()` (new, DES-B5) keeps the shared camera wrapper, `get_camera(0, 1, make=False)` (`src/vision/camera.py`), and starts nothing. Without it `RuneRunExtras.attach` raises, because its `_camera` is set only by `start_capture` today, and every farm start from the app would crash.
   Both holders need the fields `screen`, `screen_lock` and `screen_new` (DES-B1). In `SharedFrame` they carry no type, because `src.route` may not import `src.screen`; without them `HudWatch` would never see a picture in a run from the command line, and all unattended runs are such runs.
 - **The class reaches the route graph through `RunSession`.** It takes a new optional argument `moves: MoveSet | None = None` beside the class key; `None` = the class's first row, which has the fewest moves. `_load_route` builds the graph with `params_for(moves)` (§4.11) in place of `MovementParams()`, so the app, the walk command line, the editor's preview, the simulator and the measuring tool all use one function.
-- **A map the class cannot walk is refused** in step 2 of §3.1, in farm runs and plain walks, with exit 5 and the reason `no_way`: `check_legs` finds every leg of the rotation without a path, the last stop back to the first included, and the sentence names the class and the two stops, for example "Kanna cannot get from stop 3 at (81, 40) to stop 4 at (81, 12) on this map". Today such a run stands still until its legs have failed.
+- **A map the class cannot walk is refused** in step 2 of §3.1, in farm runs and plain walks, with exit 5 and the reason `no_way`: `check_legs` finds every leg of the rotation without a path, the last stop back to the first included, and the sentence names the class and the two stops, for example "Kanna cannot get from stop 3 at (81, 40) to stop 4 at (81, 12) on this map". Today such a run walks until the first such leg, stands still there for 20 s and ends with exit 10, `off_graph` and the line "character lost" (`_LostLegSink`).
+  A leg has a path when the planner's `next_move` from the stop's own position to the next stop gives a decision, so the check and the run cannot disagree: the planner leaves out up and down links with no launch point (`planner._offered`), which `rg` still has.
 - With no extras, and with `RuneRunExtras`, every run behaves as today apart from that refusal; the existing session tests pass unchanged.
 
 ### 4.11 Shared types and functions
@@ -921,12 +927,13 @@ def moves_for(data: ClassData, level: int | None, measured: Mapping[str, MoveNum
 def params_for(moves: MoveSet) -> Result[MovementParams, str]      # Failure: a kind that is not built yet, or numbers that do not fit together (MovementParams.validate)
 @dataclass(frozen=True)
 class NoPath: from_stop: int; to_stop: int; text: str              # stops from 0, in the order of the map CSV; text for the user counts from 1, as the app does
-def check_legs(rg: RouteGraph, stops: Sequence[Node], class_name: str) -> list[NoPath]     # pure; ropes are never a way (H91)
+def check_legs(rg: RouteGraph, stops: Sequence[Node], class_name: str) -> list[NoPath]     # pure; ropes are never a way (H91). Asks planner.next_move from each stop's position, not rg (§4.10)
 class SideRule(Protocol):                   # everything that depends on how a side move flies; one implementation per SideKind, in SIDE_RULES
     def landing(self, rg: RouteGraph, platform: int, px: int, sign: int) -> tuple[int, int] | None      # (x, platform); None = no safe move from here, so the caller walks
     def launch(self, rg: RouteGraph, u: Node, v: Node) -> int | None
-    def cost_s(self, dx_px: float, *, to_end: bool) -> float
-    def links(self, rg: RouteGraph) -> list[tuple[Node, Node]]     # side links that the map's own links do not have
+    def cost_s(self, dx_px: float, reach_h: int, params: MovementParams, *, to_end: bool) -> float     # the arguments of today's horizontal_cost_s; reach_h = length of one side move, which params with their defaults do not hold
+    def links(self, rg: RouteGraph, typed: Sequence[tuple[Node, Node, EdgeKind]]) -> list[tuple[Node, Node]]     # side links that the map's own links do not have, in the order found
+        # called before pricing: rg has terrain, params and the split ends so far, its graph has no edges yet; typed = the map's own links with their kinds. build() adds both ends of every link to the split ends
 ```
 
 **Kit (`src/classes/`) and profile (`src/profile/`), DES-B3.**
@@ -1079,9 +1086,9 @@ class FarmPlan:
     def stop_for(self, lap: int, leg: int) -> StopPlan                  # the stop a leg walks TO: lap 0 → stop 0, else (leg + 1) % len(stops)
 @dataclass(frozen=True)
 class Problem: where: str; text: str        # "stop 3 at (81, 40)", and one sentence for the user; every problem blocks the start
-def load_farm_file(path: Path, node_map: Mapping[Hashable, Node]) -> Result[FarmPlan, str]      # also checks hash, index and pos
+def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str) -> Result[FarmPlan, str]      # also checks hash, index, pos and class_key
 def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]
-def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]     # pure; an empty list = may run
+def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]     # pure; an empty list = may run. The class name for check_legs is CLASS_TABLE[plan.class_key].name
 ```
 
 **Safety, start and end (`src/farm/safety.py`, `start.py`, `needs_look.py`, `human_input.py`, `focus.py`; DES-B6).**
@@ -1115,7 +1122,8 @@ class FinalLook: clear: bool; pictures: int; text: str; picture: Path | None    
 STATE_DIR = Path("data/farm")     # needs_look.json and stop_now (§4.6); another folder only in the simulator and in tests, through FarmParts.state_dir
 def refuse_start(*, unattended: bool, looked_at: float | None, state_dir: Path = STATE_DIR) -> Result[None, str]      # §3.1, step 3: needs-a-look file, 10 minutes idle, age of the agent's look (looked_at: time.time())
 @dataclass(frozen=True)
-class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; unattended: bool; stopped: Callable[[], bool]
+class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; class_key: str; moves: MoveSet; measuring: bool; unattended: bool; stopped: Callable[[], bool]
+    # class_key and moves: the profile's class and the MoveSet the route graph was built with. measuring = make_farm_session got a plan; not_measured is then not asked
 def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]              # §3.1, step 11, a to e in that order; the first key goes out in e
 def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool, hud: HudWatch, run_folder: Path, state_dir: Path = STATE_DIR) -> FinalLook | None
     # called by FarmExtras.ended(): final look (None when reached_ready is False), restart_rule, needs-a-look file, sound. The caller stops the watches afterwards
@@ -1137,7 +1145,7 @@ class HumanInputWatch:
 def idle_seconds() -> float | None                              # only before a run: the board's own keys reset it
 class FocusKeeper:
     def __init__(self, layer: InputLayer, hud: HudWatch, rules: WatchRules, positions: PositionSource, stopped: Callable[[], bool]) -> None
-    def bring_to_front(self) -> Result[None, str]               # §5: one pass, at most 7 tries or 20 s
+    def bring_to_front(self, mode: Literal["auto", "manual"]) -> Result[None, str]      # §5: one pass, at most 7 tries or 20 s; "manual" = no Alt+Tab, only the two checks and the proof
 ```
 
 **Engine, session and records (`src/farm/`, DES-B2; `FarmLog`: DES-B9).**
@@ -1224,10 +1232,10 @@ Routes never use the map's ropes, for any class (H91; ruling R3c-D1). Rope Lift,
 **Where a number comes from.** The class data holds a value for every number; the profile's `move_numbers` replace it with what was measured for this character, because speed and jump depend on gear. Only `source` tells a measured number from a start value.
 - *Safe start values* [first values]. "Safe" means that a wrong value costs time or a refused route, never a fall. Teleport: the published length divided by 16 and rounded down (R3a §2a; 16 game units per minimap px is an inference). Walking: 7.8 px/s, the speed without any bonus. Up jump: 8 px; if it is too short in truth she comes down where she stood. Air jump: usual 20, shortest 8, longest 60, so she jumps only with 60 px of free floor ahead.
 - *A gap is never crossed on a start value.* With `source` `None`, `launch` and `links` offer nothing.
-- *An unattended farm run is refused* (step a of `ready()`, §3.1, exit 5, `not_measured`; owner DES-B6, with the list of unsourced numbers from `MoveSet`) while a number that its route uses has no source; the sentence names the number and the measuring command. Supervised walks and measurement runs may use start values. Every number of Kanna has a source (H3, H37, H81, H103, H112, and for the 0.55 s of a teleport the estimate in `params.py`), so nothing changes for her.
+- *An unattended farm run is refused* (step a of `ready()`, §3.1, exit 5, `not_measured`; owner DES-B6, with the list of unsourced numbers from `MoveSet`) while a number that its route uses has no source; the sentence names the number and the measuring command. Supervised walks and measurement runs (`StartParts.measuring`, also unattended) may use start values. Every number of Kanna has a source (H3, H37, H81, H103, H112, and for the 0.55 s of a teleport the estimate in `params.py`), so nothing changes for her.
 
 **Places where the kind decides** (R3c §1.3 to §1.7). All others work from the graph and stay as they are, the walker's loop among them.
-1. `RouteGraph.side_landing`, `gap_launch`, `horizontal_cost_s` and `_teleport_links` hand over to the class's `SideRule`. `TeleportRule` is today's code, moved without a change; the names and the attribute `teleport_links` stay, because tests and the editor read them. A `None` landing makes `planner._run` walk.
+1. `RouteGraph.side_landing`, `gap_launch`, `horizontal_cost_s` and `_teleport_links` hand over to the class's `SideRule`. `TeleportRule` is today's code, moved without a change; the names and the attribute `teleport_links` stay, because tests and the editor read them. A `None` landing makes `planner._run` walk. Its branch for `platform is None`, which takes the full reach without asking the rule, walks for every kind but `TELEPORT`; the same branch in the preview (`route_preview._landing_horizontal`) is reached only for a side move the planner chose, so it needs no change.
 2. `plan_move` takes the kind of its UP and GAP moves from the params; `down_options` takes `down_teleport_px`. `MoveKind` only ever gains values, because step logs store them.
 3. `rope_move` and `Approach.leave_rope`: see ropes above.
 4. The preview asks the landing function for every kind but `WALK`; the viewer shows a kind it does not know by its own name and not as "drop".
@@ -1244,9 +1252,9 @@ Routes never use the map's ropes, for any class (H91; ruling R3c-D1). Rope Lift,
 
 | Proof | What it shows |
 |---|---|
-| `tests/route/test_walker_trace.py` digests, `test_sim_steps`, `test_sim_rope`, `test_preview_sim`, `test_path_graph_characterization` pass unedited | the same reads, plans, keys, moves and links, step by step |
+| `python tools/check.py --full` passes with no expected value edited; among its tests are the digests of `tests/route/test_walker_trace.py`, `test_sim_steps`, `test_sim_rope`, `test_preview_sim` and `test_path_graph_characterization` | the same reads, plans, keys, moves and links, step by step |
 | Both simulator commands of the root `CLAUDE.md` print the same lines (348 moves and 257.8572 s; 351 moves and 262.2129 s) | the same laps, and the same number and order of random draws: a new branch draws nothing on her path |
-| A dump of every map in `maps/` and the test fixtures, made before and after the unit: platforms, links with kind and cost, first move of every leg | the same graph also on maps without a pinned test. Maps that `check_legs` refuses are listed for Hong |
+| A dump of every map in `maps/` and the test fixtures, made before and after the unit: platforms, links with kind and cost, first move of every leg, and the planner's decision from every x of every platform to every stop | the same graph also on maps without a pinned test. Maps that `check_legs` refuses are listed for Hong |
 | A saved run's `steps.jsonl` replays with the same routes in `route_view` | old logs still load |
 | A made-up class in the tests with side `none`, up `none`, down 0 walks a flat map in the simulator, and one with reach 15 keeps the 4 platforms | the seams carry another class |
 
@@ -1310,6 +1318,8 @@ visited moves to the front of the list [inference: nothing in Microsoft's docume
 | `DIED`, `OTHER_PLAYER`, `HUMAN_INPUT`, `WATCH_DEAD`, F12, an agent's stop | on | on | on |
 | `UNKNOWN_WINDOW` (overlay or covered), `HUD_UNREADABLE` | on | off | on; the times count from here |
 | `FOCUS_LOST` | off: the title bar is inactive before the pass | off | on |
+
+**With `focus = "manual"`** no Alt+Tab is sent: when checks 1 and 2 do not hold, the start ends with `no_focus`; when they hold, `focus_pass(False)` is called and the proof follows as in `auto`. `run_start_checks` hands the setting over as `bring_to_front(mode=p.focus_mode)`.
 
 When no Alt+Tab was needed, only `focus_pass(False)` is called. A window that came up during the pass and still lies over the game when the rules come back ends the start as `unknown_window` after 1.0 s. No tap of the proof goes out while `unsure` (§4.11) gives a reason.
 
@@ -1439,7 +1449,7 @@ The orchestrator ruled these under H176 after the adjudication ADJ267. None is a
 | C1 | H157 (orch240-3, Hong): a rune not reached is retried every 8 s "with no limit" | Amended for farm runs: a visit is at most 4 tries or 120 s, one lap of farming between visits, no limit on the number of visits. The run ends after minute 20 only once 2 minutes of farming bring no EXP. Failed answers carry over between visits (§3.3). The supervised rune run keeps H157 but for the waits (H193) | His wish is persistence, and it stays. Unattended, standing at a rune for hours earns nothing; ending at 10 minutes would throw away the rest of the run and would end every run on a map with a false sighting | Up to 10 more minutes at 0.35x and 0.2x | `rune_end_min` = 10 |
 | C2 | None: not a change. pd192-4 ("show other players and keep walking") was replaced by Hong himself on 2026-12-14 (orch242-1 = A: end the walk, no more keys) | Farm runs and plain walks end when the detector says "joined" (2 s). H164 is to be written | His own word | Farming time lost to passers-by | The cause is only logged |
 | C3 | H76 (an orchestrator ruling, not Hong's): `walker.py` is frozen except for named items | Two more optional hooks, `between_moves` and `next_rotation` (ruling DES-A-F3-D1), off by default, with the rules of §2.2 | Reaction within a move; a new lap after a solved rune | Two fields and two calls | Hooks `None`; potions then wait up to 20 s |
-| C8 (proposed by DES-A-C, not ruled yet) | H76, as in C3: `params`, `terrain`, `route_graph`, `locate`, `planner` and `moves` are frozen | Opened once for DES-B10 (H198, §4.12), with no change for Kanna | The numbers and the kind of move sit in these files | A changed route for Kanna; the five proofs of §4.12 show it | Revert the unit |
+| C8 (ruled as DES-A-C-D1 = A) | H76, as in C3: `params`, `terrain`, `route_graph`, `locate`, `planner` and `moves` are frozen | Opened once for DES-B10 (H198, §4.12), with no change for Kanna | The numbers and the kind of move sit in these files | A changed route for Kanna; the five proofs of §4.12 show it | Revert the unit |
 | C4 | None: Hong dropped the "do not restructure `vision.py`" rule himself (H135). H104 still binds: no picture lost, keys not later | Two publish points in the capture loop (§2.4), on by default only if M4 shows the keys no later | One camera, one grabbing thread | Late keys or fewer minimap pictures; M4 shows both | The period constant set to "off" |
 | C5 | H55 (QB116, Hong: "C: no automatic check" of the focus) | Amended for farm runs only: the check by picture of §5 is allowed. Plain walks keep H55, as amended by H64 | His only reason against a check was H56, and this one asks Windows nothing. A build that needs a Windows call for it is refused | Good runs end early | `focus_lost` is only logged |
 | C6 | None: H154 is kept, and this design names it | Refused arrow keys do not count to the 4 tries but use the 120 s (§4.5) | H154 rules the try; the 120 s limit time, not tries | A few more rounds inside the same 120 s | Count them |
@@ -1459,7 +1469,7 @@ A unit above about 155k is split here already, with its pieces and what one hand
 | Unit | Scope | Inputs | Gives to / takes from (names in §4.11) | Estimate | Built |
 |---|---|---|---|---|---|
 | **DES-B1** Screen readers | §4.1, the two publish points (§2.4) with `SharedInfo.screen`, the same fields in `runtime.SharedFrame`, known windows and masks, `exp_gain`, `PictureRecorder` with its picture format and the rule for what is kept, the command `record_game` (§4.9); M2, M3, M4 | R1g and its pictures, R2a §0, §3, §4, M13, `src/vision/`, `src/rune_solver/harness/record_screen.py` | gives `HudState`, `HudWatch` to B2, B6; the recorder to B6, B9 | ~190k, so two pieces: **B1a** publish points, `HudState` and the bar, number and gauge readers, `PictureRecorder`, `record_game` (~110k); **B1b** overlay finder with its ages, known windows, masks, title bar (~110k). B1a hands over `ScreenFrame`, the layout file and the recordings | 2 |
-| **DES-B2** Farming engine | §4.2, both hooks (§2.2), `choose` by kind, role and order (§3.2, §4.3), `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, records, `make_farm_session` with `plan` and `FarmParts`, `src/farm/sim/`, the import contracts of §2.5 | `walker.py`, `session.py`, `rune_solver/run.py` | takes from all; gives `FarmStatus` and `make_farm_session` to B7, records to B9, `RuneHooks` to B5, `StopReport` to B6 | ~210k, so two pieces: **B2a** hooks, engine, `CooldownBook`, pace, records (~110k); **B2b** `FarmExtras`, `session.py`, start order, `make_farm_session`, `src/farm/sim/`, import contracts (~130k). B2a hands over `FarmEngine` with its two hook methods and `status()` | 3 |
+| **DES-B2** Farming engine | §4.2, both hooks (§2.2), `choose` by kind, role and order (§3.2, §4.3), `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, records, `make_farm_session` with `plan` and `FarmParts`, `src/farm/sim/`, the import contracts of §2.5 | `walker.py`, `session.py`, `rune_solver/run.py` | takes from all; gives `FarmStatus` and `make_farm_session` to B7, records to B9, `RuneHooks` to B5, `StopReport` to B6 | ~210k, so two pieces: **B2a** hooks, engine, `CooldownBook`, pace, records (~110k); **B2b** `FarmExtras`, `session.py`, start order, `make_farm_session`, `src/farm/sim/`, import contracts (~130k). B2a hands over `FarmEngine` with its three hook methods and `status()` | 3 |
 | **DES-B3** Kit and profile | §4.3 with the five kinds and `NOT_BUILT`, profile part of §4.7, `new_profile`, `kit_for`, Kanna's kit by level; a second, made-up kit in the tests | R1c, R2b, R3b §2 | gives `Profile`, `ActiveKit` to B2, B7, B8; takes `MoveSet`, `ClassData` from B10 | ~110k | 3 |
 | **DES-B4** Board | §4.4: wire v2, firmware, identity, `Key`, `MoveKeys`, `cast`, `switch_window`, the listener's key table, `SimLink`'s keys and its strict decoding | `src/input/`, `firmware/`, the library `ESP32_NIMBLE_Keyboard` | gives `Key`, `MoveKeys` to B3, `cast` to B2, `switch_window` to B6 | ~130k | 1 |
 | **DES-B5** Runes in the farm | §3.3 with `RunePolicy`, §4.5: H154 as the first build unit, icon asset, bounded visits, failed answers across visits, the guard's two questions, `panel_seen` on the first box, `idle`, `use_running_capture`, `walk_to_stop`, the builds of H192 and H193, the sign-off labels (H191), M8 | `src/rune_solver/`, R2a (panel, colours), `data/runes/` | gives `RuneView`, `visit`, `RunePolicy` to B2; takes `RuneHooks` | ~190k, so two pieces: **B5a** inside a try: H154, icon asset, guard, `panel_seen`, step away and look (H192), waits (H193), labels, M8 (~120k); **B5b** visits: `RunePolicy`, `view`, `visit`, `idle`, failed answers across visits, `use_running_capture`, `walk_to_stop` (~100k). B5a hands over the outcomes of a round | 5 |
