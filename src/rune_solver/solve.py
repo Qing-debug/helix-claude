@@ -394,7 +394,7 @@ class _Window:
                            t_end_ns=self.clock.now_ns())
 
 
-def _here(matches: tuple[RuneMatch, ...], rune_pos: tuple[int, int], spot_px: int) -> bool:
+def rune_here(matches: tuple[RuneMatch, ...], rune_pos: tuple[int, int], spot_px: int) -> bool:
     """A match within `spot_px` of `rune_pos` on both axes is the rune; any other is another icon (Review Focus 3)."""
     return any(abs(m.pos[0] - rune_pos[0]) <= spot_px and abs(m.pos[1] - rune_pos[1]) <= spot_px for m in matches)
 
@@ -444,7 +444,7 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
                 locator_error = found.failure()  # no look
             else:
                 window.minimaps.append((copy, t_ns))
-                if _here(found.unwrap(), rune_pos, params.outcome_spot_px):
+                if rune_here(found.unwrap(), rune_pos, params.outcome_spot_px):
                     window.absent_run = 0
                 else:
                     window.absent_run += 1
@@ -476,7 +476,7 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
     return window.end(AttemptOutcome.UNKNOWN, "panel still shown", panel_gone=False, panel_frame=panel_frame)
 
 
-# ---- The new judging (DES-B5a 2.5, U6a): the two parts of it that walk nowhere. The trip joins them from U6b on ----
+# ---- The new judging (DES-B5a 2.5, U6a): the two parts of it that walk nowhere; `trip.RuneTrip._judge` joins them ----
 
 @dataclass(frozen=True)
 class WindowRead:

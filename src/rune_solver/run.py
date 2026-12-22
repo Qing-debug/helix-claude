@@ -337,7 +337,8 @@ class RuneRunExtras:
         trip = RuneTrip(trip_map, parts.layer, parts.positions, frames, watch, parts.shared, locator, panel, arrow, spin,
                         parts.clock, PrintingRuneSink(rune_log, parts.log), trip_stop, self._params,
                         use_stimulus=True, save_dir=self._trips, ropes=parts.ropes,
-                        log=lambda text: parts.log(text, True))
+                        log=lambda text: parts.log(text, True),
+                        dot=lambda frame: character.locate(frame).value_or(None))
         trip_log = TripLog(trip, parts.clock, parts.log)
         rotation = RuneRotation(watch, trip_log, parts.walker.stop_now)
         self._watch, self._trip_stop, self._trip_log, self._rotation = watch, trip_stop, trip_log, rotation
@@ -453,7 +454,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | None]:
     """The `--param` overrides, or (`{}`, the text of the first refusal). Each value is parsed as the type of the field's
-    default, and must be finite; `rune_dy_px` takes any value, `_ZERO_OK` fields at least 0, the others above 0."""
+    default, and must be finite; `rune_dy_px` takes any value, `_ZERO_OK` fields at least 0, the others above 0,
+    and she has to step at least as far from the rune (`step_px`) as counts as clear of it (`clear_px`)."""
     defaults = RuneParams()
     names = [field.name for field in dataclasses.fields(RuneParams)]
     overrides: dict[str, int | float] = {}
@@ -481,6 +483,9 @@ def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | N
             if name not in _ZERO_OK and value <= 0:
                 return {}, f"--param {name}={text}: must be above 0"
         overrides[name] = value
+    params = dataclasses.replace(defaults, **overrides)  # pyright: ignore[reportArgumentType]
+    if params.step_px < params.clear_px:
+        return {}, f"--param step_px must be at least clear_px, got {params.step_px} and {params.clear_px}"
     return overrides, None
 
 
@@ -542,4 +547,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    print("error: rune runs are switched off until B5a U7a, because a trip would save no outcome case", file=sys.stderr)
+    sys.exit(2)

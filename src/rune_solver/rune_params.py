@@ -37,6 +37,8 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     #   icon in C17's outcome read (RuneWatch's moved_px default)
     clear_px: int = 9  # DES-B5a 2.5: how far her dot must be from the rune icon's centre, on x or on y, before a picture
     #   without the icon says that the rune is gone: nearer, the dot hides the icon. The watch has the same 9 of its own
+    step_px: int = 14  # how far from the icon she steps to look at it: `clear_px` and 1.5 times the 3 px by which short
+    #   walks miss (FLUID164)
     clear_look_s: float = 1.5  # how long the icon must stay away in such pictures. Her pet hid it for up to 0.95 s in the
     #   recording of 2026-12-14
     look_limit_s: float = 4.0  # with no answer this long after she stood clear, the look ends UNKNOWN

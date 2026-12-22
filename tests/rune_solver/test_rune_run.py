@@ -19,6 +19,7 @@ no test starts a camera, a link, a model load of real weights or a key.
 import contextlib
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -177,6 +178,9 @@ REFUSED = [  # (id, extra arguments, --supervised given, text the error line mus
     ("param_retry_wait_s_any_value", ["--param", "retry_wait_s=9"], True, "retry_wait_s"),
     ("param_exact_px_zero", ["--param", "exact_px=0"], True, "exact_px"),
     ("param_clear_px_zero", ["--param", "clear_px=0"], True, "clear_px"),
+    ("param_step_px_zero", ["--param", "step_px=0"], True, "step_px"),
+    ("param_step_px_not_clear", ["--param", "step_px=8"], True, "step_px must be at least clear_px, got 8 and 9"),
+    ("param_clear_px_past_the_step", ["--param", "clear_px=15"], True, "got 14 and 15"),
     ("param_clear_look_s_zero", ["--param", "clear_look_s=0"], True, "clear_look_s"),
     ("param_look_limit_s_zero", ["--param", "look_limit_s=0"], True, "look_limit_s"),
     ("param_panel_life_s_zero", ["--param", "panel_life_s=0"], True, "panel_life_s"),
@@ -287,7 +291,7 @@ ACCEPTED = [  # every one of these passes the usage checks, so a run that is not
                   "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3", "--param", "exact_px=1"],
                  id="int_and_float_fields"),
     pytest.param(["--param", "reach_px=6.5"], id="reach_px_takes_a_decimal"),
-    pytest.param(["--param", "clear_px=10", "--param", "clear_look_s=2", "--param", "look_limit_s=5.5",
+    pytest.param(["--param", "clear_px=15", "--param", "step_px=15", "--param", "clear_look_s=2", "--param", "look_limit_s=5.5",
                   "--param", "panel_life_s=11"], id="the_judgings_numbers"),
     pytest.param(["--param", f"gone_frames={10 ** 400}"], id="a_huge_whole_number_is_not_a_float_overflow"),
     pytest.param(["--laps", "1", "--minutes", "0.5", "--seed", "7", "--class", "kanna", "--record"],
@@ -892,6 +896,7 @@ def test_9b_and_15_the_runs_one_trip_is_built_from_the_sessions_objects(sim, mon
         return real(*args, **kwargs)
 
     monkeypatch.setattr(run, "RuneTrip", recording)
+    sim.character = SimpleNamespace(locate=lambda frame: Success((frame, 1)) if frame else Failure("miss"))
     assert sim.main("--laps", "1", "--param", "reach_px=5") == 0
     [(args, kwargs)] = built
     [parts] = sim.parts
@@ -912,11 +917,23 @@ def test_9b_and_15_the_runs_one_trip_is_built_from_the_sessions_objects(sim, mon
     assert session_json["rune_params"] == dataclasses.asdict(RuneParams(reach_px=5))
     assert kwargs["ropes"] is parts.ropes and parts.ropes is not RopeZones.EMPTY
     assert kwargs["save_dir"] == sim.trips and kwargs["use_stimulus"] is True
+    assert (kwargs["dot"](7), kwargs["dot"](0)) == ((7, 1), None)  # her dot for the judging: the character locator's
     assert extras._rotation._stop_walker == parts.walker.stop_now
     assert extras._rotation._watch is watch and extras._trip_log._trip is not None
     capsys.readouterr()
     kwargs["log"]("a rope notice")  # the trip's console line is the session's, with the error flag (RUNE235-U22R1-D1)
     assert capsys.readouterr() == ("", "a rope notice\n")
+
+
+@pytest.mark.slow  # a subprocess (tests/CLAUDE.md, Speed)
+def test_rune_run_is_switched_off():
+    """Until B5a U7a a trip saves no outcome case, so no real run may start, whatever the arguments."""
+    done = subprocess.run([sys.executable, "-m", "src.rune_solver.run", "--map", str(FIXTURE), "--supervised"], cwd=REPO,
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "HELIX_NO_ELEVATE": "1"})
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == ("error: rune runs are switched off until B5a U7a, because a trip would save no outcome "
+                           "case\n")
 
 
 def _timed_out(lap: int, leg: int, off_graph: int) -> LegRecord:
@@ -1131,7 +1148,7 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     [(pos, read, plays)] = shown
     [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
     assert rec["outcome"] == "solved"
-    assert "rune 1 attempt 1: solved" in capsys.readouterr().out.splitlines()
+    assert "rune 1 attempt 1: solved" in capsys.readouterr().out  # B5a U7a: the whole line again, without "save: ..."
     pairs = [(leg["lap"], leg["leg"]) for leg in _lines(sim.out / "legs.jsonl")]
     assert pairs[pairs.index((1, 2)) + 1] == (1, 3)
     stop_json = _json(sim.out / "stop.json")
