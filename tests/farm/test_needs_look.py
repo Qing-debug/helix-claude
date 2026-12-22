@@ -437,7 +437,7 @@ def test_the_stop_file(state):
 
 @pytest.mark.parametrize(("content", "age_s", "cause", "says"), [
     (fields("RUN"), 600, " ", "cause"),
-    (fields("RUN", state="running", written_at=ago(60)), 600, "x", "going on"),
+    (fields("RUN", state="running", written_at=60), 600, "x", "going on"),
     (fields("RUN", state="running", written_at="yesterday"), 60, "x", "going on"),
     (fields("RUN", reason="unknown_window"), 600, "x", "--second"),
     (fields("RUN", look="not clear: window 300x200 at (5, 6)"), 600, "x", "--second"),
@@ -449,6 +449,8 @@ def test_the_stop_file(state):
 def test_agent_clear_refuses(state, run, content, age_s, cause, says):
     if isinstance(content, dict):
         content = {**content, "run_folder": str(run)}
+        if content["written_at"] == 60:  # seconds ago; worked out here, because the values above are minutes old in a full run
+            content["written_at"] = ago(60)
     raw = put(state, content, age_s)
     assert says in text_of(clear_after_agent_look(cause, " ", state))
     assert (state / NOTE).read_bytes() == raw
