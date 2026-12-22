@@ -32,7 +32,7 @@ LEFT = PresenceEvent("left", 456, ())
 JOINED_LINE = f"Another player is on this map: 1 stranger, seen for 2 s ({HHMMSS})."
 JOINED_TEXT = f"Another player is on this map (since {HHMMSS})."
 LEFT_LINE = f"The other player has left the map ({HHMMSS})."
-STOP_LINE = "So the walk stops here. No more keys are sent."
+STOP_LINE = "Helix ends the walk when another player is on this map, and lets go of the keys."
 
 
 class FakeWatcher:
