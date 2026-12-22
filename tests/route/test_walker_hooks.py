@@ -487,13 +487,16 @@ def test_restart_after_a_failed_leg_resets_the_count(ff2):
     assert _laps(rig) == [(1, 2, False, True)]
 
 
-def test_a_stop_after_a_restart_leaves_the_next_lap_unwritten(ff2):
-    """The answer is used once: a stop right after leg (2, 0), where the hook is not asked again, cuts no second lap."""
-    rig = _sim(ff2, FLOOR_RIGHT, between_legs=lambda ev: rig.walker.stop_now() if ev.lap == 2 else None,
-               next_rotation=_restart_at((1, 2)))
+@pytest.mark.parametrize("restart, legs, laps", [((0, 0), 3, []), ((1, 2), 6, [(1, 3, True, True)])])
+def test_a_stop_after_a_restart_leaves_the_next_lap_unwritten(ff2, restart, legs, laps):
+    """The answer is used once: a stop right after the next lap's leg 0, where the hook is not asked again, cuts no
+    second lap."""
+    after = restart[0] + 1
+    rig = _sim(ff2, FLOOR_RIGHT, between_legs=lambda ev: rig.walker.stop_now() if ev.lap == after else None,
+               next_rotation=_restart_at(restart))
 
-    assert rig.walker.run() == Success(RunSummary(0, 6, "stopped"))
-    assert _labels(rig)[-2:] == [(2, 0), (2, 1)] and _laps(rig) == [(1, 3, True, True)]
+    assert rig.walker.run() == Success(RunSummary(0, legs, "stopped"))
+    assert _labels(rig)[-2:] == [(after, 0), (after, 1)] and _laps(rig) == laps
 
 
 def test_restart_after_the_last_leg_is_a_whole_lap(ff2):
