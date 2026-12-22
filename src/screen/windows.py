@@ -53,6 +53,17 @@ class GameCut:
     anchored: bool
 
 
+class NoWindows:
+    """The `WindowFinder` that looks for nothing. It cannot see the title bar either, so with it `unsure` always has a
+    reason and no key goes out."""
+
+    def look(self, cut: GameCut | None, *, anchored: bool) -> WindowLook:
+        return WindowLook((), None, False)
+
+    def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None:
+        pass
+
+
 def half_grey(game: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
     """The game picture grey and at half size, 680 x 384 (its last 6 columns are left out); `into` is written over."""
     if game.shape != (768, 1366, 3):          # resize would stretch it, and the title would silently not be found
