@@ -13,6 +13,7 @@ real InputLayer and a MemorySink, on Fossil Foundry 2.
 import threading
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,9 +28,11 @@ from src.input.timing import TimingModel
 from src.route.leg_log import LegOutcome, LegRecord, MemorySink
 from src.route.params import MovementParams
 from src.route.route_graph import RouteGraph
+from src.route.ropes import RopeZones
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
-from src.route.walker import BetweenLegs, RouteWalker, RunSummary, WalkerConfig
+from src.route.walker import BetweenLegs, HookDid, RouteWalker, RunSummary, WalkerConfig
+from src.rune_solver.trip_graph import TripWalker
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 CSV = FIXTURES / "fossil_foundry_2.csv"
@@ -327,3 +330,31 @@ def test_7_a_hook_that_raises_leaves_run_through_its_finally(ff2):
     assert releases_at_hook == [0]
     assert len(rig.releases) == 1  # run's finally released the keys once
     assert [(r.lap, r.leg) for r in rig.sink.legs] == [(0, 0)]
+
+
+# --- the farming engine's hook on a trip (DES-B2a 1.3 point 4) --------------------------------------------------
+
+
+def test_a_trip_walker_asks_between_moves_and_not_between_legs(ff2):
+    asked = []
+
+    def between_moves(ev):
+        asked.append((ev.lap, ev.leg, ev.moves_sent, ev.settled))
+        return HookDid.NOTHING
+
+    config = replace(SIM, between_moves=between_moves, between_legs=print)
+    world = SimWorld(ff2.terrain, ff2.rg.reach_h, ff2.rg.reach_v, SimParams(), NoiseConfig.off(),
+                     np.random.default_rng(1), FLOOR_MID)
+    clock = SimClock()
+    trip_map = SimpleNamespace(rng=np.random.default_rng(0), config=config, wait_frame=None)
+    walker = TripWalker(SimpleNamespace(rg=ff2.rg), trip_map,  # pyright: ignore[reportArgumentType]
+                        InputLayer(SimLink(world, clock, SimParams()), TimingModel(np.random.default_rng(3))),
+                        SimPositionSource(world, clock, miss_p=0, rng=np.random.default_rng(2)), clock,
+                        threading.Event(), log=print, ropes=RopeZones.EMPTY)
+
+    record = walker.walk_leg(1, 2, None, ff2.nodes[FLOOR_RIGHT])
+
+    assert record.outcome == LegOutcome.REACHED and record.moves
+    # one question per move, and none settled before the trip's first one: it is a new walker
+    assert asked == [(1, 2, i, i > 0) for i in range(len(record.moves))]
+    assert walker._config == replace(config, between_legs=None) and walker._config.between_legs is None
