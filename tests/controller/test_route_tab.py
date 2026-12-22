@@ -3618,7 +3618,9 @@ def test_a_capture_broken_end_shows_its_sentence_on_the_status_line(make_rig):
 
 # ---- OTHERSTOP-T2 (H164): the walk ended because another player was seen -----------------------------------------------
 
-OTHER_PLAYER_SENTENCE = ("Ended: Helix saw another player on this map{when}, so the walk stopped. No more keys were sent. "
+OTHER_PLAYER_SENTENCE = ("Ended: Helix saw another player on this map{when}, so it stopped the walk and let go of the keys. "
+                         "Press Start again when you are alone on the map, or change the channel first. If it was a member "
+                         'of your party, untick "Also count party members as other players" before you press Start. '
                          "Details: the console box on the Setup tab.")
 OTHER_PLAYER_END = "other_player/other_player"  # the `ended` event's reason and source, exit 15
 

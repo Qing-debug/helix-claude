@@ -92,9 +92,12 @@ _CAPTURE_BROKEN_TEXT = ("Ended: Helix's screen capture stopped working{error} an
 _SIZE_CHANGED_TEXT = ("Ended: the minimap picture changed size during the run (it was {was_w}x{was_h} pixels, it is now "
                       f"{{now_w}}x{{now_h}}), so the run stopped. Details: {_CONSOLE_BOX}.")
 _SIZE_ERROR_RE = re.compile(r"it was (\d+)x(\d+) pixels, it is now (\d+)x(\d+)")
+COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # H164: another player was seen and the walk ended (reason `other_player`, exit 15). `{when}` is " at HH:MM:SS" (local)
-# when the run folder's players.jsonl has the time, else empty (`_otherPlayerWhen`).
-_OTHER_PLAYER_TEXT = ("Ended: Helix saw another player on this map{when}, so the walk stopped. No more keys were sent. "
+# when the run folder's players.jsonl has the time, else empty (`_otherPlayerWhen`). The wording is H208's.
+_OTHER_PLAYER_TEXT = ("Ended: Helix saw another player on this map{when}, so it stopped the walk and let go of the keys. "
+                      "Press Start again when you are alone on the map, or change the channel first. If it was a member "
+                      f'of your party, untick "{COUNT_PARTY_TEXT}" before you press Start. '
                       f"Details: {_CONSOLE_BOX}.")
 _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
     "bad_minimap": _BAD_MINIMAP_TEXT,
@@ -395,7 +398,6 @@ NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
-COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
 RUNNING_TEXT = "Running. F12 or Stop ends the run. Clicking this app also stops it."

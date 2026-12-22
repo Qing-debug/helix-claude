@@ -193,7 +193,8 @@ _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 # only this file is not a run's.
 PLAYERS_FILE = "players.jsonl"
 OTHER_PLAYER = "other_player"  # H164: the stop a "joined" asks for; its trigger source and stop.json's reason
-OTHER_PLAYER_STOP_LINE = "So the walk stops here. No more keys are sent."  # the console line after "joined"'s own
+# the console line after "joined"'s own; it states the rule, so it is also true when the walk had already ended (H208)
+OTHER_PLAYER_STOP_LINE = "Helix ends the walk when another player is on this map, and lets go of the keys."
 _LINK_LOG = logging.getLogger("src.input.link")  # link.py's logger, by its name (the harness tools use it too)
 # The words of the warning beside "Running" for a leg that sent moves and ran out of its time (H160, wording W2 of
 # STATUS261). Past tense: the line stays after the character recovers. The kind is the key of `RunSession._warn`.
