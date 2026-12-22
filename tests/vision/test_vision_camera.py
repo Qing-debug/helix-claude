@@ -418,7 +418,7 @@ def test_renew_drops_the_old_camera_before_it_makes_the_new_one(factory):
 def test_renew_waits_for_a_burst_in_flight(rig):
     """A rune burst holds the lock (rune plan R5); a restart's `renew` waits for it to end, the burst's frames all come
     from the old camera, and the next grab uses the new one."""
-    old, new = object(), object()
+    old, new = NumberedCam(1, []), NumberedCam(2, [])
     wrapper, stand_in = rig(after=lambda: (frame(1), 1), wait_s=0.01)
     wrapper._cam, made_at = old, []
 
@@ -491,3 +491,103 @@ def test_a_rune_grab_after_a_capture_restart_uses_the_new_camera(factory, monkey
     (got,) = rune_got
     assert is_successful(got) and got.unwrap()[1] == 2
     assert factory.grabbed == [1, 2, 2]
+
+
+# INT1R's minors: the old camera handed back (M1), a half-rebuilt camera (M2), the first camera failing (M3, M4).
+
+def test_renew_refuses_the_old_camera_when_another_thread_still_holds_it(factory, monkeypatch):
+    """A rune grab that failed on the same broken camera holds it in its traceback while the capture renews, so
+    `bettercam.create` hands the old one back. `renew` lets it go and raises, and no grab reaches it again."""
+    def broken_grab(cam, region=None):
+        raise ValueError(f"camera {cam.n} is broken")
+
+    good_grab = camera_mod.frame_wait.grab_new_frame_stamped
+    wrapper = camera_mod.get_camera(0, 1)
+    monkeypatch.setattr(camera_mod.frame_wait, "grab_new_frame_stamped", broken_grab)
+    with pytest.raises(ValueError, match="camera 1 is broken") as rune_side:  # it keeps the traceback, so camera 1
+        wrapper.grab_stamped()
+    monkeypatch.setattr(camera_mod.frame_wait, "grab_new_frame_stamped", good_grab)
+    with pytest.raises(OSError, match=camera_mod.OLD_CAMERA_TEXT) as refused:
+        wrapper.renew()
+    with pytest.raises(OSError, match=camera_mod.NO_CAMERA_TEXT):
+        wrapper.grab_stamped()
+    assert factory.released == [] and factory.grabbed == [] and not wrapper.lock.locked()
+    del rune_side  # the rune thread's handler ends; `refused` is kept: the refusal itself must hold no camera
+    assert factory.released == [1]
+    wrapper.renew()
+    assert wrapper.grab_stamped()[1] == 2
+    assert factory.made == [(1, []), (1, []), (2, [1])]
+    assert refused.type is OSError
+
+
+def test_a_grab_on_a_half_rebuilt_camera_is_a_failure(monkeypatch):
+    """bettercam's rebuild after a lost output dropped the duplicator and then broke: until the capture renews the camera
+    a grab is an `OSError`, so the rune side gets a `Failure`, not an AttributeError that ends the run. The real
+    `frame_wait` grab runs here, on a camera that has only what it reads first."""
+    from src.rune_solver.runtime import CameraFrameSource
+
+    half = SimpleNamespace(_duplicator=SimpleNamespace(duplicator=None), region=(0, 0, 100, 100),
+                           _validate_region=lambda region: None)
+    wrapper = camera_mod.CameraWrapper(half)
+    rune_side = CameraFrameSource(wrapper)
+    for got in (rune_side.full_frame(), rune_side.burst(REGION, 0.01)):
+        assert not is_successful(got) and camera_mod.NO_CAMERA_TEXT in got.failure()
+    assert not wrapper.lock.locked()
+
+
+@pytest.mark.parametrize("rune_run", [True, False], ids=["the rune run's camera", "no camera given"])
+def test_a_first_camera_that_cannot_be_made_gets_the_captures_tries(factory, monkeypatch, rune_run):
+    """`bettercam.create` refuses twice: nothing raises on the caller's thread, each refusal is a break of the capture
+    thread, and the third try makes one camera, not one to throw away and one to keep."""
+    from src.rune_solver import run
+
+    good_create, refusals, said, caller = camera_mod.bettercam.create, [], [], threading.get_ident()
+
+    def create(**kwargs):
+        if len(refusals) < 2:
+            refusals.append(threading.get_ident())
+            raise OSError("DuplicateOutput refused")
+        return good_create(**kwargs)
+
+    def fake_loop(shared, tracker, camera):
+        camera.grab_frame()
+        raise EndLoop
+
+    def capture():
+        try:
+            vision_mod.capture_with_restarts(runtime.SharedFrame(), said.append, camera)
+        except EndLoop:
+            said.append("the loop ran")
+
+    monkeypatch.setattr("src.vision.capture_restart.RESTART_WAITS_S", (0.0, 0.0, 0.0, 0.0))
+    monkeypatch.setattr(camera_mod.bettercam, "create", create)
+    monkeypatch.setattr(vision_mod, "capture_and_process_minimap", fake_loop)
+    camera = run._make_camera() if rune_run else None
+    thread = threading.Thread(target=capture, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert said[-1] == "the loop ran"
+    assert len(refusals) == 2 and caller not in refusals
+    assert factory.made == [(1, [])] and factory.grabbed == [1]
+
+
+def test_two_threads_that_ask_first_make_one_camera(factory, monkeypatch):
+    """`ensure` looks and makes under the camera's lock, so the second thread waits and finds the first one's camera."""
+    good_create, both = camera_mod.bettercam.create, threading.Barrier(2)
+
+    def slow_create(**kwargs):
+        time.sleep(0.05)  # bettercam's own create sleeps 0.1 s
+        return good_create(**kwargs)
+
+    def ask():
+        both.wait(5)
+        got.append(camera_mod.get_camera(0, 1))
+
+    monkeypatch.setattr(camera_mod.bettercam, "create", slow_create)
+    got, threads = [], [threading.Thread(target=ask, daemon=True) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(got) == 2 and got[0] is got[1]
+    assert factory.made == [(1, [])]

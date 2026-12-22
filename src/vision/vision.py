@@ -106,9 +106,10 @@ def capture_with_restarts(sharedInfo, say=print, camera=None):
     keeps the bare loop: a recording ends when the capture breaks.
 
     `camera` is the shared camera (`camera.get_camera`'s wrapper; the rune run hands its own, rune plan C7, R5); with
-    None each try takes the monitor's, which is the same wrapper. Every try after the first makes a new bettercam camera
-    inside that wrapper before the loop starts (`CameraWrapper.renew`), so a restart still gets a new camera (H156) and
-    whoever else holds the wrapper (the rune solver) grabs with the new one from then on."""
+    None each try takes the monitor's, which is the same wrapper. The first try makes the wrapper's camera if it has none
+    yet (`CameraWrapper.ensure`), so a first camera that cannot be made gets the same tries. Every try after it makes a
+    new bettercam camera inside that wrapper before the loop starts (`CameraWrapper.renew`), so a restart still gets a
+    new camera (H156) and whoever else holds the wrapper (the rune solver) grabs with the new one from then on."""
     import src.vision.capture_restart as capture_restart
 
     tries = 0
@@ -116,9 +117,11 @@ def capture_with_restarts(sharedInfo, say=print, camera=None):
     def capture(shared, tracker):
         nonlocal tries
         tries += 1
-        held = camera if camera is not None else get_camera(0, 1)  # the loop's monitor (`output_idx = 1` above)
-        if tries > 1:
-            held.renew()  # a raise here is a break like any other: the next try renews again
+        held = camera if camera is not None else get_camera(0, 1, make=False)  # the loop's monitor (`output_idx = 1`)
+        if tries == 1:  # a raise here or in `renew` is a break like any other: the next try renews
+            held.ensure()
+        else:
+            held.renew()
         capture_and_process_minimap(shared, tracker, camera=held)
 
     capture_restart.run(sharedInfo, capture, say=say)

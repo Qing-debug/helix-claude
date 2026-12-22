@@ -246,21 +246,32 @@ def test_start_capture_runs_the_capture_with_restarts(monkeypatch):
 
 
 def test_capture_with_restarts_hands_the_loop_to_the_supervisor(monkeypatch):
-    """Each try runs the loop with the tracker the supervisor hands it and the monitor's shared camera (`get_camera(0,
-    1)`); from the second try on the camera is made again inside that wrapper first (`renew`, H156), and with a camera
-    passed in, `get_camera` is never asked (INT1: the merged capture restart and the rune solver's shared camera)."""
+    """Each try runs the loop with the tracker the supervisor hands it and the monitor's shared camera (`get_camera(0, 1,
+    make=False)`); the first try makes that wrapper's camera if it has none (`ensure`), and from the second try on the
+    camera is made again inside it first (`renew`, H156). With a camera passed in, `get_camera` is never asked (INT1: the
+    merged capture restart and the rune solver's shared camera; INT1R M4)."""
     vision_mod = pytest.importorskip("src.vision.vision")
 
     class Wrapper:
-        renewed = 0
+        ensured = renewed = 0
+
+        def ensure(self):
+            self.ensured += 1
 
         def renew(self):
             self.renewed += 1
 
+    def get_camera(*args, **kwargs):
+        assert (args, kwargs) == ((0, 1), {"make": False})
+        return own
+
+    def loop(shared, tracker, camera):
+        assert camera.ensured == 1  # on the first try only
+        loops.append((shared, tracker, camera, camera.renewed))
+
     own, loops, got = Wrapper(), [], []
-    monkeypatch.setattr(vision_mod, "get_camera", lambda *args: own if args == (0, 1) else pytest.fail(f"{args}"))
-    monkeypatch.setattr(vision_mod, "capture_and_process_minimap",
-                        lambda shared, tracker, camera: loops.append((shared, tracker, camera, camera.renewed)))
+    monkeypatch.setattr(vision_mod, "get_camera", get_camera)
+    monkeypatch.setattr(vision_mod, "capture_and_process_minimap", loop)
     monkeypatch.setattr("src.vision.capture_restart.run", lambda shared, capture, **kw: got.append((shared, capture)))
     vision_mod.capture_with_restarts("shared")
     (shared, capture), = got
@@ -269,7 +280,7 @@ def test_capture_with_restarts_hands_the_loop_to_the_supervisor(monkeypatch):
     capture("shared", "tracker")
     assert loops == [("shared", "tracker", own, 0), ("shared", "tracker", own, 1)]
     given, loops[:], got[:] = Wrapper(), [], []
-    monkeypatch.setattr(vision_mod, "get_camera", lambda *args: pytest.fail("get_camera asked with a camera given"))
+    monkeypatch.setattr(vision_mod, "get_camera", lambda *a, **k: pytest.fail("get_camera asked with a camera given"))
     vision_mod.capture_with_restarts("shared", camera=given)
     for _ in range(3):
         got[0][1]("shared", "tracker")

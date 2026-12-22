@@ -537,6 +537,9 @@ def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypat
     a, spots = build_screen()
     shared = new_shared()
     watch = Watch(shared)
+    class Camera:  # a plain object() takes no weak reference, which `renew` needs (bettercam's takes one)
+        pass
+
     creates, stamps = [], itertools.count(1)
 
     def script(screen):
@@ -546,7 +549,7 @@ def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypat
 
     screen = FakeScreen(a, script, max_grabs=30)
     monkeypatch.setattr(camera_mod, "_cameras", {})
-    monkeypatch.setattr(camera_mod.bettercam, "create", lambda **kw: creates.append(kw) or object())
+    monkeypatch.setattr(camera_mod.bettercam, "create", lambda **kw: creates.append(kw) or Camera())
     monkeypatch.setattr(camera_mod.frame_wait, "grab_new_frame_stamped",
                         lambda cam, region=None: (screen.grab(cam, region), next(stamps)))  # the whole-screen search
     monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (screen.grab(camera, region), next(stamps)))

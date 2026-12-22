@@ -40,13 +40,15 @@ Grounded (rune plan C7 "Ground", hard rule 11; bettercam 1.0.0 as installed in `
   wrapper keeps the camera referenced and `get_camera`'s table keeps one wrapper, so one lock, per monitor.
 
 The lock's rules: `grab_stamped` holds it for one wait (up to 100 ms), never across two tries; `grab_frame` takes it
-per try; `burst_frame` holds it for the whole burst (`duration_s`, plus at most one wait); `renew` (the capture's restart,
-H156) holds it while it swaps the camera, so it waits for a grab or burst in flight. Never call the camera while
+per try; `burst_frame` holds it for the whole burst (`duration_s`, plus at most one wait); `ensure` and `renew` (the
+capture's first try and its restarts, H156) hold it while they make a camera, so they wait for a grab or burst in flight;
+the only sleep in there is bettercam's own 0.1 s (`bettercam/__init__.py:82`). Never call the camera while
 holding `minimap_frame_lock` or any other lock. Windows only, as `vision.py` is: `frame_wait` loads comtypes and
 bettercam at module level.
 """
 import threading
 import time
+import weakref
 
 import bettercam
 import numpy as np
@@ -54,7 +56,8 @@ import numpy as np
 import src.vision.frame_wait as frame_wait
 
 
-NO_CAMERA_TEXT = "the screen capture is making its camera again after a break"  # a grab's OSError while `_cam` is None
+NO_CAMERA_TEXT = "the screen capture is making its camera again after a break"  # a grab's OSError while there is no working camera
+OLD_CAMERA_TEXT = "the old screen camera was still in use, so no new one could be made"  # `renew`'s OSError (INT1R M1)
 
 
 class CameraWrapper:
@@ -65,9 +68,15 @@ class CameraWrapper:
     """
 
     def __init__(self, cam, make=None) -> None:
-        self._cam = cam  # a bettercam camera; in tests any object (frame_wait's grab is patched)
-        self._make = make  # makes a new camera for the same monitor (`renew`); `get_camera` hands it
+        self._cam = cam  # a bettercam camera, or None before the first is made; in tests any object (the grab is patched)
+        self._make = make  # makes a new camera for the same monitor (`ensure`, `renew`); `get_camera` hands it
         self.lock = threading.Lock()
+
+    def ensure(self) -> None:
+        """Make the camera if the wrapper holds none, under the lock. A raise of `make` comes out; there is still none."""
+        with self.lock:
+            if self._cam is None:
+                self._cam = self._new()
 
     def renew(self) -> None:
         """Swap in a new camera for this monitor, under the lock (the capture's restart, H156).
@@ -77,16 +86,36 @@ class CameraWrapper:
         `create` returns the camera it already has for the output while that one is alive (`bettercam/__init__.py:22`,
         :57-68), and Windows allows one duplication per output per process. If `make` raises, the wrapper has no camera
         until the next `renew` and every grab raises `OSError(NO_CAMERA_TEXT)`.
+
+        Another thread can still hold the old camera for a moment: a rune grab that failed on it too, whose traceback
+        lives until its handler ends. `make` then hands the old, broken one back; it is let go and `renew` raises
+        `OSError(OLD_CAMERA_TEXT)`, a break like any other. No grab reaches the old one after that, so the next `renew`
+        makes a new one (INT1R M1).
         """
+        with self.lock:
+            old = None if self._cam is None else weakref.ref(self._cam)
+            self._cam = None
+            cam = self._new()
+            if old is not None and cam is old():
+                del cam  # or this raise's own traceback would keep it alive
+                raise OSError(OLD_CAMERA_TEXT)
+            self._cam = cam
+
+    def _new(self):
+        """A camera from `make`. Called under the lock."""
         if self._make is None:
             raise RuntimeError("this camera wrapper cannot make a new camera")
-        with self.lock:
-            self._cam = None
-            self._cam = self._make()
+        return self._make()
 
     def _live(self):
-        """The camera, or `OSError(NO_CAMERA_TEXT)` after a `renew` whose `make` raised. Called under the lock."""
-        if self._cam is None:
+        """The camera, or `OSError(NO_CAMERA_TEXT)` while there is none that works. Called under the lock.
+
+        None works before the first is made, after a `renew` that raised, and when bettercam's rebuild after a lost output
+        broke part way: `_on_output_change` drops the duplicator (`bettercam.py:98`, `core/duplicator.py` `release`)
+        before the steps that can raise, and a grab on that camera would be an AttributeError (INT1R M2).
+        """
+        duplicator = getattr(self._cam, "_duplicator", None)  # a test's stand-in camera has none
+        if self._cam is None or (duplicator is not None and duplicator.duplicator is None):
             raise OSError(NO_CAMERA_TEXT)
         return self._cam
 
@@ -141,18 +170,22 @@ _cameras: dict[tuple[int, int], CameraWrapper] = {}
 _cameras_lock = threading.Lock()
 
 
-def get_camera(device_idx: int = 0, output_idx: int = 1) -> CameraWrapper:
-    """The one wrapper for this monitor, made on the first call with the call `vision.py` made before C7.
+def get_camera(device_idx: int = 0, output_idx: int = 1, *, make: bool = True) -> CameraWrapper:
+    """The one wrapper for this monitor, its camera made on the first call with the call `vision.py` made before C7.
 
     bettercam already returns the same camera for the same output, so two wrappers would be two locks over one camera.
+    With `make=False` a wrapper that has no camera yet comes back as it is: the capture thread makes the camera inside
+    its first try (`vision.capture_with_restarts`), so a first camera that cannot be made is a break like any other
+    (H156; INT1R M3, M4).
     """
     with _cameras_lock:
         key = (device_idx, output_idx)
         wrapper = _cameras.get(key)
         if wrapper is None:
-            def make():  # looked up when called, so a test's patch of `bettercam.create` reaches `renew` too
+            def create():  # looked up when called, so a test's patch of `bettercam.create` reaches `renew` too
                 return bettercam.create(device_idx=device_idx, output_idx=output_idx, output_color="BGR")
 
-            wrapper = CameraWrapper(make(), make)
-            _cameras[key] = wrapper
-        return wrapper
+            wrapper = _cameras[key] = CameraWrapper(None, create)
+    if make:
+        wrapper.ensure()  # outside `_cameras_lock`: it takes the camera's own lock
+    return wrapper

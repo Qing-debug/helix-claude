@@ -23,9 +23,9 @@ process is elevated (11, whatever `HELIX_NO_ELEVATE` says), then runs `session.R
 `setattr(run, ...)` reaches the run.
 
 The run's order, at the session's points (`RunSession._run`, R11): `prepare` loads the rune icon, both models and the
-shipped spinning solver, before capture (exit 5 on a failure); `start_capture` makes the run's one camera
-(`_make_camera`, monitor 2) and starts the minimap thread on it (`_start_capture`); the session waits for the first
-frame, finds the character and connects the link; `open` opens `rune_attempts.jsonl` in the run folder, right after
+shipped spinning solver, before capture (exit 5 on a failure); `start_capture` takes the run's one camera
+(`_make_camera`, monitor 2) and starts the minimap thread on it (`_start_capture`), which makes it;
+the session waits for the first frame, finds the character and connects the link; `open` opens `rune_attempts.jsonl` in the run folder, right after
 the leg log (exit 2); `attach`, right after the walker is built, makes the trip's frame source on that same camera
 (`_make_frames`), the rune watch (`_make_watch`, on the session's clock), the trip's stop event, the run's one
 `RuneTrip` (the session's map, planner generator, walker config with its 20 s leg limit, frame waiter, ropes and
@@ -137,9 +137,10 @@ _FIXED = "retry_wait_s"
 # ---- seams (tests monkeypatch these) ----------------------------------------------------------------------------------
 
 def _make_camera():
-    """The run's one camera on B's monitor (R5, D2): the minimap thread and the trip's frames share it."""
+    """The run's one camera on B's monitor (R5, D2): the minimap thread and the trip's frames share it. The minimap thread
+    makes it, inside its own tries (H156), so a camera that cannot be made is retried and is no traceback here."""
     from src.vision.camera import get_camera  # here, not at the top: importing this module loads no capture module
-    return get_camera(0, 1)
+    return get_camera(0, 1, make=False)
 
 
 def _start_capture(shared, camera) -> None:
