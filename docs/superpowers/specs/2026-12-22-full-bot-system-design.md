@@ -1,7 +1,7 @@
 # Full Kanna farming bot: top-level system design (DES-A)
 
 Status: top layer of a top-down design, written 2026-12-22 on branch `p2-design`, based on code commit `eb2df2a` (`p2-bot`).
-Corrected the same day after the review `DES-A-R` and the adjudication `ADJ267`.
+Corrected the same day after the review `DES-A-R` and the adjudication `ADJ267`. The names the subsystems share are in §4.11.
 Readers: agents that write the subsystem designs (DES-B), the plans and the code. This file fixes what each subsystem
 promises the others. It does not design the inside of any subsystem.
 
@@ -10,15 +10,15 @@ promises the others. It does not design the inside of any subsystem.
 | § | Line | Title | Content |
 |---|---|---|---|
 | 1 | 48 | Feature list | every feature with phase, state today and mania.bot counterpart |
-| 2 | 89 | Architecture | where the farming loop sits, diagrams, threads, camera ownership, packages: 2.1 L91, 2.2 L100, 2.3 L148, 2.4 L211, 2.5 L244 |
-| 3 | 258 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L260, 3.2 L305, 3.3 L354 |
-| 4 | 399 | Contracts | types and promises per subsystem: 4.1 L405, 4.2 L438, 4.3 L458, 4.4 L489, 4.5 L517, 4.6 L542, 4.7 L617, 4.8 L633, 4.9 L647, 4.10 L654 |
-| 5 | 678 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
-| 6 | 730 | In-game measurement plan | what must be measured in the game, how, for which phase |
-| 7 | 758 | Phases | phases with gates |
-| 8 | 774 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L776, 8.2 L798 |
-| 9 | 816 | Subsystem designs to write next | DES-B1 to B9 with sizes and order |
-| 10 | 836 | Risks and open facts | risks and open facts O1 to O19: 10.1 L838, 10.2 L855 |
+| 2 | 89 | Architecture | where the farming loop sits, diagrams, threads, camera ownership, packages: 2.1 L91, 2.2 L100, 2.3 L148, 2.4 L214, 2.5 L248 |
+| 3 | 277 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L279, 3.2 L324, 3.3 L373 |
+| 4 | 418 | Contracts | types and promises per subsystem: 4.1 L426, 4.2 L448, 4.3 L471, 4.4 L486, 4.5 L531, 4.6 L553, 4.7 L619, 4.8 L639, 4.9 L650, 4.10 L660, 4.11 L687 |
+| 5 | 998 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
+| 6 | 1050 | In-game measurement plan | what must be measured in the game, how, for which phase |
+| 7 | 1079 | Phases | phases with gates |
+| 8 | 1104 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L1106, 8.2 L1129 |
+| 9 | 1147 | Subsystem designs to write next | DES-B1 to B9 with sizes and order |
+| 10 | 1167 | Risks and open facts | risks and open facts O1 to O20: 10.1 L1169, 10.2 L1187 |
 
 **Source keys.** Every fact carries one of these. `R1a` to `R1g`, `R2a`, `R2b` and `INT1` are the research and
 integration notes in `.superpowers/orchestrator/2026-12-22-full-bot/notes/` (`R1a-mania.md`, `R1b-farming.md`,
@@ -42,7 +42,7 @@ follows them and does not open them again.
 | D3 | A: the capture thread publishes the picture of the game's monitor. It is on by default only after M4 has shown that the keys are no later | §2.4 |
 | D4 | B, amended: the board presses Alt+Tab and the picture proves the result, with the watch for a person armed first. If M2 finds no visible difference between an active and an inactive title bar, D4 comes back for a new ruling | §5 |
 | D5 | A: new files on disk | §4.7 |
-| D6 | The board reports a truthful identity: not Apple's number and not the number of the chip's USB-JTAG unit | §4.4 |
+| D6 | The board reports a truthful identity: neither Apple's number nor the number of the chip's USB unit. Worked out here: Espressif's company number at the Bluetooth SIG, 0x02E5, product 0 | §4.4 |
 | D7 | Split into C1 to C7, the changes to earlier decisions, each with its undo | §8.2 |
 
 ## 1. Feature list
@@ -81,7 +81,7 @@ Priorities: **P1** to **P4** are the phases of §7. "Not planned" has its reason
 **Not planned, with the reason.** Lie Detector solving and phone alerts (H172). Channel change: a rune follows the character
 to any map (R1b §2.1), and level 60+ maps are copies for at most 4 players (H178); how it is done by keyboard is not published (R2a §8). It needs menu
 work and is reconsidered in P3 only if other players end many runs. Spawn boosters: none exist on a Heroic world (R1b §1c, H178).
-Game-master chat replies: any whisper or unknown window ends the run instead. Daily quests, Monster Park, cubing, familiars,
+Game-master chat replies: an unknown window ends the run instead, and so does a whisper once its look is known (O20). Daily quests, Monster Park, cubing, familiars,
 Commerci, Threads of Fate, cloud sync, several game windows: not farming, or not needed for one PC (H168). Classes other than
 Kanna (brief). Monster recognition in the picture: no source says mania.bot uses it for farming, and the fixed route timed to the wave
 is how players farm (R1b §1d); reconsidered in P4 if measured clearing is poor.
@@ -173,9 +173,11 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
      └─4b ended(code=code, reason=reason, trigger_source=source) ▶ [object: farm_extras]   returns None; inside: the final look and the needs-a-look file (§4.6)
 
 {thread: capture}      [object: capture loop] ──11 publish(frame, frame_ns)──▶ [object: shared : SharedInfo]   returns None
-{thread: hud-watch}    [object: hud : HudWatch] ──12 report(cause=StopCause.DIED, detail=text)──▶ [object: safety : SafetyMonitor]   returns None
-{thread: watch}        [object: players : Watcher] ──13 report(cause=OTHER_PLAYER, detail=text)──▶ [object: safety]
-{thread: human-input}  [object: human : HumanInputWatch] ──14 report(cause=HUMAN_INPUT, detail=device kind)──▶ [object: safety]
+{thread: hud-watch}    [object: hud : HudWatch] ──12 on_state(state=state)──▶ [object: rules : WatchRules]   returns None
+                          └─ inside: 12a report(cause=StopCause.DIED, detail=text) ▶ [object: safety : SafetyMonitor]   returns None (only when a rule of §4.6 fires)
+{thread: watch}        [object: players : Watcher] ──13 on_event(event=PresenceEvent(kind="joined", ...))──▶ [object: rules : WatchRules]   returns None
+                          └─ inside: 13a report(cause=StopCause.OTHER_PLAYER, detail=text) ▶ [object: safety]   returns None
+{thread: human-input}  [object: human : HumanInputWatch] ──14 report(cause=StopCause.HUMAN_INPUT, detail=device kind)──▶ [object: safety]   returns None
 {thread: F12 hook}     [object: stop_control : StopControl] ──15 on_stop()──▶ [object: session]
                        [object: safety] ──16 stop(source=cause.reason)──▶ [object: session]   returns None; the session hands it to stop_control.trigger(source) (one way to end a run)
 ```
@@ -186,25 +188,26 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
 5/6 [object: engine : FarmEngine]
       between_moves(ev=ev)
         ├─ 5a  state = hud.latest()                              returns HudState → stored as state
-        ├─ 5b  choice = choose(state=state, due=book.due(now_ns=now), rune=rune_view, mode=self.mode, where=ev)
+        ├─ 5b  choice = choose(state=state, due=book.due(now_ns=now), rune=step, mode=self.mode, where=where, rules=self.rules)
         │                                                        returns Action | None → stored as choice   (pure function, §3.2)
         ├─ 5c  None → return HookDid.NOTHING
         └─ 5d  sent = act(choice=choice)                         returns Result[ActionRecord, InputError] → stored as sent
                  ├─ layer.cast(key=choice.skill.key, stimulus_ns=choice.stimulus_ns)
-                 ├─ book.cast(skill=choice.skill, sent_ns=sent.report...)   returns None
+                 ├─ book.cast(skill=choice.skill, done_ns=sent.report.done_ns)   returns None
                  ├─ farm_log.write(record=CastRecord(...))                  returns Result[None, str] (a Failure is one line, never an end)
                  └─ wait_lock(ms=choice.skill.lock_ms)                      returns False when the run ends meanwhile
 2   [object: farm_extras : FarmExtras].prepare()
         ├─ load_profile(path=profile_path)          returns Result[Profile, str] → stored as profile
-        ├─ kit_for(kit=KANNA_KIT, level=profile.level, keys=profile.keys)   returns Result[ActiveKit, str] → stored as kit
+        ├─ kit_for(kit=KANNA_KIT, profile=profile)  returns Result[ActiveKit, str] → stored as kit
         └─ rune.prepare()                           returns Result[None, str]
-3   [object: farm_extras : FarmExtras].ready()      the steps and their failures are in §3.1
-        ├─ load_farm_file(path=farm_path, node_map=parts.node_map)              returns Result[FarmPlan, str] → stored as plan
-        ├─ validate_farm(plan=plan, rg=parts.rg, ropes=parts.ropes, kit=kit)    returns list[Problem] → stored as problems
-        └─ focus.bring_to_front()                                               returns Result[None, str] → stored as in_front
+3   [object: farm_extras : FarmExtras].ready()
+        └─ run_start_checks(p=StartParts(...))      returns Result[FarmPlan, StopReport] → stored as plan   (steps a to e of §3.1, src/farm/start.py)
+             ├─ load_farm_file(path=farm_path, node_map=parts.node_map)              returns Result[FarmPlan, str] → stored as plan
+             ├─ validate_farm(plan=plan, rg=parts.rg, ropes=parts.ropes, kit=kit)    returns list[Problem] → stored as problems
+             └─ focus.bring_to_front()                                               returns Result[None, str] → stored as in_front
 9   [object: layer : InputLayer].cast(key, stimulus_ns)
         └─ link.play(steps=plan.steps)              returns Result[SendReport, InputError] → stored as played   (src/input/input_layer.py:97)
-11  [object: tracker : LostTracker].publish(frame, frame_ns)   exists;  new beside it: publish_screen(bgr=frame, frame_ns=ns, minimap_box=box or None)
+11  [object: tracker : LostTracker].publish(frame, frame_ns)   exists;  new beside it: publish_screen(frame=ScreenFrame(bgr, t_ns, minimap_box))
 16  StopControl.trigger → session._on_stop → extras.on_stop(), walker.stop_now() → layer.release_all(), guard thread every 50 ms (walker.py:487-503)
 ```
 
@@ -216,8 +219,9 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
 | capture (`capture_with_restarts`, `vision.py`) | exists, gains one duty | the one camera of the monitor (`src/vision/camera.py:144`) | `publish`, `publish_screen` | wait for a reader |
 | `route-run` | exists | walker, engine, rune trip, `InputLayer`, all `play` calls | everything on this thread | call Tk; call `gc.collect()` (R1f §4) |
 | `rune-watch` | exists (`src/rune_solver/watch.py:72`) | rune sightings on the minimap | read the shared minimap | press a key |
-| `watch` (players) | on `p1d-detect` | presence events | `SafetyMonitor.report` | press a key |
-| `hud-watch` | new | `HudState` | read `shared.screen`, `SafetyMonitor.report` | grab from the camera; press a key |
+| `watch` (players) | on `p1d-detect` | presence events | its callbacks `on_event`, `on_error` and, new, `beat` | press a key |
+| `hud-watch` | new | `HudState` | read `shared.screen`; its callbacks `on_state`, `beat`, `on_error` (§4.11), so also `SafetyMonitor.report` | grab from the camera; press a key |
+| `game-recorder` | new | the game pictures of a run or a recording (`PictureRecorder`, §4.11) | file writes | write anything outside the game window to disk |
 | `human-input` | new | the fact "a device that is not the board was used" | `SafetyMonitor.report` | record which key; press a key |
 | F12 hook and stop worker | exists (`src/route/runtime.py:82`) | the one way to end a run | session `_on_stop` | anything slow |
 | recorder | exists | minimap pictures of the run (H62) | file writes | |
@@ -243,14 +247,29 @@ and is touched on `route-run` only. Other threads get immutable snapshots.
 
 ### 2.5 Packages and import rules
 
-| Package | New | May import | May not import |
+"May import" names packages of ours only; each package keeps the libraries it uses today, and `src/screen/` needs numpy and cv2.
+
+| Package | What is new | May import of ours | Must not import |
 |---|---|---|---|
-| `src/screen/` | yes: anchor, HUD readers, overlay finder, `HudWatch` | numpy, cv2, `returns` | any other `src` package (a leaf, like `src/watch`) |
-| `src/farm/` | yes: engine, farm plan, cooldown book, safety, focus, human input, `FarmExtras`, farm log, `python -m src.farm.run` | `src.route`, `src.rune_solver`, `src.screen`, `src.watch`, `src.classes`, `src.input`, `src.profile` | `src.gui`, `src.main` |
-| `src/classes/` | gains `kit.py` (types) and `kanna_kit.py` (data) | nothing of ours (contract b, R1f §4) | |
-| `src/profile/` | yes: profile types, reader, writer | `src.classes`, `returns` | everything else |
-| `src/route/` | one hook in `walker.py` (§2.2), five members and `StopReport` in `session.py` (§4.10) | as today | `src.farm`, `src.rune_solver` |
-| `src/gui/` | main tab, editors | `src.farm.session` (the factory), `src.profile` | `src.input` directly (exists) |
+| `src/screen/` | the whole package: types, HUD readers, overlay finder, `HudWatch`, picture recorder | nothing (a leaf) | everything else |
+| `src/watch/` | comes with `p1d-detect`; gains the `beat` callback | nothing (a leaf) | everything else |
+| `src/classes/` | `kit.py` (types) and `kanna_kit.py` (data) | nothing (contract b) | everything else |
+| `src/input/` | §4.4 | nothing (contract a) | everything else |
+| `src/profile/` | the whole package: `Profile`, reader and writer, `ActiveKit` | `src.classes`, and of `src.input` only the module `protocol` (for `Key`) | everything else |
+| `src/rune_solver/` | `policy.py`, the bounded visit, `RuneHooks` (§4.5) | as today | `src.farm`, `src.screen`, `src.watch`, `src.profile`, `src.gui`, `src.main` |
+| `src/route/` | one hook in `walker.py` (§2.2), the changes to `session.py` (§4.10), other keys in `sim/link.py` | as today, and `src.watch` in `session.py` and `walk.py` (already so on `p1d-detect`, ruling orch 182) | `src.farm`, `src.rune_solver`, `src.screen`, `src.profile` |
+| `src/vision/` | publishes `ScreenFrame` | as today, and the module `src.screen.types` | `src.farm`, `src.profile`, the rest of `src.screen` |
+| `src/farm/` | the whole package: engine, farm plan, safety, start checks, focus, human input, records, log, `src/farm/sim/`, `src/farm/measure/`, `python -m src.farm.run` | `src.route`, `src.rune_solver`, `src.screen`, `src.watch`, `src.classes`, `src.input`, `src.profile` | `src.gui`, `src.main`, `src.vision`, `src.route_view` |
+| `src/gui/` | main tab, editors | as today, and `src.profile`, `src.classes`, `src.farm.session`, `src.farm.plan`, `src.farm.needs_look` | `src.input` directly (exists), every other module of `src.farm` |
+
+Three rules follow, and they settle where a type may live.
+1. **A leaf reports through a plain callback.** `HudWatch` and `Watcher` know neither `StopCause` nor `SafetyMonitor`. `WatchRules` in `src/farm/safety.py` receives what they saw and decides whether it is a cause (§4.6).
+2. **The rune solver gets the farm's wishes as `RuneHooks`,** a set of callables that `FarmExtras` hands it. It imports nothing of the farm, and without hooks it behaves as today.
+3. **The kit holds no key.** `KitSkill` lives in `src/classes/`, which may not import `src.input`. The pair of skill and key, `ActiveSkill`, lives in `src/profile/`.
+
+Import-linter contracts in `pyproject.toml` (owner DES-B2, in the first build unit of `src/farm/`): a, b, c, g and h get the new packages in their `forbidden_modules` as the table says. The contract "g watch is low" of `p1d-detect` becomes "i watch is a leaf", because the letter g is taken.
+New are "j screen is a leaf", "k profile is low", "l farm not gui/main/vision" and "m vision reaches only src.screen.types".
+The farm simulator lives in `src/farm/sim/`, because `src/route/sim/` may not import the kit's profile or the farm. Of `src/route/sim/` only `link.py` changes: it takes the run's `MoveKeys` instead of the fixed `Key.E` and `Key.ALT`, and hands every other key to a callback instead of treating it as "nothing".
 
 Swappable ends: the capture is reached only through `SharedInfo` and the `Camera` protocol, the board only through the `Link` protocol
 (`src/input/input_layer.py`). A second PC later replaces those two and nothing else.
@@ -271,7 +290,7 @@ Swappable ends: the capture is reached only through `SharedInfo` and the `Camera
 | 6 | Run folder, leg log, farm log | `open(out)` | 2 |
 | 7 | The walker is built with both hooks and handed over with the other parts. `attach` only keeps the parts: it has no way to fail | `attach(parts)` | |
 | 8 | F12 and the one way to end a run start. Every later end goes through it | `StopControl.start` | 9 |
-| 9 | Run files; the rune watch and `HudWatch` start. This method has no way to fail, so a watch that did not start is found in step 11c | `before_countdown()` | |
+| 9 | Run files; the rune watch, `HudWatch`, the player watch and the watch for a person start. They only look until step 11c arms them, so the click on Start and the click into the game do not end the run. This method has no way to fail, so a watch that did not start is found in step 11c | `before_countdown()` | |
 | 10 | Countdown: 0 s with `focus = "auto"`; with `focus = "manual"` the person clicks the game during it | `_run` | 0, `cancelled` |
 | 11 | **New.** `ready()`, in the order a to e below | `FarmExtras.ready()` | its `StopReport` |
 | 12 | The app is asked whether it still has the keyboard (H64, `_may_walk`; in a farm run this moves from the end of the countdown to here, because the click on Start gives the app the keyboard and step 11e takes it away). The recorder and the time limit start, then `walker.run()` | `_run` | 0, `cancelled` |
@@ -281,7 +300,7 @@ Swappable ends: the capture is reached only through `SharedInfo` and the `Camera
 | Step | What | A failure ends the start with |
 |---|---|---|
 | a. Files against the map | `load_farm_file` with `parts.node_map`, `validate_farm` with `parts.rg` and `parts.ropes`, and the map size against the live minimap. It cannot run earlier, because `prepare()` has neither map nor picture | 5, `farm_file` |
-| b. See | Within 5 s [first value] a fresh `HudState` with HP, MP and EXP readable, minimap and HUD uncovered, `dead == False`, no unknown window | 28, 20 or 21 |
+| b. See | Within 5 s [first value] a fresh `HudState` with HP, MP and EXP readable, minimap and HUD uncovered, `dead == False`, no unknown window. A level on the screen that differs from the profile's is one log line, not a refusal | 28, 20 or 21 |
 | c. Arm | The watch for a person, the player watch and the HUD safety rules are on, and each has reported at least once (`SafetyMonitor.beat`). The player watch has looked for 2 s; a player who is already there means no start | 29, 15 |
 | d. Idle, again | Unattended starts only: the PC has been idle for 10 minutes, measured right before the first key. After the first key only the watch counts, because the board's own keys reset the idle time | 23 |
 | e. Focus | The game is brought to the front and proven to be there (§5). **The first key of the run goes out here** | 24, `no_focus` |
@@ -319,8 +338,8 @@ thing that applies; after acting, the next decision point starts again from the 
 | Rank | What | Condition | Action | Where |
 |---|---|---|---|---|
 | 0 | Run end | F12, human input, any `SafetyMonitor` cause | Keys released at once from another thread, also in the middle of a schedule (`InputLayer.release_all`) | any time |
-| 1 | Unsure state | `HudState` older than 2 s, HP unreadable, `dead` not known to be false, `anchor_ok` or `title_active` false, or an unknown overlay in the newest `HudState`. So she stops sending at the first sign, before the 0.6 s or 1.0 s of §4.6 have passed | Send nothing, wait for a good reading; after 10 s end the run (`hud_unreadable`). Same 10 s as H152 | the hook waits and answers `HELD` |
-| 2 | HP potion, then MP potion | HP below 50 %, MP below 20 % [first values] and the last drink at least 1 s ago | Tap the potion key. Three drinks without a rise end the run (`supplies`). Right before the interact key of a rune try the HP limit is 80 % [first value], because no potion can follow until the try is over | both hooks, and the `idle` callback in a rune visit (§4.5) |
+| 1 | Unsure state | `unsure(state, now_ns)` (§4.11, the one test everybody uses) gives a reason: `HudState` older than 2 s, HP unreadable, `dead` not known to be false, `anchor_ok` false, `title_active` not known to be true, or an unknown overlay that has been there for 0.4 s. So she stops sending before the 0.6 s or 1.0 s of §4.6 have passed | Send nothing, wait for a good reading. The hook only waits; the run is ended by `WatchRules` after 10 s (`hud_unreadable`). Same 10 s as H152 | the hook waits and answers `HELD` |
+| 2 | HP potion, then MP potion | HP below 50 %, MP below 20 % [first values] and the last drink at least 1 s ago | Tap the potion key; without one in the profile (a pet drinks) the row is off. Three drinks without a rise end the run (`supplies`). Right before the interact key of a rune try the HP limit is 80 % [first value], because no potion can follow until the try is over | both hooks, and the `idle` callback in a rune visit (§4.5) |
 | 3 | Rune | A rune is present and the policy in §3.3 says "go" | One bounded rune visit | between legs only |
 | 4 | Summons and buffs due | Off cooldown, `settled`, not in a rune visit | One cast, longest cooldown first; Oni before all | both hooks |
 | 5 | Attack | At a stop: while the stop's budget lasts. Between moves: `settled`, with the farm file's move-attack chance, and at most once per planned move (§2.2) | Best ready attack of the kit, else the filler Soul-Shatter Talisman | both hooks |
@@ -340,7 +359,7 @@ the newest `HudState` says `dead == False` and shows no unknown window, also ins
 | Walking, attacking, casting | usually 0.7 s, at worst about 3 s | one move: reaction wait, schedule, settle of 0.15 to 2.0 s |
 | Leaving a rope | up to three moves | the hook is not called on a rope move (§2.2) |
 | Rune visit: walking, waiting, just before the interact key | as while walking | `between_moves` in the trip's walker, and the `idle` callback (§4.5) |
-| Rune visit: from the interact key to the outcome | about 7 s | 2.0 s panel, 1.2 s burst, about 1 s of arrow keys, 3.0 s outcome. No other key may go out while the panel is open. This is why row 2 drinks at 80 % before a try |
+| Rune visit: from the interact key to the outcome | about 7 s, at worst 8 s | 2.0 s panel, 1.2 s burst, up to 1 s until the guard has a picture newer than the burst (§4.5), about 1 s of arrow keys, 3.0 s outcome. No other key may go out while the panel is open. This is why row 2 drinks at 80 % before a try |
 | Bad minimap picture or unreadable HUD | up to 10 s, then the run ends | the bot is blind and sends no key at all (row 1, H152) |
 
 **Pace.** The game refills monsters every 7.56 s and killing faster than one full clear per wave gains nothing (R1b §1b). The engine therefore
@@ -371,12 +390,12 @@ as it costs under 180 s of farming, and every minute of waiting pushes all later
 | **First try finished** | **about 30 s** | sum |
 | **Four tries finished** | **about 80 s** | H126 judges the reader on 4 tries |
 
-**Policy** (`RunePolicy`, a pure function over the sighting's `first_seen_ns`, the visits so far and the EXP clock; all numbers are parameters). It amends H157 for farm runs (C1, §8.2).
+**Policy** (`RunePolicy.decide`, a pure function over `RuneView` and `FarmFacts`, §4.11; owner DES-B5, called by the engine; all numbers are parameters). It amends H157 for farm runs (C1, §8.2).
 1. **Go** at the next `between_legs` call after the rune is seen.
 2. **One visit is at most 4 tries or 120 s**, whichever comes first. The 120 s start with the visit and include the walk; a round that has begun is finished.
 3. **One lap of farming between two visits,** the same at every age of the rune. Visits do not get rarer with age, because the farming a visit costs is worth less the older the rune is (ADJ267, C1).
 4. **No limit on the number of visits,** and no end after a fixed time.
-5. **From `rune_end_min` = 20 minutes after the first sighting** (a number in the profile) the engine first farms 2 minutes without a visit. If no EXP came in them, the run ends with `rune_unsolved`: farming earns nothing any more and the tries did not help.
+5. **From `rune_end_min` = 20 minutes after the first sighting** (a number in the profile) the engine first farms 2 minutes without a visit. If no EXP came in them, the run ends with `rune_unsolved`: farming earns nothing any more and the tries did not help. EXP that could not be read counts as no EXP.
    If EXP did come, the sighting is doubtful, since a real rune leaves 0x by then: farming goes on, with one visit every 5 minutes. A test run may set `rune_end_min` to 10 to look at the saved tries sooner.
 6. **Failed answers carry over.** An answer that failed for this rune is not pressed again in a later visit to the same rune (DC9). Today the list lives in one trip (`_Trip.failed` in `trip.py`); it moves to `RuneTrip`, kept per rune number like `_keyed`.
 7. **No route to the rune ends the run at once** with exit 14 (H157, kept: Hong's words are "stop the run and alert the user").
@@ -394,9 +413,11 @@ as it costs under 180 s of farming, and every minute of waiting pushes all later
 | The time limit comes while a rune is there | The time limit is the reason |
 
 **During a visit** the engine is in mode `RUNE`: only rows 0, 1 and 2 act. Oni is cast just before the visit when she is off cooldown, because she protects and heals on the way; this is the one place where row 4 goes before row 3.
-The rune panel is an expected window during a try. The overlay finder (§4.1) accepts it for that time only, and only when the panel detector itself has recognised it: a Lie Detector that appears during a rune try must still end the run, before any arrow is pressed.
+The rune panel is an expected window during a try. The solver reports the place of the panel only after its own detector has recognised it, and the overlay finder accepts a window at that place and for that time only (§4.1). Before the arrows the guard needs a picture newer than the burst (§4.5). So a Lie Detector that appears during a rune try still ends the run, before any arrow is pressed.
 
 ## 4. Contracts
+
+§4.1 to §4.9 say what each subsystem promises. **Every type and function that two or more subsystems use is defined once, in §4.11**; the hook (§2.2) and the session (§4.10) are the only exceptions, and §4.11 lists them too.
 
 Common rules for every subsystem. A function that can fail returns `returns.result` `Success`/`Failure`, never raises to its caller (root `CLAUDE.md`, error handling).
 "Unknown" is always `None` and never means "fine". Every time stamp is `time.perf_counter_ns()` (one clock, R1f §4). New code is snake_case. No name banned by
@@ -406,50 +427,42 @@ Common rules for every subsystem. A function that can fail returns `returns.resu
 
 Responsibility: turn the published monitor picture into facts about the game's own display.
 
-```python
-@dataclass(frozen=True)
-class ScreenFrame: bgr: np.ndarray; t_ns: int; minimap_box: tuple[int, int, int, int] | None   # whole monitor, BGR; SharedInfo.screen; None = the search did not find the minimap
-@dataclass(frozen=True)
-class Overlay: box: tuple[int, int, int, int]; first_seen_ns: int; kind: Literal["unknown", "death", "rune_panel"]
-@dataclass(frozen=True)
-class HudState:
-    t_ns: int
-    anchor_ok: bool                 # minimap found and the HUD where the minimap says it must be: game visible and uncovered
-    title_active: bool | None       # the title bar looks active (O4)
-    hp: float | None; mp: float | None; exp: float | None      # fractions 0..1
-    dead: bool | None
-    overlays: tuple[Overlay, ...]   # windows over the game (see "Unknown windows")
-    summons: Mapping[str, float | None]     # gauge of Oni, Tengu, Orochi, 0..1; used from P2
-class HudWatch:
-    def start(self) -> Result[None, str]; def stop(self) -> None
-    def latest(self) -> HudState | None
-    def expect(self, kind: str, until_ns: int) -> None      # e.g. the rune panel during a try
-def read_hud(frame: ScreenFrame, layout: HudLayout) -> HudState     # pure; every reader is tested on saved crops
-```
+Shared names (§4.11): `ScreenFrame`, `Overlay`, `HudState`, `HudWatch`, `exp_gain`, `PictureRecorder`, `load_pictures`. Only DES-B1 knows the fields of `HudLayout`, a data file loaded by `load_layout`.
 
-- **Anchor.** The game picture's top left is the minimap picture's top left minus (12, 33) (one frame, R1g §2; O3). All positions are offsets from it in `HudLayout`, a data file, because the window moves (R1g §3). A second landmark (the frame of the HP bar) must agree, otherwise `anchor_ok` is false.
+- **Anchor.** The game picture's top left is the minimap picture's top left minus (12, 33) (one frame, R1g §2; O3). All positions are offsets from it in `HudLayout`, a data file, because the window moves (R1g §3). A second landmark (the frame of the HP bar) must agree, otherwise `hud_seen` and with it `anchor_ok` is false.
 - **A covered minimap or HUD.** When `minimap_box` is `None`, `HudWatch` goes on with the last known anchor: it still looks for overlays there, and `anchor_ok` is false. When the minimap is found at another place (the game window was moved), the anchor is computed again before any verdict.
   Covered for 1.0 s counts as an unknown window, not as a lost focus (§4.6). "No new picture" is neither: it only makes `HudState` old.
-- First layout values, from one frame, about 5 px exact (R1g §2): HP bar x 589 to 786, y 712 to 729; MP bar y 734 to 751; EXP bar x 0 to 1366, y 758 to 767; quickslots x 806 to 1363, y 688 to 755; Kanna's summon gauges x 63 to 208, y 310 to 535.
+  When both are gone the whole display is gone: a disconnect, a maintenance notice, the login screen or a window over everything. The cause is the same `unknown_window`, which needs a look; only its text for the user differs ("the game's display is gone"), because the picture cannot tell these cases apart.
+- First layout values, from one frame, about 5 px exact (R1g §2, M3): HP bar x 589 to 786, y 712 to 729; MP bar y 734 to 751; EXP bar x 0 to 1366, y 758 to 767; quickslots x 806 to 1363, y 688 to 755; Kanna's summon gauges x 63 to 208, y 310 to 535.
 - **Unknown windows.** The rule to design: a region of the game picture that stays still while the world scrolls and was not there when the run started is a new window. What was there at the start was looked at by the agent or the person who started the run (§3.1). It needs no template, which matters because the look of the Lie Detector mini-game in this game version is not published (R2a §0, O18). The rule must also work while she stands still, when the world does not scroll: then a large region that changed at once and stays counts. A false alarm is preferred over a miss (H5).
-- Failure results: a reader that cannot read gives `None`; the watch itself failing is a `SafetyMonitor` cause (`watch_dead`).
+  An overlay is listed from the first picture it is in, with `first_seen_ns`; how long it must stay before something happens is the reader's rule: any age for the guard (§4.5), 0.4 s for row 1 of §3.2, 1.0 s for the end of the run (§4.6).
+- **Expected and harmless windows, already in P1.** Without them false alarms would end most runs: at 87,259 EXP of about 139,700 (R1g §1) a level-up during the 30-minute gate is likely [inference].
+  - *The rune panel.* `expect(kind="rune_panel", box, until_ns)` makes an overlay at that place count as `rune_panel` until that time. A window that is larger, elsewhere, or still there afterwards is unknown.
+  - *Known windows:* a data file with one entry per harmless window or notice, learned from recordings (its place, its look, the recording it came from). A match gets the kind `known`. An entry matches by look, never by place alone. No entry may match either of the two third-party Lie Detector pictures (O18).
+  - *Masks:* fixed small areas where things come and go all the time, such as the buff icons, chat lines, quickslots with their cooldown shading and summon gauges. The masks together cover at most 15 % of the game picture [first value], and the covered-window test (§7) also pastes its windows over them: a window of 200 x 150 px or more must be found wherever it lies, because part of it always lies outside every mask.
+  - The false-alarm budget in §7 says how good this must be before a run may start unattended.
+- **EXP.** The EXP bar prints a number and a percentage (87,259 and 62.48 %, R1g §1). `exp_points` and `level` are given only when the printed number, the printed percentage and the length of the bar agree to within half a percentage point; otherwise they are `None`, because one misread digit would look like a gain; `level` must also read the same in two pictures in a row, because a misread level would look like a level-up. `exp` is the fraction, from the printed percentage when it is readable, else from the bar, where one pixel is 0.073 %.
+- Failure results: a reader that cannot read gives `None`. When the watch itself fails it calls `on_error` once and ends; `WatchRules` makes that `watch_dead`.
 - Must never: grab from the camera, keep or save the whole monitor picture (other windows may be on it; only the game picture may be written to disk), press a key.
 
 ### 4.2 Farming engine (`src/farm/engine.py`, thread `route-run`)
 
 Responsibility: at each decision point choose and carry out actions by §3.2: one per `between_moves` call, a loop in `between_legs`.
 
+Shared names (§4.11): `FarmExtras`, `Mode`, `FarmStatus`, the records, `FarmSettings`, `make_farm_session`; the hook types are in §2.2. The rest belongs to this unit alone, so DES-B2 decides its fields:
+
 ```python
 class FarmEngine:
     def between_moves(self, ev: BetweenMoves) -> HookDid
     def between_legs(self, ev: BetweenLegs) -> None
-def choose(state: HudState | None, due: Sequence[ActiveSkill], rune: RuneView, mode: Mode, where: Where, rules: FarmRules) -> Action | None   # pure
+def choose(state: HudState | None, due: Sequence[ActiveSkill], rune: RuneStep, mode: Mode, where: Where, rules: FarmRules) -> Action | None   # pure
 class CooldownBook:                      # one per run, route-run only
-    def due(self, now_ns: int) -> tuple[ActiveSkill, ...]
-    def cast(self, skill: ActiveSkill, sent_ns: int) -> None
-class FarmExtras:                        # implements session.RunExtras; holds the RuneRunExtras and forwards every call to it
+    def due(self, now_ns: int) -> tuple[ActiveSkill, ...]                  # what may be pressed now, longest cooldown first
+    def cast(self, skill: ActiveSkill, done_ns: int) -> None               # done_ns = SendReport.done_ns, the latest stamp of the schedule, so never early
+# Where: at a stop or before a move, lap, leg, StopPlan, attacks left, settled · FarmRules: the limits from Profile and FarmPlan · Action: what to press and why
 ```
 
+- The engine knows a stop only through `FarmPlan.stop_for(lap, leg)`. Leg i of a lap ends at stop i+1, not at stop i (`RouteWalker._run_laps`), so a unit that uses `leg` as the number of a stop is wrong by one.
 - `RunSession` accepts one extras object (R1f §3.6), so `FarmExtras` contains the rune run's object and calls each of its methods at the same moment; its own additions run before the rune's in `prepare` and after the rune's in `cleanup`.
   The one exception is the rune's `between_legs`: a farm run does not call it and calls `visit` instead (§4.5). The members the session gains are in §4.10, the start order in §3.1.
 - Failure results: a refused or timed-out key schedule (`InputError`) is logged and the cast stays due; three in a row or a lost link end the run through the paths that exist (exit 1).
@@ -459,27 +472,11 @@ class FarmExtras:                        # implements session.RunExtras; holds t
 
 Responsibility: everything the bot knows about skills, in one table. No `if` on a skill's name anywhere else.
 
-```python
-class SkillKind(Enum): ATTACK; SUMMON; BUFF; ORDER; INSTALL; POTION
-@dataclass(frozen=True)
-class KitSkill:
-    id: str; name: str; kind: SkillKind
-    from_level: int                       # first character level that can have it
-    until_level: int | None               # replaced by a later version (Soul-Shatter: Icon, Spirit, Dance)
-    cooldown_s: float; duration_s: float | None
-    lock_ms: int | None                   # time the character cannot act; None = not measured (O6)
-    reach: Reach | None                   # box in game pixels in front of / around the character; None = not measured (O5)
-    needs: str | None                     # id of the summon that must be out
-    at_character: bool                    # press with Down so the summon strikes at Kanna (R1c §3)
-    source: str                           # note and section, or measurement id
-@dataclass(frozen=True)
-class ActiveSkill: skill: KitSkill; key: Key; lock_ms: int      # a default lock is used, and logged, while lock_ms is None
-def kit_for(kit: Sequence[KitSkill], level: int, keys: Mapping[str, str]) -> Result[ActiveKit, str]
-```
+Shared names (§4.11): `SkillKind`, `Reach`, `KitSkill`, `KANNA_KIT` in `src/classes/`; `ActiveSkill`, `ActiveKit`, `kit_for` in `src/profile/`. Potions, teleport and jump are not kit rows: they are keys in the profile, because the kit is about her skills and the walker already owns the moves.
 
 - **Level 53** (R2b §2): Leap Talisman (teleport, no cooldown listed, always with an arrow key), Soul-Shatter Talisman: Icon (filler, strikes only in front, so facing matters), Summon Oni (55 s out, 60 s cooldown), [Order] Spinning Strike (12 s, only while Oni is out), Peacock's Plumage (attack speed, 200 s at skill level 10 but 20 s at level 1), and perhaps Evil's End Talisman (around her, 8 s; probably 0 to 1 skill points at this level).
 - **From 60:** Tengu, Shikigami Charm (up-jump, allows one teleport in mid-air), Standby. **From 100:** Orochi, Heart-Wreck, Spirit Chains, Execute, Shade-Fletched Arrow. **140, 160, 200, 260:** later rows, R2b §2 and R1c §3. So the active kit is always chosen by level, and passing level 60 needs a new profile, not new code.
-- Durations also depend on the points in the skill, so a profile may override `duration_s` and `cooldown_s` per skill, read once from the skill window.
+- Durations also depend on the points in the skill, so a profile may override `duration_s` and `cooldown_s` per skill, read once from the skill window. `kit_for` applies the overrides, so everybody else reads the final values from `ActiveSkill`.
 - An Order skill pressed alone strikes where Oni stands, and Oni runs to monsters (R2b §7). With Down held it strikes in front of Kanna. Down must never overlap the jump key, or she drops through the platform (R2b §3).
 - The kit changed completely on 2026-02-04 (R1c, finding 1), so no pre-2026 source may fill a row.
 - No patch from v.267 to v.273 breaks a rotation below level 200 (R2b §1).
@@ -494,23 +491,40 @@ Responsibility: press any key of an ordinary keyboard on a schedule, let go of e
 usage number (0x04 to 0x65 cover letters, digits, function keys, arrows, Space, Tab, Enter, Esc), and 0x78 to 0x7F stand for the eight modifiers. This works because every step already changes exactly
 one key (R1f §3.2). The command length, 16 steps, 10 s and "ends with all keys up" stay. `VER` becomes 2, so an old board refuses a new command (`BAD_VERSION`) instead of pressing wrong keys.
 
+Rules both parsers check (`protocol.py`, `protocol.h`), each with at least one accepted and one refused line in `vectors.json`; a schedule that breaks one is refused as a whole (`BAD_SCHEDULE`) and presses nothing:
+- Only the codes 0x04 to 0x65 and 0x78 to 0x7F exist.
+- No "down" for a key that is down, no "up" for a key that is up. The parser therefore keeps the set of keys that are down, and at the end the set must be empty.
+- At most 6 keys that are not modifiers are down at once, because the keyboard report has 6 places for them.
+
+The version byte is in all three commands, so play, release-all and ping change to 2 together. **An old board must be named as the problem (H151).** It answers `REJECTED` with version byte 1, which `decode_notification` drops today, so the user would only read "no PONG" after 5 s.
+From v2 on `decode_notification` accepts a `REJECTED` answer with any version byte, and `BleLink.connect` fails at once with a sentence that names both versions and says to flash the board.
+
 | Option | Cost |
 |---|---|
 | **Key code per step (chosen)** | New parser and report builder in `protocol.h`, new `vectors.json`; afterwards no key ever needs a firmware change again |
 | Wider mask with a fixed table | The step grows to 6 bytes or more, the command length and buffers change, and a key outside the table needs a new flash |
 | Key table sent with each command | Two formats to check; more ways to be wrong |
 
-On the PC `Key` stays an `IntFlag` with more bits and `Step.mask` stays, and only `encode_play` turns the difference between two masks into the key code. So `actions.py`, the walker and `SimLink` keep working unchanged.
+On the PC `Key` stays an `IntFlag` with more bits and `Step.mask` stays, and only `encode_play` turns the difference between two masks into the key code. **The seven existing keys keep their bit values 1 to 64, and new keys start at 128:** `steps.jsonl` stores the mask as a number and the viewer builds `Key(mask)` from it (`src/route_view/model.py`), so old runs would otherwise show wrong keys.
+`actions.py` and `SimLink` take the teleport and jump key from `MoveKeys` instead of the fixed `Key.E` and `Key.ALT`; with the defaults they behave as today. The harness listener knows only the seven keys (`src/input/harness/vk_codes.py`); DES-B4 extends its table, because M1 needs Tab.
 
-```python
-class InputLayer:                                                   # existing methods stay (src/input/input_layer.py)
-    def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys())       # teleport and jump key from the profile, default E and ALT
-    def cast(self, key: Key, *, hold_with: Key | None = None, hold_ms: float | None = None, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]
-    def switch_window(self, n: int) -> Result[ActionRecord, InputError]      # Alt held, Tab n times, 1 <= n <= 7
-```
+Shared names (§4.11): `Key`, `key_from_name`, `key_name`, `BOARD_PNP`, `MoveKeys`, `InputLayer.cast`, `InputLayer.switch_window`. The existing methods of `InputLayer` stay.
 
 - `release_all` keeps its promise: callable from any thread, cuts a schedule in flight. New actions draw their times from `TimingModel`, so the `realism` check still covers them (R1f §3.2).
-- **Identity (decision D6).** Ruled: a truthful identity, neither Apple's 0x05AC nor 0x303A with product 0x1001, which is the chip's built-in USB-JTAG unit and not a keyboard. The pair named below is therefore withdrawn; the right one is being taken from Espressif's and the Bluetooth SIG's documents. The Bluetooth identity the board reports today is vendor 0x05AC, product 0x820A (seen by Windows, R1g §4). It is the keyboard library's default (`ESP32_NIMBLE_Keyboard/NimBleKeyboard.h:128`), not a choice of ours; 0x05AC is registered to Apple [from general knowledge; DES-B4 confirms in the USB vendor list]. The board shall report what it is: Espressif's own number, 0x303A with product 0x1001, the same pair it already reports on USB (`firmware/README.md:22`), set with the library's `set_vendor_id`. The name "Guiness" stays, because `src/input/link.py:39` finds the board by it. DES-B4 reads every other identity text the library sends and makes each one true. This is about not carrying another maker's number, not about being less visible (`ledger-DES.md`, ruling of 2026-12-22).
+- **Identity (decision D6).** The board names itself by the PnP ID of its Bluetooth Device Information service. It must have one: the HID over GATT profile says the service "shall include the PnP ID characteristic" (https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/HOGP_v1.0/out/en/index-en.html). So leaving it out is not an honest way out.
+  The characteristic has four fields, and the first says whose number the second is: 1 = "Assigned Company Identifier value from the Bluetooth SIG", 2 = "USB Implementer's Forum assigned Vendor ID value"; the product number is a "Manufacturer managed identifier for this product" (https://bitbucket.org/bluetooth-SIG/public/src/main/gss/org.bluetooth.characteristic.pnp_id.yaml).
+
+  | Field | Today (library default, `NimBleKeyboard.h`) | From v2 on | Why it is true |
+  |---|---|---|---|
+  | Vendor ID source | 2, USB | **1, Bluetooth SIG** | This is a Bluetooth keyboard; its USB socket is a different interface |
+  | Vendor ID | 0x05AC, Apple (http://www.linux-usb.org/usb.ids) | **0x02E5**, "Espressif Systems (Shanghai) Co., Ltd." (https://bitbucket.org/bluetooth-SIG/public/src/main/assigned_numbers/company_identifiers/company_identifiers.yaml) | Espressif made the chip and the Bluetooth radio |
+  | Product ID | 0x820A, an Apple keyboard | **0x0000** | Espressif publishes no product number for a Bluetooth keyboard, and 0 claims none. The product is named by its text instead |
+  | Version | 0x0210 | the version of our sketch | ours to choose |
+
+  The other honest-looking way is Espressif's USB vendor number with a product number of our own. It needs a request to Espressif, and their rule allows such a number only for "an Espressif chip with a USB interface and the requested PID is used for that interface" (https://github.com/espressif/usb-pids, README). So it would be neither free of registration nor true for Bluetooth. A company number of our own needs a registration with the Bluetooth SIG.
+  *What it takes:* the library writes the source as a fixed 2 (`hid->setPnp(0x02, vid, pid, version)` in `NimBleKeyboard.cpp`), and `hid` is private, so its setters for vendor and product are not enough. DES-B4 chooses between a small patch kept in `firmware/` and setting the characteristic from the sketch. The name "Guiness" stays, because `src/input/link.py` finds the board by it. DES-B4 reads every other identity text the library sends (the manufacturer text is "Espressif") and makes each one true.
+  *What else sees it:* Windows builds the device's ids from these numbers, so after the flash the board must be paired again and its entry reads differently; the human-input watch (§4.6) must find the board by the new numbers, or by its Bluetooth address, never by the old ones [inference; M1]. The number of the board's USB port, by which the harness tools find it for flashing, belongs to the chip's own USB unit and does not change.
+  This is about not carrying another maker's number, not about being less visible (`ledger-DES.md`, ruling of 2026-12-22).
 - Flashing and re-pairing follow H15 and `firmware/README.md` "Pairing" (an agent has re-paired the board by script before, `firmware/README.md:164`). In-game keys only under H169.
 - Must never: queue a second schedule; repeat a failed release; send a key the profile or a protocol rule does not name.
 
@@ -518,45 +532,33 @@ class InputLayer:                                                   # existing m
 
 Responsibility: from a sighting to `SOLVED` or a counted failure, within the limits the farm gives.
 
-```python
-@dataclass(frozen=True)
-class VisitLimit: max_tries: int = 4; max_s: float = 120.0     # a try = a round whose four arrow keys were pressed; the seconds run on for every round
-class RuneRunExtras: ...                                   # exists (src/rune_solver/run.py)
-    def view(self) -> RuneView                             # present, number, first_seen_ns, visits, tries, last outcome
-    def visit(self, ev: BetweenLegs, limit: VisitLimit) -> TripResult      # new way in for a farm run: one bounded visit, instead of the endless retry
-    def guard(self, may_interact: Callable[[], bool]) -> None              # asked right before the interact key and before the arrows (sent in src/rune_solver/solve.py)
-    def idle(self, call: Callable[[bool], None]) -> None                   # the engine's rows 1 and 2 while the trip waits; the argument is before_interact
-```
+Shared names (§4.11): `RunePolicy`, `RuneStep`, `FarmFacts`, `RuneView`, `VisitLimit`, `RuneHooks`, and the new methods `farm_hooks`, `view` and `visit` of `RuneRunExtras`. Existing and used as they are: `TripResult`, `AttemptOutcome`, `RuneSighting`.
 
 - **The visit's end.** `visit` returns the outcome of its last round when the limit is used up. Whether the rune is still there is in `view()`. The farm's policy (§3.3) decides about the next visit.
 - **Potions during a visit (I-1 of the review).** `RuneTrip.run` goes from one try to the next without a `walk_leg`, so the walker's hook does not run there. The trip therefore calls `idle` in every slice of `_retry_wait`, in the approach's own waits, and
   with `before_interact=True` right before the interact key. The call may drink or wait, never cast, attack or move her. After it the trip takes a fresh position read as it does today. It is never called between the interact key and the outcome.
+- **The guard, and how fresh its picture must be.** `RuneHooks.may_press(after_ns)` answers True only from a `HudState` whose picture was taken *after* `after_ns` and in which `unsure` finds nothing, with every unknown overlay counting from its first picture. It waits up to `GUARD_WAIT_S` = 1.0 s [first value] for such a picture and answers False when none came.
+  The solver asks twice: right before the interact key, with the stamp of the position read that ended the approach; and right before the arrows, with the stamp of the **last burst frame**. The burst holds the camera for 1.2 s, so without this rule the newest `HudState` would be from before the burst, and a window that opened meanwhile would get arrow keys. The game gives 10 s for the arrows, so waiting costs nothing.
+  When the answer is False the round ends without that key. It is not a try and rules out no answer; the 120 s run on.
+- **The panel's place.** As soon as the panel detector has found the panel, the solver calls `RuneHooks.panel_seen(box, until_ns)`, which reaches `HudWatch.expect`; `until_ns` is at most 12 s later [first value]: the game's 10 s and the outcome.
+- **The interact key** comes from the profile through `RuneHooks.interact_key`; today `solve.py` has `Key.SPACE` fixed, which stays the default without hooks.
 - **What counts as a try (C6).** `max_tries` counts only rounds whose four arrow keys the board accepted. Refused arrow keys (H154), a refused interact key, no panel and arrows that could not be read are not tries; all of them use the 120 s.
   H154 is decided but **not built**: today `solve.py` and step 4 of `RuneTrip.run` treat a refused send like a sent one and add its answer to `failed`. DES-B5 makes it its **first build unit** (`solve.py`, `attempt_log.py` with the value "arrow input ignored", the readers of the log), before the bounded visit, because the visit counts by it.
 - Exists and stays: the watch, the temporary node at the rune (H157), the trip, the readers, the attempt log and its pinned keys (R1f §4).
 - To add: the icon asset (cut offline from the repo's marked rune frames, `data/runes/spawn/base/icon_boxes.json`, R1g §1), measured `RuneParams`, H154, bounded visits, failed answers kept per rune number across visits (§3.3, point 6), the `idle` callback, the farm's policy in place of `RuneRotation`'s "one trip per rune".
 - Failure results: `TripResult.outcome`; `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` end the run as today (`rotation.py:71`).
 - Purple alone does not make a rune: one source gives purple as a colour of some other players too, so shape and exact colour decide (R2a §3).
-- Must never: press the interact key while `may_interact()` is false (dead, unknown death state, unknown window), or while the character is known to hang on a rope (H157, orch225-3, orch225-4); press arrows it has not read.
+- Must never: press the interact key or an arrow after `may_press` has answered False (dead, unknown death state, unknown window, no fresh picture), or while the character is known to hang on a rope (H157, orch225-3, orch225-4); press arrows it has not read.
 
 ### 4.6 Safety, focus and run end (`src/farm/safety.py`, `focus.py`, `human_input.py`)
 
 Responsibility: one place where "the run must end now" is decided, first cause wins, and the reason reaches the user.
 
-```python
-class StopCause(Enum): DIED; UNKNOWN_WINDOW; OTHER_PLAYER; HUMAN_INPUT; FOCUS_LOST; NO_FOCUS; NO_EXP; RUNE_UNSOLVED; SUPPLIES; HUD_UNREADABLE; WATCH_DEAD
-    # each member carries its exit code and its stop.json reason, the table below
-class SafetyMonitor:
-    def report(self, cause: StopCause, detail: str) -> None     # any thread; the first call ends the run through RunSession.stop(source=cause.reason), later ones are only logged
-    def first(self) -> StopReport | None                        # StopReport is defined in §4.10
-    def beat(self, watch: str) -> None                          # each watch thread at least once per second, also while it waits for a picture
-class HumanInputWatch:
-    def start(self) -> Result[None, str]; def stop(self) -> None
-class FocusKeeper:
-    def bring_to_front(self) -> Result[None, str]               # §5: one pass, at most 7 tries or 20 s
-def idle_seconds() -> float | None                              # time since the last input on this PC; used only before a run, the board's own keys reset it
-def restart_rule(code: int, reason: str | None, trigger_source: str | None, look: FinalLook | None) -> Literal["may_restart", "needs_look"]   # pure; the rule below
-```
+Shared names (§4.11): `StopCause`, `SafetyMonitor`, `WatchRules`, `unsure`, `may_press`, `restart_rule`, `FinalLook`, `NeedsLook`, `HumanInputWatch`, `FocusKeeper`, `idle_seconds`, `refuse_start`, `run_start_checks`, `close_run`.
+
+**Who decides what is a cause.** The watches only say what they see. `WatchRules` turns it into causes: from each `HudState` it judges `DIED`, `UNKNOWN_WINDOW`, `FOCUS_LOST` and `HUD_UNREADABLE`, from each presence event `OTHER_PLAYER`, from a watch's error `WATCH_DEAD`. It measures time by the stamps in what it gets, so the same rules can run over recorded pictures.
+Each `beat` also checks that the other watches and the pictures are not too old, and the engine calls `SafetyMonitor.check` at every decision point, so a watch that died, or all of them at once, is noticed without another thread. The engine reports `NO_EXP`, `RUNE_UNSOLVED` and `SUPPLIES`, because only it knows when she farms. `HumanInputWatch` and `FocusKeeper` report their own cause.
+The rune watch is not a safety watch: when it fails, the run goes on without runes and says so.
 
 **Causes and exit codes.** `StopCause` is the only place that gives out the exit codes 20 to 29, and its owner is DES-B6. No other unit defines or reuses one. Codes 0 to 14 are in use (`src/route/walk.py`, `src/rune_solver/run.py`) and keep their meaning.
 
@@ -568,10 +570,10 @@ def restart_rule(code: int, reason: str | None, trigger_source: str | None, look
 | `HUMAN_INPUT` | any input from a device that is not the board, except the F12 key, which has its own path | 23 | `human_input` |
 | `FOCUS_LOST` | the HUD is uncovered but the title bar looks inactive for 0.6 s (§5) | 24 | `focus_lost` |
 | `NO_FOCUS` | §5 | 24 | `no_focus` |
-| `NO_EXP` | EXP unchanged for 120 s of farming; the clock stands still during a rune visit | 25 | `no_exp` |
+| `NO_EXP` | No gain (`exp_gain`, or the bar when the number is unreadable) for 120 s of farming; EXP that cannot be read counts as no gain. The clock stands still during a rune visit | 25 | `no_exp` |
 | `RUNE_UNSOLVED` | the 2 minutes of §3.3 point 5 brought no EXP | 26 | `rune_unsolved` |
 | `SUPPLIES` | three drinks without a rise | 27 | `supplies` |
-| `HUD_UNREADABLE` | HP unreadable or picture older than 2 s, for 10 s | 28 | `hud_unreadable` |
+| `HUD_UNREADABLE` | HP, death state or title bar unreadable, or picture older than 2 s, for 10 s | 28 | `hud_unreadable` |
 | `WATCH_DEAD` | a watch thread silent for 3 s | 29 | `watch_dead` |
 
 - `OTHER_PLAYER` has code 15 and not 22, because plain walks end for the same event (Hong's decision of 2026-12-14, orch242-1 "for now, do A"; H164 is to be written) and their approved plan (`OTHERSTOP264`) uses 15 with this reason. One event has one code; 22 stays unused.
@@ -616,17 +618,21 @@ Consequence for a covered window: whichever reader notices it first, `unknown_wi
 
 ### 4.7 Profiles, farm files, GUI (`src/profile/`, `src/gui/`)
 
+Shared names (§4.11): `Profile`, `SkillOverride`, `load_profile`, `save_profile`, `FarmSettings`, `make_farm_session`, `FarmStatus`.
+
+**How a farm file names a stop.** By two facts that must agree: `index`, the place of the blue node in the rotation, counted from 0 in the order of the map CSV, and `pos`, its minimap position. The keys of `node_map` are made anew at every load (`src/controller/node.py`), so they never go into a file. When the map CSV has changed, its hash differs and the farm file is refused with a line that says so.
+
 **New files on disk (decision D5).** JSON with a `version` number, written whole to a temporary file and then renamed; an unknown version is a `Failure` that names the file.
 
 | File | Holds | Why there |
 |---|---|---|
 | `profiles/<name>.json` (gitignored, like `maps/`) | class, level, key per skill id, teleport, jump, interact, pick-up and potion keys, HP and MP limits, `loot`, `focus`, time limit, rune numbers that differ from the defaults | Belongs to a character, not to a map |
-| `maps/<stem>.farm.json` beside the map, like the rope file (H94) | per stop: attacks, facing, casts to place there; move-attack chance per link; safe spot; portal marks; the size and a hash of the map CSV it belongs to | The map CSV has three readers and a fixed header (root `CLAUDE.md`, Map CSVs); it stays untouched, and a map without a farm file still walks |
+| `maps/<stem>.farm.json` beside the map, like the rope file (H94) | `FarmPlan` (§4.11): per stop its number in the rotation **and** its position, attacks, facing, casts to place there, move-attack chance on the way to it; safe spot; portal marks; the minimap size and a hash of the map CSV it belongs to | The map CSV has three readers and a fixed header (root `CLAUDE.md`, Map CSVs); it stays untouched, and a map without a farm file still walks |
 | `farm.jsonl`, `farm_summary.json` in the run folder | §4.9 | Beside the existing run files |
 | `data/farm/needs_look.json` (gitignored) | state, run folder, time, exit code, reason, final look, picture path (§4.6) | One per PC, because it says something about the game on this PC and not about a run |
 
 GUI: one main tab as H155 decided (not built yet): settings rows across the top (profile, map, time limit), one status line with a History button, the picture and the saved runs below. Start builds the session through
-`src.farm.session.make_farm_session(settings, shared, on_event, log)`, which also serves the command line `python -m src.farm.run`, so app and agent runs are the same run. New `RunEvent` kinds: `farm` (counters for the status line) and `rune`.
+`src.farm.session.make_farm_session(settings, shared, on_event=..., log=...)`, which also serves the command line `python -m src.farm.run`, so app and agent runs are the same run. New `RunEvent` kinds (§4.10): `farm`, at most one per second and one at the end, with a `FarmStatus` in `data`, and `rune`, one line per finished visit.
 Editors for keys, skills and farm points follow in P2.
 Must never: a dialog, focus or window-style call during a run; a Tk call from another thread (R1f §4).
 
@@ -634,22 +640,22 @@ Must never: a dialog, focus or window-style call during a run; a Tk call from an
 
 Responsibility: a validated pair of map CSV and farm file for the map the character stands on.
 
-```python
-def load_farm_file(path: Path, node_map: Mapping[Hashable, Node]) -> Result[FarmPlan, str]
-def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]     # an empty list = may run
-```
+Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `validate_farm`, `save_farm_file`.
 
-- The validator refuses: a stop no route reaches; an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap.
+- The validator refuses: a stop no route reaches; an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order.
 - P1 maps are drafted by an agent from a saved minimap picture, with the existing rope finder, then checked by the validator and by a simulator run on that map. No map file exists for the map the character is on now (R1g §5).
 - Choosing a map. Only maps with monsters of level 60 or more are private copies, and up to 4 players can still share one; below that anybody can walk in (R2a §9). At level 53, monsters of level 58 to 62 give 1.05x EXP (R1b §1f). So the rule is: a compact map with level 60+ monsters if she kills them fast enough, else the map she stands on, accepting more run ends by other players.
 - First candidates from one guide, layouts mostly unpublished (R2a §9): Silent Swamp (50 to 70, stacked platforms with a hidden portal; the guide calls it hard below about 60), Ice Valley II (65 to 80), The Desert Of Serenity (75 to 90, small and flat). The bot cannot travel between maps before P3, so in P1 and P2 the character is on the chosen map before a run starts.
 
-### 4.9 Run log, measurement, simulator (`src/farm/farm_log.py`, `src/farm/measure/`, `src/route/sim/`)
+### 4.9 Run log, measurement, simulator (`src/farm/farm_log.py`, `src/farm/measure/`, `src/farm/sim/`)
 
-- `farm.jsonl`: one line per cast, drink, rune visit, HUD change of at least 5 % and safety event, each with `t_ns`, lap, leg and position. `farm_summary.json`: EXP at start and end, EXP per hour, laps, seconds spent moving, casting, on runes and waiting, per rune the time from sighting to solve, the end reason. A write failure is one log line and never ends the run.
-- Kills are not on the screen as a number, so EXP per hour is the yardstick; compare long runs only, because short ones can catch an extra wave (R1b §1d).
+- `farm.jsonl`: one line per cast, drink, rune visit, HUD change of at least 5 % and safety event, each with `t_ns`, lap, leg and position (the record types are in §4.11; DES-B2, the engine, writes them through `FarmLog`, whose file format and summary belong to DES-B9). `farm_summary.json`: level and EXP points at start and end, the yardstick below, laps, seconds spent moving, settling after moves, casting, on runes and waiting, per rune the time from sighting to solve, the end reason. A write failure is one log line and never ends the run.
+- **The yardstick, defined once: EXP per hour** = the sum of `exp_gain` over all neighbouring readings of a run, in EXP points, divided by the hours from the first farm action to the run's end. Rune visits, waits and potions are inside that time.
+  `exp_gain` (§4.11) handles a level-up: the points still missing on the old level plus the points on the new one, where the size of the old level is its points divided by its percentage. So the fall of the bar at a level-up is a gain, and a percentage never enters a comparison, because one percent is worth more EXP at a higher level.
+  Kills are not on the screen as a number. Compare only runs of 30 minutes or more (short ones can catch an extra wave, R1b §1d), on the same map and at most one level apart, because EXP per monster depends on the level (R1b §1f). A run in which `exp_points` was unreadable for more than 5 % of its time has no yardstick.
+- `PictureRecorder` (§4.11, DES-B1) records the game picture during every in-game session at the pace of `SCREEN_PERIOD_S`, and passively beside a person who plays. Its files feed the reader tests, the false-alarm budget (§7), M6 and M7.
 - Measurement tools send single planned schedules through the same `FarmExtras` safety set, never through a side door.
-- The simulator gains: any key accepted, monsters that refill every 7.56 s at given points, attack boxes from the kit, HP that falls and rises, a rune that appears, scripted `HudState`. That is enough to test the order in §3.2, pace, rune policy and every end cause without the game. It proves logic, not farming speed.
+- The farm simulator (`src/farm/sim/`, DES-B2, built on `src/route/sim/`, §2.5) has: any key accepted, monsters that refill every 7.56 s at given points, attack boxes from the kit, HP that falls and rises, a rune that appears, scripted `HudState`. That is enough to test the order in §3.2, pace, rune policy and every end cause without the game. It proves logic, not farming speed.
 
 ### 4.10 Changes to `src/route/session.py`
 
@@ -665,6 +671,9 @@ class RunExtras(Protocol):                                     # five new member
     def ready(self) -> Result[None, StopReport]                                              # after the countdown, before walker.run()  | Success(None)
     def stop_report(self, trigger_source: str | None) -> StopReport | None                   # asked by the exit mapping                 | None
     def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None       # the last cleanup step                     | does nothing
+@dataclass(frozen=True)
+class RunEvent: ...                                            # exists; two more kinds, "farm" and "rune", and one new last field
+    data: object | None = None                                 # a FarmStatus for "farm"; the session itself never reads it
 ```
 
 - **`ready()`** runs on the session's thread after the countdown's cancel check and before the recorder, the time limit and `walker.run()`. A `Failure` ends the run with the report's code and reason, and the walker never starts.
@@ -674,6 +683,317 @@ class RunExtras(Protocol):                                     # five new member
   `stop_report` answers only when `trigger_source` is one of `StopCause`'s reasons, so F12, the Stop button and the time limit keep exit 0.
 - **`ended()`** is called once, for every run whose `prepare()` was called and did not refuse, after `release_all` and after `stop.json` is written, also when the walker crashed. It does the final look, applies `restart_rule` and then stops the watches.
 - With no extras, and with `RuneRunExtras`, every run behaves as today; the existing session tests pass unchanged.
+
+### 4.11 Shared types and functions
+
+**This section is the contract between the nine subsystem designs.** A design may add names of its own; it may not rename, move, retype or reinterpret one of these. If one does not work, the unit reports it and nobody changes it alone. "Owner" is the unit that designs and builds the name; everybody else only uses it.
+
+**Rules for all of them.**
+- Every dataclass is frozen, and its tuples and mappings are never changed after it was made. So an instance may go from one thread to another without a lock.
+- *Units by name:* `_ns` = `time.perf_counter_ns()` stamps, `_s` seconds, `_ms` milliseconds. Fractions run from 0 to 1. EXP is in points.
+- *Three pixel systems.* **Screen px:** the captured monitor, origin at its top left; every `Box` is (x1, y1, x2, y2) in it, x2 and y2 exclusive. **Game px:** offsets inside the 1366x768 game picture; only `Reach` uses them. **Minimap px:** map nodes, positions of the character and of runes; every `pos` is in it.
+- `None` means "not known" and never "fine". The last column of the table says what a reader gets when a thing fails.
+
+**Who owns, makes and reads what.**
+
+| Name | Module | Owner | Made or run on | Used by, on | When it fails or is not known |
+|---|---|---|---|---|---|
+| `ScreenFrame`, `SharedInfo.screen` | `src/screen/types.py`; fields in `src/main.py` | B1 | capture | `HudWatch`, `PictureRecorder` | `SharedInfo.screen` is `None` before the first picture and when the period is off |
+| `Overlay`, `ExpReading`, `HudState` | `src/screen/types.py` | B1 | hud-watch | B2 and B5 on route-run; B6 on hud-watch and route-run; B9 from files | single fields are `None`; `HudWatch.latest()` is `None` before the first |
+| `HudWatch`, `load_layout` | `src/screen/watch.py`, `layout.py` | B1 | started and stopped on route-run, runs on hud-watch | B2, B6; B5 through `RuneHooks` | `Failure` from `start` and `load_layout`; later `on_error` once, then the thread ends |
+| `exp_gain` | `src/screen/exp.py` | B1 | any | B2, B9 | `None` |
+| `PictureRecorder`, `load_pictures` | `src/screen/record.py` | B1 | game-recorder | B2 (runs it in every farm run), B6 (false alarms), B9 (M6, M7) | a write error is one log line and ends the recording, never the run |
+| `Watcher`, `PresenceEvent` | `src/watch/` (on `p1d-detect`) | B6 for the new `beat` parameter | watch | B6 | `on_error` once, then the thread ends |
+| `SkillKind`, `Reach`, `KitSkill`, `KANNA_KIT` | `src/classes/kit.py`, `kanna_kit.py` | B3 | import time | B2, B7, B8, B9 | unmeasured fields are `None` |
+| `Profile`, `SkillOverride`, `load_profile`, `save_profile` | `src/profile/profile.py` | B3 | route-run; Tk for the editor | B2, B5 (numbers), B6 (`focus`), B7 | `Failure` naming the file and the entry |
+| `ActiveSkill`, `ActiveKit`, `kit_for` | `src/profile/active_kit.py` | B3 | route-run; Tk for the editor | B2, B7, B8 | `Failure` naming the skill and the key |
+| `Key`, `key_from_name`, `key_name`, `BOARD_PNP` | `src/input/protocol.py` | B4 | any | B2, B3, B5, B6; B7 through `src.profile` | `Failure` for an unknown name |
+| `MoveKeys`, `InputLayer.cast`, `.switch_window` | `src/input/input_layer.py` | B4 | route-run only | B2 (`cast`), B6 (`switch_window`, `tap`), B5 (`tap`, `sequence`), simulator | `Failure(InputError)`; `ABORTED` when the run ended meanwhile |
+| `RunePolicy`, `RuneStep`, `FarmFacts` | `src/rune_solver/policy.py` | B5 | route-run | B2 | pure; unknown EXP counts as no EXP |
+| `RuneView`, `VisitLimit`, `RuneHooks`, `RuneRunExtras.farm_hooks`, `.view`, `.visit` | `src/rune_solver/run.py` | B5 | route-run | B2; `RuneView` also B7 through `FarmStatus` | `TripResult.outcome` |
+| `HookDid`, `BetweenMoves` | `src/route/walker.py`, defined in §2.2 | B2 | route-run | B2 | |
+| `StopReport`, new `RunExtras` members, `RunEvent.data` | `src/route/session.py`, defined in §4.10 | B2 | route-run | B6, B7 | |
+| `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `save_farm_file`, `validate_farm` | `src/farm/plan.py` | B8 | route-run; Tk for the editor | B2, B6, B7 | `Failure` naming the file and the entry; `Problem` list |
+| `StopCause`, `SafetyMonitor`, `WatchRules`, `unsure`, `may_press`, `restart_rule` | `src/farm/safety.py` | B6 | any | B2, and B5 through `RuneHooks` | see each |
+| `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` | `src/farm/start.py` | B6 | route-run | B2 | `Failure`; `close_run` never raises |
+| `NeedsLook`, `mark_running`, `read_needs_look`, `clear_after_person_looked` | `src/farm/needs_look.py` | B6 | route-run writes, Tk reads and clears | B2, B7 | a damaged file counts as present |
+| `HumanInputWatch`, `idle_seconds`, `FocusKeeper` | `src/farm/human_input.py`, `focus.py` | B6 | human-input; route-run | B2 (starts and stops them) | `Failure`; `idle_seconds` gives `None`, which counts as "not idle" |
+| `Mode`, `FarmStatus`, `FarmExtras`, `FarmSettings`, `make_farm_session` | `src/farm/extras.py`, `session.py` | B2 | route-run; `make_farm_session` on Tk or the command line | B7, B9 | `Failure[str]` from `make_farm_session` |
+| `CastRecord`, `DrinkRecord`, `RuneVisitRecord`, `HudRecord`, `SafetyRecord` | `src/farm/records.py` | B2 | route-run, and the reporting thread for `SafetyRecord` | B6, B9 | |
+| `FarmLog` | `src/farm/farm_log.py` | B9 | any thread (it has its own lock) | B2, B6 | `Failure[str]`; the run goes on, one log line |
+
+**Screen (`src/screen/`, DES-B1).**
+
+```python
+Box = tuple[int, int, int, int]
+@dataclass(frozen=True)
+class ScreenFrame:
+    bgr: np.ndarray                   # BGR, the whole captured monitor; nobody writes into it after it was published
+    t_ns: int                         # the stamp Windows gave the picture
+    minimap_box: Box | None           # where the minimap lies in bgr; None = the search did not find it
+@dataclass(frozen=True)
+class Overlay:
+    box: Box
+    first_seen_ns: int                # the first picture that showed it; it is listed from that picture on
+    kind: Literal["unknown", "death", "rune_panel", "known"]
+    name: str                         # the entry of the known-windows file for "known"; "whisper" for an unknown one that is a whisper line (O20); else ""
+@dataclass(frozen=True)
+class ExpReading: level: int | None; points: int | None; fraction: float | None      # what exp_gain compares; made from a HudState or from a HudRecord
+@dataclass(frozen=True)
+class HudState:
+    t_ns: int                         # t_ns of the ScreenFrame it was read from
+    minimap_seen: bool                # the minimap was found in this picture
+    hud_seen: bool                    # the bars are where the minimap (or its last known place) says they must be
+    game_box: Box | None              # the game picture; the last known one while the minimap is covered; None = never found yet
+    title_active: bool | None         # the title bar looks active (O4)
+    hp: float | None; mp: float | None; exp: float | None
+    level: int | None; exp_points: int | None           # only when number, percentage and bar agree (§4.1)
+    dead: bool | None                 # HP 0 or the death window
+    overlays: tuple[Overlay, ...]
+    summons: Mapping[str, float | None]                 # "oni", "tengu", "orochi" (their KitSkill.id) → time left on the gauge; empty in P1
+    @property
+    def anchor_ok(self) -> bool       # minimap_seen and hud_seen: the game is visible and uncovered
+    @property
+    def exp_reading(self) -> ExpReading
+class HudWatch:
+    def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None], beat: Callable[[], None], on_error: Callable[[str], None]) -> None
+    def start(self) -> Result[None, str]
+    def stop(self) -> None                                              # may be called twice; wakes everybody who waits
+    def step(self, frame: ScreenFrame) -> HudState                      # one picture, without the thread; tests and recorded pictures use the same path
+    def latest(self) -> HudState | None                                 # any thread
+    def wait_newer(self, after_ns: int, timeout_s: float) -> HudState | None    # the first state with t_ns > after_ns; None = none in time, or stopped. Any thread but hud-watch
+    def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None   # any thread; replaces the call before
+    def picture(self) -> np.ndarray | None                              # copy of the newest game picture with its title bar, the only cut that may go to disk; None = game_box unknown
+def load_layout(path: Path) -> Result[HudLayout, str]
+def exp_gain(before: ExpReading, after: ExpReading) -> int | None       # points gained. Same level: the difference, 0 when it is negative. One level up: rest of the old level + points on the new one. None: any other change of level, or a level or number not readable
+class PictureRecorder:
+    def __init__(self, hud: HudWatch, out: Path, log: Callable[[str], None]) -> None
+    def start(self) -> Result[None, str]; def stop(self) -> None        # writes HudWatch.picture(), its t_ns and the minimap's place in it
+def load_pictures(folder: Path) -> Iterator[ScreenFrame]                # in the order of time; bgr is the cut and minimap_box is in its coordinates, so HudWatch.step reads it like a live one
+```
+
+`on_state` is called once per new picture. `beat` is called at least once per second, also while no picture comes. All three callbacks run on hud-watch, must return at once, and an exception in one of them is a failure of the watch. `SharedInfo` gets `screen: ScreenFrame | None`, `screen_lock` and `screen_new`, a `threading.Condition` on that lock;
+only the capture thread writes them, through `LostTracker.publish_screen(frame: ScreenFrame) -> None`. The new parameter of `Watcher` is `beat: Callable[[], None] | None = None`, with the same promise.
+
+**Kit (`src/classes/`) and profile (`src/profile/`), DES-B3.**
+
+```python
+class SkillKind(Enum): ATTACK; SUMMON; BUFF; ORDER; INSTALL
+@dataclass(frozen=True)
+class Reach: ahead_px: int; behind_px: int; up_px: int; down_px: int   # game px from the character's point (the position the walker uses: 3 minimap px below the middle of the dot); "ahead" is the side she faces
+@dataclass(frozen=True)
+class KitSkill:
+    id: str; name: str; kind: SkillKind     # id: snake_case, never changed later, because profiles, farm files and logs use it; the three summons are "oni", "tengu", "orochi"
+    from_level: int                         # first character level that can have it
+    until_level: int | None                 # last level that uses it, when a later version replaces it
+    cooldown_s: float; duration_s: float | None         # duration None = it has none (an attack)
+    lock_ms: int | None                     # time she cannot act after the key; None = not measured (O6)
+    reach: Reach | None                     # None = not measured (O5)
+    needs: str | None                       # id of the summon that must be out
+    at_character: bool                      # press with Down held, so the summon strikes at Kanna
+    source: str                             # note and section, or measurement id
+KANNA_KIT: tuple[KitSkill, ...]
+
+@dataclass(frozen=True)
+class SkillOverride: cooldown_s: float | None; duration_s: float | None      # None = the kit's value
+@dataclass(frozen=True)
+class Profile:
+    name: str; class_key: str               # class_key: a key of session.CLASSES ("kanna")
+    level: int
+    keys: Mapping[str, Key]                 # KitSkill.id → key
+    teleport_key: Key; jump_key: Key; interact_key: Key
+    pickup_key: Key | None                  # must be set when loot = "key"
+    hp_key: Key | None; mp_key: Key | None  # None = Helix does not drink, a pet does; the log says so at the start
+    hp_low: float = 0.50; mp_low: float = 0.20; hp_before_rune: float = 0.80
+    loot: Literal["pet", "key"] = "pet"; focus: Literal["auto", "manual"] = "auto"
+    minutes: float | None = None            # time limit; FarmSettings.minutes wins
+    skills: Mapping[str, SkillOverride]     # by KitSkill.id
+    rune: Mapping[str, float]               # field names of RunePolicy that differ from its defaults
+def load_profile(path: Path) -> Result[Profile, str]; def save_profile(profile: Profile, path: Path) -> Result[None, str]
+@dataclass(frozen=True)
+class ActiveSkill:
+    skill: KitSkill; key: Key
+    lock_ms: int                            # the measured value, else the default, which the log names
+    cooldown_s: float; duration_s: float | None         # overrides applied: read these, not the ones in skill
+@dataclass(frozen=True)
+class ActiveKit:
+    level: int; skills: tuple[ActiveSkill, ...]         # kit order; only skills with a key
+    left_out: tuple[str, ...]               # one line per skill of her level that has no key
+    def by_id(self, skill_id: str) -> ActiveSkill | None
+def kit_for(kit: Sequence[KitSkill], profile: Profile) -> Result[ActiveKit, str]     # Failure: a key for a skill she cannot have, an unknown id, one key given twice
+```
+
+A profile file holds key names, and `load_profile` turns them into `Key`. `src.profile` also offers `KEY_NAMES: tuple[str, ...]`, so the editor needs no import from `src.input`. A wrong name in `rune` is a `Failure` in `FarmExtras.prepare()`, which builds `RunePolicy(**profile.rune)`.
+
+**Input (`src/input/`, DES-B4).**
+
+```python
+class Key(IntFlag): ...                     # LEFT, RIGHT, UP, DOWN, E, ALT, SPACE keep 1 to 64; from 128 on: the other letters A to Z, N0 to N9 (digits), F1 to F11, CTRL, SHIFT, TAB, ENTER, ESC and the rest of an ordinary keyboard. No F12: it ends the run
+def key_from_name(name: str) -> Result[Key, str]        # "Q", "1", "CTRL"; a digit is written as the digit
+def key_name(key: Key) -> str                           # the reverse, for one key
+BOARD_PNP: tuple[int, int, int] = (1, 0x02E5, 0x0000)   # source, vendor and product the board reports (§4.4); the human-input watch finds the board by it or by SessionInfo.address
+@dataclass(frozen=True)
+class MoveKeys: teleport: Key = Key.E; jump: Key = Key.ALT
+class InputLayer:
+    def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys()) -> None
+    def cast(self, key: Key, *, hold_with: Key | None = None, hold_ms: float | None = None, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]
+        # one press of key; hold_with goes down before it and up after it (Down for at_character, an arrow to turn); hold_ms None = drawn from TimingModel
+    def switch_window(self, n: int) -> Result[ActionRecord, InputError]      # Alt held, Tab n times, 1 <= n <= 7
+```
+
+Every method returns after the board has reported the end of the schedule, so `Success` means "all keys are up". The stamp to count from is `ActionRecord.report.done_ns`. `release_all` may be called from any thread. The simulator's `SimLink` takes two new optional arguments, `keys: MoveKeys = MoveKeys()` and `on_other: Callable[[tuple[Key, ...], int], None] | None = None`; the second gets the keys of every schedule that is no move, and the stamp of its end (B4 changes the file, B2's farm simulator uses it).
+
+**Runes (`src/rune_solver/`, DES-B5).**
+
+```python
+@dataclass(frozen=True)
+class VisitLimit: max_tries: int = 4; max_s: float = 120.0
+@dataclass(frozen=True)
+class RuneView:                             # about the newest rune number only
+    rune: int | None                        # RuneSighting.rune; None = none seen in this run
+    present: bool                           # the newest look found its icon
+    first_seen_ns: int | None
+    visits: int; tries: int                 # of this rune number; tries as C6 counts them
+    last_visit_end_ns: int | None
+    last_outcome: AttemptOutcome | None
+@dataclass(frozen=True)
+class FarmFacts:                            # filled by the engine
+    now_ns: int
+    laps_since_visit: int                   # laps finished since the last visit ended; without a visit: since the rune was seen
+    farmed_s: float                         # seconds of farming since the last visit ended
+    exp_came: bool                          # exp_gain was above 0 in those seconds; not readable = False
+class RuneStep(Enum): FARM = "farm"; GO = "go"; END = "end"             # END: the engine reports RUNE_UNSOLVED
+@dataclass(frozen=True)
+class RunePolicy:                           # the numbers of §3.3; field names are the names a profile may use
+    max_tries: int = 4; visit_s: float = 120.0; laps_between: int = 1
+    rune_end_min: float = 20.0; quiet_s: float = 120.0; late_every_s: float = 300.0
+    def decide(self, view: RuneView, farm: FarmFacts) -> RuneStep       # pure
+    def limit(self) -> VisitLimit
+@dataclass(frozen=True)
+class RuneHooks:                            # filled by FarmExtras; every call comes from route-run
+    interact_key: Key
+    may_press: Callable[[int], bool]        # after_ns → True = the key may go out now (§4.5)
+    panel_seen: Callable[[Box, int], None]  # box, until_ns
+    idle: Callable[[bool], None]            # before_interact; the engine's rows 1 and 2 while the trip waits; returns early when the run ends
+class RuneRunExtras: ...                    # exists
+    def farm_hooks(self, hooks: RuneHooks) -> None                      # once, before the first visit; without it everything is as today
+    def view(self) -> RuneView
+    def visit(self, ev: BetweenLegs, limit: VisitLimit) -> TripResult   # blocks route-run; call it only while view().present
+```
+
+`src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on.
+
+**Farm maps (`src/farm/plan.py`, DES-B8).**
+
+```python
+@dataclass(frozen=True)
+class StopPlan:
+    index: int                              # place in the rotation, from 0, in the order of the map CSV
+    pos: tuple[int, int]                    # must equal the blue node there
+    attacks: int                            # attacks of row 5 at this stop, 0 = none
+    face: Literal["left", "right"] | None   # turn there before the first attack; None = as she arrives
+    place: tuple[str, ...]                  # KitSkill.ids that are cast only at this stop
+    spawn_points: int                       # monsters' spawn points in reach; the stop with the most gets the extra attacks of the pace rule
+    move_attack: float                      # 0 to 1: chance of an attack before each move on the way TO this stop
+@dataclass(frozen=True)
+class FarmPlan:
+    map_csv: str; map_sha256: str; minimap_size: tuple[int, int]        # the map file this plan belongs to
+    stops: tuple[StopPlan, ...]             # one per blue node
+    safe_spot: tuple[int, int] | None       # P2; a node of the map
+    portals: tuple[tuple[int, int], ...]
+    game_px_per_minimap_px: float | None    # M7; None = not measured, then reaches are not checked against positions
+    def stop_for(self, lap: int, leg: int) -> StopPlan                  # the stop a leg walks TO: lap 0 → stop 0, else (leg + 1) % len(stops)
+@dataclass(frozen=True)
+class Problem: where: str; text: str        # "stop 3 at (81, 40)", and one sentence for the user; every problem blocks the start
+def load_farm_file(path: Path, node_map: Mapping[Hashable, Node]) -> Result[FarmPlan, str]      # also checks hash, index and pos
+def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]
+def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]     # pure; an empty list = may run
+```
+
+**Safety, start and end (`src/farm/safety.py`, `start.py`, `needs_look.py`, `human_input.py`, `focus.py`; DES-B6).**
+
+```python
+class StopCause(Enum): DIED; UNKNOWN_WINDOW; OTHER_PLAYER; HUMAN_INPUT; FOCUS_LOST; NO_FOCUS; NO_EXP; RUNE_UNSOLVED; SUPPLIES; HUD_UNREADABLE; WATCH_DEAD
+    # .code: int and .reason: str, from the table in §4.6
+class SafetyMonitor:
+    def __init__(self, log: FarmLog) -> None
+    def bind(self, stop: Callable[[str], None]) -> None         # make_farm_session, before run(): stop = RunSession.stop
+    def report(self, cause: StopCause, detail: str) -> None     # any thread; once armed, the first call ends the run and later ones are only logged; before arm() it is only logged
+    def arm(self) -> StopReport | None                          # step c of run_start_checks. A cause that still holds (a player who is there, an unknown window) comes back and nothing starts; None = armed
+    def first(self) -> StopReport | None
+    def beat(self, watch: Literal["hud-watch", "watch", "human-input"]) -> None  # each watch at least once per second; also checks the other watches
+    def check(self) -> None                                     # the engine, at every decision point: the same check from route-run
+    def all_reported(self) -> bool                              # every watch has beaten at least once (§3.1, step 11c)
+class WatchRules:                                               # between the leaf watches and the monitor (§4.6)
+    def __init__(self, safety: SafetyMonitor) -> None
+    def on_state(self, state: HudState) -> None                 # on hud-watch
+    def on_presence(self, event: PresenceEvent) -> None         # on watch
+    def on_watch_error(self, watch: str, text: str) -> None
+HOLD_AFTER_S = 0.4; STATE_MAX_AGE_S = 2.0; GUARD_WAIT_S = 1.0; UNKNOWN_WINDOW_S = 1.0; FOCUS_LOST_S = 0.6      # [first values]
+def unsure(state: HudState | None, now_ns: int, *, overlay_age_s: float = HOLD_AFTER_S) -> str | None
+    # None = keys may go out; else the reason in words: no state or older than STATE_MAX_AGE_S, not anchor_ok, title_active is not True, hp is None, dead is not False, an "unknown" overlay at least overlay_age_s old
+def may_press(hud: HudWatch, after_ns: int, timeout_s: float = GUARD_WAIT_S) -> bool     # §4.5: waits for a state newer than after_ns in which unsure(overlay_age_s=0) is None
+def restart_rule(code: int, reason: str | None, trigger_source: str | None, look: FinalLook | None) -> Literal["may_restart", "needs_look"]   # pure
+
+@dataclass(frozen=True)
+class FinalLook: clear: bool; pictures: int; text: str; picture: Path | None     # pictures = fresh ones seen; text = what was in the way
+def refuse_start(*, unattended: bool, looked_at: float | None) -> Result[None, str]      # §3.1, step 3: needs-a-look file, 10 minutes idle, age of the agent's look (looked_at: time.time())
+@dataclass(frozen=True)
+class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; unattended: bool; stopped: Callable[[], bool]
+def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]              # §3.1, step 11, a to e in that order; the first key goes out in e
+def close_run(code: int, reason: str | None, trigger_source: str | None, *, hud: HudWatch, run_folder: Path) -> FinalLook     # called by FarmExtras.ended(): final look, restart_rule, needs-a-look file, sound. The caller stops the watches afterwards
+
+@dataclass(frozen=True)
+class NeedsLook:                                                # data/farm/needs_look.json
+    state: Literal["running", "ended"]; run_folder: str; written_at: str         # UTC, ISO 8601
+    code: int | None; reason: str | None; detail: str; look: str; picture: str | None
+def mark_running(run_folder: str) -> Result[None, str]          # §3.1, step 3; Failure = no start
+def read_needs_look() -> NeedsLook | None                       # None = no file; a file that cannot be read comes back as state "running" with the error in detail
+def clear_after_person_looked() -> Result[None, str]            # who may call it: §4.6, point 3
+
+class HumanInputWatch:
+    def __init__(self, safety: SafetyMonitor) -> None
+    def start(self) -> Result[None, str]; def stop(self) -> None
+def idle_seconds() -> float | None                              # only before a run: the board's own keys reset it
+class FocusKeeper:
+    def __init__(self, layer: InputLayer, hud: HudWatch, positions: PositionSource, stopped: Callable[[], bool]) -> None
+    def bring_to_front(self) -> Result[None, str]               # §5: one pass, at most 7 tries or 20 s
+```
+
+**Engine, session and records (`src/farm/`, DES-B2; `FarmLog`: DES-B9).**
+
+```python
+class Mode(Enum): FARM = "farm"; RUNE = "rune"
+@dataclass(frozen=True)
+class FarmStatus:                                               # a snapshot for the status line, made on route-run
+    t_ns: int; mode: Mode; lap: int
+    hp: float | None; mp: float | None; level: int | None
+    exp_gained: int | None; exp_per_hour: float | None          # the yardstick of §4.9 so far
+    casts: int; drinks: int; runes_solved: int; rune: RuneView
+@dataclass(frozen=True)
+class FarmSettings:
+    profile: Path; map_csv: Path; farm_file: Path; out: Path
+    laps: int | None; minutes: float | None; countdown_s: float; seed: int | None
+    unattended: bool                                            # which start counts as unattended: §4.6, point 2
+    looked_at: float | None                                     # time.time() of the agent's look at both monitors; needed when unattended
+def make_farm_session(settings: FarmSettings, shared: FrameHolder, *, on_event: Callable[[RunEvent], None], log: Callable[[str, bool], None], **session_args) -> Result[RunSession, str]
+    # session_args go to RunSession unchanged: the app passes may_walk (H64), the command line start_capture, the simulator make_link, make_clock and make_stop
+    # builds FarmExtras, then the session with it, then calls SafetyMonitor.bind(stop=session.stop). Presses nothing; run() starts the run
+class FarmExtras: ...                                           # implements RunExtras (§4.10); holds the RuneRunExtras
+
+# records: every one begins with t_ns: int, lap: int, leg: int, pos: tuple[int, int] | None
+class CastRecord:      skill: str; key: str; why: Literal["attack", "move_attack", "buff", "summon", "place"]; done_ns: int | None; error: str | None       # done_ns None when the send failed
+class DrinkRecord:     what: Literal["hp", "mp"]; before: float; done_ns: int | None; error: str | None
+class RuneVisitRecord: rune: int; first_seen_ns: int; end_ns: int; rounds: int; tries: int; outcome: str            # t_ns = the visit's start; outcome = AttemptOutcome.value
+class HudRecord:       hp: float | None; mp: float | None; exp: float | None; level: int | None; exp_points: int | None      # at a change of 5 % and at least every 10 s, so the yardstick can be computed from the file
+class SafetyRecord:    cause: str; detail: str; first: bool     # lap, leg = -1 when it comes from a watch
+FarmRecord = CastRecord | DrinkRecord | RuneVisitRecord | HudRecord | SafetyRecord
+class FarmLog:                                                  # farm.jsonl: one line per record, with "kind" = the class name without "Record", in lower case
+    def open(self, out: Path) -> Result[None, str]; def write(self, record: FarmRecord) -> Result[None, str]
+    def close(self, end: StopReport | None) -> Result[None, str]                # writes farm_summary.json; the app reads from it: exp_gained, exp_per_hour, minutes, laps, runes_solved, code, reason
+```
+
+**Names that belong to one unit.** `HudLayout`'s fields and the known-windows file (B1); `Action`, `Where`, `FarmRules`, `CooldownBook`, `choose` (B2); the key-code table (B4); everything inside a rune trip (B5). Other units do not use them.
 
 ## 5. Keyboard focus with nobody at the PC
 
@@ -698,7 +1018,7 @@ visited moves to the front of the list [inference: nothing in Microsoft's docume
 
 **Two checks by picture.**
 - *Check 1, uncovered:* the minimap is found and the HUD anchor (§4.1) fits: HP, MP and EXP bars are where they belong. This says nothing about the focus: the game can lie open on the second monitor while a window on the first has the keyboard.
-- *Check 2, active look:* the game's title bar has the look of an active window (`HudState.title_active`). The title bar lies directly above the game picture (R1g §3). Windows highlights the title bar of the active window (Microsoft, "About Keyboard Input", quoted in ADJ267); that it shows on this game's title bar is open fact O4.
+- *Check 2, active look:* the game's title bar has the look of an active window (`HudState.title_active`). The title bar lies directly above the game picture (R1g §3). Windows highlights the title bar of the active window (Microsoft, "About Keyboard Input", quoted in ADJ267); that it shows on this game's title bar is open fact O4. A title bar that cannot be read (`None`) does not pass this check.
 
 **The pass.**
 1. **Look first, with no key.** If checks 1 and 2 already hold, no Alt+Tab is pressed and the proof below follows. This matters twice: Alt is the jump key, and Alt+Tab from the game takes the focus away from it.
@@ -729,7 +1049,7 @@ P1 never tries to take the focus back in the middle of a run.
 
 ## 6. In-game measurement plan
 
-**Safe conduct for every in-game step** (H169, and R1d §5 for caution). Before: PC idle for 10 minutes, no human input since, game on the second monitor, board answering, both monitors looked at (§3.1). During: all of §4.6 armed, keys only through the board, a time limit on each
+**Safe conduct for every in-game step** (H169, and R1d §5 for caution). Before: PC idle for 10 minutes, no human input since, game on the second monitor, board answering, both monitors looked at (§3.1), the PC's display and sleep time-outs at "never" (so today, DES-A-R M-9; a locked screen gives no picture). During: all of §4.6 armed, keys only through the board, a time limit on each
 session (3 minutes at first), the game picture recorded. End at the first human input. After an end that needs a look (§4.6) no further session starts before a person has looked. After: write down what was seen, whatever the result. Nothing that inspects processes or windows runs while the game is open. A missing ban the next day proves nothing (R1d §5).
 Everything marked "closed" needs no game and runs first, under H15 and H66.
 
@@ -740,7 +1060,7 @@ The wording of the request is in ADJ267 ("The one request to Hong"). Until he an
 |---|---|---|---|---|
 | M1 | Alt+Tab: the order of the windows, where minimised ones stand, whether browser tabs are listed (Windows setting), the time one switch takes, every window reached in at most n tries. Raw input names the board; a mouse or key press by another device is told apart | Test windows and the board's keys into the harness sink | closed | P1 |
 | M2 | First part: the pass and the proof of §5 work from start to end against a test window, and the reader tells an active from an inactive title bar there. Second part: the same difference on the game's own title bar (O4); does `anchor_ok` hold after the window moves; how often the title bar is misread on recorded pictures | First part with the board. Second part pictures only, then one full pass | first part closed, second part open | P1 |
-| M3 | HP, MP and EXP bar edges and colours; what the bar looks like at 20 %, 50 % and when a number covers it | Pictures while she takes damage and drinks | open | P1 |
+| M3 | HP, MP and EXP bar edges and colours; what the bar looks like at 20 %, 50 % and when a number covers it; the printed EXP number, its percentage and the level are read right | Pictures while she takes damage and drinks, and over one level-up | open | P1 |
 | M4 | Cost of the whole-monitor picture every 0.2 s: minimap pictures per second and key lateness with and without it; time of one search when the minimap is covered. This is the condition of D3 (§2.4) | Capture alone, then a `soak` with it running (H15) | closed | P1 |
 | M5 | Teleport length left, right, up, down in minimap px on the farm map, landing spread, what happens with no platform in reach, teleport while on a rope. The 23 px upward reach needs it most: two players report shorter vertical teleports since the February 2026 rebuild (R2b §4), Hong's own figure has no recorded method (H3, H37), while the sideways length was recorded in November 2026 (H103) | `src/route/harness/measure_moves.py`: as it is with a person at the PC, or its plan of moves run through `FarmExtras` when unattended (§4.6) | open | P1 |
 | M6 | Lock time per skill | Cast, then teleport after a growing delay; the shortest delay at which the dot moves is the lock. Read from the recorded pictures; 10 repeats per skill | open | P1 filler, Oni, Evil's End; P2 rest |
@@ -748,24 +1068,34 @@ The wording of the request is in ADJ267 ("The one request to Hong"). Until he an
 | M8 | The interact key opens the rune panel; time to panel; panel place; look of success and failure; `rune_dy_px`, `reach_px` | The first real runes, everything saved (the attempt log exists). Known before: four arrows in one row, 10 s, a block of about 3 s after a wrong answer (R2a §1, §2) | open | P1 |
 | M9 | A potion's effect and its shortest repeat; does a pet drink or loot already | Pictures during M3 | open | P1 |
 | M13 | Do Oni (and from level 60 Tengu) show as icons on the minimap, and does the dot finder still find her? On the Taiwanese version they do show (R2b §3) | One picture with Oni out, fed to `CharacterLocator` (`src/route/character.py`) | open, **first of all** | P1 |
-| M14 | Colours of party, guild and friend dots; look of a chest and its jewel and whether a pet collects it; the channel menu | Pictures when they happen to appear in recordings; nothing is staged | open | P2, P3 |
+| M14 | Colours of party, guild and friend dots; colour of a whisper line (O20); look of a chest and its jewel and whether a pet collects it; the channel menu | Pictures when they happen to appear in recordings; nothing is staged | open | P2, P3 |
 | M10 | Summon and buff durations on her level, whether Oni vanishes or idles; does the cooldown show on the quickslot | Pictures over 3 minutes | open | P2 |
 | M11 | The death window, how long the interact key must be held, the place of revival | Only when a death happens by itself; never caused on purpose | open | P3 |
-| M12 | EXP per hour for each version of the bot on the same map | 30-minute runs, two per version | open | from P1 |
+| M12 | EXP per hour (the yardstick of §4.9) for each version of the bot on the same map | 30-minute runs, two per version | open | from P1 |
+| M15 | False ends per hour of the window, focus and HUD rules: the false-alarm budget of §7 | Recorded pictures played through `HudWatch.step` and `WatchRules`; the recordings come from `PictureRecorder` beside a person who plays (no key of ours, no run) and from every session; then one watched run | open for recording, closed for playing back | P1, before any unattended key in the game |
 
 Each measured number lands in its data file (`HudLayout`, `KitSkill`, `RuneParams`, the profile) with the measurement id as its source. A number still missing keeps its default, and the run log says so.
 
 ## 7. Phases
 
 Every phase ends with a full green `tools/check.py --full`, both simulator runs, an independent review, and its in-game gate. The ladder inside each gate is 3 minutes, 10 minutes, then the full length; a run that ends for a wrong reason sends the ladder back to the start.
-"Wrong reason" means anything but the time limit, human input, or a true event (a real player, a real death).
+"Wrong reason" means anything but the time limit, human input, or a true event (a real player, a real death). One exception: after a false alarm of a window, focus or HUD rule that has been repaired and passes the budget below, the ladder goes on at the step it was on.
+
+**The false-alarm budget (M15).** A false alarm is an end by `unknown_window`, `focus_lost`, `died` or `hud_unreadable` with nothing over the game and nothing wrong. Every one of them blocks the unattended runs until a person has looked, so a gate must not be tried before it can be passed.
+- *Rule.* Before a gate with an unattended run of length L is tried, the current version of the readers and rules must have gone through at least **5 x L** of pictures from real play **with no false alarm**: 2.5 hours for phase 1, 10 hours for phase 2, 20 hours for phase 3 [first values].
+  No alarm in T hours means, with 95 % confidence, a true rate below 3 / T per hour (the statistical "rule of three"). So a run of length L then ends without a false alarm in at least 55 of 100 cases, and probably in many more. It is a limit that makes the gate reachable, not a proof that it will pass.
+- *Step 1, offline.* For phase 1 at least 2 of the 2.5 hours are recorded pictures, 5 per second, at least 1 hour of it with a character that moves and fights. No key of ours is needed for them. They must contain, each at least once: a level-up, a quest or event notice, a rune notice, busy chat, buff icons that come and go, a summon that appears and vanishes, another player walking by, HP below 50 %. What is missing is named in the report of phase 0 and added when it is first seen.
+- *Step 2, watched.* Then one run of 30 minutes with every rule of §4.6 armed as usual, while a person sits at the PC, started it, touches nothing and says of each end whether it was right. Several shorter runs that add up to 30 minutes count too.
+- *Step 3, unattended.* Only then may anything press keys in the game with nobody at the PC, measurement sessions included.
+- *A false alarm in any step or later:* its pictures go into the set, the cause is repaired (a known window, a mask, a reader), and the whole set runs again. The recording it was found in stays as a test but no longer counts towards the hours.
+- *It cannot be met by a blind rule:* the covered-window test of phase 0 runs with the same settings and in the same command, and both must pass.
 
 | Phase | What the bot can do afterwards | Gate in the game | Ends a run |
 |---|---|---|---|
-| **0 Groundwork** | No farming yet. Wire v2 and the identity on the board, screen readers, `src/farm/` with the simulator, `p1d-detect` merged, the farm map file, M1 to M7 done | Focus sequence works 5 times out of 5; HUD readings right on 200 checked pictures; 0 keys after a run end. **Covered-window test**, offline on recorded pictures: a window pasted over the minimap, over the HP bar, over both, and over neither, each while farming and during a rune try. In every case the keys end within 1.5 s (during a rune burst within 1.5 s after it, with no arrow pressed), the needs-a-look file stays, and the next unattended start is refused. The same for a window that appears in the second in which the time limit, F12 or another player ends the run, and for a killed process | all of §4.6 |
-| **1 Farm one map for 30 minutes, unattended and safe** | F1 to F15 as marked P1: route, filler attack, Oni and the other skills of her level, potions, runes tried within the budget, every run-end rule, log and summary, start from the app or the command line | One 30-minute run that ends by its time limit. EXP rises in every 2-minute window outside rune visits. No death. Every rune seen gets a visit within 30 s. A staged human input ends the run within 0.2 s. The covered-window test of phase 0 still passes | as phase 0, plus time limit, no EXP, rune unsolved (§3.3, point 5) |
+| **0 Groundwork** | No farming yet. Wire v2 and the identity on the board, screen readers with the known windows and masks, `src/farm/` with the simulator, `p1d-detect` merged, the farm map file, M1 to M7 done | Focus sequence works 5 times out of 5; HUD readings right on 200 checked pictures; steps 1 and 2 of the false-alarm budget passed for phase 1; 0 keys after a run end. **Covered-window test**, offline on recorded pictures: a window pasted over the minimap, over the HP bar, over both, and over neither, each while farming and during a rune try. In every case the keys end within 1.5 s (during a rune burst within 1.5 s after it, with no arrow pressed), the needs-a-look file stays, and the next unattended start is refused. The same for a window that appears in the second in which the time limit, F12 or another player ends the run, and for a killed process | all of §4.6 |
+| **1 Farm one map for 30 minutes, unattended and safe** | F1 to F15 as marked P1: route, filler attack, Oni and the other skills of her level, potions, runes tried within the budget, every run-end rule, log and summary, start from the app or the command line | One 30-minute run that ends by its time limit. `exp_gain` is above 0 in every 2-minute window outside rune visits. No death. Every rune seen gets a visit within 30 s. A staged human input ends the run within 0.2 s. The covered-window test of phase 0 still passes | as phase 0, plus time limit, no EXP, rune unsolved (§3.3, point 5) |
 | **2 Runes proven, full kit, real app** | Whole kit by level, measured locks and reaches, skip chance and mixed order, safe spot, one main tab with profile, skill and farm-point editors | Two runs of 2 hours. Runes by Hong's bar H128: at least 10 timed runes, every one solved within 2 minutes of spawning, retries included; a rune that was there at the start must be solved too; a rune first seen less than 2 minutes before the run's end is not counted; only Hong may rule a rune out, for a reason outside the bot. The median time from sighting to solve is reported beside it. EXP per hour above phase 1 on the same map (M12) | the same |
-| **3 Goes on after interruptions** | Revive by the interact key and get back to the map, chests, inventory and supplies, breaks, several routines and maps by level, unknown but harmless windows learned from phases 1 and 2 | A 4-hour run that survives one natural interruption, or the same proven in the simulator if none happens. At most 2 deaths per hour, then the run ends: each death costs 80 % of EXP and drops for 5 to 15 minutes at this level (R2a §4) | plus repeated deaths, bag full |
+| **3 Goes on after interruptions** | Revive by the interact key and get back to the map, chests, inventory and supplies, breaks, several routines and maps by level | A 4-hour run that survives one natural interruption, or the same proven in the simulator if none happens. At most 2 deaths per hour, then the run ends: each death costs 80 % of EXP and drops for 5 to 15 minutes at this level (R2a §4) | plus repeated deaths, bag full |
 | **4 Faster** | Chained teleports, teleport and attack in one schedule, shorter settling, route tuned to the wave, map drafted from the minimap | EXP per hour at least 20 % above phase 2 on the same map, with no more run ends | the same |
 
 Why runes are in phase 1 although unproven: a rune left alone halves EXP after 5 minutes (R1b §2.4). The first one comes after an unpublished number of kills and the next at least 15 minutes after a solve (R2a §2), so 30 minutes bring about one or two [inference], too few to prove a rate. So phase 1 tries and records, and phase 2 proves.
@@ -790,6 +1120,7 @@ Run lengths beyond 30 minutes start only after the shorter gate has passed; R1d 
 | H64 | The run does not begin, and ends, when our own app has the keyboard. In a farm run the question comes after the focus step (§3.1, step 12), and the app's stop on focus is armed only from then on, because Alt+Tab may pass our own window |
 | H164 (to be written) | Another player on the map ends the walk: Hong's decision of 2026-12-14 (orch242-1, "for now, do A"), which replaced pd192-4. It holds for farm runs and plain walks alike; `OTHER_PLAYER` in §4.6 |
 | H128 | The bar for the rune feature: the gate of phase 2 (§7) |
+| H109 (comes into `docs/decisions.md` with the merge of `p1d-detect`) | Hong cut Feature D to one job, noticing another player, and parked the rest: the Lie Detector, whispers, the white room, the screen trail. H168 (the full bot) and H172 (what it does on a Lie Detector) bring back what F9 and F18 need: unknown windows with the Lie Detector, whispers (O20) and a log. The detector for other players is used as built; its rule to keep walking (pd192-4) was replaced by H164 |
 | H155 | One main tab with one status line and a History button; §4.7 builds it |
 | H126 | The rune reader is judged on 4 tries; the "accuracy unverified" label stays until it is lifted by decision |
 | H178 | Heroic world: maps of level 60+ monsters are copies, no spawn booster |
@@ -809,28 +1140,28 @@ The orchestrator ruled these under H176 after the adjudication ADJ267. None is a
 | C6 | None: H154 is kept, and this design names it | Refused arrow keys do not count to the 4 tries but use the 120 s (§4.5) | H154 rules the try; the 120 s limit time, not tries | A few more rounds inside the same 120 s | Count them |
 | C7 | H153 (Hong): a leg has 20 s | Amended: the time of the walker's hook is left out, up to 10 s per leg; 3 failed legs and "the same stop again" stay (§2.2) | He limited walking time, about three times his longest walk; farming between moves did not exist | A stuck leg is noticed up to 10 s later | The cap set to 0 s |
 
-D2 also replaces the wire format of PA-D1 (binary v1) by v2 (§4.4); the command and answer set stays.
+D6 replaces no decision: the identity of today was the library's default. D2 also replaces the wire format of PA-D1 (binary v1) by v2 (§4.4); the command and answer set stays.
 
 The root `CLAUDE.md` safety bullets that say an agent never presses Start and never runs the walk or the rune run against the board are already replaced for in-game tests by H169; the docs unit DOCS-H168 rewrites them. Nothing here changes a safety decision.
 
 ## 9. Subsystem designs to write next
 
-Estimates are the total context of the agent that writes the design. "Wave" says what can be written at the same time.
+Estimates are the total context of the agent that writes the design.
 
-| Unit | Scope | Inputs | Contracts with siblings | Estimate | Wave |
+| Unit | Scope | Inputs | Gives to / takes from (names in §4.11) | Estimate | Built |
 |---|---|---|---|---|---|
-| **DES-B1** Screen readers | §4.1, the capture publish step, M2, M3, M4 | R1g and its pictures, R2a §0, §3, §4, M13, `src/vision/` | gives `HudState` to B2, B6; `expect()` to B5 | ~110k | 1 |
-| **DES-B2** Farming engine | §4.2, the hook (§2.2), `choose`, `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, simulator additions of §4.9 | `walker.py`, `session.py`, `rune_solver/run.py` | takes B1, B3, B4 types as fixed here; gives modes to B5, `StopReport` and `ended()` to B6 | ~150k | 1 |
-| **DES-B3** Kit and profile | §4.3, profile part of §4.7, the kit table by level | R1c, R2b | types to B2, B7, B8 | ~80k | 1 |
-| **DES-B4** Board | §4.4: wire v2, firmware, identity, `cast`, `switch_window` | `src/input/`, `firmware/` | method names to B2, B6 | ~110k | 1 |
-| **DES-B5** Runes in the farm | §3.3, §4.5: H154 as the first build unit, icon asset, bounded visits, failed answers across visits, `idle`, M8 | `src/rune_solver/`, R2a (panel, colours), `data/runes/` | `RuneView`, `visit` to B2 | ~130k | 2, after B2 |
-| **DES-B6** Safety, focus, human input | §4.6 with the exit codes 20 to 29, `restart_rule` and the needs-a-look file, §5, the checks inside `ready()` (§3.1), the in-game test protocol of §6 as a runnable checklist, M1, M2 | B1's `HudState`, `runtime.py`, `p1d-detect` | `SafetyMonitor` to all | ~110k | 1 (types here are enough) |
-| **DES-B7** App | GUI part of §4.7: the main tab of H155, start and status in P1, editors in P2 | `src/gui/`, H155, B3, B8 | uses `make_farm_session` | ~130k | 2, after B3 and B8 |
-| **DES-B8** Farm maps | §4.8, the farm file, validator, the first map, map choice | R2a (maps), map editor, rope finder | `FarmPlan` to B2, B7 | ~90k | 1 |
-| **DES-B9** Log and measurement | §4.9 log, summary, tools for M5 to M7, M10, M12 | B2's records, `measure_moves.py` | reads B2, B5 records | ~80k | 2, after B2 |
+| **DES-B1** Screen readers | §4.1, the two publish points (§2.4) with `SharedInfo.screen`, known windows and masks, `exp_gain`, `PictureRecorder`; M2, M3, M4 | R1g and its pictures, R2a §0, §3, §4, M13, `src/vision/`, `src/rune_solver/harness/record_screen.py` | gives `HudState`, `HudWatch` to B2, B6; the recorder to B6, B9 | ~120k | 2 |
+| **DES-B2** Farming engine | §4.2, the hook (§2.2), `choose`, `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, records, `make_farm_session`, `src/farm/sim/`, the import contracts of §2.5 | `walker.py`, `session.py`, `rune_solver/run.py` | takes from all; gives `FarmStatus` and `make_farm_session` to B7, records to B9, `RuneHooks` to B5, `StopReport` to B6 | ~150k | 3 |
+| **DES-B3** Kit and profile | §4.3, profile part of §4.7, `kit_for`, the kit table by level | R1c, R2b | gives `Profile`, `ActiveKit` to B2, B7, B8 | ~80k | 3 |
+| **DES-B4** Board | §4.4: wire v2, firmware, identity, `Key`, `MoveKeys`, `cast`, `switch_window`, the listener's key table, `SimLink`'s keys | `src/input/`, `firmware/`, the library `ESP32_NIMBLE_Keyboard` | gives `Key` to B3, `cast` to B2, `switch_window` to B6 | ~120k | 1 |
+| **DES-B5** Runes in the farm | §3.3 with `RunePolicy`, §4.5: H154 as the first build unit, icon asset, bounded visits, failed answers across visits, the guard's two questions, `idle`, M8 | `src/rune_solver/`, R2a (panel, colours), `data/runes/` | gives `RuneView`, `visit`, `RunePolicy` to B2; takes `RuneHooks` | ~130k | 5 |
+| **DES-B6** Safety, focus, human input | §4.6 with the exit codes 20 to 29, `WatchRules`, `restart_rule` and the needs-a-look file, §5, `run_start_checks`, `close_run`, `Watcher`'s `beat`, the command that measures the false-alarm budget (M15), the in-game test protocol of §6 as a runnable checklist, M1, M2 | B1's names, `runtime.py`, `p1d-detect` | gives `SafetyMonitor`, `unsure`, `may_press`, the start and end functions to B2, `NeedsLook` to B7 | ~130k | 4 |
+| **DES-B7** App | GUI part of §4.7: the main tab of H155, start and status in P1, editors in P2 | `src/gui/`, H155 | takes `make_farm_session`, `FarmStatus`, `NeedsLook`, `Profile`, `FarmPlan` | ~130k | 6 |
+| **DES-B8** Farm maps | §4.8, the farm file, validator, the first map, map choice | R2a (maps), map editor, rope finder | gives `FarmPlan` to B2, B6, B7 | ~90k | 3 |
+| **DES-B9** Log and measurement | §4.9: `FarmLog`, the summary with the yardstick, tools for M5 to M7, M10, M12 | `measure_moves.py` | takes the records, `exp_gain`, `load_pictures` | ~80k | 5 |
 
-Wave 1 (B1, B2, B3, B4, B6, B8) can be written in parallel, because the types they share are fixed in §2.2 and §4. A unit that must change a shared type reports it instead of changing it alone.
-Build order for phase 0: B4, B1, then B2 with B3 and B8, then B6; B5 and B9 follow, and the P1 part of B7 comes last.
+**All nine designs can be written at the same time,** because every name they share is fixed in §4.11, §2.2 and §4.10 and no design waits for the text of another. A unit that must change a shared name reports it instead of changing it alone.
+"Built" is the order of building: B4 first, then B1, then B2 with B3 and B8, then B6, then B5 and B9, and the P1 part of B7 last. A unit that is built before a sibling uses a small stand-in for it in its tests.
 Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g", INT1 notes), `p1-minimap-lost`, `p1-cleanup`.
 
 ## 10. Risks and open facts
@@ -843,12 +1174,13 @@ Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g",
 | Running on the game's own PC: the one seller that documents its setup requires a second PC for official servers, reason unknown (R1d finding 4) | Unknown | Swappable ends (§2.5); decided by the ruling in `ledger-R.md` |
 | A Lie Detector appears and nobody answers (R2a §0; best-sourced cause of a ban, R1d finding 5) | Truth Booth, a flagged account, possibly a ban | The bot lets go of the keys, leaves the window open and blocks every unattended start until a person has looked (§4.6); it cannot pass the test (H172). This risk stays open by decision |
 | Oni's icon on the minimap covers or imitates Kanna's dot (R2b §3) | Wrong position, wrong moves | M13 before anything else in the game; if true, DES-B1 gets the fix in `src/route/character.py` |
-| The unknown-window rule gives false alarms (level-up, quest and event notices; she passes level 60 soon) | Runs end early | Record every case; harmless ones become known windows in P3 |
+| The unknown-window rule gives false alarms (level-up, quest and event notices; she passes level 60 soon) | Runs end early and block the next one | Known windows and masks from phase 1 on (§4.1); the false-alarm budget before any unattended run (§7) |
+| The masks or a known window hide a real Lie Detector | Keys go on during a test | Masks at most 15 % of the picture, entries match by look, the covered-window test runs with the same settings (§4.1, §7) |
 | Her damage is low, she does not kill in one or two hits (R1c §8) | Low EXP, monsters in the way | Map choice by level (§4.8); measured in M12 |
 | Her skill set changes at each job level and by patches | Wrong casts | Kit is data with a source per row |
 | Another program covers the game (seen, R1g §5) | Blind bot, and nobody can tell it from a Lie Detector | The run ends as `unknown_window` after 1.0 s and needs a look (§4.6) |
 | Alt+Tab puts farm keys into one of Hong's windows | A few seconds of keys there; the table in ADJ267 D4 says what each could do | Checks 1 and 2, the proof in two directions, the first action a move (§5) |
-| A false alarm blocks the unattended runs until a person has looked | Hours without tests | Accepted for now: a missed Lie Detector costs more. Every false alarm is recorded |
+| A false alarm blocks the unattended runs until a person has looked | Hours without tests | Accepted: a missed Lie Detector costs more. The budget of §7 keeps it rare |
 | At level 53, maps below level 60 are shared with other players | More run ends by `other_player` | Prefer maps with level 60+ monsters |
 | The new pairing after the identity change fails | No board until re-paired | Done with the game closed, by the documented script steps; undo is flashing the old sketch |
 
@@ -862,7 +1194,7 @@ Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g",
 | O4 | Active and inactive title bar can be told apart | `HudState.title_active` | M2; if not, D4 comes back for a ruling (§5) |
 | O5 | Reach of each attack | `KitSkill.reach`, farm points | M7 |
 | O6 | Lock time of each skill | `KitSkill.lock_ms` | M6 |
-| O7 | Which skill sits on Q, W, R, 2 and D, and the points in each. Known: E the teleport, Ctrl basic attack, 1 a potion (R1g §2) | profile `keys`, kit rows | the skill window seen once, M6 |
+| O7 | Which skill sits on Q, W, R, 2 and D, and the points in each. Known: E the teleport, Ctrl basic attack, 1 a potion (R1g §2) | profile `keys`, kit rows | the skill window seen once: Hong opens it, or sends a picture of it; then M6. Nothing of ours spends skill points |
 | O8 | Does a pet drink and loot already | profile `loot`, potion limits | R2a, M9 |
 | O9 | Does MP hold at level 53. The numbers say yes while Oni is out (R2a §5) | MP limit in the profile | M3 |
 | O10 | Look of the death window, hold time of the interact key. Settled: the key revives, normally in the nearest town (R2a §4) | `Overlay.kind = "death"`, P3 | M11 |
@@ -873,5 +1205,6 @@ Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g",
 | O15 | Does a bag that is full show a window | F21 | seen in recordings from P1 and P2 |
 | O16 | How long the first grab after a rune burst takes, and how old `HudState` gets then | the 2 s limit in §3.2 row 1 | M8 |
 | O17 | Look of a Treasure Hunter chest and its jewel, and whether a pet collects it | F25 | M14 |
-| O18 | Look of the Lie Detector mini-game, how long it waits, how long the Truth Booth lasts | `Overlay.kind`, §4.6 | not published; only a recording of a real one, never provoked |
+| O18 | Look of the Lie Detector mini-game, how long it waits, how long the Truth Booth lasts | known windows, §4.6 | not published by Nexon. Unconfirmed player facts are in the question bank (QB312: a task "Find the Transparent Shape", a warning at the lower right 10 to 15 s before), and two third-party pictures lie under `data/web_minimaps/2026-10-26/` (DES-A-R M-8): test pictures for the finder, no proof of its look here. Else only a recording of a real one, never provoked |
+| O20 | Look of a whisper line in the chat box. The mask over the chat lines hides it until its colour is known, so P1 may start without noticing whispers | `Overlay` of kind "unknown" with the name "whisper", which ends the run as `unknown_window` | M14 |
 | O19 | How to get back from town to the farm map with keys only | F11, P3 | P3 design |
