@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import src.gui.map_editor as map_editor
-from src.gui.minimap_lost import LOST_REFUSAL_TEXT, LOST_TEXT
+from src.gui.minimap_lost import CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TEXT, REFUSAL_TEXTS
 import test_map_editor_ropes as ropes
 from src.controller.map_csv import EditorNode, write_editor_nodes
 from src.controller.rope_file import RopeFile, RopeMark, read_ropes, rope_file_for, write_ropes
@@ -962,6 +962,35 @@ def test_the_find_after_a_load_does_not_run_while_lost(make_editor, tmp_path):
     assert pending_ticks(rig) == [] and editor.state.ropes == [ROPE_46]  # the file's mark; nothing found beside it
     assert notice(editor) == map_editor.ROPE_SKIP_LOST_TEXT
     assert not editor.state.dirty
+
+
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("message", [CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT])
+def test_no_find_on_a_frozen_frame_while_the_capture_is_down_or_gave_up(make_editor, message, lost):
+    """INT2R m2, m3: the button, the editor's own find and a collection under way, each in the window's words, whether the
+    minimap was lost first or not. A notice stays on screen, so only the give-up's, which stays true, is in the present."""
+    rig = make_editor(rope_frame())
+    editor, shared = rig.editor, rig.editor.sharedInfo
+
+    def stop():
+        shared.capture_down, shared.capture_gave_up = "ValueError: Invalid Region", message == CAPTURE_GAVE_UP_TEXT
+        shared.minimap_lost = lost
+
+    stop()
+    editor._findRopes()
+    assert status(editor) == REFUSAL_TEXTS[message] and not notice_shown(editor) and pending_ticks(rig) == []
+    editor._findRopes(auto=True)
+    assert notice(editor) == map_editor.ROPE_SKIP_TEXTS[message] and pending_ticks(rig) == []
+    assert ("Press Find ropes" in notice(editor)) is (message == CAPTURE_DOWN_TEXT)
+
+    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False
+    editor._findRopes()
+    assert run_scan(rig, limit=5) == 5
+    stop()
+    assert run_scan(rig, limit=1) == 1  # the next tick finds the capture stopped
+    assert editor._rope_scan_frames is None and pending_ticks(rig) == [] and editor.state.ropes == []
+    assert status(editor) == REFUSAL_TEXTS[message] and notice(editor) == map_editor.ROPE_FIND_STOPPED_TEXTS[message]
+    assert ("Press Find ropes" in notice(editor)) is (message == CAPTURE_DOWN_TEXT)
 
 
 def test_a_find_that_is_already_collecting_is_left_alone_by_the_lost_check(make_editor):

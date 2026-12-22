@@ -70,6 +70,7 @@ class CameraWrapper:
     def __init__(self, cam, make=None) -> None:
         self._cam = cam  # a bettercam camera, or None before the first is made; in tests any object (the grab is patched)
         self._make = make  # makes a new camera for the same monitor (`ensure`, `renew`); `get_camera` hands it
+        self._dropped = None  # a weakref to the camera `renew` let go of, until `_new` has made another one
         self.lock = threading.Lock()
 
     def ensure(self) -> None:
@@ -89,23 +90,25 @@ class CameraWrapper:
 
         Another thread can still hold the old camera for a moment: a rune grab that failed on it too, whose traceback
         lives until its handler ends. `make` then hands the old, broken one back; it is let go and `renew` raises
-        `OSError(OLD_CAMERA_TEXT)`, a break like any other. No grab reaches the old one after that, so the next `renew`
-        makes a new one (INT1R M1).
+        `OSError(OLD_CAMERA_TEXT)`, a break like any other. The old one stays refused, by the next `renew` or `ensure`
+        too, until `make` gives a different camera, so no grab reaches it again (INT1R M1, INT2R m1).
         """
         with self.lock:
-            old = None if self._cam is None else weakref.ref(self._cam)
+            if self._cam is not None:
+                self._dropped = weakref.ref(self._cam)
             self._cam = None
-            cam = self._new()
-            if old is not None and cam is old():
-                del cam  # or this raise's own traceback would keep it alive
-                raise OSError(OLD_CAMERA_TEXT)
-            self._cam = cam
+            self._cam = self._new()
 
     def _new(self):
-        """A camera from `make`. Called under the lock."""
+        """A camera from `make`, never the one `renew` let go of (`OSError(OLD_CAMERA_TEXT)`). Called under the lock."""
         if self._make is None:
             raise RuntimeError("this camera wrapper cannot make a new camera")
-        return self._make()
+        cam = self._make()
+        if self._dropped is not None and cam is self._dropped():
+            del cam  # or this raise's own traceback would keep it alive
+            raise OSError(OLD_CAMERA_TEXT)
+        self._dropped = None
+        return cam
 
     def _live(self):
         """The camera, or `OSError(NO_CAMERA_TEXT)` while there is none that works. Called under the lock.

@@ -17,7 +17,12 @@ CAPTURE_GAVE_UP_CONSOLE = ("Screen capture could not be started again ({error}).
                            "close Helix and start it again.")
 LOST_TAG = "minimap_lost"
 _TEXT_TAG = "minimap_lost_text"
-LOST_REFUSAL_TEXT = f"{LOST_TEXT}. Try again when the minimap is back."  # what a button that reads the frame says (LOST171)
+# What a button that reads the frame says instead of reading a frozen one, by `read_minimap`'s message (LOST171, INT2R m2,
+# m3). After the give-up nothing brings the picture back, so there the message stands alone.
+LOST_REFUSAL_TEXT = f"{LOST_TEXT}. Try again when the minimap is back."
+REFUSAL_TEXTS = {LOST_TEXT: LOST_REFUSAL_TEXT,
+                 CAPTURE_DOWN_TEXT: f"{CAPTURE_DOWN_TEXT}. Try again when the minimap is back.",
+                 CAPTURE_GAVE_UP_TEXT: CAPTURE_GAVE_UP_TEXT}
 
 
 def read_minimap(shared):
@@ -27,20 +32,22 @@ def read_minimap(shared):
     with a frame: nothing is lost before the first picture). The capture's text wins over the lost text, and shows even
     before the first picture, since the windows have no picture to cover then."""
     with shared.minimap_frame_lock:
-        frame = shared.minimap_frame
-        gave_up = bool(getattr(shared, "capture_gave_up", False))
-        down = getattr(shared, "capture_down", None)
-        lost = bool(getattr(shared, "minimap_lost", False))
-    if gave_up:
-        return frame, CAPTURE_GAVE_UP_TEXT
-    if down is not None:
-        return frame, CAPTURE_DOWN_TEXT
-    return frame, (LOST_TEXT if lost and frame is not None else None)
+        return shared.minimap_frame, message_under_lock(shared)
+
+
+def message_under_lock(shared):
+    """`read_minimap`'s message, for a caller that already holds `minimap_frame_lock`."""
+    if getattr(shared, "capture_gave_up", False):
+        return CAPTURE_GAVE_UP_TEXT
+    if getattr(shared, "capture_down", None) is not None:
+        return CAPTURE_DOWN_TEXT
+    return LOST_TEXT if getattr(shared, "minimap_lost", False) and shared.minimap_frame is not None else None
 
 
 def is_lost(shared):
-    """True while the capture has lost the minimap: that flag only, read under `minimap_frame_lock`. A capture that broke
-    (H156) with the minimap in sight is not "lost": `read_minimap`'s message says it, and Start refuses after the give-up."""
+    """True while the capture has lost the minimap: that flag only, read under `minimap_frame_lock`. The Route tab's Start
+    asks it. A capture that broke (H156) with the minimap in sight is not "lost": Start refuses only after the give-up,
+    while the Setup buttons and Find ropes refuse on any message of `read_minimap` (`REFUSAL_TEXTS`)."""
     with shared.minimap_frame_lock:
         return bool(getattr(shared, "minimap_lost", False))
 

@@ -8,8 +8,8 @@ import networkx as nx
 import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
 import tkinter.ttk as ttk
-from src.gui.minimap_lost import (CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, capture_gave_up_line, clear_lost, is_lost,
-                                  read_minimap, show_lost)
+from src.gui.minimap_lost import (CAPTURE_GAVE_UP_TEXT, REFUSAL_TEXTS, capture_gave_up_line, clear_lost, read_minimap,
+                                  show_lost)
 from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
 from src.classes.classes import CharacterClass
@@ -315,14 +315,16 @@ class MapleGUI:
         return False
 
     def _minimapLive(self):
-        """`_minimapReady()` and not lost: the buttons that read the character's position from the minimap start with
-        `if not self._minimapLive(): return`. While the capture has lost the minimap (`minimap_lost.py`) the shared frame is
-        the last one before it, so they say so in the console and read nothing (LOST171, Hong's sweep165-1 = B). The
-        Route tab's Start does not go through this: it asks `_minimapReady()`, `is_lost` and `_findCharacter()` itself."""
+        """`_minimapReady()` and a live picture: the buttons that read the character's position from the minimap start with
+        `if not self._minimapLive(): return`. While the capture has lost the minimap, restarts or gave up (`read_minimap`
+        gives a message) the shared frame is the last one before it, so they say so in the console, in the window's own
+        words (`REFUSAL_TEXTS`), and read nothing (LOST171, Hong's sweep165-1 = B; INT2R m2, m3). The Route tab's Start
+        does not go through this: it asks `_minimapReady()`, `is_lost` and `_findCharacter()` itself."""
         if not self._minimapReady():
             return False
-        if is_lost(self.sharedInfo):
-            self._printToGUIConsole(LOST_REFUSAL_TEXT)
+        message = read_minimap(self.sharedInfo)[1]
+        if message is not None:
+            self._printToGUIConsole(REFUSAL_TEXTS[message])
             return False
         return True
 

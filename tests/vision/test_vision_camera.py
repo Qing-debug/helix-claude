@@ -520,6 +520,23 @@ def test_renew_refuses_the_old_camera_when_another_thread_still_holds_it(factory
     assert refused.type is OSError
 
 
+def test_the_old_camera_stays_refused_until_a_different_one_is_made(factory):
+    """INT2R m1: the holder still has the old camera at the second `renew` and at an `ensure`, when the wrapper holds none.
+    Each refuses it; when the holder lets go, the next try makes a new camera, and that one can be renewed in turn."""
+    wrapper = camera_mod.get_camera(0, 1)
+    holder = [wrapper._cam]
+    for again in (wrapper.renew, wrapper.renew, wrapper.ensure):
+        with pytest.raises(OSError, match=camera_mod.OLD_CAMERA_TEXT):
+            again()
+        with pytest.raises(OSError, match=camera_mod.NO_CAMERA_TEXT):
+            wrapper.grab_stamped()
+    holder.clear()
+    wrapper.ensure()
+    assert wrapper.grab_stamped()[1] == 2
+    wrapper.renew()
+    assert wrapper.grab_stamped()[1] == 3 and factory.released == [1, 2] and factory.grabbed == [2, 3]
+
+
 def test_a_grab_on_a_half_rebuilt_camera_is_a_failure(monkeypatch):
     """bettercam's rebuild after a lost output dropped the duplicator and then broke: until the capture renews the camera
     a grab is an `OSError`, so the rune side gets a `Failure`, not an AttributeError that ends the run. The real

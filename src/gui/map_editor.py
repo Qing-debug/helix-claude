@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageTk
-from src.gui.minimap_lost import LOST_REFUSAL_TEXT, clear_lost, is_lost, read_minimap, show_lost
+from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_TEXT, REFUSAL_TEXTS, clear_lost,
+                                  message_under_lock, read_minimap, show_lost)
 from src.controller.map_csv import EditorNode, read_editor_nodes, write_editor_nodes
 from src.controller.map_format import ordered_local_ids
 from src.controller.node import Node
@@ -101,12 +102,23 @@ ROPE_SKIP_NO_SIZE_TEXT = ("No automatic find after this load: the map file does 
 ROPE_SKIP_OTHER_SIZE_TEXT = ("No automatic find after this load: the map was made on a different minimap size than the live "
                              "one. Press Find ropes to look anyway.")
 # LOST171: the capture has lost the minimap, so its frame is the last one before it; the editor's own find waits (the button says
-# `LOST_REFUSAL_TEXT` in the status line). Both notices are in the past tense and say what to press, because a notice stays
-# on screen after the minimap is back (LOST181 m1): nothing clears them but the next find or load.
+# `REFUSAL_TEXTS` in the status line). Both notices are in the past tense and say what to press, because a notice stays
+# on screen after the minimap is back (LOST181 m1): nothing clears them but the next find or load. The same holds while the
+# capture restarts; after the give-up nothing comes back, so there the notices say what the window says (INT2R m2, m3).
 ROPE_SKIP_LOST_TEXT = ("No automatic find ran: the minimap was lost just before it would have started. Press Find ropes to look "
                        "for ropes now.")
 ROPE_FIND_LOST_TEXT = ("The rope find stopped: the minimap was lost while it was collecting frames. Press Find ropes to look "
                        "for ropes again.")  # LOST181 m2
+ROPE_SKIP_TEXTS = {  # by `read_minimap`'s message: the editor's own find that did not start
+    LOST_TEXT: ROPE_SKIP_LOST_TEXT,
+    CAPTURE_DOWN_TEXT: ("No automatic find ran: the screen capture had stopped just before it would have started. Press Find "
+                        "ropes to look for ropes now."),
+    CAPTURE_GAVE_UP_TEXT: f"No automatic find ran. {CAPTURE_GAVE_UP_TEXT}"}
+ROPE_FIND_STOPPED_TEXTS = {  # and a find that was dropped while it collected
+    LOST_TEXT: ROPE_FIND_LOST_TEXT,
+    CAPTURE_DOWN_TEXT: ("The rope find stopped: the screen capture stopped while it was collecting frames. Press Find ropes to "
+                        "look for ropes again."),
+    CAPTURE_GAVE_UP_TEXT: f"The rope find stopped. {CAPTURE_GAVE_UP_TEXT}"}
 ROPE_NOTICE_BG = '#fff2b3'     # pale yellow, so it reads as a notice and not as a second status line
 ROPE_NOTICE_FG = '#5c2a00'
 
@@ -925,18 +937,20 @@ class MapEditor:
         window's `after`, then find the ropes in their per-pixel median (`_onRopeScanTick`). Pressed while collecting,
         it does nothing; before the minimap canvas exists it only says so. `auto` marks the editor's own find
         (`_autoFindRopes`): it differs only at the end, in `_finishRopeScan`, and in where it says the minimap is lost: while
-        the capture has lost the minimap (`minimap_lost.py`) no collection starts, the button says so in the status line and
-        the editor's own find in the rope notice (LOST171, Hong's sweep165-1 = B)."""
+        the capture has lost the minimap, restarts or gave up (`read_minimap` gives a message) no collection starts, the
+        button says so in the status line and the editor's own find in the rope notice (LOST171, Hong's sweep165-1 = B;
+        INT2R m2, m3)."""
         if self.minimap_canvas is None:
             self._setStatus(MINIMAP_NOT_FOUND_TEXT)
             return
         if self._rope_scan_frames is not None:
             return
-        if is_lost(self.sharedInfo):  # the frame is the last one before the capture lost the minimap (LOST171)
+        message = read_minimap(self.sharedInfo)[1]
+        if message is not None:  # the frame is the last one before the capture lost the minimap or broke (LOST171)
             if auto:
-                self._setRopeNotice(ROPE_SKIP_LOST_TEXT)
+                self._setRopeNotice(ROPE_SKIP_TEXTS[message])
             else:
-                self._setStatus(LOST_REFUSAL_TEXT)
+                self._setStatus(REFUSAL_TEXTS[message])
             return
         self._rope_scan_generation += 1
         self._rope_scan_frames = []
@@ -1009,21 +1023,21 @@ class MapEditor:
         """One step of the collection numbered `generation`. The frame is copied under `minimap_frame_lock` into a local
         and the lock is released before any Tk call (the vision thread writes it; nothing here may hold it across Tk or a
         sleep). A tick of an older collection (one `_load` cancelled) does nothing and does not schedule another. The
-        minimap-lost flag is read in the same lock take as the frame: a collection that finds it up is dropped, with no
-        ropes added and the frame not taken (the frames already collected are the last ones before the capture lost the
-        minimap, and the median of them with the ones after it could mix two minimaps; LOST181 m2). The status line says
-        `LOST_REFUSAL_TEXT` and the notice `ROPE_FIND_LOST_TEXT`."""
+        capture's state (`message_under_lock`) is read in the same lock take as the frame: a collection that finds the
+        minimap lost or the capture stopped is dropped, with no ropes added and the frame not taken (the frames already
+        collected are the last ones before that, and the median of them with the ones after it could mix two minimaps;
+        LOST181 m2). The status line says `REFUSAL_TEXTS` and the notice `ROPE_FIND_STOPPED_TEXTS`."""
         frames = self._rope_scan_frames
         if generation != self._rope_scan_generation or frames is None or not self.window.winfo_exists():
             return
         with self.sharedInfo.minimap_frame_lock:
-            lost = bool(getattr(self.sharedInfo, "minimap_lost", False))
+            message = message_under_lock(self.sharedInfo)
             frame = self.sharedInfo.minimap_frame
             copied = None if frame is None else frame.copy()
-        if lost:
+        if message is not None:
             self._rope_scan_frames = None
-            self._setStatus(LOST_REFUSAL_TEXT)
-            self._setRopeNotice(ROPE_FIND_LOST_TEXT)
+            self._setStatus(REFUSAL_TEXTS[message])
+            self._setRopeNotice(ROPE_FIND_STOPPED_TEXTS[message])
             return
         if copied is not None:
             frames.append(copied)

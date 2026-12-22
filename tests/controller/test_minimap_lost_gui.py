@@ -16,7 +16,7 @@ from src.gui.gui import MINIMAP_NOT_FOUND_LABEL
 from src.gui.live_minimap import NOT_FOUND_PX, NOT_FOUND_TEXT
 from src.gui.map_editor import MapEditor
 from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT,
-                                  capture_gave_up_line, is_lost, read_minimap)
+                                  REFUSAL_TEXTS, capture_gave_up_line, is_lost, read_minimap)
 
 make_gui = test_gui_startup.make_gui  # the fixture, shared (no conftest.py under tests/)
 make_minimap = test_live_minimap.make_minimap  # likewise
@@ -319,6 +319,36 @@ def test_is_lost_reads_the_flag_under_the_lock_and_defaults_to_not_lost():
 
 def test_the_refusal_says_the_minimap_is_lost_and_being_searched_for():
     assert LOST_REFUSAL_TEXT.startswith(LOST_TEXT)  # the one wording of "lost", not a second copy of it
+
+
+@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter", "showPathToGoalNode"])
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("gave_up, says", [(False, f"{CAPTURE_DOWN_TEXT}. Try again when the minimap is back."),
+                                           (True, CAPTURE_GAVE_UP_TEXT)])
+def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_gave_up(make_gui, monkeypatch, button, lost,
+                                                                                      gave_up, says):
+    """INT2R m2, m3: the frame is frozen then too, with the minimap in sight (`lost` False) or not, and the button says what
+    the window says. After the give-up nothing comes back, so it does not say to try again."""
+    gui, connected = _path_window(make_gui, _with_icons(ICON_AT), monkeypatch)
+    shared = gui.sharedInfo
+    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = "ValueError: Invalid Region", gave_up, lost
+
+    getattr(gui, button)()
+
+    said = _console(gui)
+    assert said.count(says) == 1 and ("Try again" in said) is not gave_up
+    assert LOST_TEXT not in said and "Character Position" not in said
+    assert gui._character_locator is None and connected == [] and _lock_is_free(shared)
+    _nothing_drawn(gui)
+
+    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False  # the next picture
+    getattr(gui, button)()
+    assert _console(gui).count(says) == 1 and gui._character_locator is not None
+
+
+def test_every_message_has_a_refusal():
+    assert set(REFUSAL_TEXTS) == {LOST_TEXT, CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT}
+    assert all(says.startswith(message) for message, says in REFUSAL_TEXTS.items())
 
 
 @pytest.mark.parametrize("button, node_type", [("drawBlueNodeOnCharacter", "Blue Node"),
