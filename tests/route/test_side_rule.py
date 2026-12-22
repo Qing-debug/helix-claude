@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from made_classes import TELEPORT15_MOVES, WALKER, WALKER_MOVES, Walker, number
 from returns.pipeline import is_successful
+from test_platform_ends import Built
 
 from src.classes.classes import CharacterClass, Kanna
 from src.classes.moves import MoveNumber, SideKind, UpKind
@@ -144,6 +145,18 @@ def test_on_no_platform_only_a_teleport_is_taken_at_its_full_length():
     walks, _ = _route(FIXTURES / FF2, WALKS, Walker())
     assert planner._run(kanna, 60, 90, None).kind == planner._run(from_a_log, 60, 90, None).kind == MoveKind.TELEPORT
     assert planner._run(walks, 60, 90, None).kind == MoveKind.WALK
+    with_a_reach, _ = _route(FIXTURES / FF2, MovementParams(side_kind=SideKind.NONE))
+    assert with_a_reach.reach_h == 19  # the path graph's, which is not hers to use
+    assert planner._run(with_a_reach, 60, 90, None).kind == MoveKind.WALK
+
+
+def test_both_ends_of_a_link_become_split_ends():
+    """(49, 57), marked left, links to (43, 54). The way back lands on (44, 50), which the path graph links already, so no
+    second link adds the far end: only the first link makes it a stop."""
+    built = Built([(44, 50, False, False), (43, 54, False, False), (49, 57, True, False)])
+    assert built.rg.teleport_links == {(built.n[49], built.n[43])}
+    assert built.rg.split_ends == {(built.p(49), -1), (built.p(43), +1)}
+    assert built.rg.side_landing(built.p(43), 43, +1) == (44, built.p(44))
 
 
 @pytest.mark.parametrize("name", [MARKED, LIMITS])
@@ -155,12 +168,12 @@ def test_gaps_closed_without_sources(name):
     gaps = {e for e, (kind, _) in _edges(crosses).items() if kind == EdgeKind.GAP}
     assert gaps and not [e for e, (kind, _) in _edges(rg).items() if kind == EdgeKind.GAP]
     assert rg.teleport_links == frozenset()
+    assert rg.split_ends == crosses.split_ends  # a closed gap's ends still stop her
     node = {n.minimap_position: n for n in rg.graph.nodes}
     assert {rg.gap_launch(node[u], node[v]) for u, v in gaps} == {None}
-    same_ends = rg.with_split_ends(crosses.split_ends)
     for index, px in _every_x(rg):
         for sign in (1, -1):
-            assert same_ends.side_landing(index, px, sign) == crosses.side_landing(index, px, sign)
+            assert rg.side_landing(index, px, sign) == crosses.side_landing(index, px, sign)
     sideways = {m.kind for m in _moves(rg, stops).values() if m is not None and m.direction in SIDEWAYS}
     assert sideways == {MoveKind.WALK, MoveKind.TELEPORT}  # on her platform she teleports as ever
 

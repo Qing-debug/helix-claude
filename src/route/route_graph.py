@@ -159,6 +159,8 @@ class RouteGraph:
         for u, v in links:
             sign = _sign(v.minimap_position[0] - u.minimap_position[0])  # a link leaves its platform by the end node
             split.update({(terrain.platform_index(u), sign), (terrain.platform_index(v), -sign)})
+        if not params.cross_gaps:
+            links = []  # the gaps are closed, but their ends still stop a side move
         typed += [(u, v, EdgeKind.GAP) for u, v in links]
         rg = cls(graph, terrain, align_px, reach_h, reach_v, params, frozenset(split), frozenset(links))
         for u, v, kind in typed:
@@ -175,8 +177,6 @@ class RouteGraph:
 
     def _teleport_links(self, typed: list[tuple[Node, Node, EdgeKind]]) -> list[tuple[Node, Node]]:
         """The gaps no edge in `typed` crosses and a side move does (H111), in the order found (`SideRule.links`)."""
-        if not self.params.cross_gaps:
-            return []
         return SIDE_RULES[self.params.side_kind].links(self, typed)
 
     def is_stop_end(self, node: Node, sign: int) -> bool:

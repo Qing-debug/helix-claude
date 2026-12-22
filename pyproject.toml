@@ -66,7 +66,7 @@ layers = [
     "src.route.moves | src.route.route_preview",
     "src.route.planner",
     "src.route.locate",
-    "src.route.route_graph",
+    "src.route.route_graph : src.route.side_rule",
     "src.route.terrain | src.route.ropes",
     "src.route.params | src.route.leg_log | src.route.character | src.route.step_log | src.route.bad_picture",
 ]
