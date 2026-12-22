@@ -26,6 +26,6 @@
 
 ## basedpyright baseline
 
-- `basedpyright` (a `tools/check.py` step) reports only errors that are not in `.basedpyright/baseline.json` (133 entries, counted 2026-12-14 at 6e14c2e; 144 when this was first written). Its `include` in `pyproject.toml` is `src`, `tests/input/input_fakes.py` and the two tools `tools/key_timing_check.py` and `tools/capture_load_window.py`.
+- `basedpyright` (a `tools/check.py` step) reports only errors that are not in `.basedpyright/baseline.json` (133 entries on 2026-12-22). Its `include` in `pyproject.toml` is `src`, `tests/input/input_fakes.py` and the two tools `tools/key_timing_check.py` and `tools/capture_load_window.py`.
 - When you fix a baselined error, a plain `basedpyright` run rewrites the baseline smaller: commit the rewritten file with your change (`tools/check.py` warns while it is uncommitted).
 - When code with a baselined error moves to another file, run `basedpyright --writebaseline` (it exits 1 even though it wrote) and check that the entry count did not rise. Don't use `--writebaseline` to hide a new error.
