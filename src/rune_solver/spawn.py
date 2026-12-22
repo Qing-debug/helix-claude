@@ -20,11 +20,11 @@ Differences from the character locator:
 The locator keeps no mutable state: `__init__` stores read-only arrays and every call works on locals, so the watch
 thread and the trip thread can call one locator at the same time (R8).
 
-`MIN_SCORE` is 0.75 (DES-B5a 2.3): the middle between the best wrong match measured (0.60) and the real icon with
-the character's dot 7.5 px beside it (0.90). `ICON_RGB` is the purple of the real icon's fill: the real icon showed at
-least 18 of its 25 purple pixels wherever it scored `MIN_SCORE`, the best wrong matches none. `RUNE_ICON` and
-`RUNE_MASK` are the real icon C12's `cut` wrote (`assets/rune/`), resolved from this file's location so they work from
-any working directory.
+`MIN_SCORE` is 0.75 (DES-B5a 2.3): between the best wrong match measured (0.67, with no purple pixel) and the real
+icon with the character's dot 7.5 px beside it (0.90). `ICON_RGB` is the purple of the real icon's fill: the real icon
+showed at least 18 of its 25 purple pixels wherever it scored `MIN_SCORE`, the best wrong matches none. `RUNE_ICON`
+and `RUNE_MASK` are the real icon C12's `cut` wrote (`assets/rune/`), resolved from this file's location so they work
+from any working directory.
 """
 
 from dataclasses import dataclass

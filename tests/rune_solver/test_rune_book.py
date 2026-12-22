@@ -117,3 +117,18 @@ def test_an_old_look_after_solved_changes_nothing():
     for last_s in (55, 60):
         assert book.see(_sighting(1, PLACE, 10, last_s, present=False)) is entry
         assert (entry.failed, entry.solved) == (frozenset(), (ANSWER, 60 * NS))
+
+
+def test_between_two_known_runes_the_newest_is_matched():
+    book = RuneBook()
+    old = book.see(_sighting(1, PLACE, 10, 50))
+    new = book.see(_sighting(2, (86, 12), 60, 70))
+    assert new is not old
+    assert book.see(_sighting(3, (84, 12), 90)) is new  # within 4 px of both
+
+
+def test_a_known_number_keeps_its_entry_however_far_it_moved():
+    """The watch follows a rune look by look; `see` may be asked only after several of them."""
+    book = RuneBook()
+    entry = book.see(_sighting(1, PLACE, 10))
+    assert book.see(_sighting(1, (89, 12), 10, 30)) is entry
