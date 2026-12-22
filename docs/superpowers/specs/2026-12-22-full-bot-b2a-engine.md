@@ -504,13 +504,13 @@ Parts: reaction 0.11 to 1.0 s, mean 0.23, counted from the read. Hold 0.06 to 0.
 | rope: two teleports and one jump off, no hook between them | 3 s | 3 × (0.1 + 3.5) + 1.35 = 12.2 s |
 | attack or cast, lock 0.9 s (default until M6) | 1.3 s | 1.0 + 0.41 + 0.1 + 0.9 + 1.35 = 3.8 s |
 | another potion or the loot key | 0.6 s | 1.0 (once per second) + 1.35 = 2.4 s |
-| rune: end of `idle(True)` to the step away | 8.5 s | about 14 s = guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5, when the panel could not be read (B5a §2.5); not the 9.5 s of §3.2 |
+| rune: end of `idle(True)` to the step away | 8.5 s | about 14 s = guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5, when the panel could not be read (B5a §2.5; §3.2 of the design) |
 | after a failed position read | poll 0.05 s each | 10 s, then the run ends (H152) |
 | hold (row 1) | until readable | 10 s, then the run ends |
 
 In a rare rune try HP is not looked at for up to about 19 s: such a wait after arrows that were sent, then the step and the look (B5a, B5b §2.4). The 80 % HP before the interact key carries both; the largest fall measured on the first map is 5 % in 14 s (DES-B2R, answer 5). Judging a try and stepping away costs 1.7 s after a failed try, 3.1 s once after a solved one (B5a, S4).
 
-§3.2 says "at worst about 3 s"; that is the usual upper end for Kanna, not the limit (P7). The 50 % threshold carries the difference. Nothing shortens a move for a potion: that would need a second sender (option D, rejected).
+§3.2 gives these limits (P7); the usual upper end for Kanna is about 3 s. The 50 % threshold carries the difference. Nothing shortens a move for a potion: that would need a second sender (option D, rejected).
 
 **From "stop" (F12 or any cause) to the last key up.** `stop_now` releases at once and then every 50 ms until `run` returns.
 

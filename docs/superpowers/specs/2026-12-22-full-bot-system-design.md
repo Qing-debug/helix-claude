@@ -848,7 +848,7 @@ class ScreenFrame:
 @dataclass(frozen=True)
 class Overlay:
     box: Box
-    first_seen_ns: int                # the picture with the first change at this place; it is listed from that picture on, and a fade-in does not start it again (§4.1)
+    first_seen_ns: int                # the picture with the first change at this place; it is listed from the second picture on that shows it, and a fade-in does not start it again (§4.1)
     kind: Literal["unknown", "death", "rune_panel", "known"]
     name: str                         # the entry of the known-windows file for "known"; "whisper" for an unknown one that is a whisper line (O20); else ""
 @dataclass(frozen=True)
@@ -1189,7 +1189,7 @@ class FarmExtras: ...                                           # implements Run
 class CastRecord:      skill: str; key: str; why: Literal["attack", "move_attack", "keep_up", "place"]; done_ns: int | None; error: str | None       # done_ns None when the send failed
 class DrinkRecord:     what: Literal["hp", "mp"]; before: float; done_ns: int | None; error: str | None
 class RuneVisitRecord: rune: int; first_seen_ns: int; end_ns: int; rounds: int; tries: int; outcome: str            # t_ns = the visit's start; outcome = AttemptOutcome.value
-class HudRecord:       hp: float | None; mp: float | None; exp: float | None; level: int | None; exp_points: int | None      # at a change of 5 % and at least every 10 s, so the yardstick can be computed from the file
+class HudRecord:       hp: float | None; mp: float | None; exp: float | None; level: int | None; exp_points: int | None      # at a change of 5 %, at a new level, when a field becomes None or readable again, and 1 s after the last one (B9 S1), so the yardstick can be computed from the file
 class SafetyRecord:    cause: str; detail: str; first: bool     # lap, leg = -1 when it comes from a watch
 class MeasureRecord:   measurement: str; step: int; action: str; done_ns: int | None; error: str | None; data: Mapping[str, float | str]     # one per key or wait of a plan; measurement = "M5"; lap = 0, leg = 0
 FarmRecord = CastRecord | DrinkRecord | RuneVisitRecord | HudRecord | SafetyRecord | MeasureRecord
