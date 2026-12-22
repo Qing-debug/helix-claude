@@ -32,10 +32,10 @@ from returns.result import Failure, Result, Success
 def _main_checkout(root: Path) -> Path:
     """The main checkout that `root` belongs to: a git worktree has a file `.git` that names a folder in the main one's
     `.git`; anything else is its own main checkout."""
-    try:
-        text = (root / ".git").read_text(encoding="utf-8")
-    except (OSError, ValueError):
+    git = root / ".git"
+    if not git.is_file():
         return root
+    text = git.read_text(encoding="utf-8")  # an error stops the import: a guess could name a folder without the block
     git_dir = Path(os.path.abspath(root / text.removeprefix("gitdir:").strip()))
     if text.startswith("gitdir:") and git_dir.parent.name == "worktrees" and git_dir.parents[1].name == ".git":
         return git_dir.parents[2]
@@ -50,6 +50,7 @@ _CLEARED = "needs_look_cleared"
 _STOP = "stop_now"
 _LOCK = "needs_look.lock"
 _TRIES, _PAUSE_S = 10, 0.05  # [first values]
+_END_TRIES = 40  # 2 s: whoever has the lock may be removing this run's note, so an end must outlast it [first value]
 RUNNING_S = 120.0  # a note "running" younger than this may be a run that is going on [first value]
 QUIET_S = 30.0  # so may one whose run folder was written this recently (farm.jsonl: every 10 s) [first value]
 
@@ -126,10 +127,10 @@ def _write(path: Path, fields: dict[str, object], mode: Literal["wb", "xb"]) -> 
         os.fsync(file.fileno())
 
 
-def _tries() -> Iterator[None]:
+def _tries(count: int | None = None) -> Iterator[None]:
     """The turns of an action on the note: Windows refuses to replace or remove a file while anybody reads it. Every
     turn reads the note anew, because it may be another run's by then."""
-    for attempt in range(_TRIES):
+    for attempt in range(count or _TRIES):
         if attempt:
             time.sleep(_PAUSE_S)
         yield
@@ -200,11 +201,12 @@ def read_needs_look(state_dir: Path = STATE_DIR) -> NeedsLook | None:
 
 def complete_needs_look(run_folder: Path, code: int, reason: str | None, detail: str, look: str, picture: Path | None,
                         state_dir: Path = STATE_DIR) -> Result[None, str]:
-    """The run's end needs a look: its note gets the state "ended". A damaged or missing note is written anew. After a
-    Failure the old content stays, and it blocks as well; `needs_look.json.tmp` then holds what could not be put there."""
+    """The run's end needs a look: its note gets the state "ended". A damaged or missing note is written anew. A Failure
+    leaves the old content, which blocks as well. After one caused by a reader `needs_look.json.tmp` holds the end; when
+    the lock was busy or the note could not be opened nothing is written, and the end is only in the log and `stop.json`."""
     path, tmp = state_dir / _NOTE, state_dir / f"{_NOTE}.tmp"
     fault: object = None
-    for _ in _tries():
+    for _ in _tries(max(_TRIES, _END_TRIES)):
         try:
             with _locked(state_dir):
                 raw = _read(path)

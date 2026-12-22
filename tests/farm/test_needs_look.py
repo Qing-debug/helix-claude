@@ -202,6 +202,14 @@ def test_the_folder_that_cannot_be_made_refuses_the_start(state, run):
     assert "could not be written" in text_of(mark_running(str(run), state))
 
 
+def test_a_note_that_cannot_be_written_refuses_the_start(state, run, monkeypatch):
+    def full_disk(_fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full_disk)
+    assert "could not be written" in text_of(mark_running(str(run), state))
+
+
 # --- reading --------------------------------------------------------------------------------------------------------
 
 def test_no_file_is_none(state):
@@ -287,6 +295,28 @@ def test_replace_gives_up_and_leaves_running(state, run):
     with held_open(state / NOTE, lambda done: done.wait(5)):
         assert "needs_look.json" in text_of(end(run, state))
     assert (state / NOTE).read_bytes() == before
+
+
+def test_an_end_outlasts_a_clear_on_a_slow_disk(state, run, monkeypatch):
+    """The clear has the lock and will remove the "running" note: an end that gave up now would be lost, and the next
+    start allowed."""
+    mark_running(str(run), state)
+    real, copying = os.fsync, threading.Event()
+    other = threading.Thread(target=clear_after_person_looked, args=(state,))
+
+    def slow(fd: int) -> None:
+        if threading.current_thread() is other:
+            copying.set()
+            time.sleep(0.8)
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", slow)
+    other.start()
+    assert copying.wait(5)
+    answer = end(run, state)
+    other.join(5)
+    assert answer == Success(None)
+    assert_ended(state, run)
 
 
 def test_remove_waits_for_a_reader(state, run):
@@ -504,6 +534,12 @@ def test_agent_clear_without_a_second_look(state, run, changed):
     assert datetime.now(UTC) - datetime.fromisoformat(str(copy["cleared_at"])) < timedelta(seconds=10)
 
 
+def test_agent_clears_an_ended_note_at_once(state, run):
+    (run / "end.png").write_bytes(b"x")
+    put(state, fields(run, written_at=ago(5)))
+    assert clear_after_agent_look("x", None, state) == Success(None)
+
+
 def test_agent_clear_keeps_every_field(state, run):
     old = fields(run, reason="unknown_window", code=20, look="not clear: window 3x2 at (5, 6)", picture="C:/e.png")
     put(state, old, 600)
@@ -660,6 +696,17 @@ def test_state_dir_is_the_main_checkouts(tmp_path, monkeypatch):
     assert needs_look._main_checkout(tree) == tree
 
 
+def test_a_git_file_that_cannot_be_read_is_no_guess(tmp_path, monkeypatch):
+    (tmp_path / ".git").write_text("gitdir: x")
+
+    def refused(*_args: object, **_more: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", refused)
+    with pytest.raises(PermissionError):
+        needs_look._main_checkout(tmp_path)
+
+
 def test_the_real_state_dir():
     here = Path(needs_look.__file__).resolve().parents[2]
     assert STATE_DIR == needs_look._main_checkout(here) / "data" / "farm"
@@ -701,6 +748,18 @@ def test_command_clear(state, run, capsys):
     assert out.index("Lie Detector") < out.index("Cleared")
     assert saved(run / CLEARED)["second"] == "a shop notice"
     assert main(["clear", "--cause", "again"], state) == 1
+
+
+def test_command_prints_the_rules_before_it_acts(state, capsys, monkeypatch):
+    printed = []
+
+    def act(*_args: object) -> Result[None, str]:
+        printed.append(capsys.readouterr().out)
+        return Success(None)
+
+    monkeypatch.setattr(needs_look, "clear_after_agent_look", act)
+    assert main(["clear", "--cause", "x"], state) == 0
+    assert "Only Hong" in printed[0]
 
 
 @pytest.mark.parametrize("argv", [[], ["clear"], ["delete"], ["show", "--cause", "x"]], ids=str)
