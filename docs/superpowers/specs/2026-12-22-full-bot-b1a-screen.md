@@ -76,11 +76,11 @@ The re-find every 22 s (`MINIMAP_POSITION_RECALC_S`) uses the same path and keep
 | `minimap_dy` | (33, 73): 33 with the small minimap, **73 with the full one, whose header shows the map's name** | [M] 457 of 458 pictures fit exactly one of the two; the design knows only 33 (proposed change P2) |
 | `landmark_box`, `landmark.png`, `landmark_mask.png` | the menu icon row, box (325, 730, 579, 752), 1,393 pixels that are the same in every picture | [M] |
 | `landmark_tol`, `landmark_min` | 24 grey levels in every channel; 0.90 of the pixels | [M]: score 1.0 in 457 of 458 pictures (the other, 00327, has a minimap but no HUD at either place: `hud_seen` false is right), at most 0.68 when shifted by 1 px |
-| `hp`: `number_box`, `bar_x`, `bar_rows`, `fill` | (604, 717, 766, 725); 589 to 786; rows 716 and 727; max - min of the channels at least 100 | [M] |
+| `hp`: `number_box`, `bar_x`, `bar_rows`, `fill` | (604, 717, 766, 725); 589 to 786; rows 716 and 727; max - min of the channels at least 60 (B1a-U2R I2: at 100 the pale flash of a hit reads as an empty bar) | [M] |
 | `mp`: the same | (604, 738, 766, 746); 589 to 786; rows 737 and 747; at least 100 | [M] |
 | `exp`: the same | (600, 759, 766, 766); 8 to 1358, as part of 1366; rows 758 and 766; at least 100 | [M] |
 | `level_box` | (28, 731, 60, 746); a two-digit level fills it, three digits need a wider box | [M]; three digits: open |
-| `white_min` | 200 for HP, MP, EXP; 170 for the level (smooth edges) | [M] |
+| `white_min` | 245 for HP, MP, EXP (B1a-U2R I2: the digits are 255, the fill's bright end and the pale flash 200 to 244); 170 for the level (smooth edges) | [M] |
 | `fonts` | `hpmp`, `exp`, `level`: glyph name to bit rows | [M], below |
 | `exact_boxes` | what the recorder saves without loss (2.8) | [M] |
 | `gauges` | class key to (`KitSkill.id` to `GaugeSpec(box, axis, fill)`); empty in P1 | [D] |
@@ -97,9 +97,9 @@ State kept between pictures: `origin` (game top left in screen px) or `None`, `d
 2. None fits, and the last scan is at least 1.0 s [F] old: score every dy from 0 to 140 (about 17 ms). The best one counts when it is at least 0.98. So a minimap style nobody has seen still anchors (this settles O3 for the height).
 3. Nothing fits: the origin stays the last one, or, if there is none, `(x1 - 12, y1 - 33)` is **not** guessed: `game_box=None`.
 4. `minimap_box` is `None`: origin stays; the landmark is scored there.
-5. An origin whose 1366x768 does not lie fully inside the picture (window half off the screen) counts as "nothing fits".
+5. An origin whose 1366x768 does not lie fully inside the picture (window half off the screen) counts as "nothing fits". A kept origin is dropped (`game_box=None`) when the monitor has become smaller than it (B1a U3).
 
-`minimap_seen = minimap_box is not None`. `hud_seen` = landmark score at the origin is at least 0.90 **and** `hp is not None`. The second half makes a window that covers only the bars count as covering the HUD. `game_box` = origin + size.
+`minimap_seen = minimap_box is not None`. `hud_seen` = landmark score at the origin is at least 0.90 **and** `hp is not None` (as read, before the guard against overlays: a box that only reaches the bar's place does not cover the game). The second half makes a window that covers only the bars count as covering the HUD. `game_box` = origin + size.
 Switching the minimap's style moves the minimap but not the game window (wild boar: minimap y 301 to 261, game top 228 before and after [M]); rule 1 follows it in the same picture.
 The user can drag the minimap away from the corner; then no dy fits, `hud_seen` stays false and the start is refused by step 11b. Not handled further.
 
@@ -120,14 +120,14 @@ Speed: 6.6 ms for all three texts and bars in plain Python [M]. `HudWatch` skips
 |---|---|---|
 | `hp` | a) number read and at most 0.03 from the bar: the number. b) number read, up to 0.15 [F] from the bar, and its maximum is the maximum of the last picture that passed a): the number, because the bar runs after the number for a moment (0.473 against 0.381 in picture 00864 [M]). c) number not read, but it reads when **one** glyph is left out whose columns lie within 9 px of the bar's end (the only known cause of an unreadable number is the bright end of the fill touching a digit), what is left still has the slash and the maximum of the last picture that passed a) (when the left-out glyph belongs to the maximum: its other digits), the bar's `misfit` is at most 4 and its fraction from 0.05 to 1: the bar | `None` |
 | `mp` | the same three | `None` |
-| `exp` | the printed percentage when the text reads, else the bar when its `misfit` is at most 4 | `None` |
-| `exp_points` | text read, percentage below 100.00, and percentage and bar at most 0.005 apart, **and** number / percentage is at most 2 % from the same quotient of the last accepted reading, or the level changed, or there is none yet. For percentages under 1 % the quotient test is left out (rounding) | `None` |
+| `exp` | the printed percentage when the text reads | `None` |
+| `exp_points` | text read and centred on the bar (first plus last lit column within 2 of the two ends of `scale` added up: a hidden first digit moves it by 6 or more, B1a-U2R I1), percentage below 100.00, and percentage and bar at most 0.005 apart, **and** number / percentage is at most 2 % from the same quotient of the last accepted reading, or the level changed, or there is none yet. For percentages under 1 % the quotient test is left out (rounding) | `None` |
 | `level` | see below | `None` |
-| `dead` | `True`: HP number read as `0/max` while the bar's fraction is under 0.02 (a window that leaves only `0/2268` of `100/2268` would else read as death), or `WindowLook.death_window`. `False`: `hp` above 0 and no death window. | `None` |
+| `dead` | `True`: HP number read as `0/max` while the bar's fraction is under 0.02 and its `misfit` is at most 4 (a window that leaves only `0/2268` of `100/2268` would else read as death), or `WindowLook.death_window`. `False`: `hp` above 0 and no death window. | `None` |
 
 **A bar alone never says 0.** A window over the bar has no coloured columns and would read as fraction 0 with misfit 0, which would end the run as `died`. So rule c) starts at 0.05 and death needs the printed 0 with an empty bar beside it.
 **A window that covers the right part of the bars looks like a shorter bar:** in picture 00255 HP and MP both read 0.381 with misfit 0 and only one digit is left of each number [M]. Rule c) refuses that picture, because more than one glyph is missing. A light window has `on` pixels of its own, so counting them does not help: with an earlier rule c) that did so, 139 of 1,488 random covers gave an HP wrong by more than 0.05; a rough version of the present rule, without the check of the maximum, left 17 [M, DES-B1R]. (Looking for the bright end of the fill instead does not work: it was found in only 139 of 228 good pictures [M].)
-Results [M]: HP number 423 of the 456 pictures in which the HUD was uncovered (in the rest the fill's end touches a digit, and the bar is used), MP 456, EXP 456. The two others are 00255 (covered from x 660 on) and 00327 (no HUD).
+Results [M]: HP number 423 of the 456 pictures in which the HUD was uncovered (in the rest the fill's end touches a digit, and the bar is used), MP 456, EXP 456. The two others are 00255 (covered from x 660 on) and 00327 (no HUD). With the limits 245 and 60 the HP number is not readable in 2 of 1,441 anchored pictures (00255 and 00322, both covered or dimmed; B1a-U2R).
 
 **Level.** Same box method, but this font has smooth edges, so a digit has a few stored variants, and a shape counts only when it differs from one of them by at most 3 pixels (variants of one digit differ by 1 to 3, different digits of the same width by 36 to 38 [M, DES-B1R]). When it is that near to two different digits: `None`. A wider tolerance would read an 8 as a 6 (about 6 pixels apart). Known from pictures: 1, 2, 4, 5, 6 (sampled sets) and 3 (2026-12-22 screens). **0, 7, 8 and 9 have never been seen**: a shape that matches nothing gives `None`. `level` is given only when two pictures in a row read the same.
 The recorder's pictures bring the missing digits; `python -m src.screen.layout learn <recording> --level N` adds a shape, a new digit or one more variant of a known one, after an agent has looked at the crop it writes. With `level` unknown, `exp_gain` gives `None`, so this must be finished for her levels before the gate (part 5, F2).
@@ -158,6 +158,8 @@ class GameCut:                           # the game picture with its title bar; 
     anchored: bool
 ```
 
+`look` runs after the reading and before the guard of U3; `anchored` is `HudState.anchor_ok` of the picture, because `hud_seen` is judged before the guard too (2.3). `GameCut.minimap_box` is `None` also when the minimap does not lie inside the cut (the game moved and its HUD is covered at the new place, so the old origin stays) (B1a U3).
+
 `HudWatch.__init__` keeps the signature of §4.11 and gets one more keyword at the end, `windows: WindowFinder | None = None`. `None` = `NoWindows` until B1b is built; B1b changes that default to its own finder.
 With `NoWindows` every state has `title_active=None`, so `unsure` always gives a reason and no key can go out by mistake.
 B1b gets: every picture's `GameCut`, also while the minimap is covered (cut at the last known place); picture times 0.2 to 0.3 s apart, with gaps up to 2 s at a rune burst; the layout; the recordings of part 1 and the format of 2.8. Budget for `look`: at most 60 ms per picture [F], so that hud-watch stays under half of the period.
@@ -167,7 +169,7 @@ The saved form is not exact outside `exact_boxes` (JPEG, 2.8), so B1b's threshol
 
 - **`start()`** gives `Failure` when: already started once; the holder has no `screen_new`; `screen_period_s` is `None` ("the whole-monitor picture is switched off"). Else it starts a daemon thread. Whoever wants pictures sets `shared.screen_period_s` before that (`record_game`, `make_farm_session`).
 - **Loop:** wait on `screen_new` for a picture with another `t_ns` than the last, at most 0.5 s; leave the lock; if there is one, `state = step(frame)`, store state and cut under the watch's own condition, `notify_all()`, then `on_state(state)`; then `beat()`. So `beat` comes at least every 0.5 s plus one step. Pictures that came while a step ran are skipped, the newest is taken. No lock is held during `step` or a callback.
-- **`step(frame)`** = anchor (2.3), readings (2.4), cut, `windows.look`, `HudState`. It keeps state (origin, last level, quotient, last text arrays), so pictures must come in order of time. A test or a replay uses `step` on an object that was never started; `latest`, `cut` and `wait_newer` are fed by it too.
+- **`step(frame)`** = anchor (2.3), readings (2.4), cut, `windows.look`, `HudState`. The places the guard of U3 looks at come from the layout (`scale` across, 7 rows above the upper and 5 below the lower of `bar_rows`: HP (589, 709, 786, 732), MP (589, 730, 786, 752), EXP (0, 751, 1366, 771)), and the level is guarded the same way (`level_box`: `level=None` under a window, because a hidden second digit reads 51 as 5) (B1a U3). It keeps state (origin, last level, quotient, last text arrays), so pictures must come in order of time. A test or a replay uses `step` on an object that was never started; `latest`, `cut` and `wait_newer` are fed by it too.
 - **Failure:** any exception in `step` or a callback: `on_error("<Type>: <text>")` once, traceback on the terminal, the thread ends. `latest()` keeps the last state, which gets old. An exception from `on_error` itself is printed and dropped.
 - **`stop()`:** sets the stop flag, wakes the holder's condition and its own, joins for at most 1 s, not when called on hud-watch itself. A second call does nothing.
 - **`wait_newer(after_ns, timeout_s)`** waits on the watch's own condition and measures its time-out with `time.monotonic`. `None` at once after `stop()` or a failure.
@@ -288,6 +290,7 @@ Done: green, and a script run over all pictures of the two recordings (local, `s
 **U3. `HudWatch`. Subtle: threads.** Files: `watch.py`, `windows.py` (adds `NoWindows`). Uses U1, U2; stand-in for the capture: a holder and a thread that publishes pasted pictures.
 Tests: `test_both_minimap_styles_anchor`; `test_unknown_style_found_by_scan`; `test_window_moved_new_origin_same_picture`; `test_covered_minimap_keeps_origin`; `test_covered_hp_bar_makes_hud_unseen`; `test_expect_without_a_cut_is_not_queued`; `test_half_off_screen_is_not_anchored`; `test_beat_without_pictures`; `test_wait_newer_*` (in time, time-out, stop, failure); `test_exception_in_callback_reports_once_and_ends`; `test_stop_twice_and_from_callback`; `test_start_refused_when_period_is_off`; `test_expect_reaches_finder_and_queue_in_cut_px`; `test_live_and_step_give_equal_states`.
 Done: green 20 times in a row; a run over the two recordings (local, slow) has `anchor_ok` in every picture that part 1 calls usable.
+Guard against a window over a bar's left part (B1a-U2R; U3 holds it, `HudWatch.step`): when an overlay of any kind but `death` overlaps the HP bar's place (game px 589, 709, 786, 732), the state has `hp=None`, and `dead=None` unless `death_window`. The same for `mp` and its place, and for `exp`, `exp_points` and theirs. Test with a scripted finder: picture 1 `0/2268` and no overlay, picture 2 the same with an overlay over the bar: `dead` True, then None, so `DIED` (two states) never holds.
 
 **U4. Recorder. Subtle: data on disk.** File: `record.py`. Stand-in: a `HudWatch` fed through `step`.
 Tests: `test_round_trip_states_equal`; `test_cut_off_last_record_is_skipped`; `test_low_space_keeps_60_s_and_all_older_full_pace`; `test_start_below_limit_is_short_mode`; `test_write_error_one_line_and_end`; `test_covered_only_10_s`; `test_full_pace_hours_leaves_gaps_out`; `test_expects_round_trip`; `test_replayed_expect_box_lies_on_the_panel_after_a_move`; `test_never_deletes_outside_its_folder`; `test_export_writes_png`.

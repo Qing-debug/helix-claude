@@ -385,13 +385,22 @@ def test_place_of_the_hp_bar(box, covers):
     assert (state.hp is None) is covers
 
 
-def test_window_over_the_hp_bar_makes_the_hud_unseen():
-    """What `look` is told was said before its answer; the state and the cut that readers get agree."""
-    finder = ScriptedFinder(sees(over(HP_PLACE)))
+def test_effects_over_the_hp_bars_place_do_not_cover_the_game():
+    """Skill effects one after the other, each listed for a moment, whose boxes reach the bar while the number reads: the
+    HP is not told, but the game is not covered. Else `UNKNOWN_WINDOW` would add them up to its 1.0 s."""
+    finder = ScriptedFinder(*(sees(over(HP_PLACE, first_seen_ns=(n - 1) * PERIOD_NS)) for n in range(1, 8)))
     watch = new_watch(windows=finder)
-    state = watch.step(frame(UNCOVERED))
+    for n in range(1, 8):
+        state = watch.step(frame(UNCOVERED, n))
+        assert (state.hud_seen, state.anchor_ok, watch.cut().anchored) == (True, True, True)
+        assert (state.hp, state.dead) == (None, None)
+    assert finder.anchored == [True] * 7
+
+
+def test_window_that_hides_the_hp_number_makes_the_hud_unseen():
+    watch = new_watch(windows=ScriptedFinder(sees(over((660, 600, 1000, 760)))))
+    state = watch.step(frame("wb-00255"))
     assert (state.minimap_seen, state.hud_seen, state.anchor_ok, watch.cut().anchored) == (True, False, False, False)
-    assert (finder.anchored, finder.cuts[0].anchored) == ([True], True)
 
 
 def test_half_a_level_would_read_as_another_one():
@@ -501,6 +510,26 @@ def test_on_error_that_raises_is_printed_and_dropped(live, capsys, monkeypatch):
     watch._thread.join(PATIENCE_S)
     assert (watch._thread.is_alive(), died) == (False, [])
     assert capsys.readouterr().err.count("RuntimeError: again") >= 2
+    assert answers_none_at_once(watch)
+
+
+def test_failure_is_reported_when_the_console_is_broken(live, monkeypatch):
+    class Broken:
+        def write(self, *_):
+            raise OSError("the console is gone")
+
+        def flush(self):
+            pass
+
+    def broken(state):
+        raise ValueError("no")
+
+    monkeypatch.setattr(threading, "excepthook", lambda _: None)
+    watch, reader, publish = live(on_state=broken)
+    monkeypatch.setattr("sys.stderr", Broken())
+    publish(frame(UNCOVERED, 1))
+    watch._thread.join(PATIENCE_S)
+    assert reader.errors == ["ValueError: no"]
     assert answers_none_at_once(watch)
 
 

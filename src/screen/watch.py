@@ -118,12 +118,12 @@ class HudWatch:
             while not self._ended.is_set():
                 last_ns = self._turn(last_ns)
         except Exception as error:
-            traceback.print_exc()
             self._end()
             try:
                 self._on_error(f"{type(error).__name__}: {error}")
             except Exception:
                 traceback.print_exc()
+            traceback.print_exc()            # last: on a broken console it raises, and the end would go unreported
 
     def _turn(self, last_ns: int | None) -> int | None:
         """Waits for one picture and hands its state on. A method of its own, so that nothing keeps the picture (6 MB)
@@ -152,9 +152,11 @@ class HudWatch:
         if self._origin is not None:
             cut = self._cut_of(frame, self._origin)
             readings, self._memory = read_hud(cut.bgr[cut.game_y:], self._layout, self._memory)
-        hud_fits = score >= self._layout.landmark_min
         minimap_seen = frame.minimap_box is not None
-        anchored = minimap_seen and hud_fits and readings.hp is not None
+        # From the reading, not from the guarded `hp` below: an overlay box that only reaches the bar's place (a skill
+        # effect) covers nothing when the number still reads, and must not count as "the game is covered".
+        hud_seen = score >= self._layout.landmark_min and readings.hp is not None
+        anchored = minimap_seen and hud_seen
         if cut is not None:
             cut = replace(cut, anchored=anchored)
         look = self.windows.look(cut, anchored=anchored)
@@ -165,15 +167,13 @@ class HudWatch:
         hp = None if over["hp"] else readings.hp
         width, height = self._layout.size
         state = HudState(
-            t_ns=frame.t_ns, minimap_seen=minimap_seen, hud_seen=hud_fits and hp is not None,
+            t_ns=frame.t_ns, minimap_seen=minimap_seen, hud_seen=hud_seen,
             game_box=None if self._origin is None else _moved((0, 0, width, height), self._origin),
             title_active=look.title_active, hp=hp, mp=None if over["mp"] else readings.mp,
             exp=None if over["exp"] else readings.exp, level=None if over["level"] else readings.level,
             exp_points=None if over["exp"] else readings.exp_points,
             dead=True if look.death_window else None if over["hp"] else readings.dead,
             overlays=look.overlays, summons={})
-        if cut is not None:
-            cut = replace(cut, anchored=state.anchor_ok)         # `look` could only be told what was known before it
         with self._new:
             self._state, self._cut = state, cut
             self._new.notify_all()
