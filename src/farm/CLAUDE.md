@@ -1,8 +1,10 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and the record types of `farm.jsonl`.
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file, the record types of `farm.jsonl`, a map's draft and a plan's score.
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
+- `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
+- `plan_score.py` (§2.6 B): `score_plan` ranks plans for one map and class. Move attacks cost time and count no kill. `moves_to` = mean moves on the way to each stop; None = one each.
 - `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. `validate_farm`, `farm_notes`: not built yet (U2).
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 

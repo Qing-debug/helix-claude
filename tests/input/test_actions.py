@@ -1,4 +1,5 @@
 """Tests for src/input/actions.py (plan A, Task P3; contracts C1, C3, C4)."""
+import hashlib
 import itertools
 import math
 import random
@@ -7,9 +8,14 @@ import numpy as np
 import pytest
 from returns.pipeline import is_successful
 
-from src.input.actions import Plan, drop, jump, jump_off, sequence, tap, teleport, walk
+from src.input.actions import Plan, cast, drop, jump, jump_off, sequence, switch_window, tap, teleport, walk
+from src.input.harness import realism
+from src.input.harness.analyze import load_run, match_delivery
 from src.input.protocol import Key, Step, transitions, validate_schedule
 from src.input.timing import TimingModel, TimingType
+
+from input_fakes import write_run  # tests/input/input_fakes.py
+from test_realism import events_for, plan_row  # one commands.jsonl row, and its key events delivered perfectly
 
 ALL_KEYS = [Key.LEFT, Key.RIGHT, Key.UP, Key.DOWN, Key.E, Key.ALT, Key.SPACE]
 SEEDS = range(1000)
@@ -444,3 +450,237 @@ def test_plans_are_deterministic_for_a_seed():
 def test_transitions_of_a_plan_match_its_key_events():
     p = tap(StubModel(hold=100.0), Key.E)
     assert transitions(p.steps) == [(0, Key.E, True), (1000, Key.E, False)]
+
+
+# ---------------------------------------------------------------- the old actions keep their plans
+
+# name -> (the builder with its default keys, SHA-256 of its 200 seeded plans). Recorded at eae7f0c, before the keys
+# became arguments and `cast` and `switch_window` shared their code (B4-U4). A changed digest means that a draw, its
+# order, a step or a sample of an old action moved: the soak's seeded runs and the simulator's figures move with it.
+RECORDED = {
+    "tap": (lambda m: tap(m, Key.SPACE), "fd6ec4d29e012399"),
+    "jump": (lambda m: jump(m), "90f3b4c2a985dab3"),
+    "teleport": (lambda m: teleport(m, Key.LEFT), "9f98e51c819c839f"),
+    "drop": (lambda m: drop(m), "60212f4d048c8d24"),
+    "jump_off": (lambda m: jump_off(m, Key.RIGHT), "2ca157d33d0e08a7"),
+    "walk": (lambda m: walk(m, Key.LEFT, 900.0).unwrap(), "3068b24280e6bd74"),
+    "sequence": (lambda m: sequence(m, [Key.LEFT, Key.UP, Key.UP, Key.RIGHT, Key.UP, Key.DOWN, Key.DOWN,
+                                        Key.LEFT]).unwrap(), "c97b2bd100e38892"),  # 46 of the 200 have a clipped hold
+}
+
+
+def _recorded_line(plan, draws):
+    steps = [(s.delta_100us, int(s.mask)) for s in plan.steps]
+    samples = [(s.type.value, round(s.ms, 6), s.index, s.wire_100us, s.step_from, s.step_to) for s in plan.samples]
+    return f"{plan.name} {steps} {samples} {draws}"
+
+
+@pytest.mark.parametrize("name", RECORDED)
+def test_default_keys_give_todays_plans(name):
+    build, recorded = RECORDED[name]
+    lines = []
+    for seed in range(200):
+        m = TimingModel(np.random.default_rng(seed))
+        lines.append(_recorded_line(build(m), m.draws))
+    assert hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16] == recorded, lines[0]
+
+
+# ---------------------------------------------------------------- the class's own keys
+
+
+def test_a_move_is_pressed_with_the_key_it_is_given():
+    def chord(arrow, key):
+        return [arrow, arrow | key, arrow, Key(0)]
+
+    assert masks(teleport(StubModel(), Key.LEFT, key=Key.V)) == chord(Key.LEFT, Key.V)
+    assert masks(drop(StubModel(), jump=Key.C)) == chord(Key.DOWN, Key.C)
+    assert masks(jump_off(StubModel(), Key.RIGHT, jump=Key.C)) == chord(Key.RIGHT, Key.C)
+    assert masks(jump(StubModel(), key=Key.C)) == [Key.C, Key(0)]
+
+
+# ---------------------------------------------------------------- cast
+
+
+def test_cast_is_one_press_with_a_drawn_hold():
+    m = StubModel(start_draws=4, hold=116.04)
+    p = cast(m, Key.Q).unwrap()
+    assert p.name == "cast"
+    assert p.steps == (Step(0, Key.Q), Step(1160, Key(0)))
+    assert [(s.type, s.ms, s.index, s.step_from, s.step_to) for s in p.samples] == [(TimingType.HOLD, 116.04, 4, 0, 1)]
+    assert m.draws == 5
+    assert_plan_ok(p)
+
+
+def test_cast_with_an_arrow_holds_the_arrow_around_the_key():
+    m = StubModel(start_draws=3, chord_offset=25.0, hold=110.0, release_lag=12.5)
+    p = cast(m, Key.Q, hold_with=Key.LEFT).unwrap()
+    assert p.name == "cast"
+    assert p.steps == (
+        Step(0, Key.LEFT),
+        Step(250, Key.LEFT | Key.Q),
+        Step(1100, Key.LEFT),
+        Step(125, Key(0)),
+    )
+    assert [(s.type, s.index) for s in p.samples] == [
+        (TimingType.CHORD_OFFSET, 3),
+        (TimingType.HOLD, 4),
+        (TimingType.RELEASE_LAG, 5),
+    ]
+    assert m.draws == 6
+    assert_plan_ok(p)
+
+
+def test_cast_keeps_a_given_hold_exactly_and_logs_no_sample_for_it():
+    m = StubModel()
+    p = cast(m, Key.Q, hold_ms=432.1).unwrap()
+    assert p.steps == (Step(0, Key.Q), Step(4321, Key(0)))
+    assert p.samples == ()
+    assert m.draws == 0
+
+    m = StubModel(chord_offset=25.0, release_lag=12.5)
+    p = cast(m, Key.Q, hold_with=Key.RIGHT, hold_ms=432.1).unwrap()
+    assert deltas(p) == [0, 250, 4321, 125]
+    assert [(s.type, s.index, s.step_from, s.step_to) for s in p.samples] == [
+        (TimingType.CHORD_OFFSET, 0, 0, 1),
+        (TimingType.RELEASE_LAG, 1, 2, 3),
+    ]
+    assert m.draws == 2
+    assert_plan_ok(p)
+
+
+@pytest.mark.parametrize("hold_ms, wire_100us", [(0.1, 1), (6553.5, 65_535)])
+def test_cast_takes_the_shortest_and_the_longest_hold_a_step_can_carry(hold_ms, wire_100us):
+    for hold_with in (None, Key.UP):
+        p = cast(StubModel(), Key.Q, hold_with=hold_with, hold_ms=hold_ms).unwrap()
+        assert wire_100us in deltas(p)
+        assert_plan_ok(p)
+
+
+NOT_A_CAST = {
+    "no key": (Key(0), {}, "one key"),
+    "two keys": (Key.Q | Key.W, {}, "one key"),
+    "a key that does not exist": (Key(1 << 80), {}, "one key"),
+    "Alt + F4 closes the game": (Key.F4, {"hold_with": Key.ALT}, "arrow"),
+    "Ctrl + Esc opens the Start menu": (Key.ESC, {"hold_with": Key.CTRL}, "arrow"),
+    "a letter held": (Key.Q, {"hold_with": Key.W}, "arrow"),
+    "two arrows held": (Key.Q, {"hold_with": Key.LEFT | Key.UP}, "arrow"),
+    "nothing held": (Key.Q, {"hold_with": Key(0)}, "arrow"),
+    "the held arrow itself": (Key.LEFT, {"hold_with": Key.LEFT}, "LEFT"),
+    "hold nan": (Key.Q, {"hold_ms": math.nan}, "hold_ms"),
+    "hold inf": (Key.Q, {"hold_ms": math.inf}, "hold_ms"),
+    "hold 0": (Key.Q, {"hold_ms": 0.0}, "hold_ms"),
+    "hold below 0": (Key.Q, {"hold_ms": -100.0}, "hold_ms"),
+    "hold that is 0 on the wire": (Key.Q, {"hold_ms": 0.04}, "hold_ms"),
+    "hold over the per-step limit": (Key.Q, {"hold_ms": 6553.6}, "hold_ms"),
+    "hold whose wire value overflows": (Key.Q, {"hold_ms": 1e308}, "hold_ms"),
+    "hold over the limit with an arrow": (Key.Q, {"hold_with": Key.LEFT, "hold_ms": 6553.6}, "hold_ms"),
+}
+
+
+@pytest.mark.parametrize("case", NOT_A_CAST)
+def test_cast_refuses_without_drawing(case):
+    key, kwargs, words = NOT_A_CAST[case]
+    m = StubModel()
+    r = cast(m, key, **kwargs)
+    assert not is_successful(r)
+    assert r.failure().startswith("cast: ") and words in r.failure()
+    assert m.draws == 0
+
+
+def test_casts_validate_for_1000_seeds():
+    for seed in SEEDS:
+        m = TimingModel(np.random.default_rng(seed))
+        p = cast(m, Key.Q, hold_with=[None, *ALL_KEYS[:4]][seed % 5]).unwrap()
+        assert_plan_ok(p)
+        assert m.draws == len(p.samples)
+        assert [s.index for s in p.samples] == list(range(len(p.samples)))
+
+
+# ---------------------------------------------------------------- switch_window
+
+
+@pytest.mark.parametrize("n", [1, 3, 7])
+def test_switch_window_holds_alt_around_n_tabs(n):
+    p = switch_window(StubModel(chord_offset=25.0, hold=100.0, gap=300.0, release_lag=12.5), n).unwrap()
+    assert p.name == "switch_window"
+    assert masks(p) == [Key.ALT, *[Key.ALT | Key.TAB, Key.ALT] * n, Key(0)]
+    assert deltas(p) == [0, 250, 1000, *[2000, 1000] * (n - 1), 125]
+    assert_plan_ok(p)
+
+
+def test_switch_window_logs_its_samples_in_draw_order():
+    m = StubModel(start_draws=5, chord_offset=25.0, hold=[100.0, 110.0, 120.0], gap=[300.0, 310.0], release_lag=12.5)
+    p = switch_window(m, 3).unwrap()
+    assert [(s.type, s.ms, s.index, s.step_from, s.step_to) for s in p.samples] == [
+        (TimingType.CHORD_OFFSET, 25.0, 5, 0, 1),
+        (TimingType.HOLD, 100.0, 6, 1, 2),
+        (TimingType.GAP, 300.0, 7, 1, 3),
+        (TimingType.HOLD, 110.0, 8, 3, 4),
+        (TimingType.GAP, 310.0, 9, 3, 5),
+        (TimingType.HOLD, 120.0, 10, 5, 6),
+        (TimingType.RELEASE_LAG, 12.5, 11, 6, 7),
+    ]
+    assert m.draws == 12
+    assert_plan_ok(p)
+
+
+def test_switch_window_lifts_a_tab_15_ms_before_the_next_one():
+    p = switch_window(StubModel(hold=[200.0, 90.0], gap=170.0, chord_offset=25.0, release_lag=0.0), 2).unwrap()
+    assert deltas(p) == [0, 250, 1550, 150, 900, 0]
+    assert masks(p) == [Key.ALT, Key.ALT | Key.TAB, Key.ALT, Key.ALT | Key.TAB, Key.ALT, Key(0)]
+    assert [s.type for s in p.samples] == [TimingType.CHORD_OFFSET, TimingType.HOLD_CLIPPED, TimingType.GAP,
+                                           TimingType.HOLD, TimingType.RELEASE_LAG]
+    assert_plan_ok(p)
+
+
+@pytest.mark.parametrize("n", [-1, 0, 8])
+def test_switch_window_refuses_a_count_outside_1_to_7_without_drawing(n):
+    m = StubModel()
+    r = switch_window(m, n)
+    assert not is_successful(r)
+    assert "1 to 7" in r.failure() and str(n) in r.failure()
+    assert m.draws == 0
+
+
+@pytest.mark.parametrize("model", [
+    dict(chord_offset=8.0, hold=250.0, gap=60.0, release_lag=0.0),  # most overlap
+    dict(chord_offset=100.0, hold=250.0, gap=1000.0, release_lag=60.0),  # longest: 6.41 s
+], ids=["most_overlap", "longest"])
+def test_seven_tabs_at_the_ends_of_every_draw_are_a_valid_schedule(model):
+    p = switch_window(StubModel(**model), 7).unwrap()
+    assert len(p.steps) == 16
+    assert_plan_ok(p)
+
+
+def test_switch_windows_validate_for_2000_seeds():
+    clipped = 0
+    for seed in range(2000):
+        n = seed % 7 + 1
+        m = TimingModel(np.random.default_rng(seed))
+        p = switch_window(m, n).unwrap()
+        assert_plan_ok(p)  # with the 10 s limit
+        moves = [(key, down) for _, key, down in transitions(p.steps)]
+        assert moves == [(Key.ALT, True), *[(Key.TAB, True), (Key.TAB, False)] * n, (Key.ALT, False)]
+        assert m.draws == len(p.samples)
+        assert [s.index for s in p.samples] == list(range(len(p.samples)))
+        clipped += sum(s.type is TimingType.HOLD_CLIPPED for s in p.samples)
+    assert clipped > 0
+
+
+def test_realism_reads_a_cast_and_a_window_switch(tmp_path):
+    # As for the older actions (test_realism.py): key events delivered exactly as the schedule asks must match every
+    # interval the timing layer chose, so a soak or a probe with these actions can be judged.
+    m = TimingModel(np.random.default_rng(3))
+    plans = []
+    for i in range(70):
+        plans += [cast(m, Key.Q).unwrap(), cast(m, Key.N1, hold_with=ALL_KEYS[i % 4]).unwrap(),
+                  cast(m, Key.F1, hold_with=Key.LEFT, hold_ms=300.0).unwrap(), switch_window(m, i % 7 + 1).unwrap()]
+    rows = [plan_row(i + 1, p) for i, p in enumerate(plans)]
+    delivered = match_delivery(load_run(write_run(tmp_path, rows, [e for r in rows for e in events_for(r)])))
+
+    pairs = realism.pair_samples(delivered)
+    assert len(pairs) == sum(s.type is not TimingType.RELEASE_LAG for p in plans for s in p.samples)
+    assert {p.type for p in pairs} == {TimingType.HOLD, TimingType.HOLD_CLIPPED, TimingType.CHORD_OFFSET, TimingType.GAP}
+    assert all(p.measured_ms == pytest.approx(p.reference_ms, abs=0.051) for p in pairs)  # 0.05: the wire's rounding
+    chords = realism.chord_orders(delivered)
+    assert len(chords) == 210 and not any(c.violation for c in chords)
