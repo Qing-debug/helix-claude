@@ -11,13 +11,16 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
+import numpy as np
 import pytest
 from bleak.exc import BleakError, BleakGATTProtocolError
 from returns.pipeline import is_successful
 
 from src.input import link as L
+from src.input.input_layer import InputLayer
 from src.input.link import BleLink, InputError
-from src.input.protocol import OP_PING, OP_PLAY, OP_RELEASE_ALL, VER, Key, Step
+from src.input.protocol import OP_PING, OP_PLAY, OP_RELEASE_ALL, VER, Key, RejectReason, Step
+from src.input.timing import TimingModel
 
 REPO = Path(__file__).resolve().parents[2]
 LOGGER = "src.input.link"
@@ -33,8 +36,8 @@ def n_done(seq, status=0, n=1, fail_step=0xFF, rc=0, t0=1000):
     return struct.pack("<BBHBBhIB", VER, 0x82, seq, status, fail_step, rc, t0, n) + struct.pack(f"<{n}H", *[0] * n)
 
 
-def n_rejected(seq, reason):
-    return struct.pack("<BBHB", VER, 0x83, seq, reason)
+def n_rejected(seq, reason, ver=VER):
+    return struct.pack("<BBHB", ver, 0x83, seq, reason)
 
 
 def n_pong(seq, mtu=247, flags=0x0F):
@@ -199,6 +202,20 @@ def dead_peer(queued_cancel=False):
 
 
 held = dead_peer()
+
+
+def refusing(reason, ver=VER, early=False):
+    """A board handler that answers REJECTED. A board of wire version `ver` refuses from its queue, so 10 ms after the
+    write (Helix_BLE.ino, `loop`); early: before the write returns."""
+
+    async def handler(client, seq, data):
+        if early:
+            client.notify(n_rejected(seq, reason, ver))
+            await asyncio.sleep(0.05)
+        else:
+            asyncio.get_running_loop().call_later(0.010, client.notify, n_rejected(seq, reason, ver))
+
+    return handler
 
 
 def release_held(lk, client):
@@ -491,6 +508,81 @@ def test_connect_no_pong(board, monkeypatch):
     r = make_link(board).connect(timeout_s=5.0)
     assert "no PONG" in r.failure()
     assert board.client.disconnect_calls == 1
+
+
+# ---------------------------------------------------------------- a board of another wire version (B4-U2)
+
+OLDER = ("The board has older firmware (wire version 1); this Helix needs version 2. "
+         "Flash the board: firmware/README.md, 'Flash session'.")
+NEWER = "The board has newer firmware (wire version 3) than this Helix (version 2). Update Helix."
+
+
+def assert_connect_names_the_version(board, caplog, ver, text, early):
+    """The first refused PING ends connect(): one PING, one WARNING, nothing else written, the client let go."""
+    board.ping = refusing(RejectReason.BAD_VERSION, ver, early)
+    lk = make_link(board)
+    t = time.perf_counter()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        r = lk.connect(timeout_s=10.0)
+    assert time.perf_counter() - t < 0.5  # not READY_TIMEOUT_S
+    assert r.failure() == text
+    assert [w.op for w in board.writes] == [OP_PING]
+    assert board.client.disconnect_calls == 1
+    assert tags(link_warnings(caplog)) == [L.REFUSED]
+    assert lk.faults() == []
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_connect_names_a_board_of_an_older_version(board, caplog, early):
+    assert_connect_names_the_version(board, caplog, 1, OLDER, early)
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_connect_names_a_board_of_a_newer_version(board, caplog, early):
+    assert_connect_names_the_version(board, caplog, 3, NEWER, early)
+
+
+def test_a_refusal_for_another_reason_waits_on(board):
+    """Only BAD_VERSION is final. The next PING follows at the usual 0.1 s, not at the refused one's 0.5 s limit."""
+    board.ping = handler = recording(refusing(RejectReason.QUEUE_FULL), board.default_ping)
+    lk = connected_link(board)
+    try:
+        assert (handler.starts[1] - handler.starts[0]) / 1e9 < 0.3
+    finally:
+        lk.close()
+
+
+@pytest.mark.parametrize("refused", ["at connect", "in a session"])
+def test_reconnect_forgets_the_refusal(board, refused):
+    """The board was flashed in between. The first PONG of the new session is not subscribed yet, so the ready wait
+    goes round once more, and a refusal kept from before would end it there."""
+    lk = make_link(board)
+    if refused == "at connect":
+        board.ping = refusing(RejectReason.BAD_VERSION, 1)
+        assert lk.connect(timeout_s=10.0).failure() == OLDER
+        board.ping = board.default_ping
+    else:
+        assert is_successful(lk.connect(timeout_s=5.0))
+        board.play = refusing(RejectReason.BAD_VERSION, 1)
+        assert lk.play(tap_steps()).failure() == InputError.REJECTED
+        lk.close()
+        board.play = board.default_play
+    board.pong_script = [(0x07, 247)]
+    try:
+        r = lk.connect(timeout_s=5.0)
+        assert is_successful(r), r
+        assert board.pong_script == [] and is_successful(lk.play(tap_steps()))
+    finally:
+        lk.close()
+
+
+def test_play_refused_by_version_is_rejected_and_not_released(link, board):
+    """The board pressed nothing, so the input layer has nothing to let go of (`_UNCERTAIN` in input_layer.py)."""
+    board.play = refusing(RejectReason.BAD_VERSION, 1)
+    layer = InputLayer(link, TimingModel(np.random.default_rng(0)))
+    assert layer.tap(Key.E).failure() == InputError.REJECTED
+    assert len(board.ops(OP_PLAY)) == 1 and board.ops(OP_RELEASE_ALL) == []
+    assert link.faults() == []
 
 
 @pytest.mark.slow
@@ -804,7 +896,10 @@ def soft_miss_warnings(caplog):
             if r.name == LOGGER and r.levelno == logging.WARNING and "soft miss" in r.getMessage()]
 
 
-SOFT = pytest.mark.parametrize("soft", [protocol_error, no_pong], ids=["att_error", "no_pong"])
+refused_early = refusing(RejectReason.QUEUE_FULL, early=True)
+
+SOFT = pytest.mark.parametrize("soft", [protocol_error, no_pong, refused_early],
+                               ids=["att_error", "no_pong", "refused_early"])
 
 
 @pytest.mark.slow
@@ -839,7 +934,7 @@ def test_third_soft_keepalive_miss_in_a_row_is_link_lost(link, board, soft):
     if soft is no_pong:  # 3rd soft PING starts at t0 + 2 x 250 ms and misses at its 500 ms limit
         expected = t0 + (2 * L.KEEPALIVE_PERIOD_S + L.PING_TIMEOUT_S) * 1e9
         assert expected - 0.05e9 <= fault_ns <= expected + 0.15e9, (fault_ns - t0) / 1e9
-    else:  # the write fails at once: the fault follows the 3rd write, and no 4th PING is written
+    else:  # the answer comes at once: the fault follows the 3rd write, and no 4th PING is written
         assert len(handler.starts) == 3, len(handler.starts)
         assert handler.starts[2] <= fault_ns < handler.starts[2] + 0.1e9
 
@@ -853,6 +948,18 @@ def test_a_pong_resets_the_soft_miss_count(link, board, soft):
     assert wait_until(lambda: len(handler.starts) >= 11, timeout=4.0)
     time.sleep(0.6)
     assert link.faults() == []
+    assert is_successful(link.play(tap_steps()))
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_a_refused_keepalive_ping_is_a_soft_miss(link, board, caplog, early):
+    """A REJECTED is a sign of life, also when it comes before the write returns: no hard miss, the session stays."""
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        board.ping = recording(refusing(RejectReason.QUEUE_FULL, early=early), board.default_ping)
+        assert wait_until(lambda: soft_miss_warnings(caplog) or link.faults())
+    assert link.faults() == []
+    assert [r.getMessage() for r in soft_miss_warnings(caplog)] == [
+        "keepalive PING: board answered the write but no PONG (REJECTED): soft miss 1 of 3"]
     assert is_successful(link.play(tap_steps()))
 
 
@@ -1064,6 +1171,21 @@ def test_ping_write_failure_is_returned_and_the_session_stays_live(board, monkey
         assert is_successful(lk.ping())
         assert is_successful(lk.play(tap_steps()))
         assert board.client.disconnect_calls == 0
+    finally:
+        lk.close()
+
+
+def test_a_refused_ping_is_rejected_and_no_fault(board, monkeypatch):
+    monkeypatch.setattr(L, "KEEPALIVE_PERIOD_S", 100.0)
+    lk = connected_link(board)
+    try:
+        board.ping = refusing(RejectReason.QUEUE_FULL)
+        t = time.perf_counter()
+        assert lk.ping().failure() == InputError.REJECTED
+        assert time.perf_counter() - t < 0.3  # not the 0.5 s ping limit
+        assert lk.faults() == []
+        board.ping = board.default_ping
+        assert is_successful(lk.ping())
     finally:
         lk.close()
 

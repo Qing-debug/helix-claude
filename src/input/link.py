@@ -18,8 +18,9 @@ from bleak.exc import BleakGATTProtocolError
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.input.protocol import (MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, Accepted, Done, DoneStatus, Pong, Rejected,
-                                Step, decode_notification, encode_ping, encode_play, encode_release_all, play_len)
+from src.input.protocol import (MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, VER, Accepted, Done, DoneStatus, Pong,
+                                Rejected, RejectReason, Step, decode_notification, encode_ping, encode_play,
+                                encode_release_all, play_len)
 
 log = logging.getLogger("src.input.link")
 
@@ -104,7 +105,7 @@ class _Pending:
 
     def takes(self, msg) -> bool:
         if self.kind == _PING:
-            return isinstance(msg, Pong)
+            return isinstance(msg, (Pong, Rejected))
         if self.kind == _PLAY:
             return isinstance(msg, (Accepted, Done, Rejected))
         return isinstance(msg, (Done, Rejected))
@@ -127,6 +128,14 @@ def _unmet(pong: Pong) -> list[str]:
     return unmet
 
 
+def _wrong_version(board_ver: int) -> str:
+    """connect()'s Failure for a board that refuses our wire version (it would refuse every key press too)."""
+    if board_ver < VER:
+        return (f"The board has older firmware (wire version {board_ver}); this Helix needs version {VER}. "
+                "Flash the board: firmware/README.md, 'Flash session'.")
+    return f"The board has newer firmware (wire version {board_ver}) than this Helix (version {VER}). Update Helix."
+
+
 class BleLink:
     def __init__(self, name: str = DEVICE_NAME, client_factory=BleakClient, scanner=BleakScanner) -> None:
         self._name = name
@@ -136,6 +145,7 @@ class BleLink:
         self._pending: dict[int, _Pending] = {}
         self._session: _Session | None = None
         self._connecting = False
+        self._refused_by_version: int | None = None  # the board's wire version, once it refused ours (_ready_wait)
         self._disconnect_task: asyncio.Task | None = None
         self._faults: list[tuple[int, InputError]] = []
         self._pongs: deque[tuple[int, Pong]] = deque()
@@ -236,6 +246,8 @@ class BleLink:
         elif isinstance(msg, Rejected):
             log.warning("seq=%d %s REJECTED reason=%d", msg.seq, entry.kind, msg.reason,
                         extra={WARNING_KIND: REFUSED})
+            if msg.reason == RejectReason.BAD_VERSION:
+                self._refused_by_version = msg.board_ver
             self._resolve(entry, Failure(InputError.REJECTED))
         else:
             self._on_done(entry, msg, now)
@@ -331,6 +343,7 @@ class BleLink:
             self._connecting = False
 
     async def _connect_once(self, timeout_s: float) -> Result[SessionInfo, str]:
+        self._refused_by_version = None  # the board may have been flashed since
         if self._disconnect_task is not None:
             await self._disconnect_task
             self._disconnect_task = None
@@ -384,13 +397,16 @@ class BleLink:
         return await self._ready_wait(client, remaining)
 
     async def _ready_wait(self, client, remaining) -> Result[Pong, str]:
-        """PING every 100 ms until a PONG is bonded, encrypted, subscribed and has mtu >= 56 (PA-adj1-D1, PA-adj1c-D1)."""
+        """PING every 100 ms until a PONG is bonded, encrypted, subscribed and has mtu >= 56 (PA-adj1-D1, PA-adj1c-D1).
+        A PING refused for its version ends the wait at once: waiting cannot change the board's firmware."""
         loop = self._loop
         ready_deadline = loop.time() + min(READY_TIMEOUT_S, remaining())
         last: Pong | None = None
         while (left := ready_deadline - loop.time()) > 0:
             tick_end = loop.time() + READY_PING_PERIOD_S
             r, _ = await self._ping_cmd(client, min(PING_TIMEOUT_S, left))
+            if self._refused_by_version is not None:
+                return Failure(_wrong_version(self._refused_by_version))
             if is_successful(r):
                 last = r.unwrap()
                 if not _unmet(last):
@@ -413,8 +429,9 @@ class BleLink:
 
     async def _keepalive_ping(self, session: _Session) -> None:
         """A hard miss (the board gave no sign of life) ends the session at once. A soft miss (the board answered the
-        write: an ATT error response, or the write completed without a PONG) is a WARNING, not a fault, unless it is
-        the KEEPALIVE_SOFT_MISS_LIMIT-th in a row; a PONG resets the count (_on_notify) (A-FCdbg-D1)."""
+        write: an ATT error response, or the write completed without a PONG; or it refused the PING) is a WARNING, not
+        a fault, unless it is the KEEPALIVE_SOFT_MISS_LIMIT-th in a row; a PONG resets the count (_on_notify)
+        (A-FCdbg-D1)."""
         r, answered = await self._ping_cmd(session.client, PING_TIMEOUT_S)
         if is_successful(r) or self._session is not session:
             return
@@ -447,10 +464,11 @@ class BleLink:
             task.exception()  # retrieved: a write that fails after its command gave up is not "never retrieved"
 
     async def _ping_cmd(self, client, limit: float) -> tuple[Result[Pong, InputError], bool]:
-        """Register, then one limit over write + PONG (PA-rev m11). A PONG may arrive before the write returns and ends
-        the wait; so does the session end. The limit never waits for the write itself (_start_write). Also returns
-        whether the board answered the write: it completed, or failed with an ATT error response
-        (BleakGATTProtocolError; bleak raises plain BleakError for UNREACHABLE / ACCESS_DENIED)."""
+        """Register, then one limit over write + PONG (PA-rev m11). A PONG or a REJECTED may arrive before the write
+        returns and ends the wait; so does the session end. The limit never waits for the write itself (_start_write).
+        Also returns whether the board answered the write: it completed, or failed with an ATT error response
+        (BleakGATTProtocolError; bleak raises plain BleakError for UNREACHABLE / ACCESS_DENIED), or a REJECTED came,
+        which proves the board alive even while the write is still under way."""
         loop = self._loop
         entry = self._register(_PING)
         entry.sent_ns = time.perf_counter_ns()
@@ -466,8 +484,8 @@ class BleLink:
                     self._resolve(entry, Failure(InputError.WRITE_FAILED))
         self._resolve(entry, Failure(InputError.ACK_TIMEOUT))  # no-op if a PONG, the session end or the write did
         result = entry.final.result()
-        answered = write.done() and not write.cancelled() and (
-            write.exception() is None or isinstance(write.exception(), BleakGATTProtocolError))
+        answered = result == Failure(InputError.REJECTED) or (write.done() and not write.cancelled() and (
+            write.exception() is None or isinstance(write.exception(), BleakGATTProtocolError)))
         if not is_successful(result) and not write.done():
             write.cancel()  # not awaited (_start_write)
         return result, answered
