@@ -79,6 +79,25 @@ Where the plan is silent:
   hook, LEG237-PLAN 2.3). For a lap's last leg it comes before the lap record is written, and the lap record is
   still built from the leg records alone. No `try` wraps it: an exception from it leaves `run` through its `finally`
   (keys released). With no hook nothing else happens, and the field is out of `WalkerConfig`'s repr (`repr=False`).
+- The `between_moves` hook (the farming engine, design 2.2, DES-B2a 2.1): `WalkerConfig.between_moves`, when set, is asked
+  with a `BetweenMoves` in `_pass`, after the stop check (7) and before the send, so only for a read the map placed and a
+  move the planner chose: never for a rope move (`_rope_rule` counts the try before the send, so a hook that acted there
+  would use up tries for moves that were never sent), nor after a failed read, during a wait or a settle, or at the stop.
+  The stop flag is looked at again right after it. `NOTHING` sends the move as if there were no hook, and its time
+  counts for the leg. `ACTED` (it sent keys) and `HELD` (it only waited) send no move: the next pass reads and plans
+  again. Their time is left out of the leg's time-out and of the stall rule by moving `_Leg.start_ns` and
+  `last_progress` (the record's `start_ns` stays): the time held whole, the time acted up to `HOOK_LEG_CAP_S` in one leg,
+  so a hook that always acts cannot keep a leg alive for ever. Both start the bad-picture stretch again, because
+  `BadStretch.bad` would add the hook's whole time to the next bad read. `BetweenMoves.settled` is about this walker's
+  last settle, also one of the leg before: True when it ended with two equal reads, False when it ran out of time and
+  before the first move; `_settle` itself returns the same shape for both, so the flag is `_steady`.
+- The `next_rotation` hook (the same): `WalkerConfig.next_rotation`, when set, is asked with the same event right after
+  each `between_legs` call that did not stop the run (never without a `between_legs` hook). `RESTART` leaves the rest of
+  the lap out, also another try of a failed leg, starts the count of failed legs again and goes on with leg 0 of the next
+  lap. The lap cut short is written with `LapRecord.cut` and counts neither for `max_laps` nor in
+  `RunSummary.laps_completed`; it uses up its lap number. After a lap's last leg, when that leg reached stop 1, the lap
+  is whole and not cut, and in lap 0 `RESTART` only starts the count again, because lap 1 begins with leg 0 anyway.
+  Neither hook is wrapped in a `try`, and both are out of the config's repr, as `between_legs`.
 """
 
 import math
@@ -87,6 +106,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Protocol
 
 import numpy as np
@@ -114,6 +134,8 @@ _HOOKED = (LegOutcome.REACHED, LegOutcome.TIMED_OUT)  # the outcomes the between
 _NO_NEW_PICTURE = (STALE, "no frame")  # the failed reads that are the bad-picture rule's stale kind (H152)
 _GUARD_PERIOD_S = 0.05  # the stop guard sends release_all this often, in wall time (PB-D4)
 _GUARD_JOIN_S = 1.0     # how long run waits for the stop guard to end
+HOOK_LEG_CAP_S = 10.0   # how much time of acting between moves is left out of one leg's time-out; the rest counts
+_HOOK_CAP_NS = round(HOOK_LEG_CAP_S * _NS_PER_S)
 
 
 def _print_error(text: str) -> None:
@@ -151,12 +173,14 @@ class _Leg:
     """What one `walk_leg` call carries from one pass of its loop to the next: its locals before the split into the
     steps below (cleanup piece W1-7, R20), nothing more. One per call; only `walk_leg` and its steps see it."""
 
+    lap: int
+    leg: int
     dst: Node
     params: MovementParams
     clock: Clock
     timeout_ns: float | None
     stall_ns: float
-    start_ns: int
+    start_ns: int  # what the time-out counts from; `_ask` moves it, the record's `start_ns` is another value
     last_progress: int
     best: float = math.inf
     entries: list[MoveEntry] = field(default_factory=list)
@@ -167,6 +191,8 @@ class _Leg:
     rope_at: int | None = None  # the rope the last rope move was for (an index into the zones), None before one
     rope_tries: int = 0  # how many moves of rope_move's order have been sent for it
     sent_from: tuple[int, int] | None = None  # the read the last move was sent from; the same read again: no-op
+    sent: int = 0  # the moves that went out; `entries` holds the refused sends too
+    hook_ns: int = 0  # the acting time of `between_moves` left out so far, at most `_HOOK_CAP_NS`
     bad: BadStretch | None = None  # the bad-picture rule's stretch (H152); None with the rule off
 
 
@@ -183,6 +209,34 @@ class BetweenLegs:
     record: LegRecord
 
 
+class HookDid(Enum):
+    """What the `between_moves` hook did."""
+
+    NOTHING = "nothing"  # no key and no wait: the walker sends `next_move`
+    ACTED = "acted"      # it sent keys: the walker reads the position and plans again
+    HELD = "held"        # it sent no key but waited: the walker reads the position and plans again
+
+
+@dataclass(frozen=True)
+class BetweenMoves:
+    """What the `between_moves` hook is given: the move the walker is about to send, and what it was planned from."""
+
+    lap: int              # `lap` and `leg` as in `BetweenLegs`: a failed leg that is walked again keeps its numbers
+    leg: int
+    moves_sent: int       # the moves this leg has sent; the same number as last time: no move went out since
+    pos: tuple[int, int]  # the position this pass planned from
+    read_ns: int          # the clock right after that read
+    next_move: Move       # what the walker sends when the hook does nothing
+    settled: bool         # the last move ended with the character standing still; False: it ran out of time, or no move yet
+
+
+class LapStep(Enum):
+    """What the `next_rotation` hook answers."""
+
+    GO_ON = "go_on"      # the rotation goes on as without the hook
+    RESTART = "restart"  # this lap ends here; the next one starts with its leg 0, from stop 1
+
+
 @dataclass(frozen=True)
 class WalkerConfig:
     use_stimulus: bool = True  # pass stimulus_ns to InputLayer (runtime); the simulator uses False
@@ -195,21 +249,26 @@ class WalkerConfig:
     # how many failed legs in a row stop the run (H153), None = off (a timed-out leg goes on to the next stop); repr=False
     # keeps the repr the trace test pins
     failed_legs_stop: int | None = field(default=None, repr=False)
+    # the farming engine's two hooks (module docstring), None = today's walk; repr=False keeps the repr the trace test pins
+    between_moves: Callable[[BetweenMoves], HookDid] | None = field(default=None, repr=False)
+    next_rotation: Callable[[BetweenLegs], LapStep] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class RunSummary:
-    laps_completed: int
+    laps_completed: int  # whole laps; one that `next_rotation` cut short is not counted
     legs: int
     reason: str  # "max_laps" | "stopped" | "link_down" | "off_map" | "bad_minimap" | "unreached" (H153)
 
 
 @dataclass
 class _Tally:
-    """What `_run_laps` counts across its slots: the legs walked (`RunSummary.legs`) and the failed legs in a row (H153)."""
+    """What `_run_laps` counts across its slots: the legs walked (`RunSummary.legs`) and the failed legs in a row (H153);
+    and whether the `next_rotation` hook asked for a new lap after the leg just walked."""
 
     legs: int = 0
     failed: int = 0
+    restart: bool = False
 
 
 class RouteWalker:
@@ -238,6 +297,7 @@ class RouteWalker:
         self._rng = rng
         self._config = config
         self._stop = threading.Event()  # set by stop_now; walk_leg only reads it
+        self._steady = False  # the last settle ended with two equal reads (`BetweenMoves.settled`)
         self._finished = threading.Event()  # "run finished": set once run is about to return
         self._lock = threading.Lock()  # makes "start the stop guard" and "set run finished" one step each
         self._guard: threading.Thread | None = None
@@ -257,7 +317,7 @@ class RouteWalker:
         if self._observer is not None:
             self._emit(self._observer.leg, start_ns, lap, leg, None if src is None else src.minimap_position,
                        dst.minimap_position)
-        s = _Leg(dst, params, clock, timeout_ns, stall_ns, start_ns, last_progress=start_ns)
+        s = _Leg(lap, leg, dst, params, clock, timeout_ns, stall_ns, start_ns, last_progress=start_ns)
         if self._config.bad_picture is not None:
             s.bad = BadStretch(self._config.bad_picture)
             s.bad.restart(start_ns)
@@ -285,8 +345,8 @@ class RouteWalker:
 
     def _pass(self, s: _Leg) -> LegOutcome | None:
         """One pass of `walk_leg`'s loop: the checks 1 to 3, a read (4), the move it gives (5), the progress (6), the
-        stop check before the send (7), the send and the settle (8). Returns how the leg ended, or None for the next
-        pass (the loop's `continue` and its end)."""
+        stop check before the send (7) and the `between_moves` hook, the send and the settle (8). Returns how the leg
+        ended, or None for the next pass (the loop's `continue` and its end)."""
         if self._stop.is_set():  # 1
             return LegOutcome.STOPPED
         now = s.clock.now_ns()
@@ -312,7 +372,33 @@ class RouteWalker:
         self._progress(s, decision, on_rope, now)  # 6
         if self._stop.is_set():  # 7
             return LegOutcome.STOPPED
+        if self._config.between_moves is not None and not on_rope:
+            did = self._ask(self._config.between_moves, s, move, pos, read_ns)
+            if self._stop.is_set():
+                return LegOutcome.STOPPED
+            if did is not HookDid.NOTHING:
+                return None
         return self._send(s, move, decision, pos, read_pos, read_ns)
+
+    def _ask(self, hook: Callable[[BetweenMoves], HookDid], s: _Leg, move: Move, pos: tuple[int, int],
+             read_ns: int) -> HookDid:
+        """Ask the `between_moves` hook about `move`. The time it acted (up to `HOOK_LEG_CAP_S` in one leg) or held is
+        left out of the leg's time-out and of the stall rule, and the bad-picture stretch starts again after it. No
+        `try`: an exception leaves `run` through its `finally`."""
+        asked_ns = s.clock.now_ns()
+        did = hook(BetweenMoves(s.lap, s.leg, s.sent, pos, read_ns, move, self._steady))
+        if did is HookDid.NOTHING:
+            return did
+        now = s.clock.now_ns()
+        spent = now - asked_ns
+        if did is HookDid.ACTED:
+            spent = min(spent, _HOOK_CAP_NS - s.hook_ns)
+            s.hook_ns += spent
+        s.start_ns += spent
+        s.last_progress += spent
+        if s.bad is not None:
+            s.bad.restart(now)
+        return did
 
     def _count_stall(self, s: _Leg, now: int) -> None:
         """Check 3: no new best cost-to-go for `stall_s` counts a stall and starts the wait for one again."""
@@ -443,6 +529,8 @@ class RouteWalker:
         # the read, not a snapped point: the next read is compared with it. A send that failed pressed no key, so
         # the same read after it is not a move that did nothing (C10 option B, ROPE159-C10B-F1 M3)
         s.sent_from = read_pos if failure is None else None
+        if failure is None:
+            s.sent += 1
         if self._observer is not None:
             self._emit(self._observer.sent, s.clock.now_ns(), *_sent_values(sent))
         entry = MoveEntry(
@@ -512,18 +600,26 @@ class RouteWalker:
         ended = self._walk_slot(0, 0, None, 0, [], tally)
         if ended is not None:
             return RunSummary(laps, tally.legs, ended)
+        if tally.restart:  # lap 1 begins with leg 0 anyway: only the count of failed legs starts again
+            tally.restart, tally.failed = False, 0
 
         lap = 1
-        while self._config.max_laps is None or lap <= self._config.max_laps:
+        while self._config.max_laps is None or laps < self._config.max_laps:  # a cut lap has a number but does not count
             records: list[LegRecord] = []
+            cut = False
             for i in range(n):
                 ended = self._walk_slot(lap, i, rotation[i], (i + 1) % n, records, tally)
                 if ended is not None:
                     return RunSummary(laps, tally.legs, ended)
+                if tally.restart:
+                    tally.restart, tally.failed = False, 0
+                    cut = i < n - 1 or records[-1].outcome != LegOutcome.REACHED
+                    break
             all_reached = all(r.outcome == LegOutcome.REACHED for r in records)
             self._log(self._sink.write_lap(
-                LapRecord(lap, records[0].start_ns, records[-1].end_ns, len(records), all_reached)))
-            laps += 1
+                LapRecord(lap, records[0].start_ns, records[-1].end_ns, len(records), all_reached, cut)))
+            if not cut:
+                laps += 1
             lap += 1
         return RunSummary(laps, tally.legs, "max_laps")
 
@@ -533,7 +629,7 @@ class RouteWalker:
         """One slot of `_run_laps` (H153): walk to rotation stop `stop`, appending and writing each leg record, and with
         `failed_legs_stop` set walk the same stop again after a failed (`TIMED_OUT`) leg. Returns the run's end reason,
         or None to go on to the next slot (the stop was reached, or, with the rule off, any leg that does not end the
-        run)."""
+        run) or, with `tally.restart` set, to the next lap."""
         dst = self._rotation[stop]
         stop_after = self._config.failed_legs_stop
         while True:
@@ -545,10 +641,10 @@ class RouteWalker:
                 return _reason(record)
             if record.outcome == LegOutcome.REACHED:
                 tally.failed = 0  # LEG237-D1 A: a reached stop starts the count again (the one place of the reset)
-                self._between_legs(lap, leg, record)
+                self._between_legs(lap, leg, record, tally)
                 return None
             if stop_after is None:  # the rule off: a timed-out leg goes on to the next stop, as before H153
-                self._between_legs(lap, leg, record)
+                self._between_legs(lap, leg, record, tally)
                 return None
             tally.failed += 1
             if self._stop.is_set():  # (a) the run was ended in or after this leg: no line; the retry ends it STOPPED
@@ -560,18 +656,26 @@ class RouteWalker:
                     sent = "1 move was" if len(record.moves) == 1 else f"{len(record.moves)} moves were"
                     self._log_line(f"leg to {where}: not reached in {seconds} although {sent} sent "
                                    f"(try {tally.failed} of {stop_after}); trying the same stop again")
-                self._between_legs(lap, leg, record)  # C19: this failed leg is retried; end (c) returns before the hook
+                self._between_legs(lap, leg, record, tally)  # C19: this failed leg is retried; end (c) returns before the hook
+                if tally.restart:
+                    return None
                 continue
             self._log_line(f"the character did not reach {where} in {stop_after} tries of {seconds} each; the run "  # (c)
                            "stops here. Is the game window in front, and is the character free to move?")
             return "unreached"
 
-    def _between_legs(self, lap: int, leg: int, record: LegRecord) -> None:
+    def _between_legs(self, lap: int, leg: int, record: LegRecord, tally: _Tally) -> None:
         """Call the config's `between_legs` hook (Feature C, C19, R10) for the leg just written, when it is set, the leg
-        ended `REACHED` or `TIMED_OUT` and no stop has come. No `try`: an exception leaves `run` through its `finally`."""
+        ended `REACHED` or `TIMED_OUT` and no stop has come, then ask the `next_rotation` hook, when it is set and there
+        is still no stop, whether the lap ends here (`tally.restart`). No `try`: an exception leaves `run` through its
+        `finally`."""
         hook = self._config.between_legs
         if hook is not None and record.outcome in _HOOKED and not self._stop.is_set():
-            hook(BetweenLegs(lap, leg, record))
+            ev = BetweenLegs(lap, leg, record)
+            hook(ev)
+            ask = self._config.next_rotation
+            if ask is not None and not self._stop.is_set():
+                tally.restart = ask(ev) is LapStep.RESTART
 
     def _log(self, written: Result[None, str]) -> None:
         """A sink `Failure` is reported once per run and the walk goes on."""
@@ -604,7 +708,8 @@ class RouteWalker:
         pictures arrive (WALKFIX170-D1 A); after a failed or stale read it waits for the next picture (`_wait`).
         With the bad-picture rule on, the leg's stretch starts again at the settle's start and gets every read, with the
         loop's own clock reading; the settle never ends the leg on it.
-        Returns `(settled, stopped)`; `stopped` is True when the stop flag was set before a poll.
+        Returns `(settled, stopped)`; `stopped` is True when the stop flag was set before a poll. `_steady` keeps whether
+        it ended with two equal reads, which the result does not tell.
         """
         params = self._rg.params
         clock = self._clock
@@ -612,6 +717,7 @@ class RouteWalker:
         if s.bad is not None:
             s.bad.restart(start_ns)
         timeout_ns = params.settle_timeout_s * _NS_PER_S
+        self._steady = False
         clock.sleep(params.min_settle_s)
         last: tuple[int, int] | None = None
         while (now := clock.now_ns()) - start_ns < timeout_ns:
@@ -623,6 +729,7 @@ class RouteWalker:
                     s.bad.good(now)
                 current = read.unwrap()
                 if current == last:
+                    self._steady = True
                     return current, False
                 last = current
                 clock.sleep(params.poll_s)  # WALKFIX170-D1 A: the two reads compared stay poll_s apart (item 3 replaces this)

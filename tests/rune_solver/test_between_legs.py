@@ -114,9 +114,11 @@ def _rotation_legs(ff2, laps):
 
 
 def test_1_the_hook_is_the_first_added_field_and_leaves_the_config_as_it_was():
-    # the merged order (LEG237-PLAN 2.3): the hook, then bad_picture and failed_legs_stop, after the first three fields
+    # the merged order (LEG237-PLAN 2.3): the hook, then bad_picture and failed_legs_stop, after the first three fields;
+    # then the farming engine's two hooks (DES-B2a 2.1)
     assert [f.name for f in fields(WalkerConfig)] == [
         "use_stimulus", "leg_timeout_s", "max_laps", "between_legs", "bad_picture", "failed_legs_stop",
+        "between_moves", "next_rotation",
     ]
     assert WalkerConfig().between_legs is None
     # positional construction and the repr the trace test writes into every pinned trace are unchanged
