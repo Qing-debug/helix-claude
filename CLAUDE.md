@@ -110,6 +110,8 @@ Reaction time is waited on the PC, from the stimulus to the send: with a `stimul
 
 The upstream `.gitignore` keeps only what's needed to run the project. `scripts/`, `debugging_scripts/`, `data/`, `modeltraining/`, `runs/`, `maps/`, and root status docs (`RESUME.md`, `ISSUES.md`, etc.) are untracked. Unlike upstream, this repo **tracks `CLAUDE.md` and `docs/`**, so the vision doc, specs, and plans live in git history. Code comments sometimes cite upstream-only files (e.g. `docs/superpowers/map-editor/spec.md`, `ISSUES.md`). They aren't present in this clone.
 
+Git worktrees of this repo live in `.worktrees/<name>` inside the repo (gitignored), never on the Desktop: create them with `git worktree add .worktrees/<name> -b <branch>` and move them only with `git worktree move`. Their notes under `.superpowers/` and the ledgers in `~/.claude/orchestrator/` name them by that full path.
+
 Commit messages use conventional-commit style with a scope, e.g. `feat(editor): ...`, `fix(vision): ...`.
 
 Naming: new code is snake_case (as in `src/input` and `src/route`); `src/controller`, `src/gui` and `src/vision` stay camelCase until the rename, so don't mix styles inside a file.

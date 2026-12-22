@@ -19,6 +19,8 @@ env/
 
 # Project-specific tooling
 .superpowers/
+# Git worktrees of this repo (moved here from the Desktop, 2026-12-20)
+.worktrees/
 
 # Local map CSVs produced by the map editor
 maps/
