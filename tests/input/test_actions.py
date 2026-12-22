@@ -1,4 +1,5 @@
 """Tests for src/input/actions.py (plan A, Task P3; contracts C1, C3, C4)."""
+import hashlib
 import itertools
 import math
 import random
@@ -444,3 +445,36 @@ def test_plans_are_deterministic_for_a_seed():
 def test_transitions_of_a_plan_match_its_key_events():
     p = tap(StubModel(hold=100.0), Key.E)
     assert transitions(p.steps) == [(0, Key.E, True), (1000, Key.E, False)]
+
+
+# ---------------------------------------------------------------- the old actions keep their plans
+
+# name -> (the builder with its default keys, SHA-256 of its 200 seeded plans). Recorded at eae7f0c, before the keys
+# became arguments and `cast` and `switch_window` shared their code (B4-U4). A changed digest means that a draw, its
+# order, a step or a sample of an old action moved: the soak's seeded runs and the simulator's figures move with it.
+RECORDED = {
+    "tap": (lambda m: tap(m, Key.SPACE), "fd6ec4d29e012399"),
+    "jump": (lambda m: jump(m), "90f3b4c2a985dab3"),
+    "teleport": (lambda m: teleport(m, Key.LEFT), "9f98e51c819c839f"),
+    "drop": (lambda m: drop(m), "60212f4d048c8d24"),
+    "jump_off": (lambda m: jump_off(m, Key.RIGHT), "2ca157d33d0e08a7"),
+    "walk": (lambda m: walk(m, Key.LEFT, 900.0).unwrap(), "3068b24280e6bd74"),
+    "sequence": (lambda m: sequence(m, [Key.LEFT, Key.UP, Key.UP, Key.RIGHT, Key.UP, Key.DOWN, Key.DOWN,
+                                        Key.LEFT]).unwrap(), "c97b2bd100e38892"),  # 46 of the 200 have a clipped hold
+}
+
+
+def _recorded_line(plan, draws):
+    steps = [(s.delta_100us, int(s.mask)) for s in plan.steps]
+    samples = [(s.type.value, round(s.ms, 6), s.index, s.wire_100us, s.step_from, s.step_to) for s in plan.samples]
+    return f"{plan.name} {steps} {samples} {draws}"
+
+
+@pytest.mark.parametrize("name", RECORDED)
+def test_default_keys_give_todays_plans(name):
+    build, recorded = RECORDED[name]
+    lines = []
+    for seed in range(200):
+        m = TimingModel(np.random.default_rng(seed))
+        lines.append(_recorded_line(build(m), m.draws))
+    assert hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16] == recorded, lines[0]
