@@ -3099,7 +3099,7 @@ Undo: Hong says so.
 
 Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:78` (chat) and `:95-99` (pd192); question bank QB330 to QB333; orchestrator notes `PDSCOPE192.md`, `PD194-REPLAN.md`.
 
-Amended by H164 (2026-12-14): another player who joins the map ends the walk and no more keys are sent, instead of "Show it in the Route tab and keep walking" (pd192-4). Not built yet: until it is, the walk keeps going and only shows it.
+Amended by H164 (2026-12-14): another player who joins the map ends the walk and no more keys are sent, instead of "Show it in the Route tab and keep walking" (pd192-4). Built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121); the paragraphs above are the first design.
 
 ## H110 (2026-11-17): H4's merge rule is changed for Feature D only (Hong's pd192-5)
 
@@ -3709,7 +3709,7 @@ Decision (Hong), verbatim: "Later on, we'll implement the functionality that let
 
 It replaces his 17 November choice, to show the other player in the Route tab and keep walking. That choice is H109, which this entry amends. Party members count as other players by default (H124).
 
-State: not built on `p2-bot` (plan `notes/OTHERSTOP264-plan.md` of the phase 1 run, exit code 15). H195 says what happens when Helix cannot watch. Undo: keep walking.
+State: built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121; plan `notes/OTHERSTOP264-plan.md` of the phase 1 run). The walk ends with `stop.json` reason `other_player` and exit code 15, and the Route tab's status line says that another player was seen. H195 says what happens when Helix cannot watch. Two limits, both of which F12 has too: one move that was already waiting to be sent can still start after the stop (the walker's guard releases the keys every 50 ms; read in the code, not run on a board), and a player seen after the walk has already ended for another reason can still print the stop line and put `other_player` into `stop.json` as the trigger source beside that reason. Undo: keep walking.
 
 ## H165 (2026-12-15): Space reaches a rune from up to 7.5 minimap pixels on both sides (Hong, in chat)
 
@@ -3965,7 +3965,7 @@ Why not carry on at once: the gain is under 1% (about 7 to 10 s every 15 minutes
 
 Page question orch264-2, adjudicated in `notes/R0.md`.
 
-Ruling: a walk with a person at the PC goes on and says "Not watching for other players: <reason>. The walk goes on, but it will not stop if another player comes." The second sentence's last part is not built yet. An unattended farm run ends instead and needs a look (H186).
+Ruling: a walk with a person at the PC goes on and says "Not watching for other players: <reason>. The walk goes on, but it will not stop if another player comes." A supervised walk says this since 0eb71fc. An unattended farm run ends instead and needs a look (H186); the farm run is not built.
 
 Cost if wrong: a supervised walk goes on unprotected until F12. Undo: end the walk with its own reason.
 
