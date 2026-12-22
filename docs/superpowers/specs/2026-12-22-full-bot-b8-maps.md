@@ -35,7 +35,7 @@ Import consequences (§2.5): `plan.py`, `map_draft.py` and `plan_score.py` never
  "safe_spot": null, "portals": [[5, 19], [157, 46]], "game_px_per_minimap_px": 16.0}
 ```
 
-- `map_csv` is a file name without a folder; the CSV is looked for beside the farm file. `farm_path_for(map_csv, class_key)` builds the path.
+- `map_csv` is a file name without a folder; the CSV is looked for beside the farm file. `farm_path_for(map_csv, class_key)` builds the path. A farm file whose name is made for one map while its `map_csv` names another is refused (H209, step 3b).
 - `csv_sha256(path)`: SHA-256 of the bytes with `\r\n` replaced by `\n`, so a line-ending change by an editor or git is no change of the map. Comments count: `# minimap_size` is one.
 - The rope file is not in the hash. Ropes only matter to checks that run at every start (`validate_farm` with the ropes of that run).
 - Every key is required except `safe_spot`, `game_px_per_minimap_px` and `face`, which may be absent and then mean `null`. An unknown key is a `Failure` that names it (a typing error such as `atacks` must not be ignored).
@@ -48,6 +48,7 @@ Import consequences (§2.5): `plan.py`, `map_draft.py` and `plan_score.py` never
 | 1 | readable, JSON object, format, version | "no farm file for this map and class; make one with python tools/map_setup.py farm ..." when missing; "version N is newer than this Helix" |
 | 2 | `class_key` equals the argument, and the file name's middle part | "made for hero, but the profile is a kanna" |
 | 3 | types and ranges: `attacks` 0 to 20 [first value], `move_attack` 0 to 1, `spawn_points` >= 0, `face` left/right/null, `place` strings without a repeat, scale > 0 or null; `bool` is not an `int` | "stop 3 at (81, 40): attacks must be a whole number from 0 to 20, not -1" |
+| 3b | the stem of `map_csv` equals the map part of the farm file's own name, compared with `os.path.normcase` (H209) | "it says it belongs to wild_boar_land.csv, but its name says fossil_foundry_2.csv" |
 | 4 | CSV readable, hash equal | "the map file has changed since this farm file was made; run python tools/map_setup.py restamp ..." |
 | 5 | blue nodes of `node_map`, in its order, equal `stops` in number, `index` 0..n-1 and `pos` | "stop 3 is (81, 40) here and (82, 40) in the map" |
 
@@ -55,7 +56,7 @@ Blue nodes in the order of `node_map` are the rotation: `CSVParser.parseCSV` add
 
 `src/farm` may import only `src.controller.node`, so the string `"blue_node"` stands in `plan.py` as a constant of its own with a comment that names `map_format.BLUE_NODE`; a test compares the two.
 
-`read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]`: steps 1 to 3 only. `load_farm_file` is this plus steps 4 and 5. Only `restamp`'s callers (the tool, and in P2 the main tab, B7 E2) use it directly; a run never does.
+`read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]`: steps 1 to 3b only. `load_farm_file` is this plus steps 4 and 5. Only `restamp`'s callers (the tool, and in P2 the main tab, B7 E2) use it directly; a run never does.
 
 `restamp(plan, node_map, sha)`: a new plan with the new hash when step 5 still holds; else a `Failure` naming the stops that differ. So moving an orange node does not cost the farm points, and moving a stop does not silently keep them.
 
