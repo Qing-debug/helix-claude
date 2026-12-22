@@ -98,6 +98,8 @@ def test_two_rows_of_one_id_cover_the_levels_together():
                  ["order_hit: summon is not a row at level 200"], id="needs that ends earlier"),
     pytest.param((STRIKE, dataclasses.replace(SUMMON, from_level=40), ORDER_HIT),
                  ["order_hit: summon is not a row at level 30"], id="needs that starts later"),
+    pytest.param((STRIKE, dataclasses.replace(SUMMON, until_level=98), dataclasses.replace(ORDER_HIT, until_level=99)),
+                 ["order_hit: summon is not a row at level 99"], id="needs that ends one level earlier"),
     pytest.param(SOUND + (_skill("combo", 32, SkillKind.SEQUENCE, steps=("strike", "ghost")),),
                  ["combo: nothing in the kit is called ghost"], id="steps unknown"),
     pytest.param(SOUND + (_skill("late", 50, from_level=60),
