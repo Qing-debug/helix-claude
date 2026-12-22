@@ -61,8 +61,8 @@ class RuneSighting:
     pos: tuple[int, int]  # the icon's centre at the latest present look, minimap pixels
     first_seen_ns: int  # the look that started this rune number
     last_seen_ns: int  # the latest present look
-    present: bool  # the latest look found it
-    looks_absent: int  # consecutive absent looks since last_seen_ns
+    present: bool  # the latest look that counted found it (a hidden rune keeps its value: step 3)
+    looks_absent: int  # consecutive absent looks since last_seen_ns, hidden looks not counted
     prev_look_ns: int | None  # the watch's look before first_seen_ns; None: first_seen_ns was its first look
 
 
