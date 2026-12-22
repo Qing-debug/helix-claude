@@ -67,7 +67,7 @@ OWN_MARKER_CLASSES: frozenset[str] = frozenset({"party"})
 # blob's last pixel. A direction is framed when it meets ring grey before a bright saturated pixel (more map art, or the
 # orange diamond's yellow rim). Where another marker covers part of the dot, that marker's own ring is met. A direction
 # that leaves the picture first is no evidence either way.
-# The share of framed directions: at least 0.69 on the real dots measured (covered ones included), at most 0.44 on map art
+# The share of framed directions: at least 0.69 on the real dots measured (covered ones included), at most 0.47 on map art
 # and pieces of the diamond. The share that also crosses the dark outline: at least 0.22 on those dots; it is what tells a
 # dot from orange or red art on pale ground.
 FRAME_RAYS = 32
