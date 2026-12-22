@@ -24,18 +24,18 @@ def plan(*stops: tuple[int, int], move_attack: float = 0.0) -> FarmPlan:
 
 
 def test_the_arithmetic() -> None:
-    """The worked numbers of DES-B8 §2.8: 7 stops of 2 attacks each, 38 spawns, 6 targets, 2 casts to kill."""
+    """The worked numbers of DES-B8 §2.8: 7 stops of 2 attacks each, 43 spawns, 6 targets, 2 casts to kill."""
     made = plan((2, 3), (2, 3), (2, 3), (2, 2), (2, 4), (2, 3), (2, 3))
 
-    score = score_plan(made, draft(30, 8), walk_s=13.9, lock_s=0.7, targets=6, hits_to_kill=2)
+    score = score_plan(made, draft(35, 8), walk_s=13.9, lock_s=0.7, targets=6, hits_to_kill=2)
 
     assert score.lap_s == pytest.approx(13.9 + 14 * 0.7)
     assert score.kills_per_lap == pytest.approx(21)
     assert score.kills_per_hour == pytest.approx(3600 / 23.7 * 21)
-    assert score.ceiling == pytest.approx(3600 / 7.56 * 38)
+    assert score.ceiling == pytest.approx(3600 / 7.56 * 43)
     assert score.score == pytest.approx(score.kills_per_hour / score.ceiling)
-    assert round(score.score, 2) == 0.18
-    assert score.coverage == pytest.approx(21 / 38)
+    assert round(score.score, 2) == 0.16
+    assert score.coverage == pytest.approx(21 / 43)
 
 
 def test_attacks_limit_the_kills_of_a_stop() -> None:

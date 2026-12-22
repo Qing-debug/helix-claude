@@ -23,6 +23,7 @@ from src.farm.plan import BLUE_NODE, MAX_LISTED_PROBLEMS
 ORANGE_NODE = "orange_node"  # map_format.ORANGE_NODE (a test compares them)
 END_INSET_PX = 2             # an end node sits this far inside its surface
 SPAWN_EVERY_PX = 11          # a surface nobody counted has one spawn point per this many px of its length [first value]
+WALK_RISE_PX = 6             # a walk link climbs at most this many rows (MovementParams.slope_max_dy_px; a test compares)
 SEEN = ("trace", "picture", "both")
 
 
@@ -59,8 +60,8 @@ class DraftNode:
 def nodes_for(draft: MapDraft, spacing_px: int, blocked: Callable[[int, int], bool]) -> Result[list[DraftNode], str]:
     """The stops as blue nodes in their order, then every surface's other nodes from left to right (the order matters:
     `PathGraph` breaks a tie by it). A surface gets a node 2 px inside each end, moved inwards past blocked places (one
-    under 5 px wide gets every free x it has), and between neighbours more than `spacing_px` apart more nodes, each at
-    the largest free x within that of the one before; a stretch with no free x stays a gap (`open_gaps`). A surface with
+    under 5 px wide gets every free x it has), and between neighbours more than `spacing_px` or `WALK_RISE_PX` rows apart
+    more nodes, each at the largest free x within both of the one before; a stretch with none stays a gap (`open_gaps`). A surface with
     `node_xs` gets its nodes exactly there and at its stops. The outermost node of a surface, stop or not, carries its
     edge mark. A stop on no surface, a blocked stop or `node_xs` entry, and two nodes at one place are a Failure that
     lists them all."""
@@ -105,12 +106,12 @@ def coverage_gaps(draft: MapDraft, nodes: Sequence[DraftNode]) -> list[str]:
 
 
 def open_gaps(draft: MapDraft, nodes: Sequence[DraftNode], spacing_px: int) -> list[tuple[str, int, int]]:
-    """(surface name, x, x) of every two neighbouring nodes of a surface more than `spacing_px` apart, where the path
-    graph may not link them. The simulator decides whether the route still works."""
+    """(surface name, x, x) of every two neighbouring nodes of a surface more than `spacing_px` or `WALK_RISE_PX` rows
+    apart, where the path graph may not link them. The simulator decides whether the route still works."""
     gaps: list[tuple[str, int, int]] = []
     for surface in draft.surfaces:
         xs = sorted(node.pos[0] for node in nodes if _lies_on(surface, node.pos))
-        gaps += [(surface.name, a, b) for a, b in pairwise(xs) if b - a > spacing_px]
+        gaps += [(surface.name, a, b) for a, b in pairwise(xs) if b - a > spacing_px or _steep(surface, a, b)]
     return gaps
 
 
@@ -137,12 +138,27 @@ def spawn_points_for(draft: MapDraft, reach_px: float) -> tuple[int, ...]:
     return tuple(counts)
 
 
+class _KeyTwice(Exception):
+    """A key written twice in one object of a draft file."""
+
+
+def _each_key_once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data: dict[str, object] = {}
+    for key, value in pairs:
+        if key in data:
+            raise _KeyTwice(key)
+        data[key] = value
+    return data
+
+
 def load_draft(path: Path) -> Result[MapDraft, str]:
     """The `draft.json` at `path`, checked whole: a Failure names the file and lists what is wrong in it."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_each_key_once)
     except OSError as error:
         return Failure(f"{path} could not be read: {error.strerror or error}")
+    except _KeyTwice as error:
+        return Failure(f'{path} cannot be used: the key "{error}" is written twice')
     except (ValueError, RecursionError) as error:   # not UTF-8, not JSON, or nested too deep
         return Failure(f"{path} is not JSON: {error}")
     if not isinstance(data, dict):
@@ -167,6 +183,11 @@ def _row(surface: Surface, x: int) -> int | None:
         return None
     (x0, y0), (x1, y1) = next(pair for pair in pairwise(surface.points) if x <= pair[1][0])
     return round(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
+
+
+def _steep(surface: Surface, a: int, b: int) -> bool:
+    """Too many rows between the surface at x `a` and at x `b` (both on it) for a walk link."""
+    return abs(cast(int, _row(surface, b)) - cast(int, _row(surface, a))) > WALK_RISE_PX
 
 
 def _lies_on(surface: Surface, pos: tuple[int, int]) -> bool:
@@ -199,11 +220,12 @@ def _node_xs(surface: Surface, stop_xs: Sequence[int], spacing_px: int, blocked:
     i = 0
     while i < len(xs) - 1:
         left, right = xs[i], xs[i + 1]
-        if right - left > spacing_px:
+        if right - left > spacing_px or _steep(surface, left, right):
             # with no free x within the spacing that stretch stays a gap, and the nodes go on from the first one beyond
-            new = next((x for x in range(left + spacing_px, left, -1) if free(x)), None)
+            within = range(min(left + spacing_px, right - 1), left, -1)
+            new = next((x for x in within if free(x) and not _steep(surface, left, x)), None)
             if new is None:
-                new = next((x for x in range(left + spacing_px + 1, right) if free(x)), None)
+                new = next((x for x in range(left + 1, right) if free(x)), None)
             if new is not None:
                 xs.insert(i + 1, new)
         i += 1

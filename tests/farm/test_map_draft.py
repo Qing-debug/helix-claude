@@ -18,6 +18,7 @@ from src.farm import plan as plan_module
 from src.farm.map_draft import (
     ORANGE_NODE,
     DraftNode,
+    WALK_RISE_PX,
     MapDraft,
     Surface,
     coverage_gaps,
@@ -26,7 +27,7 @@ from src.farm.map_draft import (
     open_gaps,
     spawn_points_for,
 )
-from src.route.params import params_for, vertical_reach_px
+from src.route.params import MovementParams, params_for, vertical_reach_px
 from src.route.route_graph import RouteGraph
 
 SPACING = map_format.WALK_LINK_PX - 1   # what tools/map_setup.py hands in
@@ -210,6 +211,40 @@ def test_a_sloped_surface_puts_each_node_on_its_row() -> None:
     assert {node.pos for node in nodes} == {(3, 19), (2, 18), (18, 19)}
 
 
+def test_a_stop_takes_only_the_spawns_of_its_own_surface() -> None:
+    made = draft(surface("floor", 0, 40, spawns=4), surface("roof", 0, 40, 20, spawns=2), stops=((10, 20),))
+
+    assert spawn_points_for(made, 19.0) == (1,)
+
+
+def test_a_node_above_or_below_a_surface_is_not_on_it() -> None:
+    made = draft(surface("floor", 0, 60), surface("roof", 0, 60, 20, node_xs=(10, 50)),
+                 surface("bare", 0, 60, 35, node_xs=()))
+
+    nodes = nodes_of(made)
+
+    assert coverage_gaps(made, nodes) == ["bare"]
+    assert open_gaps(made, nodes, SPACING) == [("roof", 10, 50)]
+
+
+def test_ropes_are_asked_at_the_row_of_each_x() -> None:
+    nodes = nodes_of(draft(Surface("slope", ((0, 40), (40, 48)), True, None, "both")), lambda x, y: y >= 47)
+
+    assert sorted(node.pos for node in nodes) == [(2, 40), (20, 44), (32, 46)]
+
+
+def test_a_stop_on_two_surfaces_takes_the_first_ones_can_fall() -> None:
+    made = draft(surface("a", 0, 30, droppable=False), surface("b", 30, 60), stops=((30, 50),))
+
+    assert nodes_of(made)[0].can_fall is False
+
+
+def test_the_nodes_go_on_from_the_first_free_x_beyond_a_blocked_stretch() -> None:
+    nodes = nodes_of(draft(surface("floor", 0, 60)), within((10, 27)))
+
+    assert xs_on(nodes, 50) == [2, 9, 28, 46, 58]
+
+
 def test_surface_without_node_is_a_gap() -> None:
     made = draft(surface("floor", 0, 60), surface("under a rope", 92, 98, 20), surface("one px", 120, 121, 30))
 
@@ -267,6 +302,7 @@ def with_surface(**entries: Any) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("data", "said"), [
     ("{", "not JSON"),
+    ('{"stem": "a", "stem": "b"}', 'the key "stem" is written twice'),
     ([], "not a JSON object"),
     (changed(stop=[]), 'unknown key "stop"'),
     ({key: value for key, value in GOOD.items() if key != "ropes"}, '"ropes" is missing'),
@@ -278,6 +314,7 @@ def with_surface(**entries: Any) -> dict[str, Any]:
     (with_surface(point=[]), 'surface "floor": unknown key "point"'),
     (with_surface(points=[[0, 50]]), "points must be"),
     (with_surface(points=[[60, 50], [0, 50]]), "points must be"),
+    (with_surface(points=[[0, 50], [0, 50]]), "points must be"),
     (with_surface(points=[[0, 50], [200, 50]]), "points must be"),
     (with_surface(droppable=1), "droppable must be"),
     (with_surface(spawns=-1), "spawns must be"),
@@ -344,6 +381,29 @@ def test_spacing_is_the_same_for_a_class_with_a_longer_move() -> None:
     rg = RouteGraph.build(path_graph, params).unwrap()
 
     assert len({rg.terrain.platform_index(node) for node in node_map.values()}) == 1
+
+
+@pytest.mark.parametrize("rise", [24, 30])
+def test_a_sloped_floor_stays_one_platform(rise: int) -> None:
+    """The path graph does not link two nodes that are too many rows apart, so a slope needs them closer."""
+    made = draft(Surface("slope", ((0, 50), (60, 50 - rise)), True, None, "both"))
+    nodes = nodes_of(made)
+    node_map = {}
+    for row in nodes:
+        node = Node(row.nodetype, row.pos, row.can_fall, False, row.is_left_platform_edge, row.is_right_platform_edge)
+        node_map[node.uuid] = node
+    params = params_for(LEAPER_MOVES).unwrap()
+    agent = MapleAgent(characterClass=Leaper(), vertical_reach_px=vertical_reach_px(params))
+    path_graph = agent.buildPathGraphFor(node_map).unwrap()
+    assert is_successful(path_graph.buildGraph())
+    rg = RouteGraph.build(path_graph, params).unwrap()
+
+    assert len(rg.terrain.platforms) == 1
+    assert open_gaps(made, nodes, SPACING) == []
+
+
+def test_the_rise_of_a_walk_link_is_the_walkers() -> None:
+    assert WALK_RISE_PX == MovementParams().slope_max_dy_px
 
 
 def test_the_node_types_are_the_maps() -> None:
