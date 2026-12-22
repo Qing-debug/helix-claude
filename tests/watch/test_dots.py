@@ -1,12 +1,15 @@
 """The minimap dot finder (src/watch/dots.py, Feature D plan Task 2).
 
-Synthetic frames only (never Hong's screenshots): a dark background, dots drawn as a filled colour core, then a 1 px dark
+Synthetic frames, plus small crops of real pictures in `tests/fixtures/watch/` (DOTS275; no player name or chat in any).
+The synthetic ones: a dark background, dots drawn as a filled colour core, then a 1 px dark
 outline, then a light grey ring, in the spec table's mean RGB values. This is the order the game draws them (PD196-ADJ), so
 a dot drawn second covers the core of the one drawn first where they overlap.
 """
 
 import dataclasses
+from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
@@ -43,7 +46,7 @@ def frame(w: int = 120, h: int = 90) -> np.ndarray:
 
 
 def box(img: np.ndarray, x0: int, y0: int, w: int, h: int, rgb) -> None:
-    img[y0:y0 + h, x0:x0 + w] = rgb
+    img[max(y0, 0):y0 + h, max(x0, 0):x0 + w] = rgb
 
 
 def draw_dot(img: np.ndarray, cx: int, cy: int, w: int, h: int, rgb) -> tuple[int, int]:
@@ -76,6 +79,14 @@ def draw_diamond(img: np.ndarray, x: int, y: int) -> None:
         img[py, px] = rim
     for px, py, rgb in core_pixels:
         img[py, px] = rgb
+
+
+@pytest.fixture
+def no_frame_rule(monkeypatch):
+    """Turn the marker frame rule off, for the tests that pin the own-marker rule: the two overlap (the diamond's yellow rim
+    is no marker frame), so without this they would pass whatever the own-marker rule did."""
+    monkeypatch.setattr(dots, "MIN_FRAMED", 0.0)
+    monkeypatch.setattr(dots, "MIN_OUTLINED", 0.0)
 
 
 def of(found: list[Dot], name: str) -> list[Dot]:
@@ -137,8 +148,8 @@ def test_red_brown_map_art_is_not_a_stranger():
 
 def test_a_partly_hidden_red_dot_still_counts():
     img = frame()
-    x0, y0 = draw_dot(img, 30, 30, 4, 7, (219, 40, 40))
-    box(img, x0 + 4, y0 - 1, 6, 10, GREEN_RGB)  # an NPC capsule drawn over the rest of the dot
+    x0, y0 = draw_dot(img, 30, 30, 7, 7, (219, 40, 40))
+    draw_dot(img, x0 + 10, y0 + 4, 6, 10, GREEN_RGB)  # an NPC capsule whose ring touches the 4 px left of the core
     found = find_dots(img)
     assert [d.cls for d in found] == ["stranger"]
     assert (found[0].w, found[0].h) == (4, 7)
@@ -157,7 +168,8 @@ def test_shape_bounds_drop_title_text_and_icon_slivers(classes):
 
 def test_two_dots_side_by_side_are_two_dots():
     img = frame()
-    box(img, 20, 20, 40, 20, RING_RGB)  # the rings (and outlines) lie between the cores
+    box(img, 20, 20, 40, 20, RING_RGB)  # the rings
+    box(img, 29, 25, 18, 10, OUTLINE_RGB)  # the outlines, which meet between the cores
     box(img, 30, 26, 7, 8, STRANGER_RGB)
     box(img, 39, 26, 7, 8, STRANGER_RGB)  # 2 px from the first core
     found = find_dots(img)
@@ -190,8 +202,8 @@ def test_a_blob_wider_than_one_dot_is_dropped():
 def test_one_dot_is_at_most_12_px_wide_and_a_13_px_blob_is_not_one(classes):
     # 000312's party dots are 12x10 at S > 120, V > 140: that is one dot. One more pixel is more than one dot.
     img = frame()
-    box(img, 20, 20, 12, 10, PARTY_RGB)
-    box(img, 60, 20, 13, 10, PARTY_RGB)
+    draw_dot(img, 26, 25, 12, 10, PARTY_RGB)
+    draw_dot(img, 66, 25, 13, 10, PARTY_RGB)
     found = find_dots(img, classes)
     assert [(d.cls, d.w, d.h) for d in found] == [("party", 12, 10)]
 
@@ -213,7 +225,7 @@ def test_a_huge_blob_is_still_dropped():
 
 
 @pytest.mark.parametrize("core", [(6, 6), (8, 9), (12, 12)])
-def test_the_diamond_part_beside_the_own_dot_is_not_a_party_dot(core):
+def test_the_diamond_part_beside_the_own_dot_is_not_a_party_dot(no_frame_rule, core):
     # frame_000400.png: the own dot covers the rest of the diamond and its rim, and the party-range part left is 4x8.
     # (6, 6) is Helix's own dot (a solid 6x6 core), the one 311 of the 1,822 real frames depend on: it pins the side
     # ceiling of 6 (PD197-RR2 m3); 8x9 is 000326's and 12x12 is 000312's.
@@ -224,7 +236,7 @@ def test_the_diamond_part_beside_the_own_dot_is_not_a_party_dot(core):
 
 
 @BOTH_THRESHOLDS
-def test_a_lone_orange_diamond_is_not_a_party_dot(classes):
+def test_a_lone_orange_diamond_is_not_a_party_dot(no_frame_rule, classes):
     # PD197-RR RR2R-I1: no own dot anywhere. The core is dropped through the diamond's own rim (own-dot-sized, 10x10, 20
     # px): an implementation that needs a solid own-dot blob, or sets OWN_MIN_AREA above 20, keeps the core and fails here.
     img = frame()
@@ -233,8 +245,8 @@ def test_a_lone_orange_diamond_is_not_a_party_dot(classes):
 
 
 @pytest.mark.parametrize("minimum", ["OWN_MIN_SIDE", "OWN_MIN_AREA"])
-def test_the_diamond_core_is_a_party_blob_without_the_own_marker_rule(monkeypatch, minimum):
-    # Not vacuous: the finder drops the diamond only through the own-marker rule. With the rule's minimum raised past any
+def test_the_diamond_core_is_a_party_blob_without_the_own_marker_rule(monkeypatch, no_frame_rule, minimum):
+    # Not vacuous: with the frame rule off, the finder drops the diamond only through the own-marker rule. With the rule's minimum raised past any
     # blob, the diamond's 8x8 core (40 px) is a party dot.
     monkeypatch.setattr(dots, minimum, 10_000)
     img = frame()
@@ -290,7 +302,7 @@ def test_a_small_yellow_speck_beside_a_party_dot_does_not_drop_it(classes):
 
 
 @pytest.mark.parametrize("gap, dropped", [(0, True), (1, True), (2, True), (3, False)])
-def test_the_own_dot_drops_a_party_blob_only_within_2_px(gap, dropped):
+def test_the_own_dot_drops_a_party_blob_only_within_2_px(no_frame_rule, gap, dropped):
     # The real data never exercises the distance (every party blob on the negatives is at gap 0, PD197-RR2 fyi), so the
     # edge of "within 2 px" is pinned here: gap is the number of empty columns between the two bounding boxes.
     img = frame()
@@ -313,9 +325,12 @@ def test_a_big_yellow_blob_outside_the_ring_does_not_drop_a_party_dot():
 
 def test_a_stranger_beside_the_own_dot_still_counts():
     # The own-marker rule drops party blobs only: a red dot standing next to the player is a real detection.
+    # Two empty columns between the cores is the nearest the game draws two markers side by side (1 px outline each).
     img = frame()
+    box(img, 28, 28, 19, 12, RING_RGB)
+    box(img, 29, 29, 17, 10, OUTLINE_RGB)
     box(img, 30, 30, 6, 6, OWN_RGB)
-    box(img, 36, 30, 7, 8, STRANGER_RGB)
+    box(img, 38, 30, 7, 8, STRANGER_RGB)
     assert [d.cls for d in find_dots(img)] == ["stranger"]
 
 
@@ -391,3 +406,80 @@ def test_any_frame_size():
     small, large = find_dots(scene(210, 150)), find_dots(scene(800, 500))
     assert len(small) == 2
     assert small == large
+
+
+# --- Real pictures (DOTS275) -------------------------------------------------------------------------------------------
+# art_*: map drawing with no other player. icon_*: the orange diamond icon where the own-marker rule misses it. party_* and
+# stranger_*: real dots (crops of Hong's two screenshots), whole, covered by other markers and at the picture's edge.
+FIXTURES = Path(__file__).parents[1] / "fixtures" / "watch"
+
+
+def real(name: str) -> np.ndarray:
+    bgr = cv2.imread(str(FIXTURES / f"{name}.png"), cv2.IMREAD_COLOR)
+    assert bgr is not None, name
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def test_orange_rock_of_the_map_is_not_a_party_dot():
+    # Lit rock at H 15-17 lies on both sides of the class's S 150 and V 180, so its shading breaks up into dot-sized blobs.
+    assert find_dots(real("art_orange_rock")) == []
+
+
+@pytest.mark.parametrize("name", ["icon_diamond_at_the_top_edge", "icon_diamond_under_the_rune_icon"])
+def test_a_diamond_with_too_little_rim_for_the_own_marker_rule_is_not_a_party_dot(name):
+    # The picture's edge or the rune icon leaves under OWN_MIN_AREA of its yellow rim.
+    assert find_dots(real(name)) == []
+
+
+@pytest.mark.parametrize("name, cls, centres", [
+    ("stranger_alone", "stranger", [(15, 15)]),
+    ("stranger_and_npc", "stranger", [(16, 16)]),
+    ("stranger_two", "stranger", [(16, 14), (24, 14)]),  # the left one covered on both sides
+    ("stranger_at_the_edge", "stranger", [(6, 15)]),  # covered by a portal, cut by the minimap's edge
+    ("stranger_under_a_triangle", "stranger", [(16, 15)]),
+    ("party_alone", "party", [(17, 18)]),
+    ("party_two_overlapping", "party", [(17, 18), (22, 29)]),
+])
+def test_real_dots_are_found(name, cls, centres):
+    found = find_dots(real(name))
+    assert [d.cls for d in found] == [cls] * len(centres), found
+    assert all(near(d, x, y, 1.5) for d, (x, y) in zip(found, centres)), found
+
+
+@pytest.mark.parametrize("name", ["art_orange_rock"])
+@pytest.mark.parametrize("rgb, cls", [(STRANGER_RGB, "stranger"), (PARTY_RGB, "party")])
+def test_a_dot_standing_in_front_of_orange_rock_is_found(name, rgb, cls):
+    img = real(name)
+    draw_dot(img, 125, 30, 6, 6, rgb)  # over the big rock on the right
+    found = find_dots(img)
+    assert [d.cls for d in found] == [cls]
+    assert near(found[0], 125, 30)
+
+
+# --- The marker frame rule on drawn pictures ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bg", [(20, 24, 30), (238, 238, 242), (222, 170, 102), (200, 60, 60)],
+                         ids=["dark", "snow", "orange", "red"])
+@pytest.mark.parametrize("rgb, cls", [(STRANGER_RGB, "stranger"), (PARTY_RGB, "party")])
+def test_a_dot_is_found_on_any_background_and_the_same_core_without_its_frame_is_not(bg, rgb, cls):
+    img = frame()
+    img[:] = bg
+    box(img, 90, 60, 8, 8, rgb)  # map art of a dot's colour and size
+    draw_dot(img, 40, 30, 7, 8, rgb)
+    found = find_dots(img)
+    assert [d.cls for d in found] == [cls]
+    assert near(found[0], 40, 30)
+
+
+@pytest.mark.parametrize("cx, cy", [(3, 40), (40, 2), (117, 40), (40, 87), (3, 3)])
+def test_a_dot_cut_by_the_picture_edge_is_found(cx, cy):
+    img = frame()
+    draw_dot(img, cx, cy, 8, 8, STRANGER_RGB)
+    assert [d.cls for d in find_dots(img)] == ["stranger"]
+
+
+def test_map_art_filling_a_corner_is_not_a_dot():
+    # Its outer sides lie outside the picture, which is no evidence for a frame.
+    img = frame()
+    box(img, 0, 0, 6, 6, STRANGER_RGB)
+    assert find_dots(img) == []
