@@ -17,6 +17,7 @@ CAPTURE_GAVE_UP_CONSOLE = ("Screen capture could not be started again ({error}).
                            "close Helix and start it again.")
 LOST_TAG = "minimap_lost"
 _TEXT_TAG = "minimap_lost_text"
+LOST_REFUSAL_TEXT = f"{LOST_TEXT}. Try again when the minimap is back."  # what a button that reads the frame says (LOST171)
 
 
 def read_minimap(shared):
@@ -35,6 +36,13 @@ def read_minimap(shared):
     if down is not None:
         return frame, CAPTURE_DOWN_TEXT
     return frame, (LOST_TEXT if lost and frame is not None else None)
+
+
+def is_lost(shared):
+    """True while the capture has lost the minimap: that flag only, read under `minimap_frame_lock`. A capture that broke
+    (H156) with the minimap in sight is not "lost": `read_minimap`'s message says it, and Start refuses after the give-up."""
+    with shared.minimap_frame_lock:
+        return bool(getattr(shared, "minimap_lost", False))
 
 
 def capture_gave_up_line(shared):

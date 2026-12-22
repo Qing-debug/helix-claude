@@ -679,9 +679,10 @@ def test_find_ropes_holds_the_lock_only_to_copy(make_editor):
     editor._status_label = WhileUnlocked(editor._status_label, lock)
 
     editor._findRopes()
+    assert lock.taken == 1  # the press reads the minimap-lost flag under the lock too (LOST171), then a collection starts
     assert run_scan(rig) == 30
 
-    assert lock.taken == 30 and not lock.held
+    assert lock.taken == 1 + 30 and not lock.held
     assert editor.state.ropes == [ROPE_46, ROPE_107]
 
 
@@ -1009,9 +1010,9 @@ def test_a_find_after_a_load_runs_one_collection(make_editor, tmp_path):
     editor._findRopes()
     run_scan(rig, limit=5)
     load(rig, write_map(tmp_path / "m.csv", [(20, 20)]))
-    taken = lock.taken
 
     editor._findRopes()  # pressed again before the cancelled collection's tick has fired
+    taken = lock.taken  # counted from here: the press read the minimap-lost flag under the lock (LOST171)
     assert len(pending_ticks(rig)) == 2
     assert run_scan(rig, limit=1) == 1  # the old collection's tick: no frame taken, none scheduled
     assert lock.taken == taken and len(pending_ticks(rig)) == 1

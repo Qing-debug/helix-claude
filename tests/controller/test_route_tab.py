@@ -28,6 +28,7 @@ import test_gui_startup
 import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
+from src.gui.minimap_lost import CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT
 from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
@@ -246,6 +247,8 @@ NO_KEY = "This character cannot walk a route yet."
 EDITOR_OPEN = "Close the map editor before Start."
 NO_MINIMAP = ("The minimap has not been found yet. Show the game with its minimap on the captured monitor "
               "(the second monitor, not the main display).")
+MINIMAP_LOST = ("The minimap was lost when you pressed Start. Show the game with its minimap on the captured monitor (the "
+                "second monitor), wait until the app shows the minimap again, then press Start again.")  # LOST181
 NO_CHARACTER = ("The character was not found on the minimap. Check that the character is on the minimap, then press "
                 "Start again.")
 RUN_FOLDER_EXISTS = "A run folder for this second already exists. Press Start again."
@@ -399,6 +402,8 @@ def _break(rig, what):
         agent.characterClass = UnkeyedClass()
     elif what == "editor_open":
         gui.map_editor = SimpleNamespace(window=SimpleNamespace(winfo_exists=lambda: True))
+    elif what == "minimap_lost":
+        rig.shared.minimap_lost = True  # the capture lost the minimap; the frame in `shared` is the last one before it
     elif what == "no_character":
         gui._findCharacter = lambda: None
     elif what == "no_disk":
@@ -496,9 +501,10 @@ def test_an_invalid_field_turns_start_off_and_its_text_is_the_status_line(make_r
 
 @pytest.mark.parametrize("what, text", [
     ("no_map", NO_MAP), ("no_class", NO_CLASS), ("no_key", NO_KEY), ("editor_open", EDITOR_OPEN),
-    ("no_character", NO_CHARACTER), ("no_disk", "disk"), ("folder_exists", RUN_FOLDER_EXISTS),
+    ("minimap_lost", MINIMAP_LOST), ("no_character", NO_CHARACTER), ("no_disk", "disk"),
+    ("folder_exists", RUN_FOLDER_EXISTS),
 ])
-def test_six_refusals(make_rig, what, text):
+def test_seven_refusals(make_rig, what, text):
     rig = make_rig()
     _break(rig, what)
     rig.tab.startRun()
@@ -515,6 +521,69 @@ def test_refusal_for_no_minimap(make_rig):
     rig.tab.startRun()
     assert rig.tab.status_var.get() == NO_MINIMAP
     assert rig.sessions == [] and _toplevels(rig.gui) == []
+
+
+# ---- LOST181 (Hong's lost172-1 = B): Start refuses while the capture has lost the minimap ----------------------------------
+
+def test_start_is_refused_while_the_minimap_is_lost_and_goes_through_once_it_is_back(make_rig, monkeypatch):
+    rig = make_rig()
+    tab = rig.tab
+    searched = []
+    monkeypatch.setattr(rig.gui, "_findCharacter", lambda: searched.append(1) or (10, 10))
+    _break(rig, "minimap_lost")
+
+    tab.startRun()
+
+    assert tab.status_var.get() == MINIMAP_LOST
+    assert MINIMAP_LOST not in (NO_MINIMAP, NO_CHARACTER, NO_MAP, NO_CLASS, NO_KEY, EDITOR_OPEN, RUN_FOLDER_EXISTS,
+                                LOST_REFUSAL_TEXT, NOT_ELEVATED_START_TEXT)  # its own words, not another refusal's
+    assert rig.sessions == [] and rig.threads == [] and tab.worker is None and tab.session is None  # no key path built
+    assert searched == [] and not rig.out.exists()  # the frozen frame was not searched, no run folder was made
+    assert tab.state == "ready" and str(tab.start_button.cget("state")) == "normal"  # nothing locked
+    assert _toplevels(rig.gui) == []
+    assert MINIMAP_LOST not in _console(rig.gui)  # the status line only
+
+    rig.shared.minimap_lost = False  # the next frame
+    tab.startRun()
+
+    assert len(rig.sessions) == 1 and tab.worker is not None and tab.status_var.get() == route_tab_module.CONNECTING_TEXT
+    assert searched == [1]
+
+
+def test_the_lost_refusal_text_survives_the_drain_and_a_press_while_lost_is_refused_every_time(make_rig):
+    rig = make_rig()
+    tab = rig.tab
+    _break(rig, "minimap_lost")
+    tab.drainEvents()  # the minimap area still exists: lost is not a readiness problem, only Start asks
+    assert tab.status_var.get() == READY and str(tab.start_button.cget("state")) == "normal"
+
+    tab.startRun()
+    tab.drainEvents()
+    tab.drainEvents()
+    assert tab.status_var.get() == MINIMAP_LOST
+
+    tab.startRun()
+    assert tab.status_var.get() == MINIMAP_LOST and rig.sessions == []
+
+
+def test_the_lost_check_comes_after_checks_1_to_3_and_before_the_character_check(make_rig):
+    rig = make_rig()
+    _break(rig, "minimap_lost")
+    _break(rig, "no_character")
+    _break(rig, "no_disk")
+    _break(rig, "editor_open")
+    rig.tab.startRun()
+    assert rig.tab.status_var.get() == EDITOR_OPEN  # check 2 first
+    rig.gui.map_editor = None
+    rig.tab.startRun()
+    assert rig.tab.status_var.get() == MINIMAP_LOST  # then lost, before the character and disk checks
+
+
+def test_the_lost_check_is_skipped_with_the_frame_checks_off(make_rig):
+    rig = make_rig(frame=False, frame_checks=False)  # the sim tool's tab: its pumped frame is not a game frame
+    _break(rig, "minimap_lost")
+    rig.tab.startRun()
+    assert len(rig.sessions) == 1
 
 
 # ---- RT-FIX-1 (H82): a walk that sends keys is refused while Helix is not elevated ---------------------------------------
@@ -605,6 +674,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
     gui, agent, tab = rig.gui, rig.gui.controller.agent, rig.tab
     searched = []
     monkeypatch.setattr(gui, "_findCharacter", lambda: searched.append(1))  # None: the character is not found
+    _break(rig, "minimap_lost")  # up from the start: it shows only once checks 1-3 pass
     _break(rig, "folder_exists")
     _break(rig, "editor_open")
     _break(rig, "no_disk")
@@ -621,6 +691,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
         (NO_KEY, lambda: setattr(agent, "characterClass", Kanna())),
         (EDITOR_OPEN, lambda: setattr(gui, "map_editor", None)),
         (NO_MINIMAP, give_a_frame),
+        (MINIMAP_LOST, lambda: setattr(rig.shared, "minimap_lost", False)),
         (NO_CHARACTER, lambda: monkeypatch.setattr(gui, "_findCharacter", lambda: (1, 1))),
         (DRIVE_TEXT.format(drive=session.drive_name(rig.run_root)), lambda: setattr(rig, "free", START_FREE_BYTES)),
         (RUN_FOLDER_EXISTS, lambda: None),
@@ -630,7 +701,7 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
         assert tab.status_var.get() == text
         assert rig.sessions == []
         fix()
-    assert searched == [1]  # the character search ran once: check 4, only after checks 1-3 passed
+    assert searched == [1]  # the character search ran once: check 5, only after checks 1-4 passed
 
 
 def test_settings_reach_the_session(make_rig):
@@ -724,7 +795,7 @@ def test_frame_checks_off_skips_the_minimap_and_character_checks(make_rig, monke
     assert _console(rig.gui).strip() == ""  # `_minimapReady()` was not asked either
 
 
-@pytest.mark.parametrize("what", ["no_character", "no_disk", "folder_exists"])
+@pytest.mark.parametrize("what", ["minimap_lost", "no_character", "no_disk", "folder_exists"])
 def test_refusal_text_survives_the_next_drain(make_rig, what):
     rig = make_rig()
     tab = rig.tab
@@ -1527,7 +1598,8 @@ def _run_close_poll(rig):
 def _hosted_view(monkeypatch, tab, calls):
     """Fakes for the view RT-8b hosts (`tab.view`) and its LiveController (`tab.live`) that log their teardown."""
     monkeypatch.setattr(tab, "live", SimpleNamespace(stop=lambda: calls.append("live.stop")))
-    monkeypatch.setattr(tab, "view", SimpleNamespace(destroy=lambda: calls.append("view.destroy")))
+    monkeypatch.setattr(tab, "view", SimpleNamespace(destroy=lambda: calls.append("view.destroy"),
+                                                     canvas=tk.Canvas(tab.view_frame)))  # the drain marks it when lost
 
 
 def test_close_with_no_run_destroys_at_once(make_rig, capsys):
@@ -2214,6 +2286,86 @@ def test_live_view_reads_the_shared_frame(make_rig, tmp_path):
     rig.gui.sharedInfo = Holder()
     assert live_frame() is frame and seen == [True] and not Lock.held  # read under the lock, returned as is
     assert rig.live_kwargs[0]["current_git_head"] == rig.tab._head
+
+
+def _lost_texts(canvas):
+    return [canvas.itemcget(item, "text") for item in canvas.find_withtag(LOST_TAG) if canvas.type(item) == "text"]
+
+
+def test_run_view_shows_the_captures_text_when_it_broke_and_that_wins_over_lost(make_rig, tmp_path):
+    """INT2 (H156 over LOST171): the run's live view says what the other windows say, one message for the frozen picture."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab, shared = rig.tab, rig.shared
+    made, _ = _start(rig)
+    _write_run(rig.outs[-1], G[:5])
+    _post(rig, made, _event("running", "Running."))
+    canvas = tab.view.canvas
+    shared.minimap_lost = True
+    tab.drainEvents()
+    assert _lost_texts(canvas) == [LOST_TEXT]
+    shared.capture_down = "ValueError: Invalid Region"
+    tab.drainEvents()
+    assert _lost_texts(canvas) == [CAPTURE_DOWN_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2  # changed in place
+    shared.capture_gave_up = True
+    tab.drainEvents()
+    assert _lost_texts(canvas) == [CAPTURE_GAVE_UP_TEXT]
+    shared.minimap_lost, shared.capture_down, shared.capture_gave_up = False, None, False
+    tab.drainEvents()
+    assert not canvas.find_withtag(LOST_TAG)
+
+
+def test_run_view_shows_lost_over_its_picture_and_takes_it_off_with_the_next_frame(make_rig, tmp_path):
+    """LOST171 (Hong's sweep165-1 = B): while the capture has lost the minimap, the run's live view says so on its own
+    canvas, with the same text as the other windows (`minimap_lost.py`): drawn once, over what the view draws, no new
+    window; the view's own redraw deletes every item and the next drain puts it back; the next frame takes it off."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab, shared = rig.tab, rig.shared
+    made, _ = _start(rig)
+    _write_run(rig.outs[-1], G[:5])
+    _post(rig, made, _event("running", "Running."))
+    canvas = tab.view.canvas
+    assert not canvas.find_withtag(LOST_TAG)
+
+    shared.minimap_lost = True
+    tab.drainEvents()
+    tab.drainEvents()  # drawn once, not again every 100 ms
+    assert _lost_texts(canvas) == [LOST_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
+    assert canvas.find_all()[-2:] == canvas.find_withtag(LOST_TAG)  # over the picture, the route and the marks
+    assert int(canvas.cget("width")) > 40  # the view's own size, not its empty one: the first tick drew the picture
+
+    _append(rig.outs[-1], G[5:8])
+    tab.live.update()  # a tick that reads new steps redraws the canvas: delete("all") takes the message off for now
+    assert not canvas.find_withtag(LOST_TAG)
+    tab.drainEvents()
+    assert _lost_texts(canvas) == [LOST_TEXT] and canvas.find_all()[-2:] == canvas.find_withtag(LOST_TAG)
+
+    shared.minimap_lost = False
+    shared.minimap_frame = _frame(200)
+    tab.drainEvents()
+    assert not canvas.find_withtag(LOST_TAG)
+
+
+def test_a_view_that_is_not_the_live_one_shows_no_lost_text(make_rig, tmp_path):
+    """The kept view of a run that ended and a replay are records, not the live minimap: no message on them, and the one
+    the run's view carried comes off when the run ends (it would not come off by itself when the minimap came back)."""
+    rig = _hosting_rig(make_rig, tmp_path)
+    tab, shared = rig.tab, rig.shared
+    made, thread = _start(rig)
+    _write_run(rig.outs[-1], G)
+    _post(rig, made, _event("running", "Running."))
+    shared.minimap_lost = True
+    tab.drainEvents()
+    canvas = tab.view.canvas
+    assert _lost_texts(canvas) == [LOST_TEXT]
+
+    _finish(rig, made, thread)  # the run ends while the minimap is still lost
+    assert tab.view is not None and tab.live is None and not canvas.find_withtag(LOST_TAG)
+    tab.drainEvents()
+    assert not canvas.find_withtag(LOST_TAG)  # and the kept view is not marked again
+
+    tab.backToLive()  # the idle minimap says it its own way (test_minimap_lost_gui.py)
+    tab.drainEvents()  # nothing to draw on, and no error
+    assert tab.view is None
 
 
 def test_live_view_built_at_running_not_at_the_countdown(make_rig, tmp_path):

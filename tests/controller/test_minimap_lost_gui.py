@@ -5,16 +5,18 @@ import threading
 import tkinter as tk
 from types import SimpleNamespace
 
+import pytest
 import test_gui_startup
 import test_live_minimap
-from test_gui_character_buttons import _with_icons
-from test_gui_startup import FRAME_H, FRAME_W, _frame, _lock_is_free
+from test_gui_character_buttons import _nothing_drawn, _path_window, _window, _with_icons
+from test_gui_startup import FRAME_H, FRAME_W, _console, _frame, _lock_is_free
+from test_map_editor_ropes import RecordingLock
 
 from src.gui.gui import MINIMAP_NOT_FOUND_LABEL
 from src.gui.live_minimap import NOT_FOUND_PX, NOT_FOUND_TEXT
 from src.gui.map_editor import MapEditor
-from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_TAG, LOST_TEXT, capture_gave_up_line,
-                                  read_minimap)
+from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT,
+                                  capture_gave_up_line, is_lost, read_minimap)
 
 make_gui = test_gui_startup.make_gui  # the fixture, shared (no conftest.py under tests/)
 make_minimap = test_live_minimap.make_minimap  # likewise
@@ -299,3 +301,67 @@ def test_map_editor_shows_the_capture_texts_over_the_frozen_picture(make_gui):
     shared.minimap_frame = _frame(200)
     MapEditor._updateCanvas(editor)  # type: ignore[arg-type]
     assert not canvas.find_withtag(LOST_TAG) and canvas.image is not first_image  # type: ignore[attr-defined]
+
+
+# -- LOST171 (Hong's sweep165-1 = B): the buttons that read the frame refuse while the minimap is lost ----------------------
+
+def test_is_lost_reads_the_flag_under_the_lock_and_defaults_to_not_lost():
+    shared = SimpleNamespace(minimap_frame_lock=threading.Lock(), minimap_frame=_frame())
+    assert is_lost(shared) is False and _lock_is_free(shared)  # no flag on the holder: not lost
+    shared.capture_down = "ValueError: Invalid Region"  # a capture that broke with the minimap in sight is not "lost" (H156)
+    assert is_lost(shared) is False
+    shared.minimap_lost = True
+    assert is_lost(shared) is True and _lock_is_free(shared)
+    # `_lock_is_free` only shows the lock is not left held; a recording lock shows it was taken, once, and let go (LOST181 m3)
+    shared.minimap_frame_lock = RecordingLock()
+    assert is_lost(shared) is True and shared.minimap_frame_lock.taken == 1 and not shared.minimap_frame_lock.held
+
+
+def test_the_refusal_says_the_minimap_is_lost_and_being_searched_for():
+    assert LOST_REFUSAL_TEXT.startswith(LOST_TEXT)  # the one wording of "lost", not a second copy of it
+
+
+@pytest.mark.parametrize("button, node_type", [("drawBlueNodeOnCharacter", "Blue Node"),
+                                               ("drawOrangeNodeOnCharacter", "Orange Node")])
+def test_the_draw_buttons_refuse_while_the_minimap_is_lost_and_work_again_with_the_next_frame(make_gui, button, node_type):
+    gui, shared = _window(make_gui, _with_icons(ICON_AT))
+    shared.minimap_lost = True
+
+    getattr(gui, button)()
+
+    assert _console(gui).count(LOST_REFUSAL_TEXT) == 1 and "Character Position" not in _console(gui)
+    assert "Character not found" not in _console(gui)
+    assert gui._character_locator is None  # the frozen frame was not even searched
+    _nothing_drawn(gui)
+    assert _lock_is_free(shared)
+
+    shared.minimap_lost = False
+    getattr(gui, button)()
+    assert gui.node_count == 1 and f"Type of Node: {node_type}" in _console(gui)
+    assert _console(gui).count(LOST_REFUSAL_TEXT) == 1
+
+
+def test_the_path_button_refuses_while_the_minimap_is_lost(make_gui, monkeypatch, capsys):
+    gui, connected = _path_window(make_gui, _with_icons(ICON_AT), monkeypatch)
+    gui.sharedInfo.minimap_lost = True
+    capsys.readouterr()  # drop what loading the map printed
+
+    gui.showPathToGoalNode()
+
+    assert _console(gui).count(LOST_REFUSAL_TEXT) == 1 and connected == [] and gui._character_locator is None
+    assert capsys.readouterr().out == ""
+
+    gui.sharedInfo.minimap_lost = False
+    gui.showPathToGoalNode()
+    assert len(connected) == 1
+
+
+def test_a_lost_minimap_does_not_stop_the_buttons_that_read_no_frame(make_gui):
+    """Clearing the drawn nodes and the editor's open button look at no frame: the lost message is the main window's own."""
+    gui, shared = _window(make_gui, _with_icons(ICON_AT))
+    gui.drawBlueNodeOnCharacter()
+    shared.minimap_lost = True
+
+    gui._clearDrawnNodesOnGUIMinimap()
+
+    assert gui.minimap_canvas.find_withtag("node") == () and LOST_REFUSAL_TEXT not in _console(gui)

@@ -221,7 +221,7 @@ def run_cli(holder: FrameHolder, out: Path, setup: SimSetup, *, laps: int | None
 def build_app(holder: FrameHolder, setup: SimSetup, *, run_root: Path, new_out: Callable[[], Path],
               app_focus: bool) -> Result[MapleGUI, str]:
     """The app as `src/main.py` builds it, with the class and the FF2 map set, a Route tab on the sim factory and no
-    frame checks (spec 5.4 checks 3-4: the pumped picture has no character), its runs under `run_root`."""
+    frame checks (spec 5.4 checks 3-5: the pumped picture has no character), its runs under `run_root`."""
     controller = Controller(sharedInfo=holder, CSV=None, characterClass=None)
     controller.setCharacterClass(Kanna())
     loaded = controller.loadMap(FIXTURE)

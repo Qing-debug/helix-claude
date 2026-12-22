@@ -34,6 +34,7 @@ from returns.pipeline import is_successful
 from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
+from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
 from src.route import runtime, session
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
@@ -343,7 +344,8 @@ def formatSize(n: int) -> str:
 
 # ---- the tab ------------------------------------------------------------------------------------------------------
 
-# spec 5.2 (the Ready row) and 5.4 (the checks). The texts of checks 3 and 4 are the plan's (RT-7); the rest are the spec's.
+# spec 5.2 (the Ready row) and 5.4 (the checks). The texts of checks 3 and 5 are the plan's (RT-7), check 4's is LOST181's;
+# the rest are the spec's.
 READY_TEXT = "Ready. Press Start, then click the game."
 NO_MAP_TEXT = "Load a map on the Setup tab first."
 NO_CLASS_TEXT = "Choose a character on the Setup tab first."
@@ -351,6 +353,10 @@ NO_KEY_TEXT = "This character cannot walk a route yet."
 EDITOR_OPEN_TEXT = "Close the map editor before Start."
 NO_MINIMAP_TEXT = ("The minimap has not been found yet. Show the game with its minimap on the captured monitor "
                    "(the second monitor, not the main display).")
+# LOST181 (Hong's lost172-1 = B): the capture has lost the minimap, so the frame the checks would read is the last one
+# before it. Past tense, because a refusal stays on the status line after the minimap is back.
+MINIMAP_LOST_TEXT = ("The minimap was lost when you pressed Start. Show the game with its minimap on the captured monitor "
+                     "(the second monitor), wait until the app shows the minimap again, then press Start again.")
 NO_CHARACTER_TEXT = ("The character was not found on the minimap. Check that the character is on the minimap, then "
                      "press Start again.")
 RUN_FOLDER_EXISTS_TEXT = "A run folder for this second already exists. Press Start again."
@@ -597,7 +603,7 @@ class RouteTab:
 
     def _refreshReadiness(self) -> None:
         """Set Start from the field checks and checks 1-3; write the status line only when what it is computed from
-        or its text changed since the last write, so a Start refusal (checks 4-6) or an Ended text stays until a
+        or its text changed since the last write, so a Start refusal (checks 4-7) or an Ended text stays until a
         field, the map, the class or the minimap state changes."""
         csv, character = self._mapAndClass()
         self.map_class_var.set(f"Map: {csv.name if csv is not None else NONE_TEXT}   "
@@ -663,8 +669,28 @@ class RouteTab:
                 self._refreshReadiness()
             if self._minimapShown() and not self._gui.isSetupTabShown():
                 self.live_minimap.draw()
+            self._markRunViewLost()
         finally:
             self._gui.gui.after(POLL_MS, self.drainEvents)
+
+    def _markRunViewLost(self) -> None:
+        """While a run's live view is followed and the capture has lost the minimap, or broke (H156), say so over the
+        view's canvas, in the words of the other windows (`read_minimap`'s message, where the capture's text wins over
+        the lost one; `minimap_lost.py`; LOST171, Hong's sweep165-1 = B): drawn once and raised over
+        what the view draws, so it is no new window and takes no focus (spec 5.12). The view's own redraw deletes every
+        item of its canvas, so the message goes off with it and the next drain puts it back; the first frame after the
+        flag drops takes it off. Only the live view carries it: the kept view of a run that ended and a replay are
+        records, and `_onEnded` takes the message off. On the Tk thread, from the drain; the flag and the frame are read
+        under the lock, the Tk calls come after."""
+        shared = self._gui.sharedInfo
+        if self.live is None or self.view is None or shared is None:
+            return
+        frame, message = read_minimap(shared)
+        canvas = self.view.canvas
+        if frame is not None and message is not None:
+            show_lost(canvas, int(canvas.cget("width")), int(canvas.cget("height")), message)
+        else:
+            clear_lost(canvas)
 
     def _endWithoutEnded(self) -> None:
         """The run's end on the tab when no `ended` came (the watchdog, or a worker that could not start): Ended,
@@ -810,6 +836,7 @@ class RouteTab:
         live.update()
         live.stop()
         self.live = None
+        clear_lost(view.canvas)  # a record of the run, not the live minimap: a lost message would not come off by itself
         if not live.ended:
             view.set_mode("ended")
         view.set_zoom_shown(True)
@@ -931,8 +958,10 @@ class RouteTab:
     # -- Start (spec 5.4) ---------------------------------------------------------------------------------------------
 
     def startRun(self) -> None:
-        """The Start button: the field checks, then the six checks of spec 5.4 in order, stopping at the first that
-        fails and writing its text to the status line (never a dialog). With all of them passed it builds the run's
+        """The Start button: the field checks, then the seven checks of spec 5.4 in order, stopping at the first that
+        fails and writing its text to the status line (never a dialog). Check 4 is the minimap-lost refusal
+        (`MINIMAP_LOST_TEXT`, LOST181): while the capture has lost the minimap the shared frame is the last one before
+        it, so check 5 would find the character on a picture that no longer comes. With all of them passed it builds the run's
         session from the settings, reads the app-focus flag once (spec 9), locks the controls, shows Connecting and
         starts the worker. A press while a worker exists (Start greyed out but pressed anyway, or pressed again while
         Stopping) does nothing: one worker at most. Nor does one while the window waits to close (a drain may give
@@ -962,6 +991,8 @@ class RouteTab:
             self.status_var.set(error or "")
             return
         refusal = self._firstMissing(self._gui._minimapReady)
+        if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
+            refusal = MINIMAP_LOST_TEXT
         if refusal is None and self._frame_checks and self._gui._findCharacter() is None:
             refusal = NO_CHARACTER_TEXT
         if refusal is None and self._disk_free(self._run_root) < session.START_FREE_BYTES:

@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import src.gui.map_editor as map_editor
+from src.gui.minimap_lost import LOST_REFUSAL_TEXT, LOST_TEXT
 import test_map_editor_ropes as ropes
 from src.controller.map_csv import EditorNode, write_editor_nodes
 from src.controller.rope_file import RopeFile, RopeMark, read_ropes, rope_file_for, write_ropes
@@ -904,3 +905,95 @@ def test_the_next_find_writes_a_new_notice_after_an_edit_took_the_old_one_off(ma
     run_scan(rig)
 
     assert notice_shown(rig.editor) and notice(rig.editor).startswith("Found 2 ropes on the minimap, none added.")
+
+
+# -- LOST171 (Hong's sweep165-1 = B): no find on a frozen frame while the capture has lost the minimap -------------------
+
+def test_the_find_ropes_button_refuses_while_the_minimap_is_lost_and_works_with_the_next_frame(make_editor):
+    rig = make_editor(rope_frame())
+    editor = rig.editor
+    editor.sharedInfo.minimap_lost = True
+
+    editor._findRopes()
+
+    assert status(editor) == LOST_REFUSAL_TEXT and not notice_shown(editor)
+    assert pending_ticks(rig) == [] and editor._rope_scan_frames is None  # no collection started, no frame taken
+    assert editor.state.ropes == [] and not editor.state.dirty
+
+    editor.sharedInfo.minimap_lost = False
+    editor._findRopes()
+    assert status(editor) == map_editor.FIND_ROPES_TEXT and len(pending_ticks(rig)) == 1
+    run_scan(rig)
+    assert editor.state.ropes == [ROPE_46, ROPE_107]
+
+
+def test_the_find_at_open_does_not_run_while_lost_and_the_notice_says_to_press_the_button(make_editor):
+    rig = make_editor(None, auto_find=True)  # no canvas yet: the minimap was lost before the editor opened
+    editor = rig.editor
+    editor.sharedInfo.minimap_frame = rope_frame()  # the last frame before the capture lost it
+    editor.sharedInfo.minimap_lost = True
+    waits = [item for item in rig.scheduled if item[1] == editor._waitForMinimapAndBuildCanvas]
+    waits[0][1](*waits[0][2])  # the editor's own poll builds the canvas, and its build ends in the find
+
+    assert editor.minimap_canvas is not None and pending_ticks(rig) == []
+    assert notice_shown(editor) and notice(editor) == map_editor.ROPE_SKIP_LOST_TEXT
+    assert status(editor) == ""  # the status line is not the find's here
+    # LOST181 m1: the notice stays on screen after the minimap is back, so it must not say "lost" about now
+    assert notice(editor).startswith("No automatic find ran") and LOST_TEXT not in notice(editor)
+    assert "Press Find ropes" in notice(editor)
+
+    editor.sharedInfo.minimap_lost = False
+    editor._updateCanvas()  # the next frame: the canvas is live again and nothing touches the notice
+    assert notice_shown(editor) and notice(editor) == map_editor.ROPE_SKIP_LOST_TEXT  # still on screen, still true
+    editor._findRopes()  # his own click, with the minimap back
+    run_scan(rig)
+    assert editor.state.ropes == [ROPE_46, ROPE_107]
+
+
+def test_the_find_after_a_load_does_not_run_while_lost(make_editor, tmp_path):
+    csv_path = map_with_saved_ropes(tmp_path, [ROPE_46])
+    rig = make_editor(rope_frame(), auto_find=True)
+    editor = rig.editor
+    run_scan(rig)  # the open-time find
+    editor.sharedInfo.minimap_lost = True
+
+    load(rig, csv_path)
+
+    assert pending_ticks(rig) == [] and editor.state.ropes == [ROPE_46]  # the file's mark; nothing found beside it
+    assert notice(editor) == map_editor.ROPE_SKIP_LOST_TEXT
+    assert not editor.state.dirty
+
+
+def test_a_find_that_is_already_collecting_is_left_alone_by_the_lost_check(make_editor):
+    rig = make_editor(rope_frame(), auto_find=True)
+    editor = rig.editor
+    assert len(pending_ticks(rig)) == 1
+    editor.sharedInfo.minimap_lost = True
+
+    editor._findRopes()  # pressed during the collection: it does nothing, as before, and says nothing new
+
+    assert status(editor) == map_editor.FIND_ROPES_TEXT and len(pending_ticks(rig)) == 1
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_a_collection_under_way_is_dropped_at_its_next_tick_when_the_minimap_is_lost(make_editor, auto):
+    """LOST181 m2: the frames collected so far are the last before the capture lost the minimap; the minimap that comes back
+    may be another map's, so the median is not made. The flag is read in the tick's own lock take."""
+    rig = make_editor(rope_frame(), auto_find=auto)
+    editor = rig.editor
+    if not auto:
+        editor._findRopes()
+    assert run_scan(rig, limit=5) == 5 and len(editor._rope_scan_frames) == 5
+    editor.sharedInfo.minimap_lost = True
+
+    assert run_scan(rig, limit=1) == 1  # the next tick finds the flag up
+
+    assert editor._rope_scan_frames is None and pending_ticks(rig) == []  # dropped: nothing scheduled
+    assert status(editor) == LOST_REFUSAL_TEXT and notice(editor) == map_editor.ROPE_FIND_LOST_TEXT
+    assert LOST_TEXT not in notice(editor) and "Press Find ropes" in notice(editor)  # true after the minimap is back
+    assert editor.state.ropes == [] and not editor.state.dirty  # nothing found, nothing added
+
+    editor.sharedInfo.minimap_lost = False
+    editor._findRopes()  # a new press collects again from the start
+    run_scan(rig)
+    assert editor.state.ropes == [ROPE_46, ROPE_107]
