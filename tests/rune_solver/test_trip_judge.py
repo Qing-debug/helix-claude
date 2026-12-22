@@ -68,6 +68,8 @@ def test_wrong_answer_at_the_icon_is_failed(rg, monkeypatch):
     assert (rec.outcome, rec.detail) == (O.FAILED, "rune still shown")
     assert rec.pressed == ("UP", "LEFT", "DOWN", "RIGHT") and rec.char_pos == (90, 60)  # where she pressed
     assert keys(rig, "walk") == [(Key.RIGHT, 1120.0)]
+    walked_ns, = key_times(rig, "walk")
+    assert rec.end_ns < walked_ns + round(1.12 * S) + S // 2  # the first picture with the icon settles it
 
 
 def test_right_answer_is_solved_from_beside_the_rune(rg, monkeypatch):
@@ -76,7 +78,7 @@ def test_right_answer_is_solved_from_beside_the_rune(rg, monkeypatch):
     assert (rec.outcome, result.outcome, result.tries) == (O.SOLVED, O.SOLVED, 1)
     assert rec.detail.startswith("rune absent on ") and rec.detail.endswith(" pictures in 1.5 s")
     walked_ns, = key_times(rig, "walk")
-    assert rec.end_ns >= walked_ns + round(1.12 * S) + S * 3 // 2
+    assert 1.5 * S <= rec.end_ns - walked_ns - round(1.12 * S) < 2 * S
     assert result.end_pos == (104, 60) and rec.char_pos == (90, 60) and rig.walker.calls == []
 
 
@@ -142,18 +144,21 @@ def test_a_short_step_gets_one_more_walk(rg, monkeypatch):
     assert keys(rig, "walk") == [(Key.RIGHT, 1120.0), (Key.RIGHT, 560.0)]  # 7 px, then the 7 that were left
 
 
-@pytest.mark.parametrize("gain, second_ms", [(0.0, 1120.0), (0.3, 800.0)])
+@pytest.mark.parametrize("gain, second_ms", [(0.0, 1120.0), (0.3, 800.0), (-0.2, 1360.0)])
 def test_not_clear_is_unknown(rg, monkeypatch, gain, second_ms):
-    """She stays within 9 px after two walks: the other side is not tried, and nothing is said of the rune."""
+    """She stays within 9 px after two walks: the other side is not tried, also when a monster has pushed her over to it
+    (the third case), and nothing is said of the rune."""
     rig, world = world_rig(rg, monkeypatch, gain=gain)
     rec = round_1(rig, world)
     assert (rec.outcome, rec.detail) == (O.UNKNOWN, "could not step clear of the rune")
     assert keys(rig, "walk") == [(Key.RIGHT, 1120.0), (Key.RIGHT, second_ms)]
 
 
-@pytest.mark.parametrize("foot, walks", [((99, 60), 0), ((81, 60), 0), ((90, 69), 0), ((98, 60), 1), ((82, 60), 1)])
+@pytest.mark.parametrize("foot, walks", [((99, 60), 0), ((81, 60), 0), ((90, 68), 0), ((90, 50), 0),
+                                         ((98, 60), 1), ((82, 60), 1), ((90, 55), 1)])
 def test_already_clear_makes_no_step(rg, monkeypatch, foot, walks):
-    """Knocked back while the window ran: 9 px on x, or on y (her dot, not the walker's point 3 px below it), is clear."""
+    """Knocked back while the window ran: 9 px on x, or on y (her dot, not the walker's point 3 px below it), is clear. The last one is 5 px above the floor line, which
+    still counts as standing on it."""
     rig, world = world_rig(rg, monkeypatch, right=False)
 
     def pushed(name, args):
@@ -272,6 +277,32 @@ def test_a_bad_minimap_before_the_step_ends_the_run(rg, monkeypatch):
     result, (rec,) = run(rig, world.icon)
     assert result.outcome is O.BAD_MINIMAP and keys(rig, "walk") == []
     assert "while the bot was stepping away from the rune at (90, 56) on the minimap" in rec.detail
+
+
+def test_a_short_bad_minimap_after_a_long_panel_ends_nothing(rg, monkeypatch):
+    """No position was read for more than 10 s while the panel was open: that is not a minimap that was bad for so long."""
+    rig, world = world_rig(rg, monkeypatch, right=False, closes_s=11)
+
+    def key(name, args):
+        world.key(name, args)
+        if name == "sequence":
+            world.frozen = (rig.clock.now, rig.clock.now + 12 * S)
+
+    rig.layer.on_call = key
+    assert round_1(rig, world).outcome is O.FAILED
+    assert key_times(rig, "walk")[0] >= world.frozen[1]
+
+
+def test_a_short_bad_minimap_after_a_long_leg_ends_nothing(rg, monkeypatch):
+    rig, world = world_rig(rg, monkeypatch, right=False, **POINT)
+
+    def leg(k):
+        world.leg(POINT_NODE)
+        rig.clock.sleep(12)
+        world.frozen = (rig.clock.now, rig.clock.now + S)
+
+    rig.walker.on_call = leg
+    assert round_1(rig, world).outcome is O.FAILED
 
 
 # ---- The look ----
