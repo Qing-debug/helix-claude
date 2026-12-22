@@ -1060,10 +1060,10 @@ class RunePolicy:                           # the numbers of §3.3; field names 
     def decide(self, view: RuneView, farm: FarmFacts) -> RuneStep       # pure
     def limit(self) -> VisitLimit
 @dataclass(frozen=True)
-class RuneHooks:                            # filled by FarmExtras; every call comes from route-run
+class RuneHooks:                            # filled by FarmExtras; every call comes from route-run; defined in src/rune_solver/hooks.py, re-exported by run.py (B5a S1)
     interact_key: Key
     may_press: Callable[[int], bool]        # after_ns → True = the key may go out now (§4.5)
-    panel_seen: Callable[[Box, int], None]  # box (the panel model's, screen px), until_ns; on the first box, also of a WRONG_COUNT read
+    panel_seen: Callable[[Box, int], None]  # box (the panel model's, screen px), until_ns; on the first box, and again when the box changes (overlap with the last one under 0.9; B5a S2), also of a WRONG_COUNT read
     idle: Callable[[bool], None]            # before_interact; the engine's rows 1 and 2 while the trip waits; returns early when the run ends
 def farm_rune_extras(trips: Path, params: RuneParams = RuneParams()) -> RuneRunExtras      # in run.py: fills in the module's own seams; FarmParts.rune is called the same way, with trips alone (B2b S1)
 class RuneRunExtras: ...                    # exists
@@ -1074,7 +1074,7 @@ class RuneRunExtras: ...                    # exists
     def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None      # after a solve: walks to the blue node at pos with the trip's walker. None = she is there; UNREACHED = farm on without the wait; else the run is ending, as after visit
 ```
 
-`src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult` gets the new last field `tries: int = 0`, the tries of this visit as C6 counts them; `attempts` stays the number of rounds (B2a P5). `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on.
+`src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult` gets the new last field `tries: int = 0`, the tries of this visit as C6 counts them; `attempts` stays the number of rounds (B2a P5). `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on. `AttemptOutcome` gets two new values (B5a S3), `ARROWS_IGNORED = "arrow_input_ignored"` and `GUARDED = "guarded"`; the engine farms on after both.
 
 **Farm maps (`src/farm/plan.py`, DES-B8).**
 
