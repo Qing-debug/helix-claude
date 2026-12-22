@@ -518,6 +518,7 @@ class CooldownBook:                      # one per run, route-run only
   The one exception is the rune's `between_legs`: a farm run does not call it and calls `visit` instead (§4.5). The members the session gains are in §4.10, the start order in §3.1.
 - Failure results: a refused or timed-out key schedule (`InputError`) is logged and the cast stays due; three in a row or a lost link end the run through the paths that exist (exit 1).
 - Must never: call `play` from another thread; block longer than the skill's lock time plus 0.5 s without checking the stop flag; move the character except by a turn on the spot; hold a key across two decision points.
+- At the start it logs one line when `HudState.level` is below `Profile.level`, and one for each skill whose `skill.lock_ms` is `None` (B3 3).
 
 ### 4.3 A class's kit as data (`src/classes/kit.py`, one data file per class)
 
@@ -540,9 +541,9 @@ Shared names (§4.11): `SkillKind`, `Role`, `Reach`, `KitSkill` in `src/classes/
 
 **Kanna's data.**
 
-- **Level 53** (R2b §2): Leap Talisman (teleport, no cooldown listed, always with an arrow key), Soul-Shatter Talisman: Icon (filler, strikes only in front, so facing matters), Summon Oni (55 s out, 60 s cooldown), [Order] Spinning Strike (12 s, only while Oni is out), Peacock's Plumage (attack speed, 200 s at skill level 10 but 20 s at level 1), and perhaps Evil's End Talisman (around her, 8 s; probably 0 to 1 skill points at this level).
+- **Level 53** (R2b §2): Leap Talisman (teleport, no cooldown listed, always with an arrow key), Soul-Shatter Talisman: Icon (filler, strikes only in front, so facing matters), Summon Oni (55 s out, 60 s cooldown), [Order] Spinning Strike (12 s, only while Oni is out), Peacock's Plumage (attack speed, 200 s at skill level 10 but 20 s at level 1), and Evil's End Talisman, which sits on R (around her, 8 s; probably 0 to 1 skill points at this level).
 - **From 60:** Tengu, Shikigami Charm (up-jump, allows one teleport in mid-air), Standby. **From 100:** Orochi, Heart-Wreck, Spirit Chains, Execute, Shade-Fletched Arrow. **140, 160, 200, 260:** later rows, R2b §2 and R1c §3. So the active kit is always chosen by level, and passing level 60 needs a new profile, not new code.
-- Durations also depend on the points in the skill, so a profile may set `duration_s` and `cooldown_s` per skill, read once from the skill window. `kit_for` applies the overrides, so everybody else reads the final values from `ActiveSkill`.
+- For Peacock's Plumage and Curse Ward, alone among Kanna's rows, durations also depend on the points in the skill (B3 4), so a profile may set `duration_s` and `cooldown_s` per skill, read once from the skill window. `kit_for` applies the overrides, so everybody else reads the final values from `ActiveSkill`.
 - An Order skill pressed alone strikes where Oni stands, and Oni runs to monsters (R2b §7). With Down held it strikes in front of Kanna. Down must never overlap the jump key, or she drops through the platform (R2b §3).
 - The kit changed completely on 2026-02-04 (R1c, finding 1), so no pre-2026 source may fill a row.
 - No patch from v.267 to v.273 breaks a rotation below level 200 (R2b §1).
@@ -952,7 +953,8 @@ class Role(Enum): FILLER; AREA; SETUP; BUFF; BURST                      # one FI
 @dataclass(frozen=True)
 class Reach: ahead_px: int; behind_px: int; up_px: int; down_px: int   # game px from the character's point (the position the walker uses: 3 minimap px below the middle of the dot); "ahead" is the side she faces
 @dataclass(frozen=True)
-class KitSkill:
+class KitSkill:                             # due again after cooldown_s (ATTACK) or max(cooldown_s, duration_s) (KEEP_UP) from done_ns; a `needs` target
+                                            # counts as active for its duration_s (B3 2; B2 and B9 both compute it)
     id: str; name: str; kind: SkillKind     # id: snake_case, never changed later, because profiles, farm files and logs use it
     role: Role; order: int                  # order: who goes first in rows 4 and 5, lowest first; a profile may change it
     from_level: int                         # first character level that can have it
@@ -978,7 +980,7 @@ class SkillSetting: on: bool = True; order: int | None = None; cooldown_s: float
 @dataclass(frozen=True)
 class Profile:
     name: str; class_key: str               # class_key: a key of CLASS_TABLE ("kanna"); load_profile refuses any other
-    level: int
+    level: int                              # the level whose kit is used; it may be lower than hers, never higher (B3 1)
     keys: Mapping[str, Key]                 # KitSkill.id → key
     move_keys: MoveKeys; interact_key: Key  # load_profile refuses a missing key of a move the class has, and a key for one it has not
     pickup_key: Key | None                  # must be set when loot = "key"
@@ -1531,7 +1533,7 @@ Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g",
 | O4 | Active and inactive title bar can be told apart | `HudState.title_active` | M2; if not, D4 comes back for a ruling (§5) |
 | O5 | Reach of each attack | `KitSkill.reach`, farm points | M7 |
 | O6 | Lock time of each skill | `KitSkill.lock_ms` | M6 |
-| O7 | Which skill sits on Q, W, R, 2 and D, and the points in each. Known: E the teleport, Ctrl basic attack, 1 a potion (R1g §2) | profile `keys`, kit rows | the skill window seen once: Hong opens it, or sends a picture of it; then M6. Nothing of ours spends skill points |
+| O7 | Which skill sits on Q, W, R, 2 and D: settled for the keys (RUN-1). The points in each are no longer needed, and nobody has to open the skill window (B3 5) | profile `keys`, kit rows | closed; M6 as before. Nothing of ours spends skill points |
 | O8 | Does a pet drink and loot already | profile `loot`, potion limits | R2a, M9 |
 | O9 | Does MP hold at level 53. The numbers say yes while Oni is out (R2a §5) | MP limit in the profile | M3 |
 | O10 | Look of the death window, hold time of the interact key. Settled: the key revives, normally in the nearest town (R2a §4) | `Overlay.kind = "death"`, P3 | M11 |
