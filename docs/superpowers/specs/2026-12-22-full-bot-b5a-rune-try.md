@@ -321,7 +321,7 @@ An agent never fails a rune on purpose to see the failure look.
 | whether the interact key works from 5.5 to 7.5 px left | allowed; exact spot after a miss | M8 | nothing |
 | look of the icon on maps with a scaled minimap | `RuneLocator` fits scale 1 only; not found = no visits | M8 on each farm map, M2 (O3) | only runes on such a map |
 | summons on the minimap covering the icon | treated like the pet | M13 | nothing |
-| a panel that is open but that the model never saw (`NO_PANEL`, camera busy): `trip.panel` stays empty, and the walk to the exact spot can type into it | accepted: costs one wrong answer and the game's 3 s | M8 compares `NO_PANEL` rounds with the recording | nothing |
+| a panel that is open but that the model never saw (`NO_PANEL`, camera busy, or `BAD_READ` "Stage A: ..." because the panel model failed): `trip.panel` stays empty, and the walk to the exact spot can type into it | accepted: costs one wrong answer and the game's 3 s | M8 compares `NO_PANEL` rounds with the recording | nothing |
 
 ## 6. Proposed shared changes
 | Id | Name | Change | Why |
