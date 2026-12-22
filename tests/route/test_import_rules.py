@@ -5,7 +5,9 @@ Plan: docs/superpowers/plans/2026-10-23-p1b-route-walking.md, "Hard rules for ev
 - Rule 6, "Imports": every module imports only the standard library, numpy, networkx, returns, cv2,
   `src.input.{protocol,timing,actions,input_layer,link}`, `src.controller.*`, `src.classes.*` and `src.route.*`.
   The exceptions are `src/route/harness/*`, `src/route/runtime.py` and `src/route/walk.py` (not `walker.py`), which may
-  also import `src.vision` and Windows-only modules, and use `ctypes.windll` and friends.
+  also import `src.vision` and Windows-only modules, and use `ctypes.windll` and friends. Ruling orch 182 (Feature D
+  plan Task 6): `src/route/session.py` and `src/route/walk.py`, and no other route module, may also import `src.watch`,
+  never `src.watch.harness` (`WATCH_FILES`; the vision/Windows exemption does not cover it).
 - Linux-collectable (rule 6 plus rule 9's Linux collection list): those Windows-only imports and ctypes names are
   allowed only inside functions, never at module level, so every route test file still collects on Linux.
 
@@ -36,6 +38,9 @@ WINDOWS_ONLY_TOP = frozenset({
 CTYPES_WINDOWS_NAMES = frozenset({"windll", "oledll", "WinDLL", "OleDLL", "WINFUNCTYPE"})
 VISION_PREFIX = "src.vision"
 EXEMPT_FILES = frozenset({"runtime.py", "walk.py"})  # directly under src/route/; "walker.py" is not one of them
+WATCH_PREFIX = "src.watch"
+WATCH_HARNESS = "src.watch.harness"
+WATCH_FILES = frozenset({"session.py", "walk.py"})  # directly under src/route/; ruling orch 182 (Feature D Task 6)
 LITERALS = (19, 23)
 
 
@@ -47,6 +52,12 @@ def is_windows_exempt(rel: str) -> bool:
     """True for `src/route/harness/*`, `src/route/runtime.py` and `src/route/walk.py` (`rel` is repo-relative, with `/`)."""
     parts = Path(rel).relative_to("src/route").parts
     return parts[0] == "harness" or (len(parts) == 1 and parts[0] in EXEMPT_FILES)
+
+
+def may_import_watch(rel: str, module: str) -> bool:
+    """Ruling orch 182: `module` (under `src.watch`) only in `src/route/session.py` or `walk.py`, never the harness."""
+    parts = Path(rel).relative_to("src/route").parts
+    return len(parts) == 1 and parts[0] in WATCH_FILES and not _under(module, WATCH_HARNESS)
 
 
 def _package_parts(rel: str) -> list[str]:
@@ -152,6 +163,10 @@ def import_allowlist_violations(rel: str, source: str) -> list[str]:
             if not exempt:
                 kind = "a Windows-only module" if windows_only else "src.vision"
                 found.append(f"{rel}:{ref.line}: imports {ref.module} ({kind}; only harness/*, runtime.py and walk.py may)")
+        elif _under(ref.module, WATCH_PREFIX):
+            if not may_import_watch(rel, ref.module):
+                found.append(f"{rel}:{ref.line}: imports {ref.module} (src.watch; only session.py and walk.py may, "
+                             "never src.watch.harness; ruling orch 182)")
         elif not _allowed_everywhere(ref.module):
             found.append(f"{rel}:{ref.line}: imports {ref.module}, which is not on the plan rule 6 allowlist")
     if not exempt:
@@ -271,6 +286,23 @@ def test_allowlist_rejects_ctypes_windows_names_outside_the_exempt_files():
     source = "import ctypes\ndef f():\n    return ctypes.WinDLL('user32'), ctypes.windll, ctypes.WINFUNCTYPE\n"
     assert len(import_allowlist_violations(WALKER, source)) == 3
     assert import_allowlist_violations(WALK, source) == []
+
+
+def test_session_and_walk_may_import_watch():
+    for rel in ("src/route/session.py", "src/route/walk.py"):
+        for source in ("from src.watch.watcher import Watcher\n", "import src.watch.presence\n", "from src.watch import dots\n"):
+            assert import_allowlist_violations(rel, source) == [], (rel, source)
+
+
+def test_other_route_modules_may_not_import_watch():   # runtime.py and the harness are exempt from rule 6's vision/Windows checks, not from this one
+    for rel in (WALKER, "src/route/planner.py", "src/route/position.py", "src/route/sim/run.py", "src/route/runtime.py",
+                "src/route/harness/record_minimap.py", "src/route/sim/session.py", "src/route/harness/walk.py"):  # nested files of the two names
+        assert import_allowlist_violations(rel, "from src.watch.watcher import Watcher\n") != [], rel
+
+
+def test_no_route_module_may_import_the_watch_harness():
+    for rel in ("src/route/session.py", "src/route/walk.py"):
+        assert import_allowlist_violations(rel, "from src.watch.harness import eval_dots\n") != [], rel
 
 
 def test_module_level_rule_rejects_an_import_that_runs_at_import_time():

@@ -38,6 +38,7 @@ from src.route.step_log import SNAPSHOT, STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import load_folder
 from src.route_view.window import RouteViewWindow
+from src.watch.watcher import Watcher
 from test_gui_startup import _console, _frame, _open_window, _shared
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "route_view"))  # the route view's flat run-folder helpers
@@ -720,6 +721,52 @@ def test_settings_reach_the_session(make_rig):
     assert callable(made.on_event)
 
 
+def test_the_party_box_is_a_checkbox_that_starts_ticked(make_rig):
+    """PD194-D1, H124: the box is a plain `tk.Checkbutton` (no dialog, spec 5.12), on by default, with Hong's wording."""
+    tab = make_rig().tab
+    assert isinstance(tab.count_party_check, tk.Checkbutton)
+    assert tab.count_party_check.cget("text") == "Also count party members as other players"
+    assert tab.count_party_var.get() is True
+    assert str(tab.count_party_check.cget("variable")) == str(tab.count_party_var)
+
+
+def test_the_default_party_setting_counts_party_members(make_rig):
+    rig = make_rig()
+    rig.tab.startRun()
+    assert rig.sessions[0].settings.count_party is True
+
+
+def test_an_unticked_party_box_reaches_the_session(make_rig):
+    rig = make_rig()
+    rig.tab.count_party_check.invoke()  # a click, as Hong makes it
+    assert rig.tab.count_party_var.get() is False
+
+    rig.tab.startRun()
+
+    made = rig.sessions[0]
+    assert made.settings.count_party is False
+    assert made.settings == RunSettings(map_csv=rig.csv, character="kanna", laps=1, minutes=None, countdown_s=5,
+                                        seed=None, out=rig.out, count_party=False)
+
+
+def test_a_ticked_again_party_box_reaches_the_session(make_rig):
+    rig = make_rig()
+    rig.tab.count_party_check.invoke()
+    rig.tab.count_party_check.invoke()
+    rig.tab.startRun()
+    assert rig.sessions[0].settings.count_party is True
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_the_party_choice_reaches_the_default_session(make_rig, ticked):
+    """Box -> `RunSettings` -> `defaultSession`'s `RunSession`, which hands it to the watcher (test_session_watch.py)."""
+    rig = make_rig(make_session=defaultSession)
+    rig.tab.count_party_var.set(ticked)
+    rig.tab.startRun()
+    assert rig.tab.session._settings.count_party is ticked  # type: ignore[union-attr]
+    assert rig.tab.session._make_watcher is Watcher  # type: ignore[union-attr]
+
+
 def test_minutes_and_countdown_reach_the_session(make_rig):
     rig = make_rig()
     rig.tab.minutes_var.set("1.5")
@@ -979,8 +1026,8 @@ def _state(widget):
 
 def _run_controls(tab):
     """Spec 5.2's Enabled column apart from Start and Stop: the settings and the saved runs."""
-    return (tab.laps_entry, tab.minutes_entry, tab.countdown_spinbox, tab.open_button, tab.refresh_button,
-            tab.runs_list)
+    return (tab.laps_entry, tab.minutes_entry, tab.countdown_spinbox, tab.count_party_check, tab.open_button,
+            tab.refresh_button, tab.runs_list)
 
 
 def _start(rig):
@@ -1015,7 +1062,7 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     assert (thread.target, thread.args, thread.name, thread.daemon) == (tab._work, (made,), "route-run", True)
     assert thread.started == 1 and tab.worker is thread
     assert (tab.state, tab.status_var.get()) == ("connecting", CONNECTING)
-    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("disabled", "normal")
     tab.drainEvents()  # readiness gives nothing back during a run
     assert _state(tab.start_button) == "disabled"
@@ -1030,9 +1077,30 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     tab.drainEvents()
 
     assert locks == [True, False] and tab.worker is None
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")  # the Ready row's controls
     assert (tab.state, tab.status_var.get()) == ("ended", "Ended: you pressed Stop.")  # the text stays (choice 8)
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_the_party_box_is_grey_during_a_run_keeps_its_choice_and_is_back_after(make_rig, ticked):
+    rig = make_rig()
+    tab = rig.tab
+    tab.count_party_var.set(ticked)
+    assert _state(tab.count_party_check) == "normal"
+
+    made, thread = _start(rig)
+
+    assert _state(tab.count_party_check) == "disabled"
+    assert tab.count_party_var.get() is ticked  # greyed, not reset
+    assert made.settings.count_party is ticked
+
+    made.on_event(_event("ended", "stopped/button", code=0))
+    thread.finish()
+    tab.drainEvents()
+
+    assert tab.worker is None and _state(tab.count_party_check) == "normal"
+    assert tab.count_party_var.get() is ticked
 
 
 def test_a_field_changed_just_before_start_does_not_overwrite_the_end_text(make_rig):
@@ -1109,6 +1177,113 @@ def test_a_bad_picture_or_failed_leg_end_shows_its_sentence_on_the_status_line(m
     assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", sentence)
 
 
+# ---- Feature D Task 7: another player on the map (the running line is built by `_runningLine()`) -----------------------
+
+PLAYER = "Another player is on this map (since 12:34:56)."
+RECORD_WARNING = "Recording stopped: x. The walk goes on."
+WATCH_WARNING = "Not watching for other players: x. The walk goes on."
+
+
+def _running(rig):
+    """Start a run and drain its `running`: the tab is Running with the plain running text."""
+    made, thread = _start(rig)
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)
+    return made, thread
+
+
+def test_players_event_extends_the_running_text(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("players", PLAYER))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", f"{RUNNING} {PLAYER}")
+
+
+def test_empty_players_event_restores_the_running_text(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("players", PLAYER), _event("players", ""))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)
+
+
+@pytest.mark.parametrize("how", ["stopping", "ended"])
+def test_players_event_after_stop_changes_nothing(make_rig, how):
+    rig = make_rig()
+    made, thread = _running(rig)
+    if how == "stopping":
+        rig.tab.stopRun()
+    else:
+        _finish(rig, made, thread)
+    assert rig.tab.state == how
+    before = rig.tab.status_var.get()
+    _post(rig, made, _event("players", PLAYER))  # the watcher's late report
+    assert (rig.tab.state, rig.tab.status_var.get()) == (how, before)
+    _post(rig, made, _event("players", ""))
+    assert (rig.tab.state, rig.tab.status_var.get()) == (how, before)
+
+
+def test_a_warning_survives_a_players_change(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING))
+    assert rig.tab.status_var.get() == f"{RUNNING} {RECORD_WARNING}"
+    _post(rig, made, _event("players", PLAYER))
+    assert rig.tab.status_var.get() == f"{RUNNING} {PLAYER} {RECORD_WARNING}"
+    _post(rig, made, _event("players", ""))
+    assert rig.tab.status_var.get() == f"{RUNNING} {RECORD_WARNING}"  # never without the warning
+
+
+def test_a_warning_before_running_survives_running(make_rig):
+    rig = make_rig()
+    made, _ = _start(rig)
+    _post(rig, made, _event("warning", WATCH_WARNING))  # the watcher's start warning comes before `running`
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", f"{RUNNING} {WATCH_WARNING}")
+
+
+def test_two_warnings_both_stay(make_rig):
+    rig = make_rig()
+    made, _ = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING), _event("warning", WATCH_WARNING), _event("players", PLAYER))
+    assert rig.tab.status_var.get() == f"{RUNNING} {PLAYER} {RECORD_WARNING} {WATCH_WARNING}"  # arrival order
+
+
+def test_a_new_start_clears_the_players_text_and_the_warnings(make_rig):
+    rig = make_rig()
+    made, thread = _running(rig)
+    _post(rig, made, _event("warning", RECORD_WARNING), _event("players", PLAYER))
+    _finish(rig, made, thread)
+    assert rig.tab.state == "ended"
+    made, _ = _start(rig)  # Start again
+    _post(rig, made, _event("running", "Running."))
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("running", RUNNING)  # run 1's text and warning are gone
+
+
+def test_default_session_passes_the_watcher(monkeypatch):
+    built = {}
+
+    def fake_run_session(*args, **kwargs):
+        built.update(kwargs)
+        return "the session"
+
+    monkeypatch.setattr(route_tab_module, "RunSession", fake_run_session)
+    assert defaultSession("settings", "shared", print, bool, print) == "the session"  # type: ignore[arg-type]
+    assert built["make_watcher"] is Watcher
+
+
+def test_players_console_lines_reach_the_console_box(make_rig):
+    """The session's log line for a detection (called on the watcher's thread) reaches the box through `_postLine`."""
+    rig = make_rig()
+    made, _ = _running(rig)
+    line = "Another player is on this map: 1 stranger, seen for 2 s (12:34:56)."
+    poster = threading.Thread(target=lambda: made.log(line, False))
+    poster.start()
+    poster.join()
+    assert line not in _console(rig.gui)  # nothing touches Tk off its thread
+    rig.tab.drainEvents()
+    assert _console(rig.gui).endswith(line + "\n\n")
+
+
 def test_stop_button(make_rig):
     rig = make_rig()
     tab = rig.tab
@@ -1166,7 +1341,7 @@ def test_worker_that_ends_without_ended(make_rig, folder_made):
         assert tab.status_var.get() == UNEXPECTED
     assert tab.state == "ended" and tab.worker is None
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
 
 
 def test_worker_that_ends_without_ended_race_order(make_rig):
@@ -1460,7 +1635,7 @@ def test_a_worker_that_cannot_start_ends_the_run(make_rig, gc_calls, failing):
     assert tab.status_var.get() == UNEXPECTED
     assert tab.calls == [("ended", None, "", "ended", CONNECTING)]  # `_onEnded` once, as for the watchdog
     assert _state(rig.gui.load_map_button) == "normal"
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
     assert gc.isenabled()
     assert [name for name, _ in gc_calls] == ([] if failing == "make_thread"
                                               else ["collect", "disable", "freeze", "unfreeze", "collect", "enable"])
@@ -1490,7 +1665,7 @@ def test_a_dead_worker_is_cleared_when_on_ended_raises(make_rig, gc_calls):
 
     assert tab.worker is None and tab.state == "ended"
     assert gc.isenabled() and gc.get_freeze_count() == 0 and gc_calls[-3:] == [("unfreeze", MAIN), ("collect", MAIN), ("enable", MAIN)]
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 6 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
     assert rig.scheduled[-1][1] == tab.drainEvents  # the loop goes on
     tab.drainEvents()  # nothing left to end: `_onEnded` is not called again, and Start comes back
     assert len(tab.calls) == 1 and _state(tab.start_button) == "normal"
@@ -1575,6 +1750,7 @@ def test_default_session_builds_the_run_from_the_tabs_settings(make_rig):
     assert made._shared is rig.gui.sharedInfo
     assert made._on_event == tab._events.put and made._may_walk == tab._mayWalk
     assert made._log == tab._postLine  # RDO110-D3 A: the run's lines go to the tab's line queue
+    assert made._make_watcher is Watcher  # Feature D Task 7: the app's runs watch for other players
     assert made._sigint is False  # no SIGINT handler in the app (spec 5.6)
     defaults = inspect.signature(RunSession).parameters  # and nothing else: the session's own defaults
     for name in ("make_positions", "wait_first_frame", "make_link", "make_clock", "make_stop", "start_capture", "sleep"):
@@ -1665,7 +1841,7 @@ def test_close_during_countdown_cancels_then_destroys(make_rig, monkeypatch, cap
         tab.drainEvents()
         assert tab.worker is None and tab.status_var.get() == CLOSING
         assert _state(rig.gui.load_map_button) == "disabled" and _state(tab.start_button) == "disabled"
-        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 6
+        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
     tab.startRun()  # no new run while the window waits to close
     assert len(rig.sessions) == 1 and len(rig.threads) == 1
 

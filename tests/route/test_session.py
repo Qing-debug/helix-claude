@@ -120,7 +120,8 @@ def env(monkeypatch, tmp_path):
     e = SimpleNamespace(log=[], calls=[], stops=[], events=[], sleeps=[], walks=0, out=tmp_path / "run",
                         rotation=rotation, shared=runtime.SharedFrame(), map_csv=FIXTURE, laps=1, countdown_s=0.0,
                         first=Success(None), stop_start=Success(None), on_start=None, on_sleep=None, may_walk=None,
-                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None)
+                        make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None,
+                        count_party=True)
     e.shared.minimap_frame = np.zeros((4, 6, 3), np.uint8)
     e.link = HookLink(SimLink(world, clock, params), e.log)
     e.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
@@ -163,7 +164,7 @@ def env(monkeypatch, tmp_path):
 
     def build() -> RunSession:
         settings = RunSettings(map_csv=e.map_csv, character="kanna", laps=e.laps, minutes=None,
-                               countdown_s=e.countdown_s, seed=1, out=e.out)
+                               countdown_s=e.countdown_s, seed=1, out=e.out, count_party=e.count_party)
         on_event = e.on_event if e.on_event is not None else e.events.append
         lines = getattr(e, "lines", None)  # a test that sets `env.lines` gets the run's lines there (RT-8c piece 4)
         logged = {} if lines is None else {"log": lambda text, error: lines.append((text, error))}
@@ -171,7 +172,7 @@ def env(monkeypatch, tmp_path):
                                wait_first_frame=wait_first_frame, make_link=lambda: e.link, make_clock=e.make_clock,
                                make_stop=make_stop, start_capture=start_capture, may_walk=e.may_walk, sleep=sleep,
                                extras=getattr(e, "extras", None),  # C20 piece a: a test that sets `env.extras` (R11)
-                               **logged)
+                               make_watcher=e.make_watcher, **logged)  # test_session_watch.py sets `make_watcher`
         return e.session
 
     def run() -> int:
@@ -1504,7 +1505,7 @@ def test_a_handler_that_fails_does_not_raise_into_the_link(capsys):
 # ---- C20 piece a: the RunSession seam for the rune run (R11; plan C20 tests a2-a8 and amendment (5)) ----------------
 
 WALK_KEYS = {"seed", "params", "leg_timeout_s", "failed_legs_stop", "bad_minimap_stop_s", "map", "map_sha256",
-             "git_head", "start_utc", "class", "laps", "minutes", "record"}  # session.json's keys without extras
+             "git_head", "start_utc", "class", "laps", "minutes", "record", "count_party"}  # session.json's keys without extras
 
 
 class FakeExtras:

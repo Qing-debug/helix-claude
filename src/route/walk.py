@@ -45,6 +45,7 @@ from returns.result import Failure, Result
 from src.input.link import BleLink
 from src.route import runtime, session
 from src.route.walker import Clock, PositionSource, RealClock
+from src.watch.watcher import Watcher  # ruling orch 182: walk.py and session.py may import src.watch
 
 _countdown_s = 5.0
 
@@ -133,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     return session.RunSession(
         settings, runtime.SharedFrame(), on_event=lambda event: None, make_positions=_make_positions,
         wait_first_frame=_wait_first_frame, make_link=_make_link, make_clock=_make_clock,
-        make_stop=_make_stop_control, start_capture=_start_capture, sigint=True).run()
+        make_stop=_make_stop_control, start_capture=_start_capture, sigint=True, make_watcher=Watcher).run()
 
 
 if __name__ == "__main__":

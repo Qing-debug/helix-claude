@@ -48,6 +48,8 @@ Only merge code that really works. A merges when its real-hardware targets pass.
 
 Affects: the Shipping section of each spec, branch layout (`p1a-input`, `p1b-*`, `p1c-*`, `p1d-*`) and what lands on `master`.
 
+Amended for Feature D only by H110 (2026-11-17).
+
 ## H5 (2026-10-21): "Prefer false stops" applies to the lie detector and white room too
 
 "Prefer false stops over misses" applies to the lie detector and the white room as well as whispers. Fine for now. The `docs/vision.md` edit changing "GM whisper" to "whisper" is okay.
@@ -3075,6 +3077,44 @@ Cost if wrong: a merge lands on a feature branch before Hong has looked at it; i
 
 Pointer: question bank QB285; QB251, QB254, QB260, QB264, QB265, QB270; the orchestrator skill's "Always ask Hong" exception is written by a separate unit.
 
+## H109 (2026-11-17): Feature D is cut to one job: notice that another player is on the current map (Hong, chat 2026-11-16, and set pd192)
+
+Context: Feature D (watching and logging: the lie detector, any whisper, the white room, incident folders, a screen trail, rune logging) had a written plan on branch `p1d-watching` and two open question sets (pd182, pddanger186). Hong cut it in chat; the game facts and rules the cut feature needs were then asked on his Q&A page (set pd192).
+
+Ruling [Hong], verbatim, chat 2026-11-16: "honestly for now, feature D only really only nneeds onne thing, registerr wheen someone else has joined the current map so that we can swap to a new channel (same map just different channel). Everything else eis unnnecessary work for now".
+
+Ruling [Hong], verbatim, set pd192 (2026-11-17):
+- pd192-1, how other players show on the minimap: "Look at my two most recennt screennshots. The onee with orange dota denotes party members in the same map, the one with red dots denotes a stranger in the same minimap (not party nor a friend). I am not sure if someone you are friends with (game has each othe as friends thru the in gamee add friend mechanic) will be of a diffeerent colour so keep that as something we nneed to check".
+- pd192-2, how long a dot must stay before it counts as "someone joined": "2 seconds".
+- pd192-3, a player already there at Start: "Count it, the same as a new arrival" (option A).
+- pd192-4, what Helix does on a detection: "Show it in the Route tab and keep walking" (option A).
+
+In plain words: Feature D now notices, from the minimap only, that another player is on the current map: a red dot (a stranger) that stays 2 seconds, including one already there when the walk starts. It shows this in the Route tab and keeps walking; changing channel is the next step, not part of this feature, and nothing in it presses a key. Whether orange dots (party members) count is still open (PD194-D1); the friend dot's colour is a check for Hong's hands. Everything else in the old spec D is parked, not cancelled: H2's "any whisper stops the bot" and H5 stay on record, unused while parked. The question sets pd182 and pddanger186 are retired (pd182-3 became pd192-5, H110). The new spec `docs/superpowers/specs/2026-11-17-p1d-detect-design.md` replaces `2026-10-21-p1d-watching-and-logging-design.md`; the new plan is `docs/superpowers/plans/2026-11-17-p1d-detect.md`, on branch `p1d-detect`. Orange = party member and red = stranger is a candidate standing fact, not added to the list without Hong's yes.
+
+Affects: spec D and plan D (replaced), `docs/vision.md` Phase 1 item 5, branch `p1d-watching` (kept, parked: its old plan's screen recorder and Reddit download are not run), the Q&A sets pd182 and pddanger186.
+
+Cost if wrong: the parked detectors wait; their plan stays in git on `p1d-watching` (e42a7f4).
+
+Undo: Hong says so.
+
+Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:78` (chat) and `:95-99` (pd192); question bank QB330 to QB333; orchestrator notes `PDSCOPE192.md`, `PD194-REPLAN.md`.
+
+Amended by H164 (2026-12-14): another player who joins the map ends the walk and no more keys are sent, instead of "Show it in the Route tab and keep walking" (pd192-4). Not built yet: until it is, the walk keeps going and only shows it.
+
+## H110 (2026-11-17): H4's merge rule is changed for Feature D only (Hong's pd192-5)
+
+Context: H4 says "B, C and D merge only after in-game sign-off. C branches off `p1b` and D off `p1c`." Feature C (runes) is blocked, so under H4 Feature D would wait for it. Asked on the Q&A page (set pd192, pd192-5, the re-ask of pd182-3).
+
+Ruling [Hong], verbatim: "Change your rule for Feature D only: build it off the route-walking branch, merge after review and your in-game sign-off" (option A).
+
+In plain words: Feature D is built on branch `p1d-detect` off `p1b-route-walking` and merges after review and Hong's in-game sign-off, without waiting for Feature C. H4 stands unchanged for every other feature. The option text does not name the branch D merges into; read with H4, that is the branch it was built from, `p1b-route-walking`, and from there `master` as for B.
+
+Affects: spec D's Shipping section, branch `p1d-detect`.
+
+Cost if wrong: D lands before C; if C later needs D changed, that is a follow-up on top. Undo: Hong says so.
+
+Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:95`; question bank QB334; H4.
+
 ## H111 (2026-11-16): The walker adds sideways teleport links in its own route step by the 4 px landing rule, so a gap whose two sides differ by 3 or 4 px in height is crossed; the map editor's preview shows those links and its orphan check counts them (Hong's anymap182-1, option A; ANYMAP181-D1, QB292)
 
 Context: the any-map audit ANYMAP181 (workspace `.superpowers/orchestrator/2026-10-21-phase1/notes/ANYMAP181.md`, finding 1) found that a gap between two platforms is crossable only when its two facing nodes are within 2 px in height, PathGraph's side-edge allowance (`edge_y_tolerance_level = 2`, `src/controller/controller.py:63`), though Hong's landing rule (H103) carries a sideways teleport onto a platform within 4 px. Fossil Foundry 2's one gap has a 2 px step, so it works there; a 3 or 4 px step gives "no path" (confirmed by running the planner on a test map; nothing run in the game). The page question anymap182-1 (set anymap182, not a blocker) offered: A, add teleport links in the walker's own route step from the 4 px rule (the recommendation; its stated downside: the editor's preview would not show them); B, raise the map's 2 px allowance to 4 px (changes every sideways link on every map and the editor's preview); C, leave it and write the limit down.
@@ -3122,6 +3162,24 @@ Cost if wrong: one short walk (80 to 160 ms) before each such move; a drop past 
 Undo: revert 5c6aadb (the fix and its tests). To cover only a teleport on the DOWN edge, make the check `kind == UP or (kind == DOWN and _go_down(...).kind == TELEPORT)` and drop the drop test ids. Still open with Hong: option A (move the launch point at least 2 px inside a marked end), which rests on whether his marks sit exactly on the game's platform ends; B's walk onto the marked end's own x leaves no outward slack, so a 1 px landing error costs another short walk (not a stall).
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/ANYMAP198-ADJ.md`, `ANYMAP198-FIX.md`, `ANYMAP199-R5.md`; H17; B14-inv-D1; H103.
+
+## H124 (2026-11-17): party members count as other players by default, and the user can turn that off (Hong's page answer to need199-2, PD194-D1)
+
+Context: pd192-1 told us how party members (orange) and strangers (red) look on the minimap, not which of them count as "someone joined" (PD194-D1). Feature D was built provisionally on only the red dots (`COUNTED = {"stranger"}`, "option A"). The question went to his page as need199-2.
+
+Ruling [Hong], verbatim, page answer to need199-2 (PD194-D1), 2026-11-17: "we should have this as an option, the user can toggle wheether they wannt to hide from red dots or party members too but the default is to avoid anyone".
+
+In plain words: strangers (red dots) always count. Party members (orange dots) count too unless the user turns that off; the default counts both. The choice is a run setting on the Route tab beside Laps, Minutes and Countdown, a checkbox "Also count party members as other players", on by default, greyed out during a run, copied into the run's `session.json` as `count_party`, and passed to the watcher (`Watcher(count_party=...)`, `dots.counted_classes`). Like the other run settings it is not remembered when the app is closed: every start begins with the default (on). The provisional `{"stranger"}` is gone; `dots.COUNTED` is now the default set, `{"stranger", "party"}`.
+
+What this rests on, stated as measured: the player's own dot and the orange diamond beside it must never count as a party dot or the default would fire "joined" 2 s after every solo Start (the diamond's edge is a party-range blob in 1,821 of 2,044 frames of run `2026-11-12T152109Z`). The own-marker rule (PD196-PF, PD197-RR) stops it: with the default on, the real watcher over the 2,109 recorded frames of the two Fossil Foundry 2 runs raises no event, and the scorer reads 0 counted dots and 0 dots of any class on them (notes PD201-TOGGLE). Known limits: a party member whose dot touches the own dot is missed while they touch (PD196-RR); orange map art of one dot's size would count as a party member on a map that has it (none in the recorded frames, which are one map). "Joined" fires once while anyone is present, so a stranger arriving while a party member is already counted gives no second message; the page's earlier reason line "A also avoids the problem in B where a party member hides a stranger" overstated option A (notes q-20261117-195025-f2d3), and nothing here relies on it.
+
+Affects: `src/watch/dots.py`, `src/watch/watcher.py`, `src/route/session.py` (`RunSettings`, `session.json`), `src/gui/route_tab.py` (the checkbox), spec D "Open items" and "Counting", plan D Global Constraints, `docs/vision.md` Phase 1 item 5, `src/watch/CLAUDE.md`, `src/gui/CLAUDE.md`. Built in PD201-TOGGLE.
+
+Cost if wrong: a party member standing in the map makes "joined" fire, so a run that should have ignored a party member says another player is on the map; the user unticks the box. If the default should avoid strangers only: set `COUNTED` back to `{"stranger"}` or default the box off.
+
+Undo: Hong says so; `COUNTED` and the box's default are one line each.
+
+Pointer: question bank need199-2 (PD194-D1); `notes/q-20261117-195025-f2d3.md`, `notes/PD196-ADJ.md` concern 1, `notes/PD196-RR.md`, `notes/PD201-TOGGLE.md`.
 
 ## H125 (2026-11-17): The rune model files ship to other people, with anything that identifies Hong changed, and the rune detector still works (Hong's QB345, need199-4)
 
@@ -3647,7 +3705,7 @@ Question: "When Helix sees another player on your map, should the walk end with 
 
 Decision (Hong), verbatim: "Later on, we'll implement the functionality that lets us swap channels for now, do A." Option A is "Yes: end the walk when another player is seen, and send no more keys".
 
-It replaces his 17 November choice, to show the other player in the Route tab and keep walking. That choice is recorded as H109 on branch `p1d-detect`, which is not in this file yet: H109 is amended by this entry, and gets its "Amended by H164" line when that branch is merged. Party members count as other players by default (H124, also only on `p1d-detect`).
+It replaces his 17 November choice, to show the other player in the Route tab and keep walking. That choice is H109, which this entry amends. Party members count as other players by default (H124).
 
 State: not built on `p2-bot` (plan `notes/OTHERSTOP264-plan.md` of the phase 1 run, exit code 15). H195 says what happens when Helix cannot watch. Undo: keep walking.
 
@@ -3932,3 +3990,4 @@ Decision (Hong), first message, verbatim: "keep in mind, the bot should work for
 Second message, verbatim: "we only have kanna to test currently so we wont be able to test other classes, i jsut wanted you ot keep in mind that we needed to design the bot such that we could select a character, customise the settings but have the main flow of it working in accordance to the specific setting of that character"
 
 In plain words (the orchestrator's reading): in the app Hong picks a character and changes its settings, and one shared main flow runs by those settings. Whatever differs between classes is data that a class brings; no part of the engine, routes, runes, safety, app or files may assume Kanna. Only Kanna is filled in and tested in this run; a test of another class needs that character on his account. It amends H168. Undo: Hong says so.
+

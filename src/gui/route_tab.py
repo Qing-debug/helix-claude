@@ -43,6 +43,7 @@ from src.route.step_log import STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import RunModel, load_folder
 from src.route_view.window import RouteViewWindow
+from src.watch.watcher import Watcher
 
 if TYPE_CHECKING:  # gui.py imports RouteTab, so a runtime import of MapleGUI here would be a cycle
     import numpy as np
@@ -367,6 +368,7 @@ NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
+COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
 RUNNING_TEXT = "Running. F12 or Stop ends the run. Clicking this app also stops it."
@@ -399,9 +401,11 @@ SessionFactory = Callable[[RunSettings, FrameHolder, Callable[[RunEvent], None],
 
 def defaultSession(settings: RunSettings, shared: FrameHolder, on_event: Callable[[RunEvent], None],
                    may_walk: Callable[[], bool], log: RunLog) -> RunSession:
-    """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, and
-    its lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A)."""
-    return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log)
+    """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, its
+    lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A) and a `Watcher` that notices
+    another player on the map (Feature D: its `players` events reach the status line, `_runningLine`)."""
+    return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log,
+                      make_watcher=Watcher)
 
 
 def _free_space_text(run_root: Path) -> str:
@@ -426,6 +430,8 @@ class RouteTab:
     laps_var: tk.StringVar
     minutes_var: tk.StringVar
     countdown_var: tk.StringVar
+    count_party_var: tk.BooleanVar
+    count_party_check: tk.Checkbutton
     runs_list: tk.Listbox
     view_frame: tk.Frame
     back_button: tk.Button
@@ -471,6 +477,8 @@ class RouteTab:
         self._out: Path | None = None  # the run folder of the run in progress or last ended
         self._ended_seen = False  # this run's `ended` event has been drained (the watchdog's test)
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
+        self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
+        self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
         self._written: tuple | None = None  # (inputs, text) of the readiness line's last write (plan choice 8)
         self._closing: tuple[Callable[[], None], float] | None = None  # (destroy, clock at the press) while it waits
         self._asking = False  # the "Close anyway?" box is open: the close poll must not destroy the window under it
@@ -492,6 +500,9 @@ class RouteTab:
         self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
         self.countdown_var = tk.StringVar(master=parent, value="5")
+        # PD194-D1, H124: a party member counts as another player unless unticked; like the three above, back to its
+        # default at each app start (PD201-NOSAVE: no settings file)
+        self.count_party_var = tk.BooleanVar(master=parent, value=True)
         self._build(parent)
         self._showMinimap()
         self._refreshReadiness()
@@ -519,6 +530,8 @@ class RouteTab:
         self.countdown_spinbox = tk.Spinbox(fields, from_=1, to=60, width=4, textvariable=self.countdown_var)
         self.countdown_spinbox.pack(side=tk.LEFT, padx=4)
         tk.Label(fields, text="s").pack(side=tk.LEFT)
+        self.count_party_check = tk.Checkbutton(top, text=COUNT_PARTY_TEXT, variable=self.count_party_var)
+        self.count_party_check.pack(side=tk.TOP, anchor="w")
 
         buttons = tk.Frame(top)
         buttons.pack(side=tk.TOP, fill=tk.X, pady=4)
@@ -756,15 +769,28 @@ class RouteTab:
                 self._drainLines()
             self._showEvent(event)
 
+    def _runningLine(self) -> str:
+        """The status line while Running, built in one place so that no event wipes another's text: `RUNNING_TEXT`, then
+        the players text when someone is there, then each of the run's warnings, joined by single spaces."""
+        parts = [RUNNING_TEXT, *([self._players_text] if self._players_text else []), *self._warnings]
+        return " ".join(parts)
+
     def _showEvent(self, event: RunEvent) -> None:
-        """One event to spec 5.2's state and status line. A `warning` is appended after one space in any state
-        (choice 5). `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
+        """One event to spec 5.2's state and status line. A `warning` is kept for the run and, in any state, appended
+        after one space (choice 5); while Running the status line is rebuilt by `_runningLine` instead, so a warning
+        stays beside the players text. A `players` text is kept for the run and shown only while Running: after Stop or
+        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
         for a stop or a stop before the walk (`stopText`) the same words also go to the console box (QB186, H83).
         While Stopping its text stays until the end: an earlier `status` or `countdown` read late changes nothing,
         and a `running` still reaches `_onRunning` (the walk did start). While the window waits to close no event
         writes the status line (`_say`)."""
         if event.kind == "warning":
-            self._say(f"{self.status_var.get()} {event.text}")
+            self._warnings.append(event.text)
+            self._say(self._runningLine() if self.state == "running" else f"{self.status_var.get()} {event.text}")
+        elif event.kind == "players":
+            self._players_text = event.text
+            if self.state == "running":
+                self._say(self._runningLine())
         elif event.kind == "ended":
             self._ended_seen = True
             self.state = "ended"
@@ -787,7 +813,7 @@ class RouteTab:
             self._say(countdownText(first, left))
         elif event.kind == "running":
             self.state = "running"
-            self._say(RUNNING_TEXT)
+            self._say(self._runningLine())
             self._onRunning()
 
     def _onRunning(self) -> None:
@@ -1011,13 +1037,15 @@ class RouteTab:
         assert csv is not None and key is not None and shared is not None  # checks 1-2 passed; the app has a holder
         run = self._make_session(
             RunSettings(map_csv=csv, character=key, laps=laps, minutes=minutes, countdown_s=countdown, seed=None,
-                        out=out),
+                        out=out, count_party=self.count_party_var.get()),
             shared, self._events.put, self._mayWalk, self._postLine)
         self.session = run
         self._written = (self._readinessInputs(), READY_TEXT)  # the inputs this Start used
         self._out = out
         self._ended_seen = False
         self._countdown_first = None
+        self._players_text = ""
+        self._warnings = []
         self._polls_alive = 0
         self.rereadFocus()  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
         self._lockControls(True)
@@ -1065,8 +1093,8 @@ class RouteTab:
         saved runs come back, Stop goes grey and Start is left to the readiness refresh that follows in the drain."""
         self._gui.setRunLocked(locked)
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
-        for widget in (self.laps_entry, self.minutes_entry, self.countdown_spinbox, self.open_button,
-                       self.refresh_button, self.runs_list):
+        for widget in (self.laps_entry, self.minutes_entry, self.countdown_spinbox, self.count_party_check,
+                       self.open_button, self.refresh_button, self.runs_list):
             widget.configure(state=state)
         if locked:
             self.start_button.configure(state="disabled")
