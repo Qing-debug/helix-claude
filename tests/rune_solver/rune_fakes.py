@@ -472,7 +472,8 @@ class ScriptedAttempts:
     - an `AttemptResult` is returned as it is, with no outcome read;
     - an `(AttemptResult, OutcomeRead)` pair gives both.
     The judging gives the current entry's outcome and detail, and fails the test (AssertionError) when it has none. As
-    after the real one, no panel is known to be open then, unless a stop came.
+    after the real one, no panel is known to be open then, unless a stop came. `RuneTrip._look_again` finds nothing and
+    presses nothing (`NO_PANEL`), so a script may have NO_PANEL after UNKNOWN.
     Each call appends its arguments, a dict by parameter name, to `attempts` / `outcomes` and, with a clock, the
     clock's `now` to `attempt_times` / `outcome_times`; then `on_attempt(k)` / `on_outcome(k)` runs (k counts from
     1), e.g. to set the stop event or move the character."""
@@ -507,6 +508,7 @@ class ScriptedAttempts:
     def install(self, monkeypatch, module) -> "ScriptedAttempts":
         monkeypatch.setattr(module, "attempt", self.attempt)
         monkeypatch.setattr(module.RuneTrip, "_judge", lambda _, *args: self.judge(*args))
+        monkeypatch.setattr(module.RuneTrip, "_look_again", lambda *_: (AttemptOutcome.NO_PANEL, ""))
         return self
 
     def attempt(self, frames, layer, a, b, spin, clock, stop, params, t_arrived_ns, avoid=frozenset(),
@@ -596,11 +598,11 @@ class RuneWorld:
     panel model, the rune locator, her dot) follows from what it pressed. `enter(rig)` puts it into a test_trip rig.
 
     `foot` is the walker's read (her dot is 3 px above it), `icon` the rune icon's centre. The interact key opens the
-    panel 0.2 s later for 10 s, unless `opens` is False. The four arrow keys close it after `closes_s` and, with `right`,
-    take the rune away after 0.5 s. A walk moves her `gain` of the way, or, while the panel is open, goes into it as an
-    answer (`typed`). A minimap picture comes every 40 ms, none from `frozen[0]` to `frozen[1]`; the icon is on it unless
-    the rune is gone, her dot is within 5 px of it, or her pet is on it (from `pet[0]` to `pet[1]`). `no_dot`: her dot is
-    not found. `missed`: the full frames, counted from 1 after the arrow keys, on which the model misses an open panel."""
+    panel 0.2 s later for 10 s, unless `opens` is False or the rune is gone. The four arrow keys close it after `closes_s`
+    and, with `right`, take the rune away after 0.5 s. A walk moves her `gain` of the way, or, while the panel is open,
+    goes into it as an answer (`typed`). A minimap picture comes every 40 ms, none from `frozen[0]` to `frozen[1]`; the
+    icon is on it unless the rune is gone, her dot is within 5 px of it, or her pet is on it (from `pet[0]` to `pet[1]`).
+    `no_dot`: her dot is not found. `missed`: the full frames, counted from 1 after the arrow keys, on which the model misses an open panel."""
 
     BOX = (40, 20, 160, 60)
 
@@ -634,13 +636,16 @@ class RuneWorld:
     def _in(self, span: tuple[int, int]) -> bool:
         return span[0] <= self.clock.now < span[1]
 
+    def _gone(self) -> bool:
+        return self.gone_ns is not None and self.clock.now >= self.gone_ns
+
     # what she does
     def key(self, name: str, args: tuple) -> None:
         now = self.clock.now
         pending = self._layer.fail_next.get(name)
         if pending and pending[0] is not InputError.NOTIFY_FAILED:  # nothing of it reaches the game
             return
-        if name == "tap" and self.opens:
+        if name == "tap" and self.opens and not self._gone():
             self.panel = (now + S // 5, now + S // 5 + 10 * S)
         elif name == "sequence":
             self.panel, self.grabs = (self.panel[0], now + round(self.closes_s * S)), 0
@@ -670,7 +675,7 @@ class RuneWorld:
             self._picture = now // 40_000_000
             x, y = self.foot[0], self.foot[1] - 3
             hidden = (max(abs(x - self.icon[0]), abs(y - self.icon[1])) <= 5 or self._in(self.pet)
-                      or (self.gone_ns is not None and now >= self.gone_ns))
+                      or self._gone())
             self._frame = np.array([[[x, y, not hidden]]])
         return self._frame
 

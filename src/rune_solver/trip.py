@@ -62,7 +62,9 @@ refused, an answer just typed), and Left and Right are walking keys and panel an
 when the trip ends `RUNE_GONE` in the wait between rounds, before the walk back and the rotation's next leg.
 DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
 the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
-its place (`_look`, `solve.judge_look`). Until B5a U7a no outcome case is saved.
+its place (`_look`, `solve.judge_look`). Until B5a U7a no outcome case is saved. An answer that could not be judged
+may have solved the rune; then the interact key opens nothing, and once she steps away again, so that the watch can see
+that the rune is gone (`_Trip.unjudged`, `_look_again`).
 """
 
 import sys
@@ -705,7 +707,9 @@ class _Trip:
     exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
     panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
-    #   None: no panel is known to be open. `_round` sets it, and `_wait_panel_closed` alone clears it
+    #   None: no panel is known to be open. `_round` and `_look_again` set it, `_wait_panel_closed` alone clears it
+    unjudged: bool = False  # an answer of this trip ended UNKNOWN and no panel has opened since, so it may have solved
+    #   the rune. `_round` sets it; `_look_again` clears it when the rune is seen
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
@@ -870,10 +874,17 @@ class RuneTrip:
                 rope_texts += ("stopped" if outcome is AttemptOutcome.STOPPED
                                else "rope key: link down" if outcome is AttemptOutcome.LINK_DOWN
                                else left.detail,)
-        end_ns = clock.now_ns()  # after the rope keys, so the retry wait starts when they are done
+        # An answer nobody could judge may have solved the rune. Then the interact key opens nothing, and here, on the
+        # icon's place, her own dot keeps the watch from seeing that the rune is gone (DES-B5a 2.5, point 6).
+        again_text = ""
+        if res.t_panel_first_ns is not None:
+            trip.unjudged = outcome is AttemptOutcome.UNKNOWN
+        elif trip.unjudged and outcome is AttemptOutcome.NO_PANEL and res.t_space_ns is not None:
+            outcome, again_text = self._look_again(trip, approach, walker, lap, leg)
+        end_ns = clock.now_ns()  # after the rope keys and the look again: the retry wait starts when they are done
         # Step 5: the burst under save_dir; a save that failed, or was not made, is a "save: ..." text.
         burst_dir, save_texts = self._save(trip, res)
-        detail = "; ".join(text for text in (res.detail, judged_text, *rope_texts, *save_texts) if text)
+        detail = "; ".join(text for text in (res.detail, judged_text, *rope_texts, again_text, *save_texts) if text)
         # Step 6: the record.
         self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
         # A try's answer (DC9, PC201), but not after a list the board played only in part (`arrows_cut`, H154).
@@ -1163,6 +1174,37 @@ class RuneTrip:
             if judged[0] is not AttemptOutcome.UNKNOWN or clock.now_ns() > until_ns:
                 return judged
             clock.sleep(params.outcome_poll_s)
+
+    def _look_again(self, trip: _Trip, approach: Approach, walker: TripWalker, lap: int,
+                    leg: int) -> tuple[AttemptOutcome, str]:
+        """DES-B5a 2.5, point 6: after an answer that could not be judged and an interact key that opened no panel she
+        steps clear of the rune's place and waits for the watch's answer. The round's outcome and its text: `RUNE_GONE`
+        when the watch has given the rune up, else `NO_PANEL`, as without the look; `STOPPED`, `LINK_DOWN`, `BAD_MINIMAP`
+        from the step. Not `SOLVED`, because nobody knows who solved it.
+
+        The watch decides, and not `_look`: the rotation starts no second trip for a rune number that ended `RUNE_GONE`,
+        so a rune that is only hidden (her pet rests on it) must not be called gone while it keeps its number."""
+        clock = self._clock
+        trip.panel = clock.now_ns()  # none was seen, but one that opened late would take the step as an answer
+        if self._wait_panel_closed(trip) is not None:
+            return AttemptOutcome.STOPPED, "stopped before the second look"
+        ended = self._step_clear(trip, approach, walker, lap, leg)
+        if ended is not None:
+            return (AttemptOutcome.NO_PANEL if ended[0] is AttemptOutcome.UNKNOWN else ended[0]), ended[1]
+        clear_ns = clock.now_ns()
+        until_ns = clear_ns + round(self._params.look_limit_s * _NS_PER_S)
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED, "stopped while looking at the rune"
+            seen = self._sighting(trip.rune)
+            if seen is None:
+                return AttemptOutcome.RUNE_GONE, "an answer before was not judged, and the rune is gone"
+            if seen.last_seen_ns > clear_ns:
+                trip.unjudged = False
+                return AttemptOutcome.NO_PANEL, "looked again: rune still shown"
+            if clock.now_ns() > until_ns:  # the minimap stands still, or her dot is not found
+                return AttemptOutcome.NO_PANEL, "looked again: no clear look at the rune"
+            clock.sleep(self._trip_map.rg.params.poll_s)
 
     def _wait_s(self, last: RoundResult) -> float:
         """How long after `last`'s end the next round may start (H193, DES-B5a 2.7): `retry_wait_s` when the interact
