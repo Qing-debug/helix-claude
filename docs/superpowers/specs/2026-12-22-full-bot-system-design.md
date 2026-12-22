@@ -239,12 +239,12 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
 
 **Camera ownership (decision D3).** Windows gives one desktop duplication per output per process (R1f §3.4), and every grab holds the
 camera's lock for up to 100 ms, so a second grabbing thread would cost the walker about every other minimap picture (R1f §3.7).
-Therefore the capture thread alone grabs in normal running. Every `SCREEN_PERIOD_S` = 0.2 s [first value] it grabs the whole
+Therefore the capture thread alone grabs in normal running. Every `screen_period_s` of its holder (`SCREEN_PERIOD_S` = 0.2 s [first value]; `None` = off, §4.11) it grabs the whole
 monitor instead of the minimap box, cuts the minimap out of that same grab, does its usual checks on the cut, and publishes both, so no picture is lost (H104). The grab copies the whole screen
 texture in any case and crops afterwards, so the extra cost is conversion and memory, not another wait (DES-A-R Q3). The alternative, letting `hud-watch` call
 `CameraFrameSource.full_frame` five times a second, is rejected for the cost above.
 - **Two publish points.** The search loop publishes too. When the minimap is covered, moved or gone, `follow.still_there` fails and `capture_and_process_minimap` goes back to searching the whole monitor; it then publishes
-  each searched picture, at most one per `SCREEN_PERIOD_S`, after the search: with `minimap_box` when the search found the minimap, with `minimap_box=None` when it did not. The search uses a grab that keeps its stamp for this (today it
+  each searched picture, at most one per `SCREEN_PERIOD_S`, after the search, and also before and between the parts of one (B1a P3): with `minimap_box` when the search found the minimap, and with `minimap_box=None`, which means "not at its last place and not found (yet)", when it did not. Without the pictures in the middle of a search a covered minimap ends the run after about 1.8 s and not within the 1.5 s of §7. The search uses a grab that keeps its stamp for this (today it
   uses `grab_frame`, which drops it). Without this second point nobody would see the picture of the very window that covers the minimap, and a Lie Detector would look like "no picture" (§4.6).
 - **Who else uses the camera.** The rune solver, on `route-run`, during a rune visit only: `full_frame` while it waits for the panel and while it reads the outcome, and its burst of about 1.2 s (`RuneParams.burst_s`), during which nobody gets a picture.
   Readers must accept a screen picture that is up to 2 s old then.
@@ -844,7 +844,7 @@ Box = tuple[int, int, int, int]
 class ScreenFrame:
     bgr: np.ndarray                   # BGR, the whole captured monitor; nobody writes into it after it was published
     t_ns: int                         # the stamp Windows gave the picture
-    minimap_box: Box | None           # where the minimap lies in bgr; None = the search did not find it
+    minimap_box: Box | None           # where the minimap lies in bgr; None = not at its last place and not found (yet)
 @dataclass(frozen=True)
 class Overlay:
     box: Box
@@ -870,7 +870,7 @@ class HudState:
     @property
     def exp_reading(self) -> ExpReading
 class HudWatch:
-    def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None], beat: Callable[[], None], on_error: Callable[[str], None]) -> None
+    def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None], beat: Callable[[], None], on_error: Callable[[str], None], windows: WindowFinder | None = None) -> None
     def start(self) -> Result[None, str]
     def stop(self) -> None                                              # may be called twice; wakes everybody who waits
     def step(self, frame: ScreenFrame) -> HudState                      # one picture, without the thread; tests and recorded pictures use the same path
@@ -884,10 +884,14 @@ class PictureRecorder:
     def __init__(self, hud: HudWatch, out: Path, log: Callable[[str], None]) -> None
     def start(self) -> Result[None, str]; def stop(self) -> None        # writes HudWatch.picture(), its t_ns and the minimap's place in it
 def load_pictures(folder: Path) -> Iterator[ScreenFrame]                # in the order of time; bgr is the cut and minimap_box is in its coordinates, so HudWatch.step reads it like a live one
+@dataclass(frozen=True)
+class ExpectCall: t_ns: int; kind: Literal["rune_panel"]; box: Box; until_ns: int      # one HudWatch.expect call; box in the cut's px (B1a P5)
+def load_expects(folder: Path) -> list[ExpectCall]      # by t_ns, from expects.jsonl of the recording; empty when there is no file
 ```
 
+`PictureRecorder` also saves every `HudWatch.expect` call as a line of `expects.jsonl`, and whoever replays a recording gives `hud.expect` each loaded call with `t_ns` before a picture's stamp ahead of that picture's `step` (B1a §2.8): without them every rune panel is a false `unknown_window`.
 `on_state` is called once per new picture. `beat` is called at least once per second, also while no picture comes. All three callbacks run on hud-watch, must return at once, and an exception in one of them is a failure of the watch. `SharedInfo` and `runtime.SharedFrame` get `screen: ScreenFrame | None` (without the type in `SharedFrame`, §4.10), `screen_lock` and `screen_new`, a `threading.Condition` on that lock;
-only the capture thread writes them, through `LostTracker.publish_screen(frame: ScreenFrame) -> None`. The new parameter of `Watcher` is `beat: Callable[[], None] | None = None`, with the same promise.
+only the capture thread writes them, through `LostTracker.publish_screen(frame: ScreenFrame) -> None`. Both holders also get `screen_period_s: float | None`, `None` = off (B1a P1): `SharedInfo` sets it to `SCREEN_PERIOD_S` of `src/screen/types.py`, `SharedFrame` starts with `None` because `src.route` may not import `src.screen`, and `make_farm_session` and `record_game` set it before the capture starts. The new parameter of `Watcher` is `beat: Callable[[], None] | None = None`, with the same promise.
 `Watcher.on_error` gives `(reason, stopped)`. `FarmExtras` passes it on to `WatchRules.on_watch_error("watch", reason)` only when `stopped` is True; with False the watch goes on, so that is one log line and no `WATCH_DEAD`. `RunSession` on `p1d-detect` has a `make_watcher` of its own, started after the countdown: `make_farm_session` passes none, and the `Watcher` of `FarmExtras` is the only one in a farm run.
 
 **Classes and their moves (`src/classes/`, `src/route/`), DES-B10.** What the kinds mean and what is built now is in §4.12.
