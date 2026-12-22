@@ -289,7 +289,7 @@ def test_a_character_back_on_the_old_read_after_the_hook_is_not_a_move_that_did_
         return Success(FLOOR_MID if rig.layer.plays and not knocked else PLACED_ROPE_READ)
 
     rig = _scripted(ff2, fn, between_moves=Asked(answer))
-    rig.source.on_read = lambda elapsed: rig.walker.stop_now() if len(rig.layer.plays) == 2 else None
+    rig.source.on_read = lambda elapsed: rig.walker._stop.set() if len(rig.layer.plays) == 2 else None
     _leg(ff2, rig, FLOOR_RIGHT)
 
     planned = rig.rec.of("planned")
