@@ -1134,9 +1134,10 @@ def restart_rule(code: int, reason: str | None, trigger_source: str | None, look
 @dataclass(frozen=True)
 class FinalLook: clear: bool; pictures: int; text: str; picture: Path | None     # pictures = fresh ones seen; text = what was in the way; defined in src/farm/run_end.py, re-exported by start.py (B6a 6)
 STATE_DIR = <main checkout>/data/farm   # needs_look.json and stop_now (§4.6; B6a 2.5); another folder only in the simulator and in tests, through FarmParts.state_dir
-def refuse_start(*, unattended: bool, looked_at: float | None, state_dir: Path = STATE_DIR) -> Result[None, str]      # §3.1, step 3: needs-a-look file, 10 minutes idle, age of the agent's look (looked_at: time.time())
+def refuse_start(*, unattended: bool, looked_at: float | None, state_dir: Path = STATE_DIR, idle: Callable[[], float | None] = idle_seconds) -> Result[None, str]      # §3.1, step 3: needs-a-look file, 10 minutes idle, age of the agent's look (looked_at: time.time())
 @dataclass(frozen=True)
-class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; class_key: str; moves: MoveSet; measuring: bool; unattended: bool; stopped: Callable[[], bool]
+class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; class_key: str; moves: MoveSet; measuring: bool; unattended: bool; stopped: Callable[[], bool]; idle_seconds: Callable[[], float | None] = idle_seconds; needs_mp: bool = True
+    # idle_seconds and needs_mp are filled by B2b (B6b 1). needs_mp False = a class without MP: step b of §3.1 demands a readable MP, so it could never start
     # class_key and moves: the profile's class and the MoveSet the route graph was built with. measuring = make_farm_session got a plan; not_measured is then not asked
 def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]              # §3.1, step 11, a to e in that order; the first key goes out in e
 def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool, hud: HudWatch | None, run_folder: Path, state_dir: Path = STATE_DIR, now_ns: Callable[[], int] = time.perf_counter_ns) -> FinalLook | None
@@ -1154,11 +1155,13 @@ def clear_after_person_looked() -> Result[None, str]            # who may call i
 def clear_after_agent_look(cause: str, second: str | None) -> Result[None, str]   # §4.6, point 3; keeps the file, with both texts, as needs_look_cleared.json in the run folder
 
 class HumanInputWatch:
-    def __init__(self, safety: SafetyMonitor) -> None
+    def __init__(self, safety: SafetyMonitor, log: Callable[[str, bool], None] | None = None) -> None
     def start(self) -> Result[None, str]; def stop(self) -> None
+    def board_events(self) -> int                             # what the watch has heard from the board; step e of §3.1 ends with watch_dead when it did not hear the board's keys (B6b 7)
 def idle_seconds() -> float | None                              # only before a run: the board's own keys reset it
 class FocusKeeper:
-    def __init__(self, layer: InputLayer, hud: HudWatch, rules: WatchRules, positions: PositionSource, stopped: Callable[[], bool]) -> None
+    def __init__(self, layer: InputLayer, hud: HudWatch, rules: WatchRules, positions: PositionSource, stopped: Callable[[], bool], *, board_events: Callable[[], int], clock: Clock | None = None, log: Callable[[str, bool], None] | None = None) -> None
+        # board_events = HumanInputWatch.board_events (B6b 7), clock = RunParts.clock, log = RunParts.log (B6b 2): no sentence for the user carries a board error name or a Windows error number (H151)
     def bring_to_front(self, mode: Literal["auto", "manual"]) -> Result[None, str]      # §5: one pass, at most 7 tries or 20 s; "manual" = no Alt+Tab, only the two checks and the proof
 ```
 
@@ -1317,7 +1320,7 @@ visited moves to the front of the list [inference: nothing in Microsoft's docume
 4. M1 has passed on this PC, and M2 has shown that an active and an inactive title bar of the game differ.
 5. The probe `link_loss_hold` has passed.
 
-In code, `refuse_start` refuses an unattended start without `m1.json`, `m2.json` and `link_loss.json` in `STATE_DIR` (B6b 1.3, 2.3; a proof of the parts `title` or `person` made with other code counts as missing).
+The files have five parts (B6b 1.3), and `write_proof` takes the part and has no default folder and no default for `made_with` (B6b 6). In code, `refuse_start` refuses an unattended start without `m1.json`, `m2.json` and `link_loss.json` in `STATE_DIR` (B6b 1.3, 2.3; a proof of the parts `title` or `person` made with other code counts as missing).
 
 **Two checks by picture.**
 - *Check 1, uncovered:* the minimap is found and the HUD anchor (§4.1) fits: HP, MP and EXP bars are where they belong. This says nothing about the focus: the game can lie open on the second monitor while a window on the first has the keyboard.
