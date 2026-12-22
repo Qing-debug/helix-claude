@@ -982,6 +982,9 @@ def test_no_find_on_a_frozen_frame_while_the_capture_is_down_or_gave_up(make_edi
     editor._findRopes(auto=True)
     assert notice(editor) == map_editor.ROPE_SKIP_TEXTS[message] and pending_ticks(rig) == []
     assert ("Press Find ropes" in notice(editor)) is (message == CAPTURE_DOWN_TEXT)
+    if message == CAPTURE_DOWN_TEXT:
+        assert notice(editor) == ("Helix did not look for ropes by itself, because its screen capture had just stopped. Press "
+                                  "Find ropes to look for ropes now.")
 
     shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False
     editor._findRopes()

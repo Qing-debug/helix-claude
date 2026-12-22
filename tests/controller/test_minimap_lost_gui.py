@@ -323,7 +323,8 @@ def test_the_refusal_says_the_minimap_is_lost_and_being_searched_for():
 
 @pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter", "showPathToGoalNode"])
 @pytest.mark.parametrize("lost", [False, True])
-@pytest.mark.parametrize("gave_up, says", [(False, f"{CAPTURE_DOWN_TEXT}. Try again when the minimap is back."),
+@pytest.mark.parametrize("gave_up, says", [(False, "Helix's screen capture stopped, and Helix is starting it again. Press the "
+                                                   "button again when the minimap is back."),
                                            (True, CAPTURE_GAVE_UP_TEXT)])
 def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_gave_up(make_gui, monkeypatch, button, lost,
                                                                                       gave_up, says):
@@ -336,7 +337,7 @@ def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_ga
     getattr(gui, button)()
 
     said = _console(gui)
-    assert said.count(says) == 1 and ("Try again" in said) is not gave_up
+    assert said.count(says) == 1 and ("again when the minimap is back" in said) is not gave_up
     assert LOST_TEXT not in said and "Character Position" not in said
     assert gui._character_locator is None and connected == [] and _lock_is_free(shared)
     _nothing_drawn(gui)
@@ -348,7 +349,7 @@ def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_ga
 
 def test_every_message_has_a_refusal():
     assert set(REFUSAL_TEXTS) == {LOST_TEXT, CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT}
-    assert all(says.startswith(message) for message, says in REFUSAL_TEXTS.items())
+    assert all(REFUSAL_TEXTS[message].startswith(message) for message in (LOST_TEXT, CAPTURE_GAVE_UP_TEXT))
 
 
 @pytest.mark.parametrize("button, node_type", [("drawBlueNodeOnCharacter", "Blue Node"),

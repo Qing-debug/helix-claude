@@ -21,7 +21,8 @@ _TEXT_TAG = "minimap_lost_text"
 # m3). After the give-up nothing brings the picture back, so there the message stands alone.
 LOST_REFUSAL_TEXT = f"{LOST_TEXT}. Try again when the minimap is back."
 REFUSAL_TEXTS = {LOST_TEXT: LOST_REFUSAL_TEXT,
-                 CAPTURE_DOWN_TEXT: f"{CAPTURE_DOWN_TEXT}. Try again when the minimap is back.",
+                 CAPTURE_DOWN_TEXT: ("Helix's screen capture stopped, and Helix is starting it again. Press the button again when "
+                                     "the minimap is back."),
                  CAPTURE_GAVE_UP_TEXT: CAPTURE_GAVE_UP_TEXT}
 
 

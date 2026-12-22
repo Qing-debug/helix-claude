@@ -111,8 +111,8 @@ ROPE_FIND_LOST_TEXT = ("The rope find stopped: the minimap was lost while it was
                        "for ropes again.")  # LOST181 m2
 ROPE_SKIP_TEXTS = {  # by `read_minimap`'s message: the editor's own find that did not start
     LOST_TEXT: ROPE_SKIP_LOST_TEXT,
-    CAPTURE_DOWN_TEXT: ("No automatic find ran: the screen capture had stopped just before it would have started. Press Find "
-                        "ropes to look for ropes now."),
+    CAPTURE_DOWN_TEXT: ("Helix did not look for ropes by itself, because its screen capture had just stopped. Press Find ropes "
+                        "to look for ropes now."),
     CAPTURE_GAVE_UP_TEXT: f"No automatic find ran. {CAPTURE_GAVE_UP_TEXT}"}
 ROPE_FIND_STOPPED_TEXTS = {  # and a find that was dropped while it collected
     LOST_TEXT: ROPE_FIND_LOST_TEXT,
