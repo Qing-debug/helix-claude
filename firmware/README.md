@@ -289,6 +289,8 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
   package, `focus_check` is `"$PY" -m src.farm.measure.focus_check`.
 - A step with a test window runs in the background with the answer to its MapleStory question, only on Hong's word as
   above: `printf 'y\n' | "$PY" -m ...`. Steps 7b, 7d and 8 last longer than an agent's shell allows in the foreground.
+- Run the probes of one step in one call, as the table gives them: the question then comes once, and each probe still
+  opens its own window. `focus_check` asks it once in each of 7b, 7c and 7d; the same word of Hong answers it.
 - Nobody clicks the test window. As soon as it appears, raise it from a second shell as `probe --run-sheet`, step 1, says
   (allowed only because MapleStory is closed, H56). If it is not in front after 120 s, the tool stops with exit 3 (the
   soak with 1) and has sent nothing: run that step once more, then stop.
