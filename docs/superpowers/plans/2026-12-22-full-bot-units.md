@@ -1,6 +1,6 @@
 # Full bot: the dispatch table of the build units
 
-Every build unit of the subsystem designs DES-B1a to DES-B10 (`docs/superpowers/specs/2026-12-22-full-bot-*.md`): 84 rows, ~6685k tokens of builder size. A unit's own section in the build plan of its spec is its requirements; the rules all units share are in the run's `briefs/_build-rules.md`. This file is the only copy of the table that is kept up to date.
+Every build unit of the subsystem designs DES-B1a to DES-B10 (`docs/superpowers/specs/2026-12-22-full-bot-*.md`): 84 rows, ~6695k tokens of builder size. A unit's own section in the build plan of its spec is its requirements; the rules all units share are in the run's `briefs/_build-rules.md`. This file is the only copy of the table that is kept up to date.
 
 **How to read it.** A unit may start when every unit under "Waits for" is merged. Rows are sorted by wave (the length of the longest chain before the unit), so building in row order never meets a missing piece. (Rows 36 and 45 kept their numbers when TEXT273 raised their waves to 5 and 6; every unit they wait for still stands above them. Row 37, B8-U6, was dropped by TEXT273b; the other rows keep their numbers. Row 3 is now rows 3 and 3b, for the two units of B1b U2a.) **Units run side by side when neither waits for the other and they share no file:** any two ready units may run together unless one is in the other's "Not beside" cell (they share a source, test, data or config file). "notes only" = they share nothing but a `CLAUDE.md`; run them together only if the second to merge takes that file over. Units that need only `records.py` of B2a-E1 (B2a-E2, B6a-2, B9-L1) may start after E1's first commit. **B1b-U2a-1 is dispatched first** (B1b part 4, ruled: before every other unit of B1 to B9). Whichever of B2a-E1, B6a-1 and B8-U1 is built first makes the empty `farm/__init__.py` (identical files, so it does not count as shared below). The measurement runs M1 to M16 are steps, not units, except where a unit is one. Paths: `src/` is left out (`farm/` = `src/farm/`); `tests/`, `tools/`, `assets/`, `firmware/`, `docs/`, `data/`, `scripts/` are from the repo root.
 
@@ -15,7 +15,7 @@ Every build unit of the subsystem designs DES-B1a to DES-B10 (`docs/superpowers/
 | 7 | 0 | B2a-E1 | ~75k | nothing | route/{walker,leg_log}.py route/CLAUDE.md tests/route/{test_walker_hooks,test_between_legs}.py farm/{__init__,records}.py tests/farm/test_records.py | -; notes only: B10-a, B4-U5, B10-c1, B10-c2 |
 | 8 | 0 | B6a-1 | ~80k | nothing | farm/needs_look.py | - |
 | 9 | 0 | B8-U1 | ~60k | nothing | farm/plan.py tests/farm/test_plan.py | - |
-| 3b | 1 | B1b-U2a-2 | ~100k | B1b-U2a-1 | screen/windows.py tests/screen/{test_windows,window_pictures}.py | - |
+| 3b | 1 | B1b-U2a-2 | ~105k | B1b-U2a-1 | screen/windows.py tests/screen/{test_windows,window_pictures}.py | - |
 | 10 | 1 | B10-b | ~105k | B10-a | route/side_rule.py route/{route_graph,planner,params,route_preview}.py pyproject.toml | B1a-U1, B3-U2 |
 | 11 | 1 | B4-U2 | ~60k | B4-U1 | input/link.py tests/input/test_link.py tests/route/test_session.py | B2b-F1 |
 | 12 | 1 | B4-U3 | ~50k | B4-U1 | firmware/{Helix_BLE.ino,pair_board.py,README.md} firmware/CLAUDE.md tests/input/test_firmware_identity.py | - |
@@ -65,7 +65,7 @@ Every build unit of the subsystem designs DES-B1a to DES-B10 (`docs/superpowers/
 | 57 | 7 | B5b-V2 | ~90k | B5b-V1, B5a-U7a | rune_solver/{trip,rotation}.py rune_solver/CLAUDE.md | B5a-U7b; notes only: B2b-F1 |
 | 58 | 7 | B2a-E3 | ~105k | B2a-E2, B4-U4, B1a-U3 | farm/engine.py tests/farm/fakes.py | - |
 | 59 | 7 | B2b-F2 | ~50k | B2a-E2 | pyproject.toml farm/extras.py tests/test_farm_import_lists.py | - |
-| 60 | 7 | B6a-5b | ~45k | B6a-5a [its cases pass only with B1b-U2b] | farm/measure/{covered_window,false_alarms}.py | - |
+| 60 | 7 | B6a-5b | ~50k | B6a-5a [its cases pass only with B1b-U2b] | farm/measure/{covered_window,false_alarms}.py | - |
 | 61 | 7 | B6b-3 | ~105k | B6b-1, B6b-2, B6a-4, B2b-F1, B8-U1, B8-U2, B3-U2, B10-a, B10-c1 | farm/start.py | - |
 | 62 | 8 | B5b-V3 | ~70k | B5b-V2 | rune_solver/trip.py rune_solver/CLAUDE.md | B5a-U7b; notes only: B2b-F1 |
 | 63 | 8 | B2a-E4 | ~95k | B2a-E3, B5a-U4a | farm/engine.py tests/farm/fakes.py | - |
