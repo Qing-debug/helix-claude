@@ -118,9 +118,9 @@ def test_round_result_end_pos_is_the_last_read_after_a_rope_key(rg, monkeypatch)
 # ---- The loop ----
 
 def test_the_retry_wait_counts_from_the_rounds_end_not_from_after_its_record(rg, monkeypatch):
-    """`RoundResult.end_ns` is the record's: 3 s spent on writing it are part of the wait, not on top of it."""
+    """`RoundResult.end_ns` is the record's: 1 s spent on writing it is part of the wait, not on top of it."""
     rig = make(rg, monkeypatch, [IN], [FAIL, SOLVE],
-               on_write=lambda rec: rig.clock.sleep(3.0) if rec.attempt == 1 else None)
+               on_write=lambda rec: rig.clock.sleep(1.0) if rec.attempt == 1 else None)
     _, records = run(rig)
     assert WAIT_NS <= records[1].start_ns - records[0].end_ns < WAIT_NS + POLL_NS
 

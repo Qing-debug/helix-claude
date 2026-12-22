@@ -455,7 +455,8 @@ class ScriptedAttempts:
     module's namespace (e.g. `src.rune_solver.trip`). Attempt call k uses `script[k]` (the last entry again):
     - an `AttemptOutcome` is shorthand: SOLVED, FAILED or UNKNOWN is an attempt that sent its keys
       (`attempt_result()`) and an outcome read of that outcome (`outcome_read`); any other outcome is an attempt that
-      ended with it (`attempt_result(outcome)`), with no outcome read;
+      ended with it (`attempt_result(outcome)`), with no outcome read; NO_PANEL and BAD_READ sent the interact key,
+      and BAD_READ has a panel box;
     - an `AttemptResult` is returned as it is, with no outcome read;
     - an `(AttemptResult, OutcomeRead)` pair gives both.
     `read_outcome` returns the current entry's `OutcomeRead`, and fails the test (AssertionError) when it has none.
@@ -480,6 +481,10 @@ class ScriptedAttempts:
         if isinstance(entry, AttemptOutcome):
             if entry in _READ_BACK:
                 return attempt_result(), outcome_read(entry)
+            if entry is AttemptOutcome.NO_PANEL:
+                return attempt_result(entry, t_space_ns=0), None
+            if entry is AttemptOutcome.BAD_READ:
+                return attempt_result(entry, t_space_ns=0, panel_xyxy=(100, 100, 300, 140)), None
             return attempt_result(entry), None
         if isinstance(entry, AttemptResult):
             return entry, None

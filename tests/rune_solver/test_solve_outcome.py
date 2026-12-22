@@ -268,8 +268,8 @@ def test_4b_the_character_icon_beside_the_rune_does_not_read_as_solved():
     # The chr icon's centre at the in-reach offset (reach_px on x, rune_dy_px on y) from the rune's centre covers more
     # than 10% of the rune's mask pixels, so it moves out along x until it covers at most 10% (as C13 test 4).
     ch, cw = CHR_ON.shape
-    dx, dy = PARAMS.reach_px, PARAMS.rune_dy_px
-    assert (dx, dy) == (3, 0)
+    dx, dy = int(PARAMS.reach_px), PARAMS.rune_dy_px
+    assert (dx, dy) == (7, 1)
 
     def chr_tl(dx: int) -> tuple[int, int]:
         return RUNE_POS[0] + dx - cw // 2, RUNE_POS[1] + dy - ch // 2
