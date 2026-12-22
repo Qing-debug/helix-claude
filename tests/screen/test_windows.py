@@ -167,6 +167,23 @@ def test_flat_pictures_have_no_title():
         assert title.best(flat + rng.integers(0, 2, flat.shape, np.uint8)).score < 0.6
 
 
+def test_title_with_something_on_it(empty):
+    """8 px of it (one letter) under something light, at every place: at a limit of 0.8 half of them were missed."""
+    x, y = wp.MADE_TITLE_IN_WINDOW
+    for left in range(0, wp.TITLE_SIZE[0] - 7, 2):
+        window = wp.made_lie_detector("test")
+        window[y:y + wp.TITLE_SIZE[1], x + left:x + left + 8] = 230
+        game = wp.paste(empty, window, wp.LIE_DETECTOR_AT["test"])
+        assert [o.box for o in looks(OverlayFinder(), [game, game])[1]] == [SHOWN_BOX], left
+
+
+@pytest.mark.parametrize("cut", [np.s_[:700], np.s_[:, :1200], np.s_[:0]])
+def test_picture_of_another_size_raises(shown, cut):
+    """Never "no window": HudWatch turns the exception into WATCH_DEAD."""
+    with pytest.raises(ValueError, match="1366"):
+        OverlayFinder().look(wp.game_cut(shown[cut], 0), anchored=True)
+
+
 def test_expect_is_only_kept(shown):
     finder = OverlayFinder()
     finder.expect("rune_panel", SHOWN_BOX, 10 * S)

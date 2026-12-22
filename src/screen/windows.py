@@ -17,7 +17,7 @@ from src.screen.types import Box, Overlay
 # (tests/fixtures/lie_detector_in_progress_screen.png of github.com/wanliAlex/easymaple, rows 130 to 146, columns 136 to
 # 222). Nobody has seen the window on Hong's client: when it is recorded there, its title replaces this picture.
 LIE_DETECTOR_TITLE = Path(__file__).resolve().parents[2] / "assets" / "hud" / "lie_detector_title.png"
-TITLE_FOUND = 0.8        # score of a title that is there (0.99); 1,507 saved pictures without it give at most 0.62
+TITLE_FOUND = 0.7        # score of a title that is there (0.99); 3,376 saved pictures without it give at most 0.65
 TITLE_FADING = 0.3       # score at the same place in an older picture that already shows the title while it fades in
 RING = 13                # half-size pictures kept, 2.6 s at the normal pace
 
@@ -55,6 +55,8 @@ class GameCut:
 
 def half_grey(game: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
     """The game picture grey and at half size, 680 x 384 (its last 6 columns are left out); `into` is written over."""
+    if game.shape != (768, 1366, 3):          # resize would stretch it, and the title would silently not be found
+        raise ValueError(f"the game picture is {game.shape}, not (768, 1366, 3)")
     grey = cv2.cvtColor(game[:, :1360], cv2.COLOR_BGR2GRAY)
     return cv2.resize(grey, (680, 384), dst=into, interpolation=cv2.INTER_AREA)
 
