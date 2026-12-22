@@ -47,8 +47,38 @@ TOOLS_DIR = Path(sys.executable).parent
 
 GROUPS = 5
 DEFAULT_S = 1.0
-SECONDS: dict[str, float] = {}
-ALONE: tuple[str, ...] = ()
+# Seconds of the longer test files in one full run, without their ALONE tests. Only the balance hangs on it.
+SECONDS: dict[str, float] = {
+}
+# The tests that assert how long something took or how often it happened in real time: a file, or a test with all its
+# parameters. New ones get @pytest.mark.alone instead of a line here.
+ALONE: tuple[str, ...] = (
+    "tests/input/test_faults.py",
+    "tests/input/test_input_layer.py::test_feedback_release_from_another_thread_aborts_the_walk_without_waiting",
+    "tests/input/test_link.py",
+    "tests/input/test_listener.py::test_start_does_not_start_the_hook_or_sink_before_the_writer_is_ready",
+    "tests/route/test_frame_wait_walker.py",
+    "tests/route/test_ropes.py::test_rope_lookup_is_cheap",
+    "tests/route/test_route_frame_stamps.py::test_frame_and_stamp_never_mix",
+    "tests/route/test_route_tab_sim.py::test_real_time_sim_clock",
+    "tests/route/test_sim_steps.py::test_10_the_observer_costs_the_walker_thread_under_20_us_an_event",
+    "tests/route/test_step_log.py::test_read_run_of_50000_events_is_fast",
+    "tests/route/test_step_log_writer.py::test_14_close_gives_up_on_a_slow_writer_and_does_not_raise",
+    "tests/route/test_walk_cli.py::test_ctrl_c_while_the_main_thread_holds_the_lock_does_not_deadlock",
+    "tests/route/test_walk_cli.py::test_sigint_handler_triggers_on_stop_once",
+    "tests/route/test_walk_cli.py::test_trigger_before_start_calls_on_stop_once_started",
+    "tests/route/test_walk_cli.py::test_trigger_returns_at_once_while_on_stop_blocks",
+    "tests/route/test_walk_cli.py::test_trigger_twice_calls_on_stop_once",
+    "tests/route/test_walker_run.py::test_2_stop_from_another_thread_cuts_a_play_in_flight",
+    "tests/route/test_walker_run.py::test_3_stop_during_the_reaction_wait",
+    "tests/route/test_walker_run.py::test_8c_release_all_counts_when_stopped_and_stays_quiet_afterwards",
+    "tests/route_view/test_view_follow.py::test_5_one_more_line_on_fifty_thousand_is_cheap",
+    "tests/route_view/test_view_model.py::test_11_fifty_thousand_events_load_and_scrub_fast",
+    "tests/rune_solver/test_frame_source.py::test_full_frame_asks_again_at_once_after_a_none_with_no_sleep_of_its_own",
+    "tests/rune_solver/test_frame_source.py::test_full_frame_on_a_still_screen_fails_naming_the_time_out_within_0_6_s",
+    "tests/rune_solver/test_watch.py::test_9_the_thread_latest_from_another_thread_and_the_start_stop_rules",
+    "tests/vision/test_vision_camera.py",
+)
 
 # No test may relaunch Helix as administrator (a real Windows prompt on Hong's screen; H82)
 _ENV = {"HELIX_NO_ELEVATE": "1"}

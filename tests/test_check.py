@@ -127,7 +127,9 @@ def test_a_green_run_adds_up_the_groups_and_the_alone_part(tiny):  # the second 
         ["PASS", "ruff check ."], ["PASS", "basedpyright"], ["PASS", "lint-imports --no-cache"],
         ["PASS", 'pytest -m "not slow"']]
     assert "3 passed, 1 skipped (group1" in lines[3] and "alone" in lines[3]
-    assert lines[4].startswith("ALL PASS  (fast, total ") and len(lines) == 5
+    # none of the real suite's ALONE tests is in the tiny one: each is named, and that alone fails nothing
+    assert sum(line.startswith("WARNING: ALONE ") for line in lines) == len(check.ALONE) == len(lines) - 5
+    assert lines[-1].startswith("ALL PASS  (fast, total ")
 
 
 @pytest.mark.slow
