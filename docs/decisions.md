@@ -3670,3 +3670,77 @@ The default he said yes to (the orchestrator's wording): keys go only through th
 This replaces, for in-game tests, the rule that an agent never presses Start and never walks with the board (H75). H66 is unchanged. No code enforces the 10 minutes or the stop at his first input yet, so whoever runs a test must check both.
 
 Amended by H187 (2026-12-22): with nobody at the PC, agents start runs only from the farm command; see there.
+
+## H170 (2026-12-22): Hong accepts that the account logged in for testing may be banned (Hong, in chat)
+
+Question (the orchestrator's wording, point 4 of its nine): "I test on whatever character is logged in now, and you accept that this account could be banned."
+
+Decision (Hong), verbatim: "4. yes"
+
+Affects: in-game tests (H169) use the character logged in now. Undo: Hong names another account, or ends in-game testing.
+
+## H171 (2026-12-22): Agents check the keyboard board themselves, and the orchestrator decides how the bot behaves in the game and the app (Hong, in chat)
+
+Question (the orchestrator's wording, points 5 and 6): the board stays powered and paired and an agent checks it itself; the orchestrator makes in-game behaviour decisions, records each with its reason in this file, and restarts parked work when needed (the minimap-finder fix, recording a map by walking, the long test walk).
+
+Decision (Hong), verbatim: "5. yes 6. Yes"
+
+In plain words: for this run, what the bot does in the game and what the app shows are decided for him and written here, not asked (this replaces point 2 of H22). H176 adds the checks. Undo: Hong asks to be asked again.
+
+## H172 (2026-12-22): No Lie Detector solver (the bot stops instead) and no phone alerts for now (Hong, in chat)
+
+Context: point 7 of the orchestrator's nine was that it will not build anything whose purpose is to pass the game's own bot checks, such as the Lie Detector; when one appears, the bot stops and alerts him. Point 8 was optional phone alerts, default none.
+
+Decision (Hong), verbatim: "7. No need for now," (his numbering skipped 8). Whether he meant point 7 or point 8, the result is the same: no solver and no phone alerts.
+
+Found later: the game Hong plays has a Lie Detector again (Nexon's version 264 notes, tested from 20 November 2025; failing it locks the character in a waiting room called the Truth Booth). The orchestrator ruled that H172 stands and that he is told, because he may change it. Undo: Hong asks for alerts.
+
+## H173 (2026-12-22): No spending limit and no deadline (Hong, in chat)
+
+Decision (Hong), verbatim: "9. No spending limit and no deadline, juust work autonomously until you've built what i want."
+
+Affects: the run goes on without asking about money or time. Undo: Hong sets a limit.
+
+## H174 (2026-12-22): Claude Code runs as administrator for this run (Hong, in chat)
+
+Question (the orchestrator's wording, point 3): restart Claude Code as administrator, because Helix must run as administrator for F12 to stop a walk (H82).
+
+Decision (Hong), verbatim: "3. yes". Done on 22 December 2026. Undo: start Claude Code normally; agents then cannot start a run that F12 can stop.
+
+## H175 (2026-12-22): Standing yes: agents may merge the feature branches into one new branch, `p2-bot`, and push it (Hong, in chat)
+
+Question, in short: Helix's finished work is spread over about 8 branches that were never merged together. May agents merge them into one new branch for the bot and push it to his GitHub copy, `helix-claude`?
+
+Decision (Hong), verbatim: "Yes, standing yes (Recommended)"
+
+The limits of that yes: each merge is made only after an independent review and a full green test run; never master, never `upstream`, never a forced push; master stays untouched until he says so at the end; each merge and push is listed in the end summary. Undo: Hong withdraws it.
+
+## H176 (2026-12-22): The orchestrator may change Hong's non-safety decisions and answer the open page questions, with checks (Hong, in chat)
+
+Question, in short: may the orchestrator change his non-safety decisions itself, and answer the 14 questions still waiting on his Q&A page from earlier work?
+
+Decision (Hong), verbatim: "Yes, with checks (Recommended)"
+
+The checks: an independent reviewing agent gives its verdict before each change; the change is written here with its reason and listed in the end summary, so he can undo it. Safety decisions never change without asking him: nothing reads the game's memory or process (H56), the key log stays private, keys are sent only while nobody is using the PC, the rules of H169, and never master or `upstream`. Undo: Hong withdraws it.
+
+## H177 (2026-12-22): Opus 5.6 only for the demanding work, and no Fable (Hong, in chat)
+
+Question, in short: is Fable still needed now that Opus 5.6 is out, and which models should the run use?
+
+Decision (Hong), verbatim: "Opus 5.6 only (Recommended)"
+
+Affects: design, planning, research and reviews run on Opus 5.6, routine work on Sonnet, and Fable is not used. Undo: Hong names another choice.
+
+## H178 (2026-12-22): Hong's Kanna is on a Heroic world (Hong, in chat)
+
+Question: which kind of world is the Kanna on, Heroic or Interactive?
+
+Decision (Hong), verbatim: "Heroic world"
+
+What it means for the design (from the research, not Hong's words): in a Heroic world, hunting maps of level 60 and above are private copies of at most 4 players, and there is no spawn booster. Undo: a new fact from Hong.
+
+## H179 (2026-12-22): The codebase is written for agents; human readability of code and in-repo notes is not a goal (Hong, in chat)
+
+Decision (Hong), verbatim: "one note, the codebase is fully for you t navigate and use now. So optimise it accordingly. It doesnt need to be human readable"
+
+In plain words (the orchestrator's reading): code, comments, `CLAUDE.md` files, specs and plans are arranged for agents. Everything written for Hong (chat, questions, explainer pages, summaries) keeps his writing rules, and this file stays readable to him where it records decisions. Undo: Hong says so.
