@@ -820,7 +820,7 @@ class RunEvent: ...                                            # exists; two mor
 | `exp_gain` | `src/screen/exp.py` | B1 | any | B2, B9 | `None` |
 | `PictureRecorder`, `load_pictures` | `src/screen/record.py` | B1 | game-recorder | B2 (runs it in every farm run), B6 (false alarms), B9 (M6, M7) | a write error is one log line and ends the recording, never the run |
 | `Watcher`, `PresenceEvent` | `src/watch/` (on `p1d-detect`) | B6 for the new `beat` parameter | watch | B6 | `on_error` once, then the thread ends |
-| `SideKind`, `UpKind`, `MoveNumber`, `SideMove`, `UpMove`, `MoveSet`, `moves_for` | `src/classes/moves.py`; one data file per class, `kanna_moves.py` | B10 | import time | `src/route`, the editor's preview, B3, B7, B9 | `MoveNumber.source` is `None`; `Failure` for a level below the first row or an unknown number name |
+| `SideKind`, `UpKind`, `MoveNumber`, `SideMove`, `UpMove`, `MoveSet`, `moves_for`; B10's own names `unsourced`, `numbers_used` (for B6b's `not_measured`), `phases_for`, `numbers_from` (for B9) (B10 4) | `src/classes/moves.py`; one data file per class, `kanna_moves.py` | B10 | import time | `src/route`, the editor's preview, B3, B7, B9 | `MoveNumber.source` is `None`; `Failure` for a level below the first row or an unknown number name |
 | `ClassData`, `CLASS_TABLE` | `src/classes/table.py` | B10 (B3 fills `kit`) | import time | everybody who needs a class | |
 | `params_for`, `check_legs`, `NoPath`, `SideRule`, `SIDE_RULES` | `src/route/params.py`, `leg_check.py`, `side_rule.py` | B10 | route-run; Tk for the editor | `session.py`, the editor, the simulator, B8 | `Failure` naming the class's kind or number; an empty list = every leg has a path |
 | `SkillKind`, `Role`, `Reach`, `KitSkill` | `src/classes/kit.py`; one data file per class, `kanna_kit.py` | B3 | import time | B2, B7, B8, B9 | unmeasured fields are `None` |
@@ -927,7 +927,7 @@ class MoveSet:                              # what a class can do from one level
 @dataclass(frozen=True)
 class ClassData:
     key: str; name: str                     # "kanna", "Kanna"; the name is what every sentence for the user shows
-    character: type[CharacterClass]         # the class the controller takes today; its two reach numbers must equal the first row of moves (a test)
+    character: type[CharacterClass]         # the class the controller takes today; of the first row of moves its horizontal reach = side.usual_px and its vertical reach = the larger of up.reach_px and down_teleport_px (a test, B10 3)
     moves: tuple[MoveSet, ...]              # by from_level
     kit: tuple[KitSkill, ...]
     mp: bool = True                         # False = no MP bar to refill: row 2 has no MP potion
@@ -935,7 +935,7 @@ class ClassData:
 CLASS_TABLE: Mapping[str, ClassData]        # the one list of classes: session, simulator, viewer, app picker, profile
 def moves_for(data: ClassData, level: int | None, measured: Mapping[str, MoveNumber]) -> Result[MoveSet, str]      # the row for the level (None = the first), with this character's numbers in it; keys as "side.usual_px"
 
-def params_for(moves: MoveSet) -> Result[MovementParams, str]      # Failure: a kind that is not built yet, or numbers that do not fit together (MovementParams.validate)
+def params_for(moves: MoveSet) -> Result[MovementParams, str]      # Failure: a kind that is not built yet, or numbers that do not fit together (MovementParams.validate); it names no class ("Helix cannot do an air jump yet"), the caller puts "Hero: " in front (B10 1)
 @dataclass(frozen=True)
 class NoPath: from_stop: int; to_stop: int; text: str              # stops from 0, in the order of the map CSV; text for the user counts from 1, as the app does
 def check_legs(rg: RouteGraph, stops: Sequence[Node], class_name: str) -> list[NoPath]     # pure; ropes are never a way (H91). Asks planner.next_move from each stop's position, not rg (§4.10)
@@ -1235,7 +1235,7 @@ class FarmLog:                                                  # farm.jsonl: on
 **The rule.** A class is one entry of `CLASS_TABLE`: its moves, its kit and three facts. Outside the class's own data files nothing names a class or one of its skills, and nothing assumes a kind of move. The user picks a class, a profile holds his keys and choices for it (§4.7), and one main flow (§3) runs by both. Only Kanna's entry is filled in, built and tested in this run.
 Three places keep Kanna because recorded results rest on them: the simulator's default class, test data and recordings, and the attributes 19 and 23 of the class `Kanna`.
 
-**Kinds of movement.** 54 classes need these (R3a §3). A kind that is not built is refused at the start by `params_for` ("Helix cannot do the air jump of a Hero yet"); it is never replaced by a similar move.
+**Kinds of movement.** 54 classes need these (R3a §3). A kind that is not built is refused at the start by `params_for` ("Hero: Helix cannot do an air jump yet": `params_for` names no class, the caller puts it in front, B10 1); it is never replaced by a similar move.
 
 | Part | Kind | What the planner relies on | Who (R3a) | In this run |
 |---|---|---|---|---|
@@ -1248,7 +1248,7 @@ Three places keep Kanna because recorded results rest on them: the simulator's d
 | down | teleport | within `down_teleport_px`, when that is above 0 (H87) | teleport classes | built: today's rule |
 | down | drop | Down + Jump where the map says `can_fall` | all | exists |
 
-Routes never use the map's ropes, for any class (H91; ruling R3c-D1). Rope Lift, a 5th job skill that pulls a character to the platform above, needs no rope of the map; it is left out until a class needs it. For a class without a teleport `rope_blink_tries` is 0 and `rope_move` gets reach 0, so it leaves a rope by `jump_off` alone and never by its up jump.
+Routes never use the map's ropes, for any class (H91; ruling R3c-D1). Rope Lift, a 5th job skill that pulls a character to the platform above, needs no rope of the map; it is left out until a class needs it. For a class without a teleport `rope_blink_tries` is 0, so it leaves a rope by `jump_off` alone and never by its up jump. `rope_blink_tries` is also 0 for a class that teleports up but not down (B10 2).
 
 **One number is split into four.** `max_horizontal_traversal_dist` decides today how long a hop is, but also which nodes are one floor. With a reach of 15 in its place the same map has 10 platforms instead of 4 and 3 of 7 legs have no path (R3c, run).
 
@@ -1511,7 +1511,7 @@ A unit above about 155k is split here already, with its pieces and what one hand
 | **DES-B7** App | GUI part of §4.7: class and profile pickers from `CLASS_TABLE`, the main tab of H155 with the two rules of H196, start and status in P1, editors in P2 | `src/gui/`, H155 | takes `make_farm_session`, `FarmStatus`, `NeedsLook`, `Profile`, `FarmPlan` | ~140k; the editors of P2 are a later unit | 6 |
 | **DES-B8** Farm maps | §4.8, the farm file per map and class, validator with `check_legs`, the first map, map choice | R2a (maps), map editor, rope finder | gives `FarmPlan` to B2, B6, B7; takes `check_legs` from B10 | ~100k | 3 |
 | **DES-B9** Log and measurement | §4.9: `FarmLog`, the summary with the yardstick, tools for M5 to M7, M10, M12, M16 as plans (`MeasureParts`) or farm runs | `measure_moves.py` | takes the records, `exp_gain`, `load_pictures`; the phases of M5 from B10 | ~90k | 5 |
-| **DES-B10** Movement for every class | §4.12 and its names in §4.11: `moves.py`, `kanna_moves.py`, `table.py` in place of the three copies of the class list, the split numbers, `params_for`, `SideRule` with `TeleportRule`, `check_legs` and the refusal in `session.py` with `moves` (the one part of that file that is not B2's; it goes in before B2b), `measure_moves.py`, preview, viewer texts, report check | R3c in full, R3a §3, `src/route/` (the seven frozen files), `path_graph.py`, `src/classes/` | gives `ClassData`, `MoveSet` to B3, B7; `check_legs` to B8 | ~150k. Three build units: (a) split numbers, table, `params_for`; (b) `SideRule` and the kinds in planner and `down_options`; (c) `check_legs`, tool, preview, viewer, report. Each runs the five proofs of §4.12 | 1, beside B4 |
+| **DES-B10** Movement for every class | §4.12 and its names in §4.11: `moves.py`, `kanna_moves.py`, `table.py` in place of the three copies of the class list, the split numbers, `params_for`, `SideRule` with `TeleportRule`, `check_legs` and the refusal in `session.py` with `moves` (the one part of that file that is not B2's; it goes in before B2b), `measure_moves.py`, preview, viewer texts, report check | R3c in full, R3a §3, `src/route/` (the seven frozen files), `path_graph.py`, `src/classes/` | gives `ClassData`, `MoveSet` to B3, B7; `check_legs` to B8 | ~150k. Three build units: (a) split numbers, table, `params_for`; (b) `SideRule` and the kinds in planner and `down_options`; (c), built as c1 (`check_legs` and the refusal; before B2b) and c2 (tool, report, preview, viewer, editor) (B10 5). Each runs the five proofs of §4.12 | 1, beside B4 |
 
 **All ten designs can be written at the same time,** because every name they share is fixed in §4.11, §2.2 and §4.10 and no design waits for the text of another. A unit that must change a shared name reports it instead of changing it alone.
 "Built" is the order of building: B4 and B10 first (they share no file but `src/route/sim/link.py`, which is B4's), then B1, then B2 with B3 and B8, then B6, then B5 and B9, and the P1 part of B7 last. A unit that is built before a sibling uses a small stand-in for it in its tests.
