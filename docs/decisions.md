@@ -3578,3 +3578,95 @@ What it settles: the question how close below another walkable platform a rune c
 Affects: plan `docs/superpowers/plans/2026-10-27-p1c-runes.md` only (text, no code): the two ledge-gap lines are marked settled by H159 (C18b "Not verified"; C22 step M). No code changed. Cost if wrong: a map with an unmarked end, or an end node inside the edge, can make a rune trip end "unreached" or be refused (read in the code, not run). Undo: Hong says so; take the two "Settled by H159" lines out of the plan.
 
 Pointer: Hong on the Q&A page, 2026-12-14: question q-20261214-105837-9731 (notes `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261214-105837-9731.md`) and set orch254's question orch254-1 (QB444 in the orchestrator's question bank; notes `notes/PAGE258.md`). Unit DOCS259; the id H159 was the next one free on every local branch (highest H158, on `p1c-runes`).
+
+## H160 (2026-12-14): While a run is going, the status line shows next to "Running..." only warnings that mean the bot is not doing its job (Hong, on the Q&A page, set orch230, orch230-3)
+
+Question: "While a run is going, which warnings should the status line show next to 'Running...'?"
+
+Decision (Hong): option B, worded on the page as "Show only warnings that mean the bot is not doing its job" (the recommended one).
+
+In plain words: the status line warns once per run when the character is stuck, when the keyboard board refused key presses, and when the Bluetooth link is missing answers. Minor problems (the log file was not written, the replay view failed) belong only in the History list of H155, which is not built yet, so the console box stands in for it. The sentence saying that screen capture stopped and was started again is gone from the status line (amends H156).
+
+Affects: built and on branch `p2-bot` (commits `a501ea2`, `235e541`, `1bc72df`). Undo: revert those commits.
+
+## H161 (2026-12-14): The four lines about searching for the minimap go on the one status line, and in the History list (Hong, on the Q&A page, set orch233, orch233-2)
+
+Question: "Where should the four minimap-search lines go?" The lines are "Minimap not found yet: searching for it.", "Minimap found.", "Minimap lost: searching for it." and "Minimap found again."
+
+Decision (Hong): option B, "Put them on the one status line now (and in the History list)". The recommendation was A, to keep them in the terminal window for now; he chose against it.
+
+State: partly built. The capture thread puts the lines in a queue (commit `e682102`, `src/main.py`), and the window side that would show them is not built. H196 says when it is built.
+
+Affects: these lines are an exception to H83's "no other message moves to the console". Undo: Hong says so.
+
+Amended by H196 (2026-12-22): nothing in the app shows these lines until the one-tab screen exists; see there.
+
+## H162 (2026-12-14): When a run stops because the minimap picture changed size, the status line names both sizes (Hong, on the Q&A page, set orch244, orch244-1)
+
+Question: should the status line on the Route tab name both sizes, as the console box does?
+
+Decision (Hong): option B, "Also name both sizes on the status line when a run stops because the picture changed size" (the recommended one).
+
+Affects: built and on `p2-bot` (commits `b7df348`, `300a05d`; `src/gui/route_tab.py`). Undo: revert those commits.
+
+## H163 (2026-12-14): In the walk to a rune, the wait on a rope writes no line at the first bad minimap picture (Hong, on the Q&A page, set orch239, orch239-1)
+
+Question: should the short wait on a rope, in the walk to a rune, still write a line the moment the first bad minimap picture appears?
+
+Decision (Hong): option A (the recommended one), "Drop the early line: the wait on a rope writes only the one line that comes when the run stops after 10 seconds of bad pictures in a row".
+
+State: not built; `src/rune_solver/trip.py` still writes the early line. This drops the notice at the start of the rope hold in H150; the notice at the end stays. Undo: keep the early line.
+
+## H164 (2026-12-14): When Helix sees another player on the map, the walk ends and sends no more keys (Hong, on the Q&A page, set orch242, orch242-1)
+
+Question: "When Helix sees another player on your map, should the walk end with no more keys sent? (this would change your answer of 17 November)"
+
+Decision (Hong), verbatim: "Later on, we'll implement the functionality that lets us swap channels for now, do A." Option A is "Yes: end the walk when another player is seen, and send no more keys".
+
+It replaces his 17 November choice, to show the other player in the Route tab and keep walking. That choice is recorded as H109 on branch `p1d-detect`, which is not in this file yet: H109 is amended by this entry, and gets its "Amended by H164" line when that branch is merged. Party members count as other players by default (H124, also only on `p1d-detect`).
+
+State: not built on `p2-bot` (plan `notes/OTHERSTOP264-plan.md` of the phase 1 run, exit code 15). H195 says what happens when Helix cannot watch. Undo: keep walking.
+
+## H165 (2026-12-15): Space reaches a rune from up to 7.5 minimap pixels on both sides (Hong, in chat)
+
+Context: Hong's answers to numbered facts measured from one recording of one map (Wild Boar Land, 14 December).
+
+Decision (Hong), verbatim: "given 7.5 is fathest tried and it works, the bot should function with 7.5 as its range" and, about the other side, "assume 7.5".
+
+The evidence: on the right of the rune Space worked at 7.5 pixels twice, the farthest tried; on the left it is known to work at 5.5 and was not tried farther. The height limit stays at 3 pixels. This corrects H45 (c): the character's pixel does not have to overlap the rune.
+
+State: not built (`reach_px` is the whole number 3 in `src/rune_solver/rune_params.py`; 7.5 needs a decimal number). Undo: set the reach back to 3.
+
+## H166 (2026-12-15): The bot copies the recording for how far the character's dot sits below the rune's icon (Hong, in chat)
+
+Decision (Hong), verbatim: "the bot should copy the empirical evidence found in the video"
+
+The evidence: on the minimap the character's dot sat below the rune icon by about 0.5 pixel left of the rune and 1.5 pixels right of it, so about 1 pixel. More than 7 pixels to the left, where the platform is 1 pixel lower, it was about 2.5 pixels.
+
+State: not built; the code assumes 0 (`rune_dy_px`). Undo: keep 0.
+
+## H167 (2026-12-15): Facts about runes that Hong gave or confirmed (Hong, in chat; nothing to build by itself)
+
+An arrow panel nobody touches lasts about 10 s ("assume 10 seconds"). The game makes you wait 4 s between tries ("yes 4 second delay"). The rune icon leaves the minimap about 0.5 s after a solve. "the pet does trail behind me but it can move in front of me as well". The 32 s gap in the recording was him away ("i was afk not doing anything"). Minimap distances are taken to be the same on other maps ("True, but we can assume it is."). The character's dot hides the rune icon within about 2.5 pixels, partly up to about 7.5, and not from about 8.5 ("for point 7, The findings are correct.").
+
+Confirmed with "yes" or "sure": the panel also opened at 2.5 pixels left and at 0.5 and 1.5 pixels right; how far in height Space reaches was never measured; the old belief that Space works only while the dot overlaps the icon is false; a failed answer shows red circles and the panel is gone within 2 s; a solve shows green text within 1 s, which stays 1 to 3 s, and removes the icon; a failed try costs only a pause; Space away from a rune is harmless; the recorder stopped because he clicked the window behind the game.
+
+## H168 (2026-12-22): The goal of this run is a full farming bot for Kanna, built on this repository (Hong, in chat)
+
+Decision (Hong), first message, verbatim in part: "I want you to make the entire bot program yourself, from the backend to the frontend. It only needs to work on my computer." and "I do not want to be involved at all in the creation of this bot. Approach this from top down (system design)."
+
+Second message, verbatim in part: "1. build on the helix claude cone project. You may modify it as you see fit" and "Ideally the bot sohuld run as the mania bot. The bot should be optimised for being able to farm efficiently (answering runes as they spawn). The bot needs to work for the kanna character." and "Design everything first, then implement after. You need to ensure your designs are built according to relevant up to date information."
+
+The "mania bot" is https://mania.bot/, a paid bot that he named in the first message as a guide to what this one needs to do.
+
+Amended by H198 (2026-12-22): the bot must be built to work for every class, not only Kanna; see there.
+
+## H169 (2026-12-22): An agent may test in the game, under safety rules (Hong, in chat)
+
+Decision (Hong), verbatim: "Maplestory is turned on my second screen. You are allowed to directly interact with it to test out anything you need to test out." and "2. yes to default. You may test the game but you need to keep in mind its anticheat mechanisms. You have to test safely."
+
+The default he said yes to (the orchestrator's wording): keys go only through the keyboard board, never Windows' own key sending; a test starts only after the PC had no mouse or keyboard input for 10 minutes and stops at his first input; nothing of ours reads the game's memory, lists its process or asks Windows which window is in front while it runs (H56); `probe`, `soak` and `session_starts` still run only with the game closed.
+
+This replaces, for in-game tests, the rule that an agent never presses Start and never walks with the board (H75). H66 is unchanged. No code enforces the 10 minutes or the stop at his first input yet, so whoever runs a test must check both.
+
+Amended by H187 (2026-12-22): with nobody at the PC, agents start runs only from the farm command; see there.
