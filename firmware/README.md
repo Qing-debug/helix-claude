@@ -65,7 +65,11 @@ PY=$MAIN/.venv/Scripts/python.exe
 CLI="/c/Users/Qing_programming/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe"
 ESPTOOL=$(ls -d ~/AppData/Local/Arduino15/packages/esp32/tools/esptool_py/*/ | tail -1)esptool.exe   # v5.3.0
 FQBN=esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc
+echo "$REPO: $(grep -o 'VER = [0-9]*' "$REPO/firmware/Helix_BLE/protocol.h")"   # the checkout and the version of its sketch
 ```
+
+A new shell has neither the variables nor the folder: `cd` into the checkout and set them again in every call, and read the
+last line's output. If it names the main folder while you work in a worktree, everything below would use the wrong sketch.
 
 Before anything that flashes, resets, monitors or connects, Hong says in this session that MapleStory is closed
 (H66). If he has not said so, ask him. Never list running programs (H56).
@@ -134,7 +138,7 @@ closing the monitor reboots the board (see "Observed behaviour").
 2. Run the reset command. Expected: `Hard resetting via RTS pin...` and exit 0.
 3. Reopen the monitor at once with the Monitor command, with nothing in between. From a script, hold its stdin
    open for the whole capture, for example
-   `timeout 60 "$CLI" monitor -p "$PORT" -c baudrate=115200,dtr=off,rts=off --timestamp < <(sleep 65) > "$REPO/data/<name>.log"`.
+   `mkdir -p "$REPO/data"; timeout 60 "$CLI" monitor -p "$PORT" -c baudrate=115200,dtr=off,rts=off --timestamp < <(sleep 65) > "$REPO/data/<name>.log"`.
    arduino-cli ends the monitor when stdin reaches EOF (arduino-cli 1.5.1 `internal/cli/monitor/monitor.go:292-303`),
    so with stdin at EOF it exits at once, exit 0, with an empty log.
 4. After the capture, stop the monitor and read the last-connected time again. This is reading (4).
@@ -238,7 +242,8 @@ not straight after a fresh pair (the spec's "Constraints and facts", Helix `ISSU
 3. Stop, with the status "the board needs a person": pairing in the Windows Settings is the only way left, and a person
    must do it. Flashing `v1` does not repair a lost pairing.
 
-A new pairing makes `link_loss.json` void ("Before every flash"): afterwards do steps 1b, 7 and 7a of "Flash session".
+A new pairing makes the three proofs void, as a flash does: afterwards do steps 1b and 7 to 7d of "Flash session", and
+`focus_check title` again.
 
 ### Bond evidence
 
@@ -298,12 +303,12 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 
 | # | Step | Expected | If not |
 |---|---|---|---|
-| 0 | Compile both images, no board needed (commands below the table) | two `Helix_BLE.ino.bin` | no sitting |
+| 0 | Compile both images, no board needed (commands below the table) | two `Helix_BLE.ino.bin`; the check at the end of the commands prints 1 for `v2` and 0 for `v1` | no sitting |
 | 1 | `BleLink().connect()` with the new program against the old board | "The board has older firmware (wire version 1); ...", in under 2 s after the connection | stop; `link.py` needs a repair |
 | 1b | Delete the three proofs ("Before every flash") | none of the three is there | do not flash |
 | 2 | Look the port up; flash the ready image `v2` and verify it ("Compile, flash, monitor, reset") | `digest matched` | flash again once; else flash `v1`, stop |
 | 3 | Boot capture ("Capture procedure") | `Starting NimBLE work! wire=2`, `HID input report found`, `BONDS=1`, no `ERROR` | flash `v1`, stop |
-| 4 | `connect()`, still with the old pairing | PONG bonded, encrypted, subscribed | go to step 6; the pairing is renewed anyway |
+| 4 | `connect()`, still with the old pairing | PONG bonded, encrypted, subscribed | go to step 6; the pairing is renewed anyway. Then do step 5 before step 7: no other step tests all keys |
 | 5 | `probe --probes keys,delivery,release_mid_hold,release_ordering` | exit 0; `keys` and `delivery` say PASS; no `[review]` line (the two release probes have no PASS line) | a wrong key: the key table in `src/input/protocol.py`; anything else: flash `v1`, stop. The pairing is still the old one, so this is the last point with a cheap way back |
 | 6 | Pair again ("Pairing": the script, a reset, the keyboard entry), then `connect()` | ids contain `VID&0102E5_PID&0000_REV&0200`; PnP bytes `01e50200000002`; `connect()` succeeds | "Pairing fails" |
 | 7 | `probe --probes delivery,link_loss_hold` | both PASS; keep the run folder, step 7a reads its report within the hour | `link_loss_hold` FAIL: report it (O-B4-1 in the spec), no unattended in-game run; do 7a all the same, then go on with 7b. If the report or the printed lines say `still down`: do 7a, stop, and tell Hong "Please press and release the left Alt key and the right arrow key once each, on the PC's own keyboard." `delivery` FAIL: flash `v1`, stop |
@@ -311,7 +316,7 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 | 7b | `focus_check windows` (about 15 minutes, 10 of them without a key) | exit 0; the part `windows` in `m1.json` | once more after exit 3 or "close some windows" (only Hong can close his: ask him in step 7c, then run it after that); else keep the output, report it, go on. If Windows does not list the board under its own name, the pairing is not right: step 6 once more, then 1b, 7 and 7a again |
 | 7c | Write to Hong that he is needed now for half a minute; when he says that he is at the PC: `focus_check windows --person`. Then ask him to leave mouse and keyboard alone, and go on when he has answered | exit 0; the part `person` in `m1.json` | once more while he is there; else report it, go on. If he does not come within 15 minutes: do 7d and 8 first and 7c after step 8, never during it |
 | 7d | `focus_check pass` (about 12 minutes) | exit 0; the part `pass` in `m2.json` | once more; else keep the output, report it, go on |
-| 8 | `soak --commands 3200 --seed 1` (about 45 minutes, nobody touches the PC), then `analyze` and `realism` on its folder. Fewer commands cannot pass: `realism` needs 1,000 samples of each judged type | both exit 0 | compare with `data/soak/v3-1`, the last long version 1 soak, before judging |
+| 8 | `soak --commands 3200 --seed 1` (about 45 minutes, nobody touches the PC), then `analyze` and `realism` on its folder. Fewer commands cannot pass: `realism` needs 1,000 samples of each judged type | both exit 0 | compare with `$MAIN/data/soak/v3-1`, the last long version 1 soak, before judging |
 | 9 | Write date, ids and results into "Board identity" above; tell Hong that the sitting is over and he can use the PC again | | |
 
 No unattended in-game run until 7, 7a, 7b, 7c and 7d have passed and `focus_check title` (from recordings, no board) has
@@ -325,6 +330,7 @@ Step 0, with the variables from above. `b36a9e7` is the last commit with the ver
 git -C "$MAIN" worktree add --detach "$MAIN/.worktrees/fw-v1" b36a9e7
 "$CLI" compile -b "$FQBN" --output-dir "$REPO/firmware/build/v1" "$MAIN/.worktrees/fw-v1/firmware/Helix_BLE"
 git -C "$MAIN" worktree remove "$MAIN/.worktrees/fw-v1"
+for v in v2 v1; do echo "$v $(grep -a -c 'wire=%u' "$REPO/firmware/build/$v/Helix_BLE.ino.bin")"; done   # v2 1, v1 0
 ```
 
 Both compiled on 2026-12-22 without a warning from our files: `v2` at 6b43991 578,429 bytes of program (44%) and 32,764
@@ -332,7 +338,8 @@ bytes of globals (9%), `v1` 578,069 and 32,764. Compile `v2` again from the comm
 
 **The way back** (the undo image): delete the proofs, flash `v1`, verify it. The pairing stays valid, and the old ids
 come back only with another new pairing. Then only version 1 programs reach the board: tell Hong that the Helix in the
-main folder works as before. Do 7a to 7d again after the next flash of `v2`.
+main folder works as before. Do 7 to 7d again after the next flash of `v2`
+(7a needs the report of a new run of the probe), and `focus_check title`.
 
 ## Protocol v2
 

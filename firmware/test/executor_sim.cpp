@@ -58,7 +58,7 @@ static void start_up() {
 struct Sent {
   uint8_t op;
   Bytes frame;
-  bool bad = false;            // the board must refuse it: BAD_SCHEDULE
+  uint8_t bad = 0;             // the reason with which the board must refuse it: 1 version, 2 length, 3 schedule
   std::vector<Bytes> want;     // the report of each step
   std::vector<int64_t> due;    // us after t0
   int64_t arrived = -1;
@@ -97,9 +97,16 @@ static void make_play(Sent& s) {
     s.want.push_back(report);
     s.due.push_back(t);
   }
-  if (pick(16) == 0) {   // a key let go twice
-    s.bad = true;
+  const uint32_t spoil = pick(48);
+  if (spoil < 3) {   // a key let go twice
+    s.bad = 3;
     s.frame[s.frame.size() - 4] = s.frame.back();
+  } else if (spoil == 3) {   // bytes behind a good schedule, up to far more than a command may have
+    s.bad = 2;
+    s.frame.resize(s.frame.size() + 1 + pick(200));
+  } else if (spoil == 4) {   // a PC program of version 1
+    s.bad = 1;
+    s.frame[0] = 1;
   }
 }
 
@@ -110,7 +117,7 @@ static struct { long ok, aborted, refused, bad, unsubscribed, full, pongs, lost;
 static void judge(const Sent& s, const sim::Notify& a, uint32_t t0, const std::vector<Report>& reports, bool refusing,
                   bool subscribed) {
   if (a.data[1] == 0x83) {
-    CHECK(s.op == 1 && a.data[4] == (s.bad ? 3 : 6) && (s.bad || !subscribed), "REJECTED %d", a.data[4]);
+    CHECK(a.data[4] == (s.bad ? s.bad : 6) && (s.bad || (s.op == 1 && !subscribed)), "REJECTED %d", a.data[4]);
     CHECK(reports.empty(), "a refused command sent a report");
     ++(s.bad ? g_seen.bad : g_seen.unsubscribed);
     return;
@@ -171,12 +178,17 @@ static void scenario(NimBLECharacteristic* command) {
     s.op = kind == 0 ? 3 : i > 0 && kind < 4 ? 2 : 1;
     s.frame = {2, s.op, (uint8_t)i, 0x5A};
     if (s.op == 1) make_play(s);
+    if (s.op == 3 && pick(8) == 0) s.frame[0] = s.bad = 1;   // refused by loop(), not answered by onWrite
     t += pick(burst ? 300 : 120000);
     sim::events.push_back({t, [&s, command] {
       if (!sim::link_up) return;
       s.arrived = sim::now;
       command->value.bytes = s.frame;
       command->callbacks->onWrite(command, pc);
+      if (cmdQueue->items.empty()) return;
+      QueueItem item;
+      memcpy(&item, cmdQueue->items.back().data(), sizeof(item));
+      CHECK(item.len <= sizeof(item.bytes), "onWrite wrote %u bytes into %zu", item.len, sizeof(item.bytes));
     }});
   }
   const int64_t lost_at = losing ? sim::now + pick(250000) : INT64_MAX;
@@ -213,13 +225,19 @@ static void scenario(NimBLECharacteristic* command) {
     if (g_failures) return;   // the checks below index by it
     Sent& s = sent[n.data[2]];
     if (n.from_event) {   // from onWrite: one try, which may be refused
-      CHECK(n.data[1] == (s.op == 3 ? 0x84 : 0x83) && (s.op == 3 || n.data[4] == 4), "onWrite answered %02x", n.data[1]);
-      ++(s.op == 3 ? g_seen.pongs : g_seen.full);
+      const bool ping = s.op == 3 && !s.bad;
+      CHECK(n.data[1] == (ping ? 0x84 : 0x83) && (ping || n.data[4] == 4), "onWrite answered %02x", n.data[1]);
+      if (n.data[1] == 0x84) {   // the PC refuses to start on a wrong one: interval, latency, time-out, MTU, flags
+        const Bytes facts = {12, 0, 0, 0, 100, 0, 247, 0, (uint8_t)(subscribed ? 1 | 2 | 8 : 1 | 2)};
+        CHECK(n.data.size() == 17 && std::equal(facts.begin(), facts.end(), n.data.begin() + 4), "a wrong PONG");
+      }
+      ++(n.data[1] == 0x84 ? g_seen.pongs : g_seen.full);
       ++s.answers;
       s.queued = false;
     } else if (n.rc == 0 && n.data[1] == 0x81) {
       CHECK(since.empty(), "%zu reports before ACCEPTED", since.size());
       memcpy(&t0, &n.data[4], 4);
+      CHECK(refusing || (t0 + 100 >= n.t && t0 < n.t + 15000), "start %lld us after ACCEPTED", (long long)(t0 - n.t));
     } else if (n.rc == 0) {
       ++s.answers;
       judge(s, n, t0, since, refusing, subscribed);
