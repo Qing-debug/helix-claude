@@ -168,7 +168,7 @@ def test_already_clear_makes_no_step(rg, monkeypatch, foot, walks):
 
     rig.layer.on_call = pushed
     assert round_1(rig, world).outcome is O.FAILED
-    assert len(keys(rig, "walk")) == walks
+    assert len(keys(rig, "walk")) == walks and rig.walker.calls == []
 
 
 # ---- No room for the step ----
