@@ -117,10 +117,15 @@ def loop(monkeypatch):
             camera.matches += 1
             return match(*args, **kwargs)
 
-        sleeps = camera.sleeps = []
+        camera.sleeps, camera.shown_at_sleep = [], []  # every pause, and the stamp of the screen picture out by then
+
+        def sleep(seconds):
+            camera.sleeps.append(seconds)
+            camera.shown_at_sleep.append(getattr(getattr(shared, "screen", None), "t_ns", None))
+
         with monkeypatch.context() as patch:
             patch.setattr(vision_mod, "_monotonic", clock)
-            patch.setattr(vision_mod.time, "sleep", sleeps.append)
+            patch.setattr(vision_mod.time, "sleep", sleep)
             patch.setattr(cv2, "matchTemplate", slow_match)
             with pytest.raises(Stop):
                 vision_mod.capture_and_process_minimap(shared, camera=camera)
@@ -220,8 +225,43 @@ def test_black_minimap_is_published_before_the_pause(loop):
             camera.gray[y1:y2, x1:x2] = 0
 
     camera = loop(shared, gray, script=script, max_grabs=13, grab_s=0.0201)
-    assert camera.sleeps[-1] == vision_mod.MINIMAP_DETECTION_RETRY_DELAY_S
+    assert (camera.sleeps[-1], camera.shown_at_sleep[-1]) == (vision_mod.MINIMAP_DETECTION_RETRY_DELAY_S, 13)
     assert (shared.screen.t_ns, shared.screen.minimap_box, shared.minimap_frame_ns) == (13, None, 12)
+
+
+def test_the_minimap_goes_out_first_and_never_under_both_locks(loop, monkeypatch):
+    """On a due turn the walker's picture is out before the readers' one, and neither is stored while the other lock is
+    held."""
+    gray, _ = build_screen()
+    shared, order = holder(), []
+
+    class Watched:  # minimap_frame_lock, refusing to be taken under screen_lock
+        def __init__(self, lock):
+            self.lock, self.locked = lock, lock.locked
+
+        def __enter__(self):
+            assert not shared.screen_lock.locked(), "both locks at once"
+            return self.lock.__enter__()
+
+        def __exit__(self, *error):
+            return self.lock.__exit__(*error)
+
+    shared.minimap_frame_lock = Watched(shared.minimap_frame_lock)
+    publish, publish_screen = follow.LostTracker.publish, follow.LostTracker.publish_screen
+
+    def minimap(self, frame_rgb, frame_ns):
+        order.append(("minimap", frame_ns))
+        publish(self, frame_rgb, frame_ns)
+
+    def screen(self, frame):
+        assert not shared.minimap_frame_lock.locked(), "both locks at once"
+        order.append(("screen", frame.t_ns))
+        publish_screen(self, frame)
+
+    monkeypatch.setattr(follow.LostTracker, "publish", minimap)
+    monkeypatch.setattr(follow.LostTracker, "publish_screen", screen)
+    loop(shared, gray, max_grabs=14, grab_s=0.0201)
+    assert order[-3:] == [("minimap", 13), ("screen", 13), ("minimap", 14)]
 
 
 def test_a_smaller_monitor_picture_is_searched_again(loop):
