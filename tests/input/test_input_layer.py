@@ -3,6 +3,7 @@
 A fake link and a stub timing model stand in for BleLink and TimingModel. The module's clock and sleep are
 monkeypatched (C3 constructor unchanged, A-PF m6).
 """
+import logging
 import math
 import threading
 import time
@@ -14,7 +15,7 @@ from returns.result import Failure, Success
 from src.input import actions, input_layer
 from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import InputError
-from src.input.protocol import Key
+from src.input.protocol import Key, MoveKeys
 from src.input.timing import Sample, TimingType
 
 from input_fakes import FakeLink, report  # tests/input/input_fakes.py
@@ -94,11 +95,16 @@ METHODS = [
     ("jump_off", lambda L, **kw: L.jump_off(Key.LEFT, **kw), lambda m: actions.jump_off(m, Key.LEFT)),
     ("sequence", lambda L, **kw: L.sequence([Key.LEFT, Key.E, Key.ALT], **kw),
      lambda m: actions.sequence(m, [Key.LEFT, Key.E, Key.ALT]).unwrap()),
+    ("cast", lambda L, **kw: L.cast(Key.Q, hold_with=Key.LEFT, **kw),
+     lambda m: actions.cast(m, Key.Q, hold_with=Key.LEFT).unwrap()),
 ]
 METHOD_IDS = [m[0] for m in METHODS]
+# Every action: the ones above take a stimulus, `switch_window` does not.
+ACTIONS = [*METHODS, ("switch_window", lambda L: L.switch_window(3), lambda m: actions.switch_window(m, 3).unwrap())]
+ACTION_IDS = [m[0] for m in ACTIONS]
 
 
-@pytest.mark.parametrize("name, call, build", METHODS, ids=METHOD_IDS)
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
 def test_each_method_builds_its_plan_and_plays_it(clock, link, name, call, build):
     model = StubModel()
     expected = build(StubModel())
@@ -114,7 +120,7 @@ def test_each_method_builds_its_plan_and_plays_it(clock, link, name, call, build
     assert record.report is link.play_result.unwrap()
 
 
-@pytest.mark.parametrize("name, call, build", METHODS, ids=METHOD_IDS)
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
 def test_without_stimulus_no_reaction_is_drawn_and_nothing_waits(clock, link, name, call, build):
     model = StubModel()
     record = call(InputLayer(link, model)).unwrap()
@@ -245,6 +251,121 @@ def test_sequence_of_eight_keys_plays_sixteen_steps(clock, link):
     assert record.plan.steps == link.calls[0][1]
 
 
+# --- The keys of the class, and what a refused build says (B4-U4) ---
+
+
+def test_moves_use_the_keys_of_the_class(clock, link):
+    layer = InputLayer(link, StubModel(), MoveKeys(jump=Key.C, teleport=Key.V))
+
+    pressed = {}
+    for name, record in [("teleport", layer.teleport(Key.LEFT)), ("drop", layer.drop()), ("jump", layer.jump()),
+                         ("jump_off", layer.jump_off(Key.RIGHT))]:
+        pressed[name] = [s.mask for s in record.unwrap().plan.steps]
+
+    assert pressed == {
+        "teleport": [Key.LEFT, Key.LEFT | Key.V, Key.LEFT, Key(0)],
+        "drop": [Key.DOWN, Key.DOWN | Key.C, Key.DOWN, Key(0)],
+        "jump": [Key.C, Key(0)],
+        "jump_off": [Key.RIGHT, Key.RIGHT | Key.C, Key.RIGHT, Key(0)],
+    }
+    assert [[s.mask for s in steps] for _, steps in link.calls] == list(pressed.values())
+
+
+def test_cast_passes_a_given_hold_on(clock, link):
+    record = InputLayer(link, StubModel()).cast(Key.Q, hold_ms=432.1).unwrap()
+
+    assert [(s.delta_100us, s.mask) for s in record.plan.steps] == [(0, Key.Q), (4321, Key(0))]
+
+
+def refusals(caplog):
+    return [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "src.input.input_layer"]
+
+
+def test_teleport_without_a_key_sends_nothing(clock, link, caplog):
+    model = StubModel()
+
+    result = InputLayer(link, model, MoveKeys(teleport=None)).teleport(Key.LEFT, stimulus_ns=STIMULUS_NS)
+
+    assert result.failure() is InputError.TOO_LONG
+    assert link.calls == []
+    assert clock.sleeps == []
+    assert model.draws == 0
+    assert refusals(caplog) == [(logging.ERROR, "nothing sent: this class has no teleport key")]
+
+
+@pytest.mark.parametrize("call, sentence", [
+    (lambda L: L.cast(Key.F4, hold_with=Key.ALT, stimulus_ns=STIMULUS_NS), "cast: only an arrow can be held"),
+    (lambda L: L.switch_window(8), "switch_window: 1 to 7 presses of Tab, got 8"),
+    (lambda L: L.sequence([Key.LEFT] * 9, stimulus_ns=STIMULUS_NS), "sequence: more than 8 keys (9)"),
+    (lambda L: L.walk(Key.LEFT, -1.0, stimulus_ns=STIMULUS_NS), "walk: intended_ms must be finite"),
+], ids=["cast", "switch_window", "sequence", "walk"])
+def test_a_refused_build_says_why(clock, link, caplog, call, sentence):
+    result = call(InputLayer(link, StubModel()))
+
+    assert result.failure() is InputError.TOO_LONG
+    assert link.calls == []
+    assert clock.sleeps == []
+    [(level, text)] = refusals(caplog)
+    assert level == logging.ERROR
+    assert text.startswith(f"nothing sent: {sentence}")
+
+
+# --- `stopped`: a run that is ending sends no further action (B4-U4) ---
+
+
+@pytest.mark.parametrize("name, call, build", METHODS, ids=METHOD_IDS)
+def test_a_stop_during_the_reaction_wait_sends_nothing(clock, link, monkeypatch, name, call, build):
+    ending = threading.Event()
+
+    def sleep(seconds):  # the run is stopped while the action waits; the stopper's release_all() finds no key down
+        clock.sleep(seconds)
+        ending.set()
+
+    monkeypatch.setattr(input_layer, "_sleep", sleep)
+    result = call(InputLayer(link, StubModel(), stopped=ending.is_set), stimulus_ns=STIMULUS_NS)
+
+    assert result.failure() is InputError.ABORTED
+    assert len(clock.sleeps) == 1
+    assert link.calls == []  # no play, and no release of its own
+
+
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
+def test_a_stop_is_seen_without_a_stimulus(clock, link, name, call, build):
+    result = call(InputLayer(link, StubModel(), stopped=lambda: True))
+
+    assert result.failure() is InputError.ABORTED
+    assert link.calls == []
+
+
+def test_stopped_is_asked_after_the_wait(clock, link):
+    def stopped():
+        clock.events.append(("stopped", threading.current_thread()))
+        return False
+
+    layer = InputLayer(link, StubModel(), stopped=stopped)
+    assert is_successful(layer.cast(Key.Q, stimulus_ns=STIMULUS_NS))
+
+    assert [e[0] for e in clock.events] == ["sleep", "stopped", "play"]  # once, right before the send
+    assert clock.events[1][1] is threading.current_thread()
+
+
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
+def test_without_stopped_nothing_changes(clock, link, name, call, build):
+    other = FakeLink()
+
+    plain = call(InputLayer(link, StubModel())).unwrap()
+    asked = call(InputLayer(other, StubModel(), stopped=lambda: False)).unwrap()
+
+    assert link.calls == other.calls == [("play", build(StubModel()).steps)]
+    assert (plain.plan, plain.reaction, plain.waited_ms) == (asked.plan, asked.reaction, asked.waited_ms)
+
+
+def test_release_all_goes_out_while_stopped(clock, link):
+    assert is_successful(InputLayer(link, StubModel(), stopped=lambda: True).release_all())
+
+    assert link.calls == [("release_all",)]
+
+
 # --- Failure policy (piece 2): one release after an uncertain play failure (PA-adj1b-D1) ---
 
 UNCERTAIN = [InputError.NOTIFY_FAILED, InputError.ACK_TIMEOUT, InputError.WRITE_FAILED]
@@ -259,7 +380,7 @@ def test_the_two_error_lists_cover_every_input_error():
 @pytest.mark.parametrize("release_result", [Success(report(8)), Failure(InputError.ACK_TIMEOUT)],
                          ids=["release_ok", "release_ack_timeout"])
 @pytest.mark.parametrize("error", UNCERTAIN, ids=[e.name for e in UNCERTAIN])
-@pytest.mark.parametrize("name, call, build", METHODS, ids=METHOD_IDS)
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
 def test_an_uncertain_play_failure_releases_once_after_play_and_returns_the_play_error(
         clock, link, name, call, build, error, release_result):
     link.play_result = Failure(error)
@@ -273,7 +394,7 @@ def test_an_uncertain_play_failure_releases_once_after_play_and_returns_the_play
 
 
 @pytest.mark.parametrize("error", NO_RELEASE, ids=[e.name for e in NO_RELEASE])
-@pytest.mark.parametrize("name, call, build", METHODS, ids=METHOD_IDS)
+@pytest.mark.parametrize("name, call, build", ACTIONS, ids=ACTION_IDS)
 def test_other_play_failures_send_no_release(clock, link, name, call, build, error):
     link.play_result = Failure(error)
     expected = build(StubModel())
