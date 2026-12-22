@@ -4,12 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
-from made_classes import TELEPORT15_MOVES, Teleport15, number
+from made_classes import TELEPORT15, TELEPORT15_MOVES, WALKER_MOVES, Teleport15, number
 from returns.pipeline import is_successful
 
 from src.classes.classes import Kanna
 from src.classes.kanna_moves import KANNA_MOVES
-from src.classes.moves import MoveNumber, SideKind, UpKind
+from src.classes.moves import NO_SIDE, MoveNumber, SideKind, UpKind
+from src.classes.table import CLASS_TABLE
 from src.controller.controller import MapleAgent
 from src.route.params import MovementParams, params_for, params_of, validate, vertical_reach_px
 from src.route.route_graph import RouteGraph
@@ -73,12 +74,35 @@ def test_an_air_jump_is_refused_by_name_of_the_kind():
 def test_the_numbers_of_another_teleporter():
     slower = _with_up(TELEPORT15_MOVES, time_s=number(0.7))
     params = params_for(_with_side(slower, usual_px=number(15.5), shortest_px=number(14.9), longest_px=number(16),
-                                   land_dy_px=number(3.9))).unwrap()
+                                   land_dy_px=number(3.9), time_s=number(0.8))).unwrap()
     assert (params.side_usual_px, params.shortest_side_teleport_px, params.side_teleport_land_dy_px) == (16, 14, 3)
     assert params.walk_under_px == 14  # the usual length less arrive_px
-    assert (params.side_time_s, params.up_time_s, params.up_s) == (0.55, 0.7, 0.7)
+    assert (params.teleport_s, params.side_s, params.side_time_s, params.up_time_s, params.up_s) == (0.8, None, 0.8, 0.7, 0.7)
     assert vertical_reach_px(params) == 20
     assert vertical_reach_px(MovementParams()) is None
+
+
+def test_a_class_without_a_side_move():
+    params = params_for(dataclasses.replace(KANNA, side=NO_SIDE, up=dataclasses.replace(KANNA.up, time_s=number(0.7)))).unwrap()
+    assert (params.side_kind, params.side_usual_px, params.cross_gaps) == ("none", 0, True)
+    assert (params.teleport_s, params.up_s) == (0.7, None)  # the only teleports are up and down
+    old = MovementParams()
+    for name in ("walk_under_px", "shortest_side_teleport_px", "side_teleport_land_dy_px"):
+        assert getattr(params, name) == getattr(old, name)
+    walker = params_for(WALKER_MOVES).unwrap()
+    assert (walker.teleport_s, walker.up_s, walker.up_reach_px, walker.down_teleport_px) == (old.teleport_s, None, 0, 0)
+    assert walker.rope_blink_tries == 0
+
+
+def test_the_first_row_of_a_class_counts(monkeypatch):
+    late = dataclasses.replace(TELEPORT15_MOVES, from_level=60, down_teleport_px=number(17))
+    monkeypatch.setitem(CLASS_TABLE, TELEPORT15.key, dataclasses.replace(TELEPORT15, moves=(TELEPORT15_MOVES, late)))
+    assert params_of(Teleport15()).unwrap() == params_for(TELEPORT15_MOVES).unwrap() != params_for(late).unwrap()
+
+
+def test_a_whole_number_of_px_is_not_lost_to_rounding():
+    assert 0.29 * 100 < 29
+    assert params_for(_with_up(reach_px=number(0.29 * 100))).unwrap().up_reach_px == 29
 
 
 def test_one_number_without_a_source_closes_the_gaps():
@@ -150,6 +174,11 @@ def test_validate_names_the_new_field(field, kwargs):
     (_with_up(reach_px=number(-1)), "up.reach_px"),
     (_with_side(shortest_px=number(20)), "side_usual_px"),
     (dataclasses.replace(KANNA, walk_px_per_s=number(0)), "walk_px_per_s"),
+    # the names of `NUMBER_NAMES`, not the fields they fill (B10aR m5)
+    (_with_side(land_dy_px=number(0)), "side.land_dy_px"),
+    (_with_side(land_dy_px=number(0.9)), "side.land_dy_px"),
+    (_with_side(usual_px=number(0), shortest_px=number(0)), "side.usual_px"),
+    (_with_side(usual_px=number(2.4), shortest_px=number(1)), "side.usual_px"),
 ])
 def test_numbers_that_do_not_fit_are_refused(moves, name):
     refused = params_for(moves)

@@ -21,8 +21,9 @@ def _sign(dx: int) -> int:
 
 
 class SideRule(Protocol):
-    def landing(self, rg: "RouteGraph", platform: int, px: int, sign: int) -> tuple[int, int]:
-        """`(x, platform index)` where one move from `px` on `platform` toward `sign` stops."""
+    def landing(self, rg: "RouteGraph", platform: int, px: int, sign: int) -> tuple[int, int] | None:
+        """`(x, platform index)` where one move from `px` on `platform` toward `sign` stops; None when it is not to be made
+        from there."""
         ...
 
     def launch(self, rg: "RouteGraph", u: Node, v: Node) -> int | None:
@@ -36,6 +37,22 @@ class SideRule(Protocol):
     def links(self, rg: "RouteGraph", typed: "Typed") -> list[tuple[Node, Node]]:
         """(end node, near node of the platform it lands on) for each gap no edge in `typed` crosses. Not priced."""
         ...
+
+
+class NoSideRule:
+    """A class with no side move: it walks, and a gap is no way."""
+
+    def landing(self, rg: "RouteGraph", platform: int, px: int, sign: int) -> None:
+        return None
+
+    def launch(self, rg: "RouteGraph", u: Node, v: Node) -> None:
+        return None
+
+    def cost_s(self, dx_px: float, reach_h: int, p: MovementParams, *, to_end: bool) -> float:
+        return abs(dx_px) / p.walk_px_per_s
+
+    def links(self, rg: "RouteGraph", typed: "Typed") -> list[tuple[Node, Node]]:
+        return []
 
 
 class TeleportRule:
@@ -119,7 +136,7 @@ class TeleportRule:
         so no price of the edge matches both; the cost of a run of walk edges can be above or below what the planner plays
         (above for edges under `walk_under_px`; below for e.g. two 17 px edges: 1.42 s here, 1.75 s played)."""
         d, total = abs(dx_px), 0.0
-        v, t = p.walk_px_per_s, p.teleport_s
+        v, t = p.walk_px_per_s, p.side_time_s
         while d > 0:
             if to_end and d <= reach_h:
                 total += t
@@ -164,4 +181,4 @@ class TeleportRule:
         return links
 
 
-SIDE_RULES: Mapping[SideKind, SideRule] = {SideKind.TELEPORT: TeleportRule()}
+SIDE_RULES: Mapping[SideKind, SideRule] = {SideKind.NONE: NoSideRule(), SideKind.TELEPORT: TeleportRule()}

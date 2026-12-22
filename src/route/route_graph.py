@@ -117,6 +117,8 @@ class RouteGraph:
         nodes = list(path_graph.node_map.values())
         if set(path_graph.graph.nodes()) != set(nodes):
             return Failure("path graph nodes do not match its node_map")
+        if params.side_kind not in SIDE_RULES:
+            return Failure(f"there is no rule for side_kind {str(params.side_kind)!r}")
 
         align_px = path_graph.edge_y_alignment_allowance
         # the class's own reach, else (params with their defaults) the path graph's numbers, which were one with it
@@ -173,6 +175,8 @@ class RouteGraph:
 
     def _teleport_links(self, typed: list[tuple[Node, Node, EdgeKind]]) -> list[tuple[Node, Node]]:
         """The gaps no edge in `typed` crosses and a side move does (H111), in the order found (`SideRule.links`)."""
+        if not self.params.cross_gaps:
+            return []
         return SIDE_RULES[self.params.side_kind].links(self, typed)
 
     def is_stop_end(self, node: Node, sign: int) -> bool:
@@ -187,14 +191,18 @@ class RouteGraph:
             return False
         return is_marked_end(node, sign) or (p, sign) in self.split_ends
 
-    def side_landing(self, platform: int, px: int, sign: int) -> tuple[int, int]:
+    def side_landing(self, platform: int, px: int, sign: int) -> tuple[int, int] | None:
         """`(x, platform index)` where one side move from `px` on `platform` toward `sign` (+1 right, -1 left) stops: the
-        one landing rule that the graph, the planner and the preview share (`SideRule.landing`)."""
+        one landing rule that the graph, the planner and the preview share (`SideRule.landing`). None: no side move is
+        made from there, so walk."""
         return SIDE_RULES[self.params.side_kind].landing(self, platform, px, sign)
 
     def gap_launch(self, u: Node, v: Node) -> int | None:
         """The x on `u`'s platform to make the side move from so that it lands on `v`'s platform, or None when none does
-        (`SideRule.launch`)."""
+        (`SideRule.launch`). While `cross_gaps` is False no gap is crossed, whatever the rule says: a number that decides
+        where the side move lands has no source."""
+        if not self.params.cross_gaps:
+            return None
         return SIDE_RULES[self.params.side_kind].launch(self, u, v)
 
     def _edge_cost(self, u: Node, v: Node, kind: EdgeKind) -> float | None:
@@ -207,19 +215,20 @@ class RouteGraph:
             if launch is None:
                 return None
             sign = _sign(v.minimap_position[0] - u.minimap_position[0])
-            landing_x = self.side_landing(self.terrain.platform_index(u), launch, sign)[0]
-            walked = abs(u.minimap_position[0] - launch) + abs(landing_x - v.minimap_position[0])
+            landing = self.side_landing(self.terrain.platform_index(u), launch, sign)
+            if landing is None:  # not from a launch a rule gave
+                return None
+            walked = abs(u.minimap_position[0] - launch) + abs(landing[0] - v.minimap_position[0])
             return walked / p.walk_px_per_s + p.side_time_s
         if kind == EdgeKind.WALK:
             sign = _sign(v.minimap_position[0] - u.minimap_position[0])
             platform = self.terrain.platform_index(u)
-            # review m1: a teleport from `u` that would carry onto the next platform is not a stop on the end
-            to_end = (
-                sign != 0
-                and self.terrain.platform_index(v) == platform  # T2R m1: a walk onto another platform stops on no end
-                and self.is_stop_end(v, sign)
-                and self.side_landing(platform, u.minimap_position[0], sign)[1] == platform
-            )
+            to_end = False
+            # T2R m1: a walk onto another platform stops on no end
+            if sign != 0 and self.terrain.platform_index(v) == platform and self.is_stop_end(v, sign):
+                # review m1: a teleport from `u` that would carry onto the next platform is not a stop on the end
+                landing = self.side_landing(platform, u.minimap_position[0], sign)
+                to_end = landing is not None and landing[1] == platform
             return horizontal_cost_s(dx, self.reach_h, p, to_end=to_end)
         if kind == EdgeKind.SLOPE:
             return dx / p.walk_px_per_s

@@ -22,7 +22,7 @@ class MovementParams:
     walk_px_per_s: float = 12.5    # measured 2026-11-03: 12.6 px/s, 0.2 px coast, 25 live walks (H81; was an 8.0 estimate)
     walk_under_px: int = 17        # QB266 (2026-11-13): a node closer than this is walked to, not teleported past
     side_teleport_land_dy_px: int = 4  # QB282 (2026-11-13): a sideways teleport carries onto a platform this close in height
-    # Only `RouteGraph.gap_launch` reads the next field (A2's margin and the gap cap, H112). It must be more than `arrive_px`
+    # Only `TeleportRule.launch` reads the next field (A2's margin and the gap cap, H112). It must be more than `arrive_px`
     # and at most the class's horizontal reach plus `arrive_px`. At or below `arrive_px` the cap is 0 px and no gap is
     # offered; above reach plus `arrive_px` the GAP edge disappears with no error. A second class needs its own measurement.
     shortest_side_teleport_px: int = 18  # H103: the shortest of 64 recorded flat sideways teleports; A2's gap margin
@@ -130,7 +130,7 @@ def _validate_split(p: MovementParams) -> Result[MovementParams, str]:
         return Failure(f"up_reach_px ({p.up_reach_px!r}) and down_teleport_px ({p.down_teleport_px!r}) must both be given "
                        "or both be None")
     if p.side_kind == SideKind.TELEPORT and p.side_usual_px is not None:
-        # outside these the graph has no gap link, with no error (`RouteGraph.gap_launch`)
+        # outside these the graph has no gap link, with no error (`TeleportRule.launch`)
         if p.shortest_side_teleport_px <= p.arrive_px:
             return Failure(f"shortest_side_teleport_px ({p.shortest_side_teleport_px!r}) must be more than arrive_px "
                            f"({p.arrive_px!r})")
@@ -153,10 +153,9 @@ def vertical_reach_px(p: MovementParams) -> int | None:
     return max(p.up_reach_px, p.down_teleport_px)
 
 
-_BUILT_SIDE = frozenset({SideKind.TELEPORT})
+_BUILT_SIDE = frozenset({SideKind.NONE, SideKind.TELEPORT})
 _BUILT_UP = frozenset({UpKind.NONE, UpKind.TELEPORT})
 _KIND_WORDS = {
-    SideKind.NONE: "a walk without a side move",
     SideKind.AIR_JUMP: "an air jump",
     UpKind.UP_JUMP: "an up jump",
 }
@@ -193,6 +192,11 @@ def params_for(moves: MoveSet) -> Result[MovementParams, str]:
             return Failure(f"side.longest_px ({side.longest_px.value!r}) must be at least side.usual_px "
                            f"({side.usual_px.value!r})")
         usual = _whole(side.usual_px.value + 0.5)
+        # `validate` would name the fields these fill, which are not the names a profile has
+        if usual <= MovementParams.arrive_px:
+            return Failure(f"side.usual_px must be more than {MovementParams.arrive_px}, got {side.usual_px.value!r}")
+        if _whole(side.land_dy_px.value) < 1:
+            return Failure(f"side.land_dy_px must be at least 1, got {side.land_dy_px.value!r}")
         lands = (side.usual_px, side.shortest_px, side.longest_px, side.land_dy_px, side.rise_px)
         numbers |= {
             "side_usual_px": usual,
