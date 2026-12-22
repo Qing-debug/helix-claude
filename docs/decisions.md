@@ -3744,3 +3744,95 @@ What it means for the design (from the research, not Hong's words): in a Heroic 
 Decision (Hong), verbatim: "one note, the codebase is fully for you t navigate and use now. So optimise it accordingly. It doesnt need to be human readable"
 
 In plain words (the orchestrator's reading): code, comments, `CLAUDE.md` files, specs and plans are arranged for agents. Everything written for Hong (chat, questions, explainer pages, summaries) keeps his writing rules, and this file stays readable to him where it records decisions. Undo: Hong says so.
+
+## H180 (2026-12-22): In a farm run a visit to a rune is limited but visits are not, and the run ends for a rune only after 20 minutes without EXP (ruled by the orchestrator under H176)
+
+Ruled for Hong while he is away, adjudicated in `notes/ADJ267.md` (C1); the notes of this run are under `.superpowers/orchestrator/2026-12-22-full-bot/`. It amends H157 for farm runs; the supervised rune run keeps H157.
+
+Ruling: a visit to a rune is at most 4 tries or 120 s, then one lap of farming, then another visit, with no limit on visits. Failed answers are remembered between visits. Once the rune is 20 minutes old, the bot farms 2 minutes without a visit: if no EXP comes in, the run ends ("rune unsolved"); if EXP still comes in, the sighting is doubtful, and it farms on with one visit every 5 minutes. A rune with no route still ends the run at once.
+
+Reason: an unsolved rune cuts EXP (half after 5 minutes, 0.35 times after 10, 0.2 times after 15, nothing after 20, by the game's wiki); an ended run earns nothing; and a false sighting would end every run on that map.
+
+Cost if wrong: up to 10 more minutes at low EXP. Undo: set the profile number `rune_end_min` from 20 to 10 (a test run may use 10).
+
+## H181 (2026-12-22): A farm run may check from the picture that the game still has the keyboard (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ267.md` (C5). It amends H55 for farm runs only; the plain walk keeps H55 as amended by H64.
+
+Ruling: a focus check made from the screen picture is allowed in a farm run. A build that needs to ask Windows which window is in front is refused.
+
+Reason: Hong's only reason against a check was the anti-cheat rule (H56), this one reads only the picture, and nobody is at the PC to see a lost focus.
+
+Cost if wrong: good runs end early. Undo: only write the cause in the log.
+
+## H182 (2026-12-22): Arrow keys the board refuses do not count among a rune's 4 tries, but the 120 s keep running (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ267.md` (C6). It goes with H154.
+
+Ruling: refused arrow keys are not a try, add no failed answer and are logged under their own name, but the visit's 120 s keep running, which ends a visit made of refusals only. H154 is not built yet and has to be built first.
+
+Cost if wrong: a few more rounds inside the same 120 s. Undo: count them as tries.
+
+## H183 (2026-12-22): Time spent attacking and drinking between moves is left out of a leg's 20 s, up to 10 s (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ267.md` (C7). It amends H153.
+
+Ruling: the time of the walker's new step between moves (attacks, casts, potions) does not count in the 20 s of a leg, up to 10 s per leg (a first value). At most one attack per planned move. The stall clock and the bad-picture clock move with it. The stop after 3 failed legs and "try the same stop again" stay.
+
+Reason: Hong limited walking time, about three times his longest walk (6.55 s); farming between moves did not exist then.
+
+Cost if wrong: a stuck leg is noticed up to 10 s later. Undo: set the 10 s to 0.
+
+## H184 (2026-12-22): With nobody at the PC, the board gives the game the keyboard by Alt+Tab, and the picture has to prove it (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ267.md` (D4).
+
+Before the first Alt+Tab: the stop rules (human input, F12, an unknown window, death, another player) are all switched on; the PC had no input for 10 minutes; an agent has just looked at both monitors (no lock screen, prompt, message box or waiting Claude question); and two tests passed (Alt+Tab works here; an active and an inactive title bar look different). No Alt+Tab if the game already has the keyboard. Proof: move right, then left, and see the yellow dot move both ways. One pass, at most 7 tries or 20 s, no automatic retry, else the run ends.
+
+Reason: it is the only way that works with an agent's terminal open and needs no new mouse firmware. Cost: a few farm keys could land in one of Hong's windows, and his windows end up in another order.
+
+It needs the Tab key in the board firmware, and flashing needs MapleStory closed (H15, H66). If the title bars turn out to look the same, a new ruling is needed. Undo: the setting `focus = "manual"`, where Hong gives the game the keyboard.
+
+## H185 (2026-12-22): The walker gets an optional step between moves, and screen capture also keeps a picture of the whole monitor (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ267.md` (C3 and C4). It amends H76.
+
+The walker: a hook called `between_moves`, off by default, with at most one attack per planned move. After it the leg, stall and bad-picture clocks restart. With the hook off the walker behaves as before, which tests of its trace check.
+
+Screen capture: the same grab also publishes a whole-monitor picture, on by default only if a measurement shows the keys no later (H104). Only the game's part is saved, in the gitignored `data/` folder. The gate for the second phase of runes stays Hong's H128, not a looser one.
+
+Cost if wrong: late keys or fewer minimap pictures. Undo: set the hook to none; turn the whole-monitor picture off.
+
+## H186 (2026-12-22): An agent may clear the needs-a-look block only after looking at pictures; anything that may be a Lie Detector waits for Hong (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ268.md` (DES-A-F-D1). After some run ends, a file blocks further unattended runs until the end has been looked at. A person may always clear it.
+
+An agent may clear it only when all of these hold: (a) it has looked at the pictures of the last 10 s before the end and at a live picture of both monitors, which shows the game uncovered and the character alive on the farm map; (b) it can name the harmless cause (a rule that misread a free picture, a game notice named from its text, another program's window, a bot or board fault, a death); (c) if anything lay over the game, a second agent, not told the first one's answer, names the same thing; (d) the cause is repaired or written down.
+
+Only Hong clears it when the pictures show, or cannot rule out, a Lie Detector or another test, task, countdown or question; a message from a player or a game master; the login screen, a disconnect or the Truth Booth; when there is no picture of the end; or when the two agents disagree. Until he answers, no key is sent in the game.
+
+Reason: otherwise every false alarm stops all work until he is back. Cost if wrong: one more run on a flagged character. Undo: only a person removes the file.
+
+## H187 (2026-12-22): The plain walk, the rune run and `measure_moves.py` are never run with nobody at the PC (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ268.md` (DES-A-F-D2). It amends H169.
+
+Ruling: none of the three can stop at the first human input, so agents do those jobs through the farm command instead (a walk is a profile with no skills and runes off, a rune run has runes on, a measurement is a plan of moves). Agents never press the app's Start, because the app takes a click for a person.
+
+What follows: agents press no key in the game until the farm command and its checks exist. Cost: tests run later. Undo: delete this rule.
+
+## H188 (2026-12-22): False alarms are shown to be rare from recordings and from short runs an agent watches, with nothing asked of Hong (ruled by the orchestrator under H176)
+
+Adjudicated in `notes/ADJ268.md` (DES-A-F2-D1).
+
+Before the first unattended key: the covered-window test, the Alt+Tab and title bar tests, and no false alarm in the existing full-screen recordings and in 1 hour recorded with no key on an idle PC. Then sessions of 3 minutes (10 minutes after five clean ones in a row), with an agent looking about every 15 s, which never stands in for a rule. The first phase passes with 2.5 hours of pictures with no false alarm, 1 hour of it moving. Hong is asked for no play and no watching.
+
+Reason: he does not want to be involved, and a false alarm only stops the keys. Cost: more false stops early on. Undo: the numbers in section 7 of the system design.
+
+## H189 (2026-12-22): An agent stops a run with a stop file, never with Ctrl+C (ruled by the orchestrator under H176)
+
+Not adjudicated; proposed in `notes/ADJ268.md` and ruled in `ledger-DES.md`.
+
+Ruling: an agent stops a run through a stop file (proposed name `data/farm/stop_now`), never with Ctrl+C, so its stop is not recorded as a person's. A stop by an agent leaves the block of H186, so the end is looked at. The design unit DES-B6 builds it.
+
+Cost if wrong: a small build change. Undo: stop with Ctrl+C.
