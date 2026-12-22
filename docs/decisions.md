@@ -1579,6 +1579,8 @@ Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-B.md:610`; `notes/Q
 
 Extended by H32: a question the asker cannot place on this list is also sent to him (Hong, 2026-10-26: "if an agent doesnt know if something needs me, assume it does").
 
+Amended by H171 and H176 (2026-12-22): for the full-bot run, point 2 of the list (how the bot behaves in the game and what the app shows) is the orchestrator's to decide; see there.
+
 ## H23 (2026-10-26): The morning summary lists the safer-option choices, the edge cases and the command changes (question-review page Q2)
 
 Question: what goes in the morning summary besides what needs Hong? (Q2: A, the choices of the safer option, edge cases, and changes to a command he might run; B, every decision an agent made; C, only the safer-option choices.)
@@ -1999,6 +2001,8 @@ Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-C.md:238`; question bank QB99.
 
+Amended by H165 (2026-12-15): Space works from up to 7.5 pixels, so the character's pixel does not have to overlap the rune; see there.
+
 ## H46 (2026-10-27): Runes spawn only while Hong is interacting with the game, so nothing can be captured with the game parked
 
 Ruling [Hong]: a game fact he gave unprompted (no question was asked, so there is no question-bank entry). His words, typos kept: "The runes only spawn if you'reinterracting with the game,that meanns you cant be parked and a runne spawns".
@@ -2183,6 +2187,8 @@ Cost if wrong: the tab and run driver are a rebuild of the viewer's host; the pu
 Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-RV.md:284`, `:285`, `:290`, `:292`; question bank QB114-QB117.
+
+Amended by H181 (2026-12-22): a farm run may check the focus from the picture; see there.
 
 ## H56 (2026-10-31): Anti-cheat standing fact: nothing of ours may interact with MapleStory's memory or ask Windows about its process or window
 
@@ -2510,6 +2516,8 @@ Undo: Hong says so.
 
 Pointer: Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/QA108.json` (QA108-5); `.superpowers/orchestrator/2026-10-21-phase1/notes/DOC112.md`.
 
+Amended by H169 and H187 (2026-12-22): for in-game tests an agent may start a run with the board, under safety rules, and with nobody at the PC only through the farm command; see there.
+
 ## H76 (2026-11-01): `walker.py` stays frozen except for the step observer and the `log` keyword (orchestrator ruling, orch 111; RT-8c piece 4b, H71)
 
 Question: H71 sends every line a run prints to the app's console box, but `RouteWalker` (frozen, `src/route/CLAUDE.md`) printed two of those lines straight to stderr. May `walker.py` change?
@@ -2525,6 +2533,8 @@ Cost if wrong: a few keyword lines to drop from `walker.py` and its call sites.
 Undo: remove the `log` keyword from `RouteWalker` and the argument `RunSession` passes to it; restore the two prints.
 
 Pointer: `.superpowers/sdd/2026-10-31-route-tab/progress.md` (RDO110-4b2 entry, "ruling orch 111"); commits 66eceb2 and 9715a11.
+
+Amended by H185 and H194 (2026-12-22): the walker gets a step between moves, and its main loop is opened to start the lap again from stop 1; see there.
 
 ## H77 (2026-11-02): The minimap capture waits in Windows for a new frame instead of a fixed sleep (QA116-1; ruling QA116-PACE-D1 = C)
 
@@ -2692,6 +2702,8 @@ Cost if wrong: one read of the run folder at the end of each run (the list is sm
 Undo: `git revert f91e21f` (the commit titled `feat(route-tab): saved runs refresh when a run ends, stop texts also in the console, Laps starts at 1 (RT-FIX-2)`) and the docs commit that follows it, or Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/notes/H3-DBG.md` section 2 (the refresh), `notes/RT-FIX-2.md` and `notes/RT-FIX-2b.md`; question bank QB186 (`C:/Users/Qing_programming/.claude/orchestrator/question-bank.md`); `.superpowers/sdd/2026-10-31-route-tab/progress.md` (`Decision (Hong) ... QB186`, "the lateest saved runs", "set the number of laps to1 by default").
+
+Amended by H161 (2026-12-14): the four minimap-search lines also go to the status line and History; see there.
 
 ## H84 (2026-11-03): The off-graph bug is fixed in general first, and the sign-off walk waits for the fix (Hong's QB212)
 
@@ -3417,6 +3429,8 @@ Affects: plan R3 (`AttemptOutcome`), R7 (`bad_minimap_stop_s`), R9 (`ApproachRes
 
 Pointer: Hong in chat, 2026-11-25 (bank QB408; ruling RUNE229-NOTICE); RUNE228-U16P2-D1 and RUNE229-U16R-D1, both closed by this entry; H44, H85, H149; H151.
 
+Amended by H163 (2026-12-14): the notice at the start of the rope hold is dropped; see there.
+
 ## H151 (2026-11-25): When a problem stops the bot from working, the user is told exactly what the problem is (Hong, in chat; a standing principle for every way a run can stop)
 
 Context: while H150 was being built, Hong gave this rule in chat on 2026-11-25, verbatim: "when an issue occurs that results in the bot not working anymore, that issue should be amde apparent to the user so they know what exactly the problem is which thus should hint to the mwh the bot isnt working as expected".
@@ -3463,6 +3477,8 @@ Built so far: the walker and session rule (retry the same stop, count in a row, 
 
 Pointer: Hong on the Q&A page, 2026-12-13 (set orch230, orch230-2; bank QB417; progress.md in helix-share 2026-11-15-share); the addendum: Hong on the Q&A page, 2026-12-13, set orch237, questions orch237-1 and orch237-2 (banks QB433, QB434), progress.md `Decision (Hong): The 3 failed legs` and `Decision (Hong): When the run ends after 3 failed legs` (orch 239); notes RUNE229-STOPAUDIT, LEG237-PLAN section 5, LEG238-RM1; B19-D1, H151, H152.
 
+Amended by H183 (2026-12-22): the time of the step between moves is left out of the 20 s, up to 10 s per leg; see there.
+
 ## H154 (2026-12-13): When the keyboard board refuses a rune's four arrow keys, that is not a try, rules out no answer, and is logged as its own kind of error, "arrow input ignored", not as a bad read (Hong, on the Q&A page, set orch231, orch231-1; QB422; closes RUNE231-U17R-D1)
 
 Context: to solve a rune the bot presses four arrow keys through the ESP32 keyboard board, then watches the map for about 3 s; if the rune is still there the try failed, and the bot waits 8 s and tries again. Hong's bar for a spinning rune is "solved within 4 tries" (H126), and the plan (DC9) defines a try as one round where the four arrow keys were pressed. The board can refuse a key list (its queue of 4 is full, or Windows has not hooked it up as a keyboard), and then nothing is pressed in the game. The plan as written (C16 step 7) still treated such a refusal as a send that may have reached the game: a try, an answer ruled out, a picture to label. The reviewer of the arrow-press unit (RUNE231-U17R) raised it as RUNE231-U17R-D1 and it went to Hong as question orch231-1 (bank QB422): A keep the plan (a refusal counts as a try) / B (recommended) a failed look at the rune, not a try, no answer ruled out, no picture to label / C its own result, "keys not sent". On 2026-12-13 Hong answered with Other, verbatim: "B sounds good but we should log this error as its own type of error, that way it is something that can be checked and found later on. dont count this as a \"bad read\", it falls under its own category such as \"arrow input ignored'."
@@ -3474,6 +3490,8 @@ Cost if wrong: one more value in the attempt log, which Feature D reads, so its 
 Affects: `src/rune_solver/solve.py` (C16 step 7 and test 10), `attempt_log.py` (the new kind of error), plan R3, R7 and C16 step 7; the readers of the log (C18, C20, Feature D) must be checked for it. Not built yet: planned unit: the next `solve.py` unit.
 
 Pointer: Hong on the Q&A page, 2026-12-13 (set orch231, orch231-1; bank QB422; progress.md in helix-share 2026-11-15-share); notes RUNE231-U17R, ORCH231S; RUNE231-U17R-D1; H126.
+
+Amended by H182 (2026-12-22): in a farm run, refused arrow keys still use up the visit's 120 s; see there.
 
 ## H155 (2026-12-13): Setup and Route become one main tab with one status line and a History button; the setup rows go across the top, the picture and Saved runs below (Hong, in chat and on the Q&A page, set orch234; QB427, QB428; supersedes H63 and H74 and the Route-tab message box asked for earlier the same day)
 
@@ -3513,6 +3531,8 @@ Affects: new `src/vision/capture_restart.py`, `src/vision/vision.py`, `src/visio
 
 Pointer: Hong on the Q&A page, 2026-12-13 (set orch230, question orch230-1; bank QB416; set orch241, orch241-2; QB440; his question q-20261213-104110-6af1; progress.md in helix-share 2026-11-15-share, `Decision (Hong) (page set orch230, 2026-12-13 16:22)` and the `CAPRST241-D` rulings). Design `.superpowers/orchestrator/2026-10-21-phase1/notes/CAPRST241-PLAN.md` (helix-claude-clone, not tracked; this entry's text is its section 5, amended) and the adjudication `notes/CAPRST241-ADJ.md`. H150, H152 (the 10 s stop); H151 (say exactly what the problem is); H82 (the refusal pattern); H56 (the capture only grabs the screen, as before); H104, H80, H77 (pacing and stamps, unchanged); H157 (exit 14).
 
+Amended by H160 (2026-12-14): the status line no longer says that screen capture stopped and was started again; see there.
+
 ## H157 (2026-12-13): Every rune becomes a temporary destination node that the bot routes to through the map's existing nodes; the node sits exactly at the rune, no route stops the run, retries have no limit, and there is no special rope rule (Hong, on the Q&A page; questions q-20261213-161041-2df7 and q-20261213-161421-f3b3, sets orch240 and orch225; supersedes RUNE222-U03-D3 = C' and page question orch223-5)
 
 Context: until now the bot went to a rune only when the rune's point could be attached to a platform line of the map (within 3 px, or within 6 px by the loose attach of ruling RUNE222-U03-D3 = C', made as Hong while he was away and still open on the page as orch223-5). It then walked to the nearest map node on that platform and took short sideways walks to the rune. A rune that did not attach was left alone until a new rune appeared. On 2026-12-13 Hong asked on the Q&A page how runes are routed to and described how he wants it (question q-20261213-161041-2df7), verbatim: "the awy it shuld work is that when a rune appears, that gets treated as the next destination node and we route to it using the existing nodes as a way to get there". The reply recommended keeping the built rule; Hong answered (question q-20261213-161421-f3b3), verbatim: "no iw ant to do it the way i told you about". The design unit RDEST240 then listed the four choices his design still needed, and they went to him as set orch240 ("Runes: how the bot reaches a rune as its next destination node (your 13 December choice)").
@@ -3545,6 +3565,8 @@ Affects: plan `docs/superpowers/plans/2026-10-27-p1c-runes.md` (rewritten by 017
 
 Pointer: Hong on the Q&A page, 2026-12-13: questions q-20261213-161041-2df7 and q-20261213-161421-f3b3; set orch240 (`qa-page/jobs/helix-p1/inbox/20261213-163039-380084-answers-orch240.json`); set orch225 (`qa-page/jobs/helix-p1/inbox/20261213-163813-746010-answers-orch225.json`). Design notes `.superpowers/orchestrator/2026-10-21-phase1/notes/RDEST240.md` and `notes/RDEST241-PLAN.md`. H44, H45, H85, H88, H91, H93, H149, H150, H151, H152, H153. H156 (the capture restart) was recorded after this entry, by unit RDEST242-PF, and sits above it; the id H157 was set by the orchestrator's brief for this unit. Plan review and adjudication: notes `RDEST242-PR.md`, `RDEST242-ADJ.md` and `RDEST242-PF.md` in the same folder.
 
+Amended by H180, H193 and H194 (2026-12-22): farm runs limit a rune visit and may end for a rune, the retry wait is 2 s or 0.5 s instead of 8 s, and after a solve the lap starts again from stop 1; see there.
+
 ## H158 (2026-12-14): Only the cases from the rune sign-off runs are used in step O of the sign-off; the practice (shake-down) runs' cases are not (Hong, on the Q&A page, question q-20261214-103822-e68a, answering set orch254's question orch254-2; QB445; orchestrator id ADJ254-M1-D2)
 
 Context: step O of the sign-off (plan `docs/superpowers/plans/2026-10-27-p1c-runes.md`, task C22) is run by an agent after each run. It replays every saved outcome case (the minimap pictures taken after the arrow keys, what the reader decided, and Hong's label `solved` or `failed`) and needs every labelled case read as he labelled it. The plan also said shake-down runs "never count for the sign-off". A shake-down run is a practice run made to find good reader settings, so a case from one can be misread only because a setting was still being tuned, and no replay can clear it: the pictures taken after the reader's window were never saved. With step O reading every case under `data/runes/trips`, one such case could fail the check for good although the sign-off runs themselves were fine. The orchestrator's ruling ADJ254-M1-D1 (each saved case remembers the reader settings its own run used, and the replay uses those) is separate from this and was not part of the question.
@@ -3558,6 +3580,8 @@ In plain words: the check that every labelled case is read right now covers only
 Affects: plan `docs/superpowers/plans/2026-10-27-p1c-runes.md` only (text, no code): C22 step O, R1's last sentence, and the task row C22's acceptance; the plan's new "DOCS257 changes" section lists them. Step O's command is now run once per sign-off run on that run's folder under `data/runes/trips/` (`--cases` takes one folder and its exit code covers every labelled case under it): that part is the plan's mechanical consequence, not Hong's words. Cost if wrong: plan text only, nothing built; undo: put the old sentence back.
 
 Pointer: Hong on the Q&A page, 2026-12-14, question q-20261214-103822-e68a (notes `.superpowers/orchestrator/2026-10-21-phase1/notes/q-20261214-103822-e68a.md`); QB445 in the orchestrator's question bank; adjudication notes `notes/ADJ254-M1.md` ("Separate gap"). Unit DOCS257; the id H158 was the next one free on every local branch (highest H157 on `p1c-runes`).
+
+Amended by H191 (2026-12-22): an agent makes the labels, not Hong, and a run with no labelled case is skipped; see there.
 
 ## H159 (2026-12-14): Hong marks every left and right end of every platform on a map, and a rune never appears past an end, so a rune is never taken to stand past an end and nothing is built for how close below another walkable platform a rune can stand (Hong, on the Q&A page, question q-20261214-105837-9731 and set orch254's question orch254-1; QB444; orchestrator ids RUNE247-LEDGE and PAGE258-E)
 
