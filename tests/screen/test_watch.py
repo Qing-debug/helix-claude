@@ -561,9 +561,9 @@ def test_start_refused_when_period_is_off():
     assert watch.start().failure() == "the whole-monitor picture is switched off"
     shared.screen_period_s = 0.2                                           # a refused start may be tried again
     assert is_successful(watch.start())
-    assert (watch._thread.name, watch._thread.daemon) == ("hud-watch", True)
     assert watch.start().failure() == "the HUD watch can be started only once"
     watch.stop()
+    assert (watch._thread.name, watch._thread.daemon) == ("hud-watch", True)
     assert watch.start().failure() == "the HUD watch can be started only once"
 
 
