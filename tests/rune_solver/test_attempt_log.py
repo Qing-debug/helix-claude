@@ -291,10 +291,11 @@ def test_rune_attempt_is_frozen():
 def test_attempt_outcome_values_are_the_r3_strings():
     # The nine of R3, then H150's "bad_minimap" (the approach's rope hold on a bad minimap picture ends the run), then
     # H157's "no_route" (C18b: the map has no route to the rune; ends the run).
-    # Then H154's "arrow_input_ignored" (the board refused the four arrow keys, so nothing was pressed).
+    # Then H154's "arrow_input_ignored" (the board refused the four arrow keys, so nothing was pressed), and "guarded"
+    # (the farm's guard said no before a key, DES-B5a 1.3).
     assert [o.value for o in AttemptOutcome] == ["solved", "failed", "unknown", "no_panel", "bad_read", "rune_gone",
                                                  "unreached", "stopped", "link_down", "bad_minimap", "no_route",
-                                                 "arrow_input_ignored"]
+                                                 "arrow_input_ignored", "guarded"]
 
 
 def test_arrows_ignored_goes_through_the_file_with_nothing_pressed(tmp_path):

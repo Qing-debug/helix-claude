@@ -28,10 +28,10 @@ reach and not on a rope gets the route check before the approach (rule 3a; a rea
 that ends `NO_ROUTE` first sends one plain line through `log` (rule 4: the rune's icon point and its ground point,
 the read when there is one, and "no key was pressed for this rune" while no trip of this rune number in the run has
 made a `walk_leg` or an attempt, Ruling RUNE248-NOKEY-D1 = B); the run stops (C19, C20). Every other `UNREACHED`
-that is not lost is retried every `retry_wait_s` with no limit (DC5, orch240-3). A trip that ends `SOLVED` or
-`RUNE_GONE` walks back first when its trip graph added the rune's own node (`added`) and its last read is one the
-map's own graph places by neither `attach` nor `attach_standing`: one `walk_leg` to `back_node`, no record, no line,
-the result unchanged; no walk when `back_node` finds no map node (rule 6).
+that is not lost is retried with no limit (DC5, orch240-3), `unreached_wait_s` after the round (H193). A trip that
+ends `SOLVED` or `RUNE_GONE` walks back first when its trip graph added the rune's own node (`added`) and its last read
+is one the map's own graph places by neither `attach` nor `attach_standing`: one `walk_leg` to `back_node`, no record,
+no line, the result unchanged; no walk when `back_node` finds no map node (rule 6).
 
 Build unit U22 made the cycle and the rope parts of steps 3 and 4 (a fresh read on a rope goes to the approach,
 RUNE225-F1R-D1 = A; a Space that opened no panel on a rope gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its
@@ -46,6 +46,20 @@ part (`arrows_cut`) rules out no answer.
 DES-B5a 1.3 (U4a): one cycle without its retry wait is `RuneTrip._round`, which writes the cycle's record and gives a
 `RoundResult`; `run` is the loop around it and alone waits, keeps the failed answers, counts `TripResult.tries` and
 ends the trip, so another loop can be put around the same round.
+DES-B5a 2.6 and 2.7 (U4b): the wait before a round is `_wait_s` of the round before (2 s after an interact key that went
+out, 0.5 s after none did, H193). A round whose interact key opened no panel makes the next ones press at the rune's
+exact spot (`_Trip.exact`, `exact_px`), until a panel opens: both the trip's own test and `Approach.run` take that
+smaller reach. When the exact spot cannot be reached (the five final walks are used up, or the map has no route to it)
+but she is within `reach_px`, she presses from there. An approach that ends in reach on x but not on y tells the measured
+height once per rune number (`_height_line`).
+DES-B5a 2.1 (U5): a farm gives its wishes as `RuneHooks` (`RuneTrip.set_hooks`). Then a round, once she is at the rune
+(`_arrive`), first lets the farm use the pause (`idle(True)`: drink or wait, never move her) and reads again
+(`_idle`); that read is the interact key's stimulus and the guard's time. The solve attempt gets the farm's interact
+key, guard and `panel_seen`. Without hooks a round makes the same calls as before.
+DES-B5a 2.5, point 2 (U6a): a round can end with the rune panel open (its arrows not read, the guard's no, arrow keys
+refused, an outcome read that did not see it gone), and Left and Right are walking keys and panel answers. `_Trip.panel`
+says so, and `_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses,
+and in `run` when the trip ends `SOLVED` or `RUNE_GONE`, before the walk back and the rotation's next leg.
 """
 
 import sys
@@ -72,6 +86,7 @@ from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.rune_solver.attempt_log import AttemptOutcome, RuneAttempt, RuneSink
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.hooks import RuneHooks
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
 from src.rune_solver.saved_frames import save_frames, save_outcome_case
@@ -94,11 +109,13 @@ def ground_point(rune_pos: tuple[int, int], params: RuneParams) -> tuple[int, in
     return (x, y + params.rune_dy_px + DOT_TO_FOOT_PX)
 
 
-def in_reach(char_pos: tuple[int, int], rune_pos: tuple[int, int], params: RuneParams) -> bool:
-    """Whether the raw read `char_pos` is within reach of the rune: `reach_px` on x and `same_platform_px` on y,
-    measured from `ground_point`."""
+def in_reach(char_pos: tuple[int, int], rune_pos: tuple[int, int], params: RuneParams,
+             reach: float | None = None) -> bool:
+    """Whether the raw read `char_pos` is within reach of the rune: `reach_px` on x (`reach` when given: the exact
+    spot's `exact_px`) and `same_platform_px` on y, measured from `ground_point`."""
     gx, gy = ground_point(rune_pos, params)
-    return abs(char_pos[0] - gx) <= params.reach_px and abs(char_pos[1] - gy) <= params.same_platform_px
+    reach_x = params.reach_px if reach is None else reach
+    return abs(char_pos[0] - gx) <= reach_x and abs(char_pos[1] - gy) <= params.same_platform_px
 
 
 def _unplaced_on_rope(rg: RouteGraph, ropes: RopeZones, pos: tuple[int, int]) -> bool:
@@ -155,6 +172,20 @@ def _no_graph_line(rune: int, rune_pos: tuple[int, int], point: tuple[int, int],
             f"icon on the minimap, and {_xy(point)} is where the bot takes the rune to stand on the ground.")
 
 
+def _height_line(rune: int, rune_pos: tuple[int, int], dot_y: int, params: RuneParams) -> str:
+    """The console line for a rune she reaches sideways but not in height (DES-B5a 2.6): it names the measured dot y
+    minus icon y, which is what `rune_dy_px` holds, so that a wrong setting is seen."""
+    def off(dy: int) -> str:
+        return f"{abs(dy)} px {'above' if dy < 0 else 'below'}"
+
+    dy = dot_y - rune_pos[1]
+    return (f"rune {rune} at {_xy(rune_pos)}: the character stands close enough sideways, but not in height, so the "
+            f"interact key is not pressed. Its dot on the minimap is at y {dot_y}, {off(dy)} the centre of the rune's "
+            f"icon; the bot expects {off(params.rune_dy_px)} (rune_dy_px, now {params.rune_dy_px}) and allows "
+            f"{params.same_platform_px} px either way. If this comes at every rune, rune_dy_px is wrong: {dy} is the "
+            "value measured here.")
+
+
 @dataclass(frozen=True)
 class ApproachResult:
     """How `Approach.run` ended (R9)."""
@@ -174,6 +205,7 @@ class ApproachResult:
     lost_source: str | None  # why `lost` (RUNE224-U04-D1 = A): "no_position" or "off_graph" for the no-move
     #   TIMED_OUT, by session._LostLegSink's rule ("off_graph" when the record's off_graph count is not 0), "off_map"
     #   for OFF_MAP; None when `lost` is False
+    dot_y: int | None = None  # the dot's y in the last read when the run ended in reach on x but not on y; else None
 
 
 @dataclass
@@ -187,11 +219,11 @@ class _Run:
     rope_keys: int = 0  # the rope keys `leave_rope` sent in this run (per run: RUNE225-F1R-m3)
 
     def end(self, outcome: AttemptOutcome | None, detail: str, *, t_arrived_ns: int | None = None,
-            lost: bool = False, lost_source: str | None = None) -> ApproachResult:
+            lost: bool = False, lost_source: str | None = None, dot_y: int | None = None) -> ApproachResult:
         if self.rope_keys:
             detail = f"{detail}; rope keys: {self.rope_keys}"
         return ApproachResult(outcome, self.char_pos, self.target, self.legs, self.walks, t_arrived_ns, detail, lost,
-                              lost_source)
+                              lost_source, dot_y)
 
 
 @dataclass(frozen=True)
@@ -274,12 +306,16 @@ class Approach:
         """A new wait starts now: the bad stretch counts from here (H152; BADPIC235 PLANR C1)."""
         self._bad.restart(self._clock.now_ns())
 
-    def run(self, rune_pos: tuple[int, int], lap: int, leg: int) -> ApproachResult:
+    def run(self, rune_pos: tuple[int, int], lap: int, leg: int, reach: float | None = None) -> ApproachResult:
         """C15 steps 1-6 on the trip graph (H157, C18b rules 3 and 5). `rune_pos` is the rune the walker's trip
         graph was built for: the target is the rune's node, `walker.tg.node`, and the rune's platform is
         `walker.tg.platform`. `lap` and `leg` are the rotation leg that just ended, passed to `walk_leg` as labels
-        only; its record is written nowhere (hard rule 6 keeps rune trips out of legs.jsonl). Never raises."""
+        only; its record is written nowhere (hard rule 6 keeps rune trips out of legs.jsonl). `reach` replaces
+        `reach_px` in the arrival test (step 4) and in the final walks (step 6) together: `exact_px` when she has to
+        walk to the rune's exact spot (DES-B5a 2.6); once those walks are used up, `reach_px` is good enough. Never
+        raises."""
         params = self._params
+        reach_x = params.reach_px if reach is None else reach
         moves = self._rg.params
         tg = self._walker.tg
         node, platform = tg.node, tg.platform  # step 1: the rune's node (C15, amended by H157)
@@ -287,7 +323,7 @@ class Approach:
         gx, gy = ground_point(rune_pos, params)
         where = _walking_to(rune_pos)
         walk_needed = True  # every run starts with a walk_leg
-        sent_back: tuple[int, int] | None = None  # the step-3 read that sent the loop back to walk_leg
+        sent_back: tuple[tuple[int, int], int] | None = None  # the step-3 read that sent the loop back to walk_leg
         self.restart_wait()
         while True:
             # Step 2.
@@ -299,9 +335,9 @@ class Approach:
                                  f"off the rune's platform after {r.legs} walks to {_xy(node.minimap_position)}")
                 if sent_back is not None:  # rule 3b: the route check before every walk_leg but the run's first,
                     #   on the step-5 read that sent the loop back (a step-4 rope read is unplaced: no verdict)
-                    no_route = self._walker.no_route(sent_back)
+                    no_route = self._walker.no_route(sent_back[0])
                     if no_route is not None:
-                        return r.end(AttemptOutcome.NO_ROUTE, no_route)
+                        return self._no_way(r, sent_back, rune_pos, no_route)
                 r.legs += 1
                 record = self._walker.walk_leg(lap, leg, None, node)
                 self.restart_wait()  # the walker's reads are its own: the approach's wait starts again
@@ -312,7 +348,7 @@ class Approach:
                     r.char_pos = read[0]
                     no_route = self._walker.no_route(read[0])
                     if no_route is not None:
-                        return r.end(AttemptOutcome.NO_ROUTE, no_route)
+                        return self._no_way(r, read, rune_pos, no_route)
                 ended = _leg_end(record, r, self._bad.stop_s)
                 if ended is not None:
                     return ended
@@ -327,7 +363,7 @@ class Approach:
             if _unplaced_on_rope(self._rg, self._ropes, pos):
                 walk_needed, sent_back = True, None  # an unplaced read: never a route verdict (rule 3b)
                 continue
-            if in_reach(pos, rune_pos, params):
+            if in_reach(pos, rune_pos, params, reach_x):
                 return r.end(None, f"in reach at {_xy(pos)}", t_arrived_ns=t)
             # Step 5: off the rune's platform (the knock-off case) goes back to walk_leg, never a final walk across.
             on = self._platform(pos)
@@ -337,15 +373,19 @@ class Approach:
                     return r.end(held.outcome, held.detail)
                 on = self._standing_platform(pos) if held else None
             if on != platform:
-                walk_needed, sent_back = True, pos
+                walk_needed, sent_back = True, read
                 continue
             # Step 6: one final walk from the raw read.
             if r.walks == params.approach_walks:
+                if in_reach(pos, rune_pos, params):  # only the exact spot was missed: Space works from here too
+                    return r.end(None, f"in reach at {_xy(pos)}, not at the rune's exact spot after {r.walks} walks",
+                                 t_arrived_ns=t)
                 return r.end(AttemptOutcome.UNREACHED,
                              f"not in reach after {r.walks} walks: char {_xy(pos)}, rune {_xy(rune_pos)}")
             dx = gx - pos[0]
-            if abs(dx) <= params.reach_px:  # in reach on x, so out on y: a walk cannot mend dy (N4 B10)
-                return r.end(AttemptOutcome.UNREACHED, f"in reach on x, |dy| = {abs(gy - pos[1])} > same_platform_px")
+            if abs(dx) <= reach_x:  # in reach on x, so out on y: a walk cannot mend dy (N4 B10)
+                return r.end(AttemptOutcome.UNREACHED, f"in reach on x, |dy| = {abs(gy - pos[1])} > same_platform_px",
+                             dot_y=pos[1] - DOT_TO_FOOT_PX)
             intended_ms = min(abs(dx) * 1000 / moves.walk_px_per_s, moves.max_walk_ms)
             sent = self._layer.walk(Key.RIGHT if dx > 0 else Key.LEFT, intended_ms,
                                     stimulus_ns=t if self._use_stimulus else None)
@@ -372,6 +412,16 @@ class Approach:
                 return r.end(left.outcome, left.detail)
             if left.outcome is not None:  # LINK_DOWN
                 return r.end(left.outcome, "rope key: link down")
+
+    def _no_way(self, r: _Run, read: tuple[tuple[int, int], int], rune_pos: tuple[int, int],
+                no_route: str) -> ApproachResult:
+        """The end for the read `read` (its time second) that the trip graph places and gives no route from: in reach
+        when it is within `reach_px`, because the interact key works from there and needs no route (H157; only the
+        exact spot was missed, or a walk that timed out ended there), else `NO_ROUTE`, which ends the run."""
+        pos, t = read
+        if in_reach(pos, rune_pos, self._params):
+            return r.end(None, f"in reach at {_xy(pos)}, no route to the rune's exact spot", t_arrived_ns=t)
+        return r.end(AttemptOutcome.NO_ROUTE, no_route)
 
     def leave_rope(self, sent_from: tuple[int, int], target: Node) -> RopeExit:
         """C15 step 7: the walker's no-op rope rule (H93 update; walker.py `_plan` and `_rope_rule`) for a key the
@@ -585,6 +635,8 @@ _TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE, Attempt
                         AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP, AttemptOutcome.NO_ROUTE})
 # C18b rule 6: the trip's ends after which the run goes on, so the trip walks back onto the map from ground it lacks
 _WALK_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE})
+_CLOSED_POLL_S = 0.2  # `_wait_panel_closed`: from the start of one look for the panel to the next
+_CLOSED_PICTURES = 2  # and how many pictures in a row without a box say that it is closed
 
 Answer = tuple[tuple[str, ...], tuple[str, ...]]  # one answer to a rune: (Arrow names read, Key names pressed)
 
@@ -596,7 +648,7 @@ class RoundResult:
     outcome: AttemptOutcome  # the round's record's
     is_try: bool  # the board accepted the four arrow keys, or may have: the record's `pressed` is not None (H154)
     interact_sent: bool  # Space went out, or may have (False: no attempt, or the key was refused)
-    panel_opened: bool  # the panel model gave a box, a WRONG_COUNT read's too
+    panel_opened: bool  # the panel model gave a box, whatever the arrow model then said of it
     answer: Answer | None  # the answer of a try, SOLVED too; None after a list played only in part (`arrows_cut`),
     #   because that answer was never fully typed. The caller adds it to the failed answers unless SOLVED
     end_ns: int  # clock time when the round was over, the record's: the retry wait counts from here
@@ -633,6 +685,10 @@ class _Trip:
     sink_failed: bool = False  # a sink Failure was printed (once per trip)
     failed: frozenset[Answer] = frozenset()  # DC9: the trip's failed answers, every later attempt's `avoid`; `run`
     #   adds them, `_round` only reads them; one _Trip per trip, so a new trip starts with none
+    exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
+    #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
+    panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
+    #   None: no panel is known to be open. `_round` sets it, and `_wait_panel_closed` alone clears it
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
@@ -679,10 +735,16 @@ class RuneTrip:
         self._use_stimulus = use_stimulus
         self._save_dir = save_dir  # C18 step 5 (U23a)
         self._trips: dict[int, int] = {}  # the trips run so far, per rune number (step 5's folders, U23b)
+        self._height_said: set[int] = set()  # the rune numbers `_height_line` was logged for (once per number)
         self._keyed: set[int] = set()  # the rune numbers a trip has made a walk_leg or an attempt for (C18b rule 4's
         #   flag, per rune number: Ruling RUNE248-NOKEY-D1 = B)
         self._ropes = ropes
         self._log = log
+        self._hooks: RuneHooks | None = None  # the farm's wishes (`set_hooks`); None: a run without a farm
+
+    def set_hooks(self, hooks: RuneHooks | None) -> None:
+        """The farm's wishes for every later round (DES-B5a 2.1), set before the first one; None: as without a farm."""
+        self._hooks = hooks
 
     def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult:
         """The trip of `sighting`'s rune (C18): rounds (`_round`) with the retry wait between them until one ends the
@@ -696,8 +758,8 @@ class RuneTrip:
         last: RoundResult | None = None
         while True:
             trip.n += 1
-            # Step 1: the retry wait (DC5), from the second cycle on.
-            ended = None if last is None else self._retry_wait(trip, last.end_ns)
+            # Step 1: the retry wait (DC5, H193), from the second cycle on.
+            ended = None if last is None else self._retry_wait(trip, last.end_ns, self._wait_s(last))
             if ended is not None:  # STOPPED or RUNE_GONE
                 last = ended
                 break
@@ -708,6 +770,8 @@ class RuneTrip:
             # Step 7: the end, or the next cycle.
             if last.outcome in _TRIP_ENDS or last.lost is not None:
                 break
+        if last.outcome in _WALK_BACK:  # the run goes on, and she walks next: here, or on the rotation's next leg
+            self._wait_panel_closed(trip)  # a stop ends it too; the walkers see it at their first check
         result = TripResult(trip.rune, trip.n, last.outcome, trip.end_pos, last.lost, tries)
         return self._back_onto_the_map(result, trip.built, lap, leg)
 
@@ -715,17 +779,24 @@ class RuneTrip:
         """One whole round of the trip, C18's steps 2 to 6 (DES-B5a 1.3): from the stop and gone checks to its one
         record, numbered `trip.n`. The caller counts `trip.n` up before it, waits between rounds, and adds the answer
         to `trip.failed`, which a round only reads. Never raises: `Approach.run`, `attempt` and `read_outcome` never
-        raise (C15-C17), so there is no `try`. Never calls `release_all` (R7: `stop_now` does) and writes no
+        raise (C15-C17), so there is no `try`; a farm's hook that raises is let through (DES-B5a 2.4). Never calls `release_all` (R7: `stop_now` does) and writes no
         `walk_leg` record (hard rule 6)."""
         params = self._params
         clock = self._clock
-        # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked).
-        start_ns = clock.now_ns()
+        # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked). Between the
+        # two, not a key before the panel an earlier round left open is closed (DES-B5a 2.5); the wait can take 10 s, so
+        # the gone check and the rune's place come after it.
+        start_ns = now_ns = clock.now_ns()
         if self._stop.is_set():
             return self._end(trip, start_ns, start_ns, None, AttemptOutcome.STOPPED, "stopped before the attempt")
+        if trip.panel is not None:
+            if self._wait_panel_closed(trip) is not None:
+                return self._end(trip, start_ns, clock.now_ns(), None, AttemptOutcome.STOPPED,
+                                 "stopped while the rune panel was open")
+            now_ns = clock.now_ns()
         seen = self._sighting(trip.rune)
         if seen is None:
-            return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE, "rune gone before the attempt")
+            return self._end(trip, start_ns, now_ns, None, AttemptOutcome.RUNE_GONE, "rune gone before the attempt")
         trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
         # C18b rule 2: the trip graph, its walker and its approach, built in the first cycle after the gone check
         # and again only when the rune's ground point moved (the watch may move the rune by up to moved_px). A
@@ -738,56 +809,23 @@ class RuneTrip:
                                       _no_graph_line(trip.rune, trip.rune_pos, point, made, trip.no_key_yet))
             trip.built = made
         walker, approach = trip.built
-        # Step 3: the fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, the stop event
-        # checked before each poll, BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row
-        # (H152; the approach's own reader, so the two cannot differ). A new wait: the hook, the attempt and the
-        # retry wait before it read nothing (BADPIC235 PLANR C1).
-        char_pos: tuple[int, int] | None = None
-        t_arrived_ns: int | None = None
-        approach.restart_wait()
-        read = approach._read(_walking_to(trip.rune_pos))
-        if isinstance(read, _Stop):  # STOPPED, or BAD_MINIMAP with its end line (H151)
-            return self._end(trip, start_ns, clock.now_ns(), None, read.outcome, read.detail)
-        char_pos, t = read
-        trip.end_pos = char_pos
-        # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
-        # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
-        on_rope = _unplaced_on_rope(walker.tg.rg, self._ropes, char_pos)
-        if not on_rope and in_reach(char_pos, trip.rune_pos, params):
-            t_arrived_ns = t
-        elif not on_rope:  # C18b rule 3a: out of reach and not on a rope, the route check before the approach
-            no_route = walker.no_route(char_pos)
-            if no_route is not None:  # the trip graph places the read and has no route from it: the trip ends
-                #   with rule 4's line (a before any walk_leg and attempt for this rune number in the run, else b)
-                return self._no_route(trip, start_ns, clock.now_ns(), char_pos, no_route,
-                                      _no_route_line(trip.rune, trip.rune_pos, point, char_pos, params.rune_dy_px,
-                                                     trip.no_key_yet))
-        if t_arrived_ns is None:  # out of reach, or on a rope: the approach
-            approached = approach.run(trip.rune_pos, lap, leg)
-            if approached.legs:  # a walk_leg was made: rule 4's "no key was pressed" no longer holds, for
-                #   this trip and every later trip of this rune number
-                trip.no_key_yet = False
-                self._keyed.add(trip.rune)
-            if approached.char_pos is not None:
-                char_pos = trip.end_pos = approached.char_pos
-            if approached.outcome is not None:
-                end_ns = clock.now_ns()
-                outcome = approached.outcome
-                if outcome is AttemptOutcome.NO_ROUTE:  # H157, rules 3b and 3c: the read the approach checked
-                    #   (its char_pos) has no route to the rune's node; rule 4's line b (it walked first)
-                    return self._no_route(trip, start_ns, end_ns, char_pos, approached.detail,
-                                          _no_route_line(trip.rune, trip.rune_pos, point, char_pos,
-                                                         params.rune_dy_px, trip.no_key_yet))
-                # STOPPED, LINK_DOWN, BAD_MINIMAP; UNREACHED, with the approach's lost_source when `lost` (N4 B6),
-                # else the next cycle follows (DC5)
-                return self._end(trip, start_ns, end_ns, char_pos, outcome, approached.detail,
-                                 lost=approached.lost_source if approached.lost else None)
-            t_arrived_ns = approached.t_arrived_ns
-            assert t_arrived_ns is not None  # an approach that ends in reach gives its read's time (R9)
+        # Step 3: to the rune; with a farm, its pause there and a fresh read (DES-B5a 2.1, step 4).
+        reach = params.exact_px if trip.exact else None  # after an interact key that opened no panel, "in reach" is
+        #   the rune's exact spot (DES-B5a 2.6)
+        hooks = self._hooks
+        arrived = self._arrive(trip, walker, approach, start_ns, lap, leg, reach)
+        if hooks is not None and not isinstance(arrived, RoundResult):
+            arrived = self._idle(trip, walker, approach, hooks, arrived[0], start_ns, lap, leg, reach)
+        if isinstance(arrived, RoundResult):
+            return arrived
+        char_pos, t_arrived_ns = arrived
         # Step 4: the attempt, then its outcome read when the arrow keys were sent. A refused list (TOO_LONG,
         # REJECTED) comes back as ARROWS_IGNORED (H154), so nothing is read and the next cycle follows.
         res = attempt(self._frames, self._layer, self._a, self._b, self._spin, clock, self._stop, params,
-                      t_arrived_ns, avoid=trip.failed)  # the trip's failed answers (DC9, PC201; U23b)
+                      t_arrived_ns, avoid=trip.failed,  # the trip's failed answers (DC9, PC201; U23b)
+                      interact_key=Key.SPACE if hooks is None else hooks.interact_key,
+                      may_press=None if hooks is None else hooks.may_press,
+                      panel_seen=None if hooks is None else hooks.panel_seen)
         trip.no_key_yet = False  # an attempt was made (C18b rule 4), for this rune number in the run
         self._keyed.add(trip.rune)
         outcome_detail = ""
@@ -799,12 +837,14 @@ class RuneTrip:
             outcome_detail = read_back.detail
         else:
             outcome = res.outcome
+        # A panel that opened may still be open, unless the outcome read looked and saw it gone (DES-B5a 2.5).
+        if res.t_panel_first_ns is not None and not (read_back is not None and read_back.panel_gone):
+            trip.panel = res.t_panel_first_ns
         # A Space that did nothing on a rope (RUNE225-U05-ADJ-D1 = A): Space was sent (space_failed False) and no
         # panel came. From the read Space's stimulus came from (step 3's in-reach read, or the approach's), the
         # walker's no-op rope order toward the rune node's x (C15 step 7; C18b rule 5: `tg.node`).
         rope_texts: tuple[str, ...] = ()
         if outcome is AttemptOutcome.NO_PANEL and not res.space_failed:
-            assert char_pos is not None  # Space was sent from a read (step 3's or the approach's)
             approach.restart_wait()  # a new wait: the attempt read no position (BADPIC235 PLANR C1)
             left = approach.leave_rope(char_pos, walker.tg.node)
             trip.end_pos = approach._last_pos  # leave_rope's reads come last (the approach's, U16R m2)
@@ -824,9 +864,99 @@ class RuneTrip:
         self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
         # A try's answer (DC9, PC201), but not after a list the board played only in part (`arrows_cut`, H154).
         answer = (res.read, res.pressed) if res.read is not None and res.pressed is not None else None
-        return RoundResult(outcome, is_try=res.pressed is not None, interact_sent=res.t_space_ns is not None,
-                           panel_opened=res.panel_xyxy is not None, answer=None if res.arrows_cut else answer,
+        done = RoundResult(outcome, is_try=res.pressed is not None, interact_sent=res.t_space_ns is not None,
+                           panel_opened=res.t_panel_first_ns is not None, answer=None if res.arrows_cut else answer,
                            end_ns=end_ns, end_pos=trip.end_pos, detail=detail)
+        # Where the next round presses (DES-B5a 2.6); a round that shows neither leaves it as it was.
+        if done.panel_opened:
+            trip.exact = False
+        elif outcome is AttemptOutcome.NO_PANEL and done.interact_sent:
+            trip.exact = True
+        return done
+
+    def _arrive(self, trip: _Trip, walker: TripWalker, approach: Approach, start_ns: int, lap: int, leg: int,
+                reach: float | None) -> tuple[tuple[int, int], int] | RoundResult:
+        """C18 step 3: a fresh read, and the approach when that read is not at the rune within `reach` (None: `reach_px`).
+        The read she arrived with and its time, which is the interact key's stimulus; or the round's end. A read within
+        `reach_px` never ends it `NO_ROUTE`, because the key works from there (ruling B5a-U4b-D1 = A)."""
+        params = self._params
+        clock = self._clock
+        point = walker.tg.point
+        # The fresh read (Review Focus 4), C15 step 3's read: every poll_s until a Success, the stop event checked
+        # before each poll, BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row (H152; the
+        # approach's own reader, so the two cannot differ). A new wait: the hook, the attempt and the retry wait
+        # before it read nothing (BADPIC235 PLANR C1).
+        approach.restart_wait()
+        read = approach._read(_walking_to(trip.rune_pos))
+        if isinstance(read, _Stop):  # STOPPED, or BAD_MINIMAP with its end line (H151)
+            return self._end(trip, start_ns, clock.now_ns(), None, read.outcome, read.detail)
+        char_pos, t = read
+        trip.end_pos = char_pos
+        # In reach and not on a rope (RUNE225-F1R-D1 = A, C15 step 4's test): a read the strict attach cannot
+        # place inside a marked rope's zone is never given Space; the approach's walk_leg gets it off the rope.
+        on_rope = _unplaced_on_rope(walker.tg.rg, self._ropes, char_pos)
+        if not on_rope and in_reach(char_pos, trip.rune_pos, params, reach):
+            return char_pos, t
+        if not on_rope:  # C18b rule 3a: out of reach and not on a rope, the route check before the approach
+            no_route = walker.no_route(char_pos)
+            if no_route is not None and in_reach(char_pos, trip.rune_pos, params):  # only the exact spot has no
+                #   route, and Space works from here too: that is no reason to end the trip, and with it the run
+                return char_pos, t
+            if no_route is not None:  # the trip graph places the read and has no route from it: the trip ends
+                #   with rule 4's line (a before any walk_leg and attempt for this rune number in the run, else b)
+                return self._no_route(trip, start_ns, clock.now_ns(), char_pos, no_route,
+                                      _no_route_line(trip.rune, trip.rune_pos, point, char_pos, params.rune_dy_px,
+                                                     trip.no_key_yet))
+        # Out of reach, or on a rope: the approach.
+        approached = approach.run(trip.rune_pos, lap, leg, reach)
+        if approached.legs:  # a walk_leg was made: rule 4's "no key was pressed" no longer holds, for
+            #   this trip and every later trip of this rune number
+            trip.no_key_yet = False
+            self._keyed.add(trip.rune)
+        if approached.char_pos is not None:
+            char_pos = trip.end_pos = approached.char_pos
+        if approached.dot_y is not None and trip.rune not in self._height_said:
+            self._height_said.add(trip.rune)
+            self._log(_height_line(trip.rune, trip.rune_pos, approached.dot_y, params))
+        if approached.outcome is not None:
+            end_ns = clock.now_ns()
+            outcome = approached.outcome
+            if outcome is AttemptOutcome.NO_ROUTE:  # H157, rules 3b and 3c: the read the approach checked
+                #   (its char_pos) has no route to the rune's node; rule 4's line b (it walked first)
+                return self._no_route(trip, start_ns, end_ns, char_pos, approached.detail,
+                                      _no_route_line(trip.rune, trip.rune_pos, point, char_pos,
+                                                     params.rune_dy_px, trip.no_key_yet))
+            # STOPPED, LINK_DOWN, BAD_MINIMAP; UNREACHED, with the approach's lost_source when `lost` (N4 B6),
+            # else the next cycle follows (DC5)
+            return self._end(trip, start_ns, end_ns, char_pos, outcome, approached.detail,
+                             lost=approached.lost_source if approached.lost else None)
+        assert approached.t_arrived_ns is not None  # an approach that ends in reach gives its read's time (R9)
+        return char_pos, approached.t_arrived_ns
+
+    def _idle(self, trip: _Trip, walker: TripWalker, approach: Approach, hooks: RuneHooks, pos: tuple[int, int],
+              start_ns: int, lap: int, leg: int, reach: float | None) -> tuple[tuple[int, int], int] | RoundResult:
+        """DES-B5a 2.1, step 4: the farm's pause right before the interact key, at the read `pos` she arrived with, then
+        a fresh read, which is what `_arrive` returns. Moved out of reach meanwhile (a monster pushed her), she goes back
+        once and the farm gets its pause again; the second time the round ends. She is measured by the reach that let
+        her in: where only the exact spot was missed and `reach_px` was good enough, it still is."""
+        params = self._params
+        for last in (False, True):
+            near = reach if in_reach(pos, trip.rune_pos, params, reach) else None
+            hooks.idle(True)
+            approach.restart_wait()  # a new wait: the farm's pause read no position (BADPIC235 PLANR C1)
+            read = approach._read(_walking_to(trip.rune_pos))
+            if isinstance(read, _Stop):
+                return self._end(trip, start_ns, self._clock.now_ns(), pos, read.outcome, read.detail)
+            pos = trip.end_pos = read[0]
+            if (in_reach(pos, trip.rune_pos, params, near)
+                    and not _unplaced_on_rope(walker.tg.rg, self._ropes, pos)):
+                return read
+            if not last:
+                arrived = self._arrive(trip, walker, approach, start_ns, lap, leg, reach)
+                if isinstance(arrived, RoundResult):
+                    return arrived
+                pos = arrived[0]
+        return self._end(trip, start_ns, self._clock.now_ns(), pos, AttemptOutcome.UNREACHED, "moved while idle")
 
     def _build(self, point: tuple[int, int]) -> tuple[TripWalker, Approach] | str:
         """C18b rule 2: the trip graph for the ground point `point`, its `TripWalker` (whose stop flag is the trip's
@@ -863,12 +993,44 @@ class RuneTrip:
             walker.walk_leg(lap, leg, None, node)
         return result
 
-    def _retry_wait(self, trip: _Trip, prev_end_ns: int) -> RoundResult | None:
-        """C18 step 1 (DC5): wait until `prev_end_ns + retry_wait_s` in slices of min(poll_s, the time left), each
+    def _wait_panel_closed(self, trip: _Trip) -> AttemptOutcome | None:
+        """DES-B5a 2.5, point 2: wait until the rune panel an earlier round left open is closed (`trip.panel`, which this
+        clears). Left and Right are walking keys and panel answers, so nothing walks, and the interact key is not
+        pressed, before this has returned None; `STOPPED` when a stop came first. No panel known to be open: at once.
+
+        Closed is: `_CLOSED_PICTURES` full frames in a row, `_CLOSED_POLL_S` apart, with no box from the panel model, or
+        `panel_life_s` since the panel's first picture, when the game itself has closed it. One picture is not enough,
+        because an effect can hide the panel for a moment. A box anywhere is the panel (one first seen while it opened had
+        another box), and a failed grab or model run says nothing, so it counts as open."""
+        if trip.panel is None:
+            return None
+        clock = self._clock
+        until_ns = trip.panel + round(self._params.panel_life_s * _NS_PER_S)
+        without = 0  # pictures without a box, in a row
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED
+            now_ns = clock.now_ns()
+            if without == _CLOSED_PICTURES or now_ns >= until_ns:
+                trip.panel = None
+                return None
+            found = self._frames.full_frame().bind(lambda grabbed: self._a.find(grabbed[0]))
+            without = without + 1 if is_successful(found) and found.unwrap() is None else 0
+            next_ns = min(now_ns + round(_CLOSED_POLL_S * _NS_PER_S), until_ns)
+            if without < _CLOSED_PICTURES:
+                clock.sleep(max(0, next_ns - clock.now_ns()) / _NS_PER_S)
+
+    def _wait_s(self, last: RoundResult) -> float:
+        """How long after `last`'s end the next round may start (H193, DES-B5a 2.7): `retry_wait_s` when the interact
+        key went out or may have, else `unreached_wait_s`, because then nothing in the game has to pass."""
+        return self._params.retry_wait_s if last.interact_sent else self._params.unreached_wait_s
+
+    def _retry_wait(self, trip: _Trip, prev_end_ns: int, wait_s: float) -> RoundResult | None:
+        """C18 step 1 (DC5): wait until `prev_end_ns + wait_s` in slices of min(poll_s, the time left), each
         with `clock.sleep`. Before each slice a stop, then a gone rune, ends the trip with a record whose start_ns
         and end_ns are that moment, nothing read or pressed, told as a round's end. None when the wait is over."""
         poll_s = self._trip_map.rg.params.poll_s
-        until_ns = prev_end_ns + round(self._params.retry_wait_s * _NS_PER_S)
+        until_ns = prev_end_ns + round(wait_s * _NS_PER_S)
         while True:
             now_ns = self._clock.now_ns()
             if self._stop.is_set():

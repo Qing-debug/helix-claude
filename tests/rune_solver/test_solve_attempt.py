@@ -289,7 +289,7 @@ def test_space_write_failed_and_no_panel_ends_no_panel_with_space_failed():
     rig = _rig(tap=InputError.WRITE_FAILED, panels=(None,))
     res = rig.run()
     assert res.outcome is AttemptOutcome.NO_PANEL and res.space_failed is True and rig.sent("sequence") == []
-    assert res.detail == "Space: WRITE_FAILED; no panel within 2 s"
+    assert res.detail == "interact key: WRITE_FAILED; no panel within 2 s"
 
 
 def test_sequence_aborted_ends_stopped_with_pressed_filled():
@@ -567,3 +567,26 @@ def test_importing_solve_imports_no_model_capture_or_vision_module():
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+# ---- DES-B5a U6a: when the panel was first seen ----
+
+
+@pytest.mark.parametrize("kwargs, first", [
+    pytest.param({"panels": (None, PANEL)}, 1, id="read_at_once"),
+    pytest.param({"panels": (None, PANEL), "boxes": (_boxes(*STATIC)[:3], _boxes(*STATIC))}, 1, id="read_later"),
+    pytest.param({"boxes": (_boxes(*STATIC)[:3],)}, 0, id="wrong_count"),
+    pytest.param({"panels": (None, PANEL), "boxes": ("out of memory",)}, 1, id="arrow_model_fails"),
+    pytest.param({"panels": (PANEL, None), "boxes": (_boxes(*STATIC)[:3],)}, 0, id="seen_once"),
+])
+def test_the_panels_first_picture_is_kept_whatever_the_arrows_are(kwargs, first):
+    """From it the game's 10 s run, so the trip knows how long a panel can stay open. `t_panel_ns` is another picture:
+    the one that was read."""
+    rig = _rig(**kwargs)
+    res = rig.run()
+    assert res.t_panel_first_ns == rig.frames.stamps[first]
+
+
+def test_no_box_gives_no_first_picture():
+    assert _rig(panels=(None,)).run().t_panel_first_ns is None
+    assert _rig(tap=InputError.REJECTED).run().t_panel_first_ns is None

@@ -400,6 +400,26 @@ def _panel_row(x1: float, y1: float, x2: float, y2: float, conf: float = 0.97) -
     return (x1, y1, x2, y2, conf, 0.0)
 
 
+def test_read_panel_tells_the_box_between_the_two_stages():
+    """`on_panel` gets Stage A's box before Stage B runs, whatever Stage B then says; with no panel it isn't called."""
+    events: list = []
+
+    class Loud(FakeModel):
+        def predict(self, source, **kwargs):
+            events.append("model")
+            return super().predict(source, **kwargs)
+
+    found = PanelDetector(Loud([_panel_row(100.7, 50.2, 500.9, 150.8)]))
+    for rows in (_four_rows(), _four_rows()[:3]):  # a good read, and a wrong count
+        events.clear()
+        read_panel(_frame(), 7, found, ArrowDetector(Loud(rows)), events.append)
+        assert events == ["model", (100, 50, 500, 150), "model"]
+        assert all(type(v) is int for v in events[1])
+    events.clear()
+    read_panel(_frame(), 7, PanelDetector(Loud([])), ArrowDetector(Loud([])), events.append)
+    assert events == ["model"]
+
+
 def test_5_i_read_panel_crops_the_stage_a_box_and_returns_the_panel_read():
     frame = _frame()
     stage_b = FakeModel(_four_rows())
