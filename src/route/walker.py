@@ -88,9 +88,12 @@ Where the plan is silent:
   again. Their time is left out of the leg's time-out and of the stall rule by moving `_Leg.start_ns` and
   `last_progress` (the record's `start_ns` stays): the time held whole, the time acted up to `HOOK_LEG_CAP_S` in one leg,
   so a hook that always acts cannot keep a leg alive for ever. Both start the bad-picture stretch again, because
-  `BadStretch.bad` would add the hook's whole time to the next bad read. `BetweenMoves.settled` is about this walker's
-  last settle, also one of the leg before: True when it ended with two equal reads, False when it ran out of time and
-  before the first move; `_settle` itself returns the same shape for both, so the flag is `_steady`.
+  `BadStretch.bad` would add the hook's whole time to the next bad read. Both also end the rope rule's comparison with
+  the last move (`_Leg.sent_from`): it was made for this read already, and comparing the next read again would start a
+  used-up rope order from the beginning in place of the planner's move that was put off. `BetweenMoves.settled` is
+  about this walker's last settle, also one of the leg before: True when it ended with two equal reads, False when it
+  ran out of time and before the first move; `_settle` itself returns the same shape for both, so the flag is
+  `_steady`.
 - The `next_rotation` hook (the same): `WalkerConfig.next_rotation`, when set, is asked with the same event right after
   each `between_legs` call that did not stop the run (never without a `between_legs` hook). `RESTART` leaves the rest of
   the lap out, also another try of a failed leg, starts the count of failed legs again and goes on with leg 0 of the next
@@ -190,7 +193,7 @@ class _Leg:
     still: _Stillness = field(default_factory=_Stillness)  # the character cannot be placed on the map: how long it has read the same
     rope_at: int | None = None  # the rope the last rope move was for (an index into the zones), None before one
     rope_tries: int = 0  # how many moves of rope_move's order have been sent for it
-    sent_from: tuple[int, int] | None = None  # the read the last move was sent from; the same read again: no-op
+    sent_from: tuple[int, int] | None = None  # the read the last move was sent from; the same read again: no-op. None: do not compare
     sent: int = 0  # the moves that went out; `entries` holds the refused sends too
     hook_ns: int = 0  # the acting time of `between_moves` left out so far, at most `_HOOK_CAP_NS`
     bad: BadStretch | None = None  # the bad-picture rule's stretch (H152); None with the rule off
@@ -383,8 +386,8 @@ class RouteWalker:
     def _ask(self, hook: Callable[[BetweenMoves], HookDid], s: _Leg, move: Move, pos: tuple[int, int],
              read_ns: int) -> HookDid:
         """Ask the `between_moves` hook about `move`. The time it acted (up to `HOOK_LEG_CAP_S` in one leg) or held is
-        left out of the leg's time-out and of the stall rule, and the bad-picture stretch starts again after it. No
-        `try`: an exception leaves `run` through its `finally`."""
+        left out of the leg's time-out and of the stall rule, the bad-picture stretch starts again after it, and the next
+        read is not compared with the last move's. No `try`: an exception leaves `run` through its `finally`."""
         asked_ns = s.clock.now_ns()
         did = hook(BetweenMoves(s.lap, s.leg, s.sent, pos, read_ns, move, self._steady))
         if did is HookDid.NOTHING:
@@ -396,6 +399,7 @@ class RouteWalker:
             s.hook_ns += spent
         s.start_ns += spent
         s.last_progress += spent
+        s.sent_from = None  # this read was compared with the last move already: the move put off is still owed
         if s.bad is not None:
             s.bad.restart(now)
         return did

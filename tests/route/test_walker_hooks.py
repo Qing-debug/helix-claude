@@ -19,6 +19,7 @@ from test_walker_standing import CSV, FIXTURES, Rec, S, ScriptedSource, _load, s
 from src.input.input_layer import InputLayer
 from src.input.link import InputError
 from src.input.timing import TimingModel
+from src.route import walker as walker_module
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.leg_log import LapRecord, LegOutcome, MemorySink, lap_to_json
 from src.route.params import MovementParams
@@ -38,6 +39,7 @@ from src.route.walker import (
 
 FLOOR_MID = (82, 60)          # rotation[1]; FLOOR_RIGHT is rotation[0]
 NO_STOP = (95, 60)            # on the floor, no stop of the rotation and outside every rope zone
+OFF_THE_LINE = (82, 55)       # over the floor: `attach` cannot place it, the still rule snaps it to FLOOR_MID
 PLACED_ROPE_READ = (106, 44)  # on the right rope, within 3 px of the mid-right platform: the map places it (C10)
 PARAMS = MovementParams()
 PASS_S = PARAMS.min_settle_s + PARAMS.poll_s   # what one move takes in the scripted rig: its settle
@@ -67,6 +69,20 @@ class RefusingLayer(RopeLayer):
             self.plays.append((self.clock.now_ns(), "refused"))
             return Failure(InputError.WRITE_FAILED)
         return super()._play(kind)
+
+
+def _once_per_move(clock_of, seconds, did):
+    """The engine's rule (one attack per planned move): act or hold once per (lap, leg, moves_sent), else NOTHING."""
+    asked = set()
+
+    def answer(ev, number):
+        if (ev.lap, ev.leg, ev.moves_sent) in asked:
+            return HookDid.NOTHING
+        asked.add((ev.lap, ev.leg, ev.moves_sent))
+        clock_of().sleep(seconds)
+        return did
+
+    return answer
 
 
 def _scripted(world, fn, *, layer_of=RopeLayer, leg_timeout_s=20.0, **config):
@@ -236,6 +252,85 @@ def test_on_a_placed_rope_read_only_the_planners_moves_are_asked_about(ff2):
     assert [ev.read_ns for ev in hook.events] == [e[1] for e in planned if e[7] is not None]
 
 
+@pytest.mark.parametrize("did", [HookDid.ACTED, HookDid.HELD])
+def test_the_planners_move_still_goes_out_after_a_used_up_rope_order(ff2, did):
+    """The read never changes, so each planner's move is a no-op on the rope and the rope's order follows it. A hook that
+    acts before the planner's move must only put it off: the moves are those of a walk with no hook, in the same order."""
+    def sent(rig):
+        return [(e[3], e[4], "rope" if e[7] is None else "planner") for e in rig.rec.of("planned")]
+
+    hook = Asked(_once_per_move(lambda: rig.clock, 1.3, did))
+    rig = _scripted(ff2, steps((0, Success(PLACED_ROPE_READ))), between_moves=hook)
+    plain = _scripted(ff2, steps((0, Success(PLACED_ROPE_READ))))
+    _leg(ff2, rig, FLOOR_RIGHT)
+    _leg(ff2, plain, FLOOR_RIGHT)
+
+    moves = sent(rig)
+    assert moves == sent(plain)[:len(moves)]
+    planners = [move for move in moves if move[2] == "planner"]
+    assert len(planners) >= 10 and len(moves) > 3 * len(planners)
+    assert len({(ev.lap, ev.leg, ev.moves_sent) for ev in hook.events}) - len(planners) in (0, 1)   # 1: the leg's end
+
+
+@pytest.mark.parametrize("did", [HookDid.ACTED, HookDid.HELD])
+def test_a_character_back_on_the_old_read_after_the_hook_is_not_a_move_that_did_nothing(ff2, did):
+    """The first move leaves the rope's read; a knockback during the hook puts the character on it again. That says
+    nothing about the move, so the planner's next move goes out and no rope move."""
+    knocked = []
+
+    def answer(ev, number):
+        if ev.moves_sent != 1 or knocked:
+            return HookDid.NOTHING
+        rig.clock.sleep(2.0)
+        knocked.append(rig.clock.now_ns())
+        return did
+
+    def fn(elapsed_ns):
+        return Success(FLOOR_MID if rig.layer.plays and not knocked else PLACED_ROPE_READ)
+
+    rig = _scripted(ff2, fn, between_moves=Asked(answer))
+    rig.source.on_read = lambda elapsed: rig.walker.stop_now() if len(rig.layer.plays) == 2 else None
+    _leg(ff2, rig, FLOOR_RIGHT)
+
+    planned = rig.rec.of("planned")
+    assert [(e[2], e[7] is None) for e in planned] == [(PLACED_ROPE_READ, False)] * 2
+    assert planned[1][1] == knocked[0]                    # at once, not after the rope rule's 0.1 s
+
+
+def test_pos_is_the_snapped_point_and_the_still_time_goes_on_after_the_hook(ff2):
+    def answer(ev, number):
+        if number == 0:
+            rig.clock.sleep(1.0)
+            return HookDid.ACTED
+        return HookDid.NOTHING
+
+    hook = Asked(answer)
+    rig = _scripted(ff2, steps((0, Success(OFF_THE_LINE))), leg_timeout_s=1.0, between_moves=hook)
+    record = _leg(ff2, rig, FLOOR_RIGHT)
+
+    first, second = hook.events[:2]
+    assert first.pos == second.pos == FLOOR_MID
+    assert rig.rec.of("planned")[0][1:3] == (second.read_ns, second.pos)
+    assert first.read_ns - record.start_ns == round(PARAMS.standing_s * S)
+    assert second.read_ns - first.read_ns == S            # no second 0.5 s of standing still
+
+
+def test_read_ns_is_the_reads_time_not_the_askings(ff2, monkeypatch):
+    planner = walker_module.next_move
+
+    def slow(*args):
+        rig.clock.sleep(0.02)
+        return planner(*args)
+
+    monkeypatch.setattr(walker_module, "next_move", slow)
+    hook = Asked()
+    rig = _scripted(ff2, steps((0, Success(FLOOR_MID))), leg_timeout_s=1.0, between_moves=hook)
+    _leg(ff2, rig, FLOOR_RIGHT)
+
+    assert hook.events[0].read_ns == rig.source.reads[0][0]
+    assert {ev.read_ns for ev in hook.events} <= {t_ns for t_ns, _ in rig.source.reads}
+
+
 def test_not_called_after_a_failed_read_or_at_the_stop(ff2):
     hook = Asked()
     script = steps((0, Failure("miss")), (0.3, Failure(STALE)), (0.6, Success((150, 10))), (0.8, Success(FLOOR_MID)),
@@ -327,6 +422,27 @@ def test_the_stall_count_is_moved_by_the_same_time(ff2, did, seconds):
     assert _took_s(record) > PARAMS.stall_s and record.stalls == 0
     longer = _scripted(ff2, steps((0, Success(FLOOR_MID))), leg_timeout_s=PARAMS.stall_s + 1.0)
     assert _leg(ff2, longer, FLOOR_RIGHT).stalls == 1     # the same walk without a hook does stall in that time
+
+
+@pytest.mark.parametrize("did, number, seconds, left_out_s", [
+    (HookDid.ACTED, 0, 11.0, HOOK_LEG_CAP_S),   # the capped time, as for the time-out: 1 s earlier than with all 11
+    (HookDid.ACTED, 10, 2.0, 2.0),              # in the middle of the wait: the time before the hook still counts
+    (HookDid.HELD, 10, 30.0, 30.0),
+])
+def test_the_stall_comes_later_by_the_time_left_out_and_no_more(ff2, did, number, seconds, left_out_s):
+    def answer(ev, asked):
+        if asked != number:
+            return HookDid.NOTHING
+        rig.clock.sleep(seconds)
+        return did
+
+    rig = _scripted(ff2, steps((0, Success(FLOOR_MID))), leg_timeout_s=PARAMS.stall_s + 1.0,
+                    between_moves=Asked(answer))
+    record = _leg(ff2, rig, FLOOR_RIGHT)
+
+    (stall,) = rig.rec.of("stall")
+    after_s = (stall[1] - record.start_ns) / S - left_out_s
+    assert PARAMS.stall_s < after_s <= PARAMS.stall_s + PASS_S + 1e-6
 
 
 def test_record_start_is_not_moved(ff2):
