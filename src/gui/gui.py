@@ -12,7 +12,7 @@ from src.gui.minimap_lost import (CAPTURE_GAVE_UP_TEXT, REFUSAL_TEXTS, capture_g
                                   show_lost)
 from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
-from src.classes.classes import CharacterClass
+from src.classes.table import CLASS_TABLE, class_data_of
 from src.gui.map_editor import MapEditor
 from src.gui.route_tab import RouteTab
 from src.route.character import CharacterLocator
@@ -234,7 +234,7 @@ class MapleGUI:
         character_picker_label = tk.Label(parent, text="Character:")
         character_picker_label.pack(side=tk.TOP, pady=(10, 0))
 
-        self._character_class_options = {cls.__name__: cls for cls in CharacterClass.__subclasses__()}
+        self._character_class_options = {data.name: data.character for data in CLASS_TABLE.values()}
         # Empty-string sentinel is the dropdown's first entry — represents "no selection."
         self._character_picker_var = tk.StringVar(value="")
         self.character_picker = ttk.Combobox(
@@ -438,7 +438,8 @@ class MapleGUI:
         # while Kanna is already active) would otherwise trigger a
         # redundant rebuild.
         current = self.controller.agent.characterClass
-        current_name = type(current).__name__ if current is not None else ""
+        current_data = class_data_of(current) if current is not None else None
+        current_name = current_data.name if current_data is not None else ""
         if current_name == selected_name:
             return
         char_class = self._character_class_options[selected_name]

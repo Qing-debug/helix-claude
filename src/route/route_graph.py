@@ -11,6 +11,7 @@ import networkx as nx
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
+from src.controller.map_format import WALK_LINK_PX
 from src.controller.node import Node
 from src.controller.path_graph import PathGraph
 from src.route.params import MovementParams
@@ -92,8 +93,8 @@ def _side_kind(terrain: Terrain, u: Node, v: Node) -> EdgeKind:
 
 
 def down_options(dy_px: float, src_can_fall: bool, reach_v: int, p: MovementParams) -> dict[str, float]:
-    """Ways to go down `dy_px`, name -> seconds. A teleport needs the drop within vertical reach; a drop needs the
-    source node to allow falling. May be empty."""
+    """Ways to go down `dy_px`, name -> seconds. A teleport needs the drop within `reach_v` (the callers pass
+    `rg.down_px`); a drop needs the source node to allow falling. May be empty."""
     options: dict[str, float] = {}
     if dy_px <= reach_v:
         options["teleport"] = p.teleport_s
@@ -106,8 +107,9 @@ class RouteGraph:
     graph: nx.DiGraph
     terrain: Terrain
     align_px: int
-    reach_h: int
-    reach_v: int
+    reach_h: int  # one side move
+    reach_v: int  # up
+    down_px: int  # down without a drop
     params: MovementParams
     split_ends: frozenset[tuple[int, int]]
     teleport_links: frozenset[tuple[Node, Node]]
@@ -128,6 +130,7 @@ class RouteGraph:
         self.align_px = align_px
         self.reach_h = reach_h
         self.reach_v = reach_v
+        self.down_px = reach_v if params.down_teleport_px is None else params.down_teleport_px
         self.params = params
         # (platform index, sign) for both ends of every gap a mark types GAP (re-review N1), collected before pricing,
         # so also the ends of a GAP edge that `_edge_cost` then drops for having no launch (T2R m2)
@@ -145,9 +148,10 @@ class RouteGraph:
             return Failure("path graph nodes do not match its node_map")
 
         align_px = path_graph.edge_y_alignment_allowance
-        reach_h = path_graph.max_horizontal_traversal_dist
-        reach_v = path_graph.max_vertical_traversal_dist
-        terrain_result = infer_terrain(nodes, align_px, reach_h, reach_v, params)
+        # the class's own reach, else (params with their defaults) the path graph's numbers, which were one with it
+        reach_h = path_graph.max_horizontal_traversal_dist if params.side_usual_px is None else params.side_usual_px
+        reach_v = path_graph.max_vertical_traversal_dist if params.up_reach_px is None else params.up_reach_px
+        terrain_result = infer_terrain(nodes, align_px, WALK_LINK_PX, reach_v, params, params.down_teleport_px)
         if not is_successful(terrain_result):
             return Failure(f"terrain inference failed: {terrain_result.failure()}")
         terrain = terrain_result.unwrap()
@@ -314,7 +318,7 @@ class RouteGraph:
             sign = _sign(v.minimap_position[0] - u.minimap_position[0])
             landing_x = self.side_landing(self.terrain.platform_index(u), launch, sign)[0]
             walked = abs(u.minimap_position[0] - launch) + abs(landing_x - v.minimap_position[0])
-            return walked / p.walk_px_per_s + p.teleport_s
+            return walked / p.walk_px_per_s + p.side_time_s
         if kind == EdgeKind.WALK:
             sign = _sign(v.minimap_position[0] - u.minimap_position[0])
             platform = self.terrain.platform_index(u)
@@ -329,8 +333,10 @@ class RouteGraph:
         if kind == EdgeKind.SLOPE:
             return dx / p.walk_px_per_s
         if kind == EdgeKind.UP:
-            return p.teleport_s + dx / p.walk_px_per_s
-        options = down_options(dy, bool(u.can_fall), self.reach_v, p)  # H87: the teleport's cost when it reaches
+            if dy > self.reach_v:
+                return None  # the path graph looks at least VERTICAL_LINK_PX up for every class
+            return p.up_time_s + dx / p.walk_px_per_s
+        options = down_options(dy, bool(u.can_fall), self.down_px, p)  # H87: the teleport's cost when it reaches
         if "teleport" in options:
             return options["teleport"] + dx / p.walk_px_per_s
         if "drop" in options:
