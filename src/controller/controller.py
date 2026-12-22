@@ -3,6 +3,7 @@ from src.controller.csv_parser import CSVParser
 from returns.result import Failure, Success, Result
 from returns.pipeline import is_successful
 import networkx as nx
+from src.controller.map_format import VERTICAL_LINK_PX, WALK_LINK_PX
 from src.controller.path_graph import PathGraph
 from src.controller.node import Node, CharacterNode
 from src.classes.classes import CharacterClass
@@ -50,8 +51,9 @@ class Controller:
 
 
 class MapleAgent:
-    def __init__(self, sharedInfo = None, CSV = None, characterClass = None):
+    def __init__(self, sharedInfo = None, CSV = None, characterClass = None, vertical_reach_px: int | None = None):
         self.characterClass = characterClass
+        self.vertical_reach_px = vertical_reach_px  # the run's own number (params.vertical_reach_px); None = the class's
         self.map_rotation_order = []
         self.sharedInfo = sharedInfo
         self.CSVParser = CSVParser(CSV = CSV)
@@ -139,22 +141,30 @@ class MapleAgent:
     def buildPathGraphFor(self, node_map) -> Result[PathGraph, str]:
         """Single construction site for PathGraph. Returns Failure when no
         character class is selected — PathGraph requires the character's
-        max horizontal traversal distance, which we cannot synthesize.
+        vertical reach, which we cannot synthesize.
 
         Used by both runtime (_setupPathGraph) and the Map Editor preview
         (MapEditor._buildPreviewGraph). Keeps PathGraph unaware of
-        CharacterClass — it consumes the int directly."""
+        CharacterClass — it consumes the ints directly.
+
+        Horizontally it links nodes as maps are drawn (WALK_LINK_PX, the same
+        for every class). Vertically it looks as far as the class or the run
+        reaches, and never less than VERTICAL_LINK_PX; the route graph then
+        drops the links that the class cannot make."""
         if self.characterClass is None:
             return Failure(
                 "No character selected. Pick a character in the main window "
                 "before building the path graph."
             )
+        reach_v = self.vertical_reach_px
+        if reach_v is None:
+            reach_v = self.characterClass.max_vertical_traversal_dist
         return Success(PathGraph(
             node_map=node_map,
             edge_y_alignment_allowance=self.edge_y_tolerance_level,
             edge_x_alignment_allowance=self.edge_x_tolerance_level,
-            max_horizontal_traversal_dist=self.characterClass.max_horizontal_traversal_dist,
-            max_vertical_traversal_dist=self.characterClass.max_vertical_traversal_dist,
+            max_horizontal_traversal_dist=WALK_LINK_PX,
+            max_vertical_traversal_dist=max(VERTICAL_LINK_PX, reach_v),
         ))
 
     def _setupPathGraph(self) -> Result[None, str]:

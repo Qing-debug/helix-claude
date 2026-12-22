@@ -137,7 +137,9 @@ import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.classes.classes import CharacterClass, Kanna
+from src.classes.classes import CharacterClass
+from src.classes.moves import MoveSet
+from src.classes.table import CLASS_TABLE, class_data_of
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.node import Node
 from src.controller.path_graph import PathGraph
@@ -149,7 +151,7 @@ from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
-from src.route.params import MovementParams
+from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
@@ -169,7 +171,8 @@ from src.watch.presence import JOIN_S, PresenceEvent
 
 _REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = _REPO / "data" / "route"
-CLASSES: dict[str, type[CharacterClass]] = {"kanna": Kanna}
+# The keys and types for the callers that list them; a copy made at import, so `_run` reads CLASS_TABLE itself
+CLASSES: dict[str, type[CharacterClass]] = {key: data.character for key, data in CLASS_TABLE.items()}
 LEG_TIMEOUT_S = 20.0      # H153 (B19-D1's 60 s before); the simulator's is `sim/recovery.py`'s `_LEG_TIMEOUT_S`
 FAILED_LEGS_STOP = 3      # H153: failed legs in a row that end the run (`WalkerConfig.failed_legs_stop`)
 FIRST_FRAME_S = 30.0
@@ -480,8 +483,14 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
         return route
 
 
-def _load_route(map_csv: Path, character: CharacterClass) -> Result[_Route, str]:
-    agent = MapleAgent(characterClass=character)
+def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None) -> Result[_Route, str]:
+    """The route of a run: `character` with `moves` (None = the first row of its class)."""
+    numbers = params_of(character) if moves is None else params_for(moves)
+    if not is_successful(numbers):
+        data = class_data_of(character)
+        return Failure(f"{type(character).__name__ if data is None else data.name}: {numbers.failure()}")
+    params = numbers.unwrap()
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
     with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
         loaded = agent.loadMap(map_csv)
     if not is_successful(loaded):
@@ -491,7 +500,7 @@ def _load_route(map_csv: Path, character: CharacterClass) -> Result[_Route, str]
     rotation = tuple(agent.map_rotation_order)
     if not rotation:
         return Failure(f"map {map_csv} has no blue node: the rotation is empty")
-    built = RouteGraph.build(agent.pathGraph, MovementParams())
+    built = RouteGraph.build(agent.pathGraph, params)
     if not is_successful(built):
         return Failure(f"route graph: {built.failure()}")
     rg = built.unwrap()
@@ -846,7 +855,8 @@ class RunSession:
         try:
             # A stop() before StopControl.start() (the cancel flag) is checked after each step; it ends the run with
             # exit 0 and the cancel payload, unless the step itself failed (spec 5.6).
-            character = CLASSES[s.character]()
+            data = CLASS_TABLE[s.character]
+            character = data.character()
             # Keep this route load before the first event (the "status" below): its redirect_stdout must end before
             # the Tk thread can react to an event and start its own (the live view's RunModel.open), or the two
             # swaps overlap and stdout is left on a dead buffer (DBG115).

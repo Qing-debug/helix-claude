@@ -26,7 +26,7 @@ from src.controller.node import Node
 from src.controller.rope_file import (KEEP_OUT_X_PX, KEEP_OUT_Y_PX, RopeFile, RopeMark, free_x, near_rope_end, read_ropes,
                                       rope_file_for, write_ropes)
 from src.controller.rope_finder import SAME_ROPE_PX, find_ropes, median_frame
-from src.route.params import MovementParams
+from src.route.params import params_of
 from src.route.route_graph import RouteGraph
 from returns.pipeline import is_successful
 
@@ -1576,15 +1576,18 @@ class MapEditor:
 
     def _buildPreviewRoute(self, path_graph) -> Optional[RouteGraph]:
         """The walker's route graph on the preview PathGraph, built as the walk builds it (`RouteGraph.build(path_graph,
-        MovementParams())`, src/route/session.py). The editor reads its teleport links (Hong's anymap182-1, H111): links
-        the walker adds from a platform end that stops a teleport, which are not PathGraph edges.
+        params)` with `params_of` the character, src/route/session.py). The editor reads its teleport links (Hong's
+        anymap182-1, H111): links the walker adds from a platform end that stops a teleport, which are not PathGraph edges.
 
-        None when there is no PathGraph (no character selected) or the build fails; the callers then draw no link and
-        count the PathGraph edges alone, and say nothing (ANYMAP194-D1). `RouteGraph.build` makes no Node, so the
+        None when there is no PathGraph (no character selected), Helix cannot do a move of the class or the build fails;
+        the callers then draw no link and count the PathGraph edges alone, and say nothing (ANYMAP194-D1). `RouteGraph.build` makes no Node, so the
         counter bump of `_buildPreviewGraph` stays the only one."""
         if path_graph is None:
             return None
-        built = RouteGraph.build(path_graph, MovementParams())
+        params = params_of(self.controller.agent.characterClass)
+        if not is_successful(params):
+            return None
+        built = RouteGraph.build(path_graph, params.unwrap())
         return built.unwrap() if is_successful(built) else None
 
     @staticmethod

@@ -14,6 +14,7 @@ from fractions import Fraction
 
 from returns.result import Failure, Result, Success
 
+from src.controller.map_format import WALK_LINK_PX
 from src.controller.node import Node
 from src.route.route_graph import RouteGraph
 
@@ -66,8 +67,9 @@ def _on_segment(rg: RouteGraph, px: int, py: int) -> Anchor | None:
 
 
 def _beyond_end(rg: RouteGraph, px: int, py: int) -> Anchor | None:
-    """A3. A platform's first node F with 0 < Fx - px <= `reach_h`, or last node Z with 0 < px - Zx <= `reach_h`,
-    whose y is within `attach_y_px` of py; the smallest |dx| wins, ties go to the lower platform index."""
+    """A3. A platform's first node F with 0 < Fx - px <= `WALK_LINK_PX`, or last node Z with 0 < px - Zx <= it (how
+    maps are drawn, not a class's reach), whose y is within `attach_y_px` of py; the smallest |dx| wins, ties go to the
+    lower platform index."""
     best: Anchor | None = None
     best_dx = 0
     for index, platform in enumerate(rg.terrain.platforms):
@@ -79,7 +81,7 @@ def _beyond_end(rg: RouteGraph, px: int, py: int) -> Anchor | None:
             (px - zx, zy, Anchor(None, index, last, None)),
         )
         for dx, y, anchor in candidates:
-            within_reach = 0 < dx <= rg.reach_h
+            within_reach = 0 < dx <= WALK_LINK_PX
             if within_reach and abs(py - y) <= rg.params.attach_y_px and (best is None or dx < best_dx):
                 best, best_dx = anchor, dx
     return best

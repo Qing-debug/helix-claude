@@ -217,10 +217,12 @@ class _Draw:
 
 class SimWorld:
     def __init__(self, terrain: SimTerrain, reach_h: int, reach_v: int, params: SimParams, noise: NoiseConfig,
-                 rng: np.random.Generator, start: tuple[float, float], ropes: Sequence[RopeMark] = ()) -> None:
+                 rng: np.random.Generator, start: tuple[float, float], ropes: Sequence[RopeMark] = (),
+                 reach_down: int | None = None) -> None:
         self.terrain = terrain
         self.reach_h = reach_h
         self.reach_v = reach_v
+        self.reach_down = reach_v if reach_down is None else reach_down   # a teleport down falls the rest
         self.params = params
         self.noise = noise
         self.rng = rng
@@ -397,7 +399,7 @@ class SimWorld:
         self.on_rope = None
         x_new, y_land = end
         if direction == Key.DOWN:
-            fall = max(0.0, (y_land - y) - self.reach_v)
+            fall = max(0.0, (y_land - y) - self.reach_down)
         else:
             fall = max(0.0, y_land - y)
         return self._shoved(self._record("teleport", (x_new, y_land), now_ns,

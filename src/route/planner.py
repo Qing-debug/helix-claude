@@ -217,7 +217,7 @@ def _go_down(rg: RouteGraph, g: Node, h: Node, rng: np.random.Generator) -> Move
     """P5's DOWN edge (H87): teleport down whenever a teleport reaches the target platform; drop only when it cannot.
     Nothing is drawn from `rng`, which stays in the signature for `plan_move`'s callers. `_offered` and the graph
     cost have already left out an edge with no option, so a move that is not a teleport here is a drop."""
-    options = down_options(abs(h.minimap_position[1] - g.minimap_position[1]), bool(g.can_fall), rg.reach_v, rg.params)
+    options = down_options(abs(h.minimap_position[1] - g.minimap_position[1]), bool(g.can_fall), rg.down_px, rg.params)
     if "teleport" in options:
         return Move(MoveKind.TELEPORT, Key.DOWN, None)
     return Move(MoveKind.DROP, None, None)

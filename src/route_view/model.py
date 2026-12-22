@@ -57,14 +57,14 @@ from typing import Any
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.classes.classes import CharacterClass, Kanna
+from src.classes.table import CLASS_TABLE
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.map_csv import read_editor_nodes
 from src.controller.node import Node
 from src.input.protocol import Key, Step, transitions
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.locate import attach
-from src.route.params import MovementParams
+from src.route.params import MovementParams, vertical_reach_px
 from src.route.planner import Move, MoveKind
 from src.route.route_graph import RouteGraph
 from src.route.route_preview import Hop, Preview, preview
@@ -83,7 +83,6 @@ STATE_WORDS = {
 }
 
 Pos = tuple[int, int]
-_CLASSES: dict[str, type[CharacterClass]] = {"kanna": Kanna}  # the model's own copy: it may not import session.py (5.8)
 _SIZE_WHY = "size"  # position.py SIZE_CHANGED (the model may not import it, 5.8); a test holds the two equal
 _SIZE_TEXT = "the minimap picture is not the size it was at the start"  # a read that failed because of the picture's size
 _NO_GRAPH = ": route not shown"
@@ -280,12 +279,12 @@ def read_frame_index(data: bytes) -> tuple[list[tuple[int, str]], int]:
 
 def _build_graph(map_path: Path, header: RunHeader) -> Result[tuple[RouteGraph, MapleAgent], str]:
     """The route graph as `session._load_route` (`session.py:213-231`) builds it, from the header's class and params."""
-    maker = _CLASSES.get(header.character)
-    if maker is None:
+    data = CLASS_TABLE.get(header.character)
+    if data is None:
         return Failure(f"unknown class {header.character}")
     try:
         params = MovementParams(**header.params)
-        agent = MapleAgent(characterClass=maker())
+        agent = MapleAgent(characterClass=data.character(), vertical_reach_px=vertical_reach_px(params))
         with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
             loaded = agent.loadMap(map_path)
         if not is_successful(loaded):

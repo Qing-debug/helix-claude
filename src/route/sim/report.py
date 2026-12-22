@@ -45,7 +45,7 @@ class SimReport:
     mean_lap_s: float
     knockbacks: int = 0                      # world effects with a mob knockback (`--real-ground` turns them on)
     off_map: int = 0                         # legs that ended `off_map`: stood 0.5 s more than 6 px from every platform
-    drop_only_edges: int = 0                 # drop-only DOWN edges (dy > reach_v) on a rotation leg's cheapest path (H87)
+    drop_only_edges: int = 0                 # drop-only DOWN edges (dy > rg.down_px) on a rotation leg's cheapest path (H87)
     rope_grabs: int = 0                      # times the character grabbed a rope (the map's rope file; H88)
     jump_offs: int = 0                       # the walker's moves of kind `jump_off` (Alt+Left/Right off a rope; H88)
 
@@ -58,7 +58,7 @@ class Check:
 
 
 def _drop_only_edges_used(rg: RouteGraph, rotation: Sequence[Node]) -> int:
-    """How many distinct DOWN edges with dy > `rg.reach_v` (only a drop makes them, H87) lie on the cheapest path, in the
+    """How many distinct DOWN edges with dy > `rg.down_px` (only a drop makes them, H87) lie on the cheapest path, in the
     graph the planner uses (`_offered`), of a rotation leg: the drops this run's route needs. Fossil Foundry 2's map has
     one such edge that no rotation leg uses, so it is not counted (ROPE151-T1-D1, provisional)."""
     offered = _offered(rg)
@@ -71,7 +71,7 @@ def _drop_only_edges_used(rg: RouteGraph, rotation: Sequence[Node]) -> int:
         used.update(
             (u, v) for u, v in zip(hops, hops[1:])
             if offered.graph[u][v]["kind"] == EdgeKind.DOWN
-            and abs(v.minimap_position[1] - u.minimap_position[1]) > rg.reach_v)
+            and abs(v.minimap_position[1] - u.minimap_position[1]) > rg.down_px)
     return len(used)
 
 

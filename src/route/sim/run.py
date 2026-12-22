@@ -40,7 +40,7 @@ Where the plan is silent (the recovery and report rules are in those modules' do
   bytes, read inside `_load_shifted_agent`'s temporary folder (a second write would draw from the world's generator
   again). Only the run's own walker gets the observer, not the recovery replays.
 - The run header has source `sim`, clock `sim_ns`, no `git_head`, `wall_ns` or `perf_ns` (virtual time has no wall-clock
-  anchor), the `_CLASSES` key of the character's type as `class` (a type with no key is a `Failure`, before any file is
+  anchor), the `CLASS_TABLE` key of the character's type as `class` (a type with no key is a `Failure`, before any file is
   made), `dataclasses.asdict(params)` and the positions of the rotation as the run uses it (shifted with node offsets).
 - The `end` event has the run summary's reason, or null when `run` raised or returned a `Failure`, and a null code. It
   and `close` go to the step log that `out_dir` created, never to a passed `observer`, on the calling thread right after
@@ -63,6 +63,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.classes.classes import CharacterClass, Kanna
+from src.classes.table import CLASS_TABLE, class_data_of
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.map_format import HEADER, is_comment, pos_from_cell
 from src.controller.node import Node
@@ -71,7 +72,7 @@ from src.input.input_layer import InputLayer
 from src.input.protocol import Key
 from src.input.timing import TimingModel
 from src.route.leg_log import JsonlLegLog, LegOutcome, MemorySink
-from src.route.params import MovementParams, validate
+from src.route.params import MovementParams, params_of, validate, vertical_reach_px
 from src.route.planner import MoveKind
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
@@ -84,7 +85,6 @@ from src.route.walker import RouteWalker, RunSummary, StepObserver, WalkerConfig
 
 _START_RISE_PX = 3            # the world starts on the surface at or below the first node's y minus this
 _REPO = Path(__file__).resolve().parents[3]
-_CLASSES: dict[str, type[CharacterClass]] = {"kanna": Kanna}
 
 # The `--real-ground` preset (off-graph fix plan, Task 3, OFFP141): Fossil Foundry 2 as the live runs showed it.
 REAL_GROUND_TERRAIN = _REPO / "tests" / "fixtures" / "ff2_real_ground.json"
@@ -100,8 +100,8 @@ REAL_GROUND_SIM = SimParams(dot_above_foot_px=3, side_teleport_extra_px=0.0)
 REAL_GROUND_NOISE = NoiseConfig(knockback_p=0.02, rope_grab_p=0.2)
 
 
-def _load_agent(csv_path: Path, character: CharacterClass) -> Result[MapleAgent, str]:
-    agent = MapleAgent(characterClass=character)
+def _load_agent(csv_path: Path, character: CharacterClass, params: MovementParams) -> Result[MapleAgent, str]:
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
     with contextlib.redirect_stdout(io.StringIO()):
         loaded = agent.loadMap(csv_path)
     if not is_successful(loaded):
@@ -133,7 +133,7 @@ def _write_offset_csv(src: Path, dst: Path, k: int, rng: np.random.Generator) ->
             writer.writerow(row)
 
 
-def _load_shifted_agent(map_csv: Path, character: CharacterClass, k: int,
+def _load_shifted_agent(map_csv: Path, character: CharacterClass, params: MovementParams, k: int,
                         rng: np.random.Generator) -> Result[tuple[MapleAgent, bytes], str]:
     """`_load_agent` on a temporary copy of the CSV with each node's y shifted by up to `k`, and the copy's bytes (read
     before the temporary folder goes). A temp-dir or file I/O error is a `Failure`."""
@@ -141,7 +141,7 @@ def _load_shifted_agent(map_csv: Path, character: CharacterClass, k: int,
         with tempfile.TemporaryDirectory() as tmp:
             shifted = Path(tmp) / map_csv.name
             _write_offset_csv(map_csv, shifted, k, rng)
-            loaded = _load_agent(shifted, character)
+            loaded = _load_agent(shifted, character, params)
             csv_bytes = shifted.read_bytes()
     except OSError as err:
         return Failure(f"cannot read or write the node-offset copy of {map_csv}: {err}")
@@ -153,12 +153,12 @@ def _load_shifted_agent(map_csv: Path, character: CharacterClass, k: int,
 def _run_header(character: CharacterClass, params: MovementParams, rotation: Sequence[Node],
                 map_bytes: bytes) -> Result[RunHeader, str]:
     """The `steps.jsonl` header of a simulator run (plan choice 5)."""
-    key = next((name for name, cls in _CLASSES.items() if type(character) is cls), None)
-    if key is None:
+    data = class_data_of(character)
+    if data is None:
         return Failure(f"the run header needs a character class key, and {type(character).__name__} has none")
     return Success(RunHeader(
         source="sim", clock="sim_ns", map=MAP_COPY, map_sha256=hashlib.sha256(map_bytes).hexdigest(),
-        character=key, params=asdict(params), rotation=tuple(node.minimap_position for node in rotation),
+        character=data.key, params=asdict(params), rotation=tuple(node.minimap_position for node in rotation),
         git_head=None, wall_ns=None, perf_ns=None,
     ))
 
@@ -206,19 +206,20 @@ def _end_step_log(step_log: StepLog, t_ns: int, ran: Result[RunSummary, str]) ->
 
 
 def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConfig = NoiseConfig(),
-            sim_params: SimParams = SimParams(), params: MovementParams = MovementParams(),
+            sim_params: SimParams = SimParams(), params: MovementParams | None = None,
             out_dir: Path | None = None,
             known_cases: Sequence[tuple[tuple[int, int], tuple[int, int]]] = (),
             character: CharacterClass | None = None, observer: StepObserver | None = None) -> Result[SimReport, str]:
     """Walk `laps` laps of the map's rotation in the simulated world and report on them (`character` None ->
-    `Kanna()`). `Failure` when the params, terrain or map do not load, the map has no rotation, `out_dir` already has a
-    `steps.jsonl`, or both `observer` and `out_dir` are given."""
+    `Kanna()`, `params` None -> its class's). `Failure` when the params, terrain or map do not load, the map has no
+    rotation, `out_dir` already has a `steps.jsonl`, or both `observer` and `out_dir` are given."""
     if observer is not None and out_dir is not None:
         return Failure("give observer or out_dir, not both")
-    checked = validate(params)
+    character = Kanna() if character is None else character
+    checked = params_of(character) if params is None else validate(params)
     if not is_successful(checked):
         return Failure(f"bad movement params: {checked.failure()}")
-    character = Kanna() if character is None else character
+    params = checked.unwrap()
     rng_timing, rng_planner, rng_world, rng_positions = _rngs(seed)
 
     terrain_loaded = load_terrain(terrain)
@@ -230,7 +231,7 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         return Failure(ropes_read.failure())
     ropes = ropes_read.unwrap().ropes
 
-    loaded = _load_agent(Path(map_csv), character)
+    loaded = _load_agent(Path(map_csv), character, params)
     if not is_successful(loaded):
         return Failure(loaded.failure())
     agent = loaded.unwrap()
@@ -239,7 +240,7 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         return Failure(f"map {map_csv} has no blue node: the rotation is empty")
     shifted_bytes: bytes | None = None
     if noise.node_offset_px > 0:
-        shifted_loaded = _load_shifted_agent(Path(map_csv), character, noise.node_offset_px, rng_world)
+        shifted_loaded = _load_shifted_agent(Path(map_csv), character, params, noise.node_offset_px, rng_world)
         if not is_successful(shifted_loaded):
             return Failure(shifted_loaded.failure())
         agent, shifted_bytes = shifted_loaded.unwrap()
@@ -256,7 +257,8 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         return Failure(f"no terrain surface at or below the first rotation node {csv_rotation[0]}")
     start = (float(x0), surface[1])
 
-    world = SimWorld(sim_terrain, rg.reach_h, rg.reach_v, sim_params, noise, rng_world, start, ropes)
+    world = SimWorld(sim_terrain, rg.reach_h, rg.reach_v, sim_params, noise, rng_world, start, ropes,
+                     reach_down=rg.down_px)
     clock = SimClock()
     layer = InputLayer(SimLink(world, clock, sim_params), TimingModel(rng_timing))
     positions = SimPositionSource(world, clock, noise.miss_p, rng_positions)
@@ -349,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--known-case", type=_known_case, action="append", metavar="X1,Y1:X2,Y2",
                         help="a rotation leg that must be reached in every lap (repeatable)")
     parser.add_argument("--min-single-error-legs", type=int, default=100)
-    parser.add_argument("--class", dest="character", choices=sorted(_CLASSES), default="kanna")
+    parser.add_argument("--class", dest="character", choices=sorted(CLASS_TABLE), default="kanna")
     args = parser.parse_args(argv)
 
     if args.real_ground:
@@ -363,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         terrain = fixtures / "ff2_terrain.json" if args.terrain is None else args.terrain
         noise, sim_params = NoiseConfig(), SimParams()
     result = run_sim(args.map, terrain, args.laps, args.seed, noise=noise, sim_params=sim_params, out_dir=args.out,
-                     known_cases=args.known_case or (), character=_CLASSES[args.character]())
+                     known_cases=args.known_case or (), character=CLASS_TABLE[args.character].character())
     if not is_successful(result):
         print(f"error: {result.failure()}", file=sys.stderr)
         return 2
