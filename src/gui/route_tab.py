@@ -94,6 +94,9 @@ _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever 
     "bad_minimap": _BAD_MINIMAP_TEXT,
     "unreached": _UNREACHED_TEXT,
     "capture_broken": _CAPTURE_BROKEN_TEXT.format(error=""),  # endedText adds the error when the folder has it
+    "no_route": ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a node "
+                 "near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and need "
+                 f"measuring. Details: {_CONSOLE_BOX}."),  # H157: a rune trip's NO_ROUTE (the rune run only)
 }
 _STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
 _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run folder, so they are built in endedText
@@ -106,6 +109,7 @@ _CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run fol
     10: "Ended: the character was lost (exit 10).",
     12: _BAD_MINIMAP_TEXT,  # a code with no reason to go by (walk.py's list); the reason's sentence is the same
     13: _UNREACHED_TEXT,
+    14: _REASON_TEXTS["no_route"],  # H157: the rune run's exit for a trip with no route to the rune
 }
 _WALKER_FAILED_CODES = (6, 7)
 
@@ -186,7 +190,7 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`, `capture_broken`; BADPIC240-U3, H156) are read first, whatever the code. `capture_broken`'s sentence also
+    `unreached`, `capture_broken`, `no_route`; BADPIC240-U3, H156, H157) are read first, whatever the code. `capture_broken`'s sentence also
     carries the break's error, read from the run folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ),
     and `bad_minimap`'s becomes the size-change sentence naming both sizes when stop.json's `error` has them (H162). With no code `text` is the exception text. `folder` is the
     run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the

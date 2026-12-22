@@ -31,8 +31,9 @@ A rune left on the map curses it after a few minutes: mobs stop giving XP and dr
   2. the classical base-and-tip method in Helix `debugging_scripts/opus5.5-2026-09-23-stageb-on-spinning/` (`keypoints.py`; unaudited) and `docs/learning/rune-cv-workflow/workflow-3-arrow-base-tip.md`;
   3. the idea in `pipeline.py`'s TODO: across a burst, the arrow briefly moves against its spin direction, and that angle is the real direction.
   Or a combination, if it measures better.
-- **If spinning-arrow ground truth can't be established without the user, ship the best-measuring method flagged "accuracy unverified"** (in the code and in each session log), relying on the 8 s retry (user, 2026-10-21).
+- **If spinning-arrow ground truth can't be established without the user, ship the best-measuring method flagged "accuracy unverified"** (in the code and in each session log), relying on the 8 s retry (user, 2026-10-21). *Since 2026-11-17 (user, `docs/decisions.md` H126): the flag comes off only when the user says so, after trying the method in game or on other spinning runes; no offline score clears it.*
 - Passive screen capture while the user is away is allowed (no input; see Feature B), including to see what a rune spawn looks like.
+- **A rune is the walk's next destination node** (user, 2026-12-13, `docs/decisions.md` H157). When a rune appears it is treated as the next destination node, and the bot routes to it through the map's existing nodes. The node sits exactly at the rune's point. If the map's nodes give no route to it, the run stops and tells the user why. A rune the bot heads for but does not reach is tried again every 8 s with no limit. There is no special rule for a rune next to a rope: the rope rule gets the character off if it grabs the rope.
 
 ## Constraints and facts
 
@@ -47,7 +48,7 @@ A rune left on the map curses it after a few minutes: mobs stop giving XP and dr
 ## Verification (first guess — tried early, gaps filled by Claude first)
 
 - **Static arrows:** Stage A/B test splits with known answers — end-to-end panel → arrow sequence.
-- **Spinning arrows:** real spinning bursts with known correct answers. **This is the expected gap**: existing bursts have no recorded answers and the base/tip swipe audit was never done. Claude first tries to establish ground truth itself (e.g. frames in a burst where the arrow is momentarily readable, agreement across independent methods, checked by eye on a sample). If it can't reach a trustworthy set, it ships flagged "accuracy unverified" (above) and accuracy is measured in supervised sessions instead.
+- **Spinning arrows:** real spinning bursts with known correct answers. **This is the expected gap**: existing bursts have no recorded answers and the base/tip swipe audit was never done. Claude first tries to establish ground truth itself (e.g. frames in a burst where the arrow is momentarily readable, agreement across independent methods, checked by eye on a sample). If it can't reach a trustworthy set, it ships flagged "accuracy unverified" (above) and accuracy is measured in supervised sessions instead. *As decided since: the ground truth is the user's by-eye reading of five clips of other players' spinning runes (14 spinning arrows), and all 14 count (`docs/decisions.md` H127); the method is judged by the user's bar below (H126).*
 - **Spawn detection:** full screenshots from the Helix datasets that show a rune on the minimap / on screen, and ones that don't, plus FF2 frames from passive capture.
 - **In-game:** supervised sessions for sign-off.
 
@@ -58,10 +59,10 @@ A rune left on the map curses it after a few minutes: mobs stop giving XP and dr
 | What | Target |
 |---|---|
 | Static arrows | ≥99% of test-split panels with no spinning arrows read fully correct end to end (Stage A → Stage B → 4-arrow sequence). |
-| Spinning arrows | ≥95% per arrow on ground-truth bursts. Without ground truth: flagged "accuracy unverified", measured in supervised sessions. |
+| Spinning arrows | A spinning rune is solved within 4 tries, as fast as possible; how is Claude's choice (user, 2026-11-17, `docs/decisions.md` H126). Flagged "accuracy unverified" until the user says the label can come off, after trying it in game or on other spinning runes. (Replaces "≥95% per arrow on ground-truth bursts".) |
 | Spawn detection | ≥99% of rune-present frames detected; ≤0.1% false detections on rune-free frames. |
 | Solve result | Success/failure read correctly on every collected example. |
-| In-game sign-off (supervised, later) | Every rune that spawns in sign-off sessions (≥10 runes) solved within 2 min of spawning, retries included. |
+| In-game sign-off (supervised, later) | Every rune that spawns in sign-off sessions (≥10 timed runes) solved within 2 min of spawning, retries included, by the plan's rules (C22 step G): a rune already on the map when a run starts must also be solved; the solve-result check must pass; the user may rule a rune out for a reason outside the bot, writing the reason; a rune first seen less than 2 min before a run ends is not counted, however the run ends (user, 2026-11-17, `docs/decisions.md` H128). In practice this covers static runes, since spinning runes spawn rarely; it does not show how the bot does on spinning runes (user). |
 
 ## Shipping
 
@@ -69,7 +70,7 @@ Only code that really works is merged (user, 2026-10-21). C needs B's movement, 
 
 ## Left to the builder
 
-- How a rune spawn is detected, and how its location is turned into a movement target for Feature B.
+- How a rune spawn is detected. (How its location is turned into a movement target is no longer left to the builder: see "Decided by the user", `docs/decisions.md` H157.)
 - How "finish the current leg" behaves at the edges (rune behind the bot, very long leg).
 - The spinning-arrow method.
 - How success/failure of a solve is read from the screen.

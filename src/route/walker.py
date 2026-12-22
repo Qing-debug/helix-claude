@@ -70,6 +70,15 @@ Where the plan is silent:
 - The step observer (route view, contract V2) is optional: it is called at the V2 points of `walk_leg` on the walker's
   thread, and after its first exception it is reported once through `log` and not called again this run. With no
   observer nothing else happens: each call site is one `is not None` test.
+- The `between_legs` hook (Feature C, C19, R10, N3PC67-D5): `WalkerConfig.between_legs`, when set, is called with
+  `BetweenLegs(lap, leg, record)` on the walker's thread in `run` (`_run_laps`, from `_walk_slot`), right after each
+  leg's record is written and before the next leg, the approach leg (lap 0) included, only for a leg that ended
+  `REACHED` or `TIMED_OUT` and only when the stop flag is not set (so never after a leg that ends `STOPPED`,
+  `LINK_DOWN`, `OFF_MAP` or `BAD_MINIMAP`, nor after a stop). A failed leg that is tried again (H153) gets it, after
+  its per-leg line; the failed leg that ends the run with reason `"unreached"` does not (the end returns before the
+  hook, LEG237-PLAN 2.3). For a lap's last leg it comes before the lap record is written, and the lap record is
+  still built from the leg records alone. No `try` wraps it: an exception from it leaves `run` through its `finally`
+  (keys released). With no hook nothing else happens, and the field is out of `WalkerConfig`'s repr (`repr=False`).
 """
 
 import math
@@ -101,6 +110,7 @@ from src.route.route_graph import RouteGraph
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
 _ENDS_THE_RUN = (LegOutcome.STOPPED, LegOutcome.LINK_DOWN, LegOutcome.OFF_MAP, LegOutcome.BAD_MINIMAP)
+_HOOKED = (LegOutcome.REACHED, LegOutcome.TIMED_OUT)  # the outcomes the between_legs hook follows (C19)
 _NO_NEW_PICTURE = (STALE, "no frame")  # the failed reads that are the bad-picture rule's stale kind (H152)
 _GUARD_PERIOD_S = 0.05  # the stop guard sends release_all this often, in wall time (PB-D4)
 _GUARD_JOIN_S = 1.0     # how long run waits for the stop guard to end
@@ -165,10 +175,21 @@ _Planned = tuple[tuple[int, int], Decision, bool]
 
 
 @dataclass(frozen=True)
+class BetweenLegs:
+    """What the `between_legs` hook is given (Feature C, C19, R10): the leg just written and its lap and index."""
+
+    lap: int
+    leg: int
+    record: LegRecord
+
+
+@dataclass(frozen=True)
 class WalkerConfig:
     use_stimulus: bool = True  # pass stimulus_ns to InputLayer (runtime); the simulator uses False
     leg_timeout_s: float | None = None
     max_laps: int | None = None
+    # Feature C's hook (C19): called in `_walk_slot` between legs; repr=False keeps the repr the trace test pins
+    between_legs: Callable[[BetweenLegs], None] | None = field(default=None, repr=False)
     # the bad-picture rule's stop seconds (H152), None = off; repr=False keeps the repr the trace test pins
     bad_picture: float | None = field(default=None, repr=False)
     # how many failed legs in a row stop the run (H153), None = off (a timed-out leg goes on to the next stop); repr=False
@@ -524,8 +545,10 @@ class RouteWalker:
                 return _reason(record)
             if record.outcome == LegOutcome.REACHED:
                 tally.failed = 0  # LEG237-D1 A: a reached stop starts the count again (the one place of the reset)
+                self._between_legs(lap, leg, record)
                 return None
             if stop_after is None:  # the rule off: a timed-out leg goes on to the next stop, as before H153
+                self._between_legs(lap, leg, record)
                 return None
             tally.failed += 1
             if self._stop.is_set():  # (a) the run was ended in or after this leg: no line; the retry ends it STOPPED
@@ -537,10 +560,18 @@ class RouteWalker:
                     sent = "1 move was" if len(record.moves) == 1 else f"{len(record.moves)} moves were"
                     self._log_line(f"leg to {where}: not reached in {seconds} although {sent} sent "
                                    f"(try {tally.failed} of {stop_after}); trying the same stop again")
+                self._between_legs(lap, leg, record)  # C19: this failed leg is retried; end (c) returns before the hook
                 continue
             self._log_line(f"the character did not reach {where} in {stop_after} tries of {seconds} each; the run "  # (c)
                            "stops here. Is the game window in front, and is the character free to move?")
             return "unreached"
+
+    def _between_legs(self, lap: int, leg: int, record: LegRecord) -> None:
+        """Call the config's `between_legs` hook (Feature C, C19, R10) for the leg just written, when it is set, the leg
+        ended `REACHED` or `TIMED_OUT` and no stop has come. No `try`: an exception leaves `run` through its `finally`."""
+        hook = self._config.between_legs
+        if hook is not None and record.outcome in _HOOKED and not self._stop.is_set():
+            hook(BetweenLegs(lap, leg, record))
 
     def _log(self, written: Result[None, str]) -> None:
         """A sink `Failure` is reported once per run and the walk goes on."""

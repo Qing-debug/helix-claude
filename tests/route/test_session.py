@@ -4,6 +4,7 @@ Every run here uses the simulator's `SimPositionSource` and `SimLink`, a fake fi
 `SimClock` and a recording `sleep`; the autouse `_no_real_blelink` fails any test that would build a real `BleLink`.
 The small fakes are imported flat from test_walk_cli.py (RTB-PF m8)."""
 
+import dataclasses
 import inspect
 import logging
 import math
@@ -45,11 +46,11 @@ from src.route.harness import record_minimap
 from src.route.harness.record_minimap import INDEX_NAME
 from src.route.leg_log import LegOutcome, MemorySink
 from src.route.position import SIZE_CHANGED
-from src.route.session import RunEvent, RunSession, RunSettings
+from src.route.session import RunEvent, RunParts, RunSession, RunSettings
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
 from src.route.step_log import StepLog
-from src.route.walker import STALE, RouteWalker, RunSummary
+from src.route.walker import STALE, BetweenLegs, RouteWalker, RunSummary
 
 
 @pytest.fixture(autouse=True)
@@ -169,6 +170,7 @@ def env(monkeypatch, tmp_path):
         e.session = RunSession(settings, e.shared, on_event=on_event, make_positions=make_positions,
                                wait_first_frame=wait_first_frame, make_link=lambda: e.link, make_clock=e.make_clock,
                                make_stop=make_stop, start_capture=start_capture, may_walk=e.may_walk, sleep=sleep,
+                               extras=getattr(e, "extras", None),  # C20 piece a: a test that sets `env.extras` (R11)
                                **logged)
         return e.session
 
@@ -1497,3 +1499,430 @@ def test_a_handler_that_fails_does_not_raise_into_the_link(capsys):
         finally:
             LINK_LOG.removeHandler(handler)
     assert capsys.readouterr().err.count("RuntimeError: queue gone") == 2
+
+
+# ---- C20 piece a: the RunSession seam for the rune run (R11; plan C20 tests a2-a8 and amendment (5)) ----------------
+
+WALK_KEYS = {"seed", "params", "leg_timeout_s", "failed_legs_stop", "bad_minimap_stop_s", "map", "map_sha256",
+             "git_head", "start_utc", "class", "laps", "minutes", "record"}  # session.json's keys without extras
+
+
+class FakeExtras:
+    """A recording `RunExtras` (plan C20 piece a): each call appends its name to `log`, the rig's event log (where
+    `LinkWrap` and `FakeStop` append `release_all`, `link.close` and `stop.close`); its results are set per test.
+    `on_call(name)` runs at each call, so a test can look at the run's state at that moment. Each `cleanup` phase
+    lists one step, which appends `step:<phase>` when it runs."""
+
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+        self.prepared = Success(None)
+        self.opened = Success(None)
+        self.end: str | None = None
+        self.keys: dict = {"rune_solver": "fake", "rune_models": ["panel", "arrow"]}
+        self.stop_extra: dict = {"rune_trips": 0}
+        self.on_stop_raises: Exception | None = None
+        self.cleanup_raises: Exception | None = None
+        self.on_call: Callable[[str], None] | None = None
+        self.legs: list[BetweenLegs] = []
+        self.parts: RunParts | None = None
+        self.summaries: list[RunSummary] = []
+
+    def _called(self, name: str) -> None:
+        self.log.append(name)
+        if self.on_call is not None:
+            self.on_call(name)
+
+    def prepare(self):
+        self._called("prepare")
+        return self.prepared
+
+    def open(self, out):
+        self._called("open")
+        return self.opened
+
+    def between_legs(self, ev: BetweenLegs) -> None:
+        self.legs.append(ev)
+        self._called("between_legs")
+
+    def attach(self, parts: RunParts) -> None:
+        self.parts = parts
+        self._called("attach")
+
+    def on_stop(self) -> None:
+        self._called("on_stop")
+        if self.on_stop_raises is not None:
+            raise self.on_stop_raises
+
+    def session_keys(self) -> dict:
+        self._called("session_keys")
+        return dict(self.keys)
+
+    def before_countdown(self) -> None:
+        self._called("before_countdown")
+
+    def after_walk(self) -> None:
+        self._called("after_walk")
+
+    def end_reason(self, summary: RunSummary) -> str | None:
+        self.summaries.append(summary)
+        self._called("end_reason")
+        return self.end
+
+    def cleanup(self, phase):
+        self._called(f"cleanup:{phase}")
+        if self.cleanup_raises is not None:
+            raise self.cleanup_raises
+        return [(f"extras.{phase}", lambda: self._called(f"step:{phase}"))]
+
+    def stop_keys(self) -> dict:
+        self._called("stop_keys")
+        return dict(self.stop_extra)
+
+
+@pytest.fixture
+def extras(env) -> FakeExtras:
+    """`env` with a `FakeExtras` passed as `RunSession(..., extras=)`; `connect` appends `connect` to the log."""
+    env.extras = FakeExtras(env.log)
+    env.link.on_connect = lambda: env.log.append("connect")
+    return env.extras
+
+
+def _cleanup_names(monkeypatch) -> list[list[str]]:
+    """The names of the steps each `runtime.run_cleanup` call is given, in order."""
+    seen: list[list[str]] = []
+    real = runtime.run_cleanup
+
+    def run_cleanup(steps, **kwargs):
+        seen.append([name for name, _ in steps])
+        return real(steps, **kwargs)
+
+    monkeypatch.setattr(runtime, "run_cleanup", run_cleanup)
+    return seen
+
+
+def _log_stop_now(monkeypatch, log: list[str]) -> None:
+    """Wrap `RouteWalker.stop_now` so each call appends `stop_now` to `log` (C20 a5)."""
+    real = RouteWalker.stop_now
+
+    def stop_now(self) -> None:
+        log.append("stop_now")
+        real(self)
+
+    monkeypatch.setattr(RouteWalker, "stop_now", stop_now)
+
+
+def test_extras_none_is_the_default():
+    """C20 a1's premise: `extras` is keyword-only and defaults to None (a1 itself: every other test here runs so)."""
+    param = inspect.signature(RunSession).parameters["extras"]
+    assert (param.kind, param.default) == (inspect.Parameter.KEYWORD_ONLY, None)
+
+
+def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
+    """C20 a2: prepare (before capture), open (after connect and the leg log), attach, session_keys, before_countdown,
+    the walk's between_legs, after_walk, end_reason; the after_keys steps after `release_all` and before `record`,
+    stop_keys inside the stop.json step, the after_logs steps after `leg_log` and before `link.close`."""
+    at: dict[str, object] = {}
+
+    def on_call(name: str) -> None:
+        if name == "prepare":
+            at[name] = list(env.calls)
+        elif name == "open":
+            at[name] = (list(env.calls), (env.out / session.LEGS_FILE).exists())
+        elif name == "stop_keys":
+            at[name] = (env.out / "stop.json").exists()
+
+    extras.on_call = on_call
+    ran: list[RouteWalker] = []
+    real_run = RouteWalker.run
+
+    def run(self):
+        ran.append(self)
+        return real_run(self)
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    cleaned = _cleanup_names(monkeypatch)
+    assert env.run() == 0
+    walk = [i for i, name in enumerate(env.log) if name == "between_legs"]
+    assert walk and env.log.index("before_countdown") < walk[0] and walk[-1] < env.log.index("after_walk")
+    assert [name for name in env.log if name != "between_legs"] == [
+        "prepare", "connect", "open", "attach", "session_keys", "before_countdown",
+        "release_all",  # the walker's own, as walker.run() ends
+        "after_walk", "end_reason",
+        "cleanup:after_keys", "cleanup:after_logs",  # asked while the cleanup builds its list
+        "release_all", "step:after_keys", "stop_keys", "step:after_logs", "link.close", "stop.close"]
+    assert cleaned == [["release_all", "extras.after_keys", "record", "stop.json", "step_log", "leg_log",
+                        "extras.after_logs", "link.close", "stop.close"]]
+    assert at == {"prepare": ["make_positions"],
+                  "open": (["make_positions", "start_capture", "wait_first_frame"], True),
+                  "stop_keys": False}  # called in the stop.json step, before the file is written
+    parts = extras.parts
+    assert parts is not None and len(ran) == 1
+    walker = ran[0]
+    assert parts.walker is walker and parts.clock is env.make_clock() and parts.ropes is walker._ropes
+    assert extras.summaries == [RunSummary(1, len(walk), "max_laps")]
+
+
+def test_extras_run_parts_are_the_walkers_own_objects(env, extras, monkeypatch):
+    """C20 amendment (5) (H157): `RunParts` carries all 13 fields; `rng`, `config` and `wait_frame` are the objects the
+    walker was built with, `config.between_legs` is the extras' hook, and `node_map` and `build_path_graph` are the map
+    agent's (a trip builds its graph from them, R9b)."""
+    ran: list[RouteWalker] = []
+    real_run = RouteWalker.run
+    monkeypatch.setattr(RouteWalker, "run", lambda self: (ran.append(self), real_run(self))[1])
+    assert env.run() == 0
+    parts = extras.parts
+    assert parts is not None and len(dataclasses.fields(RunParts)) == 13
+    walker = ran[0]
+    assert parts.rng is walker._rng and parts.config is walker._config and parts.wait_frame is walker._wait_frame
+    assert parts.config.between_legs == extras.between_legs
+    assert parts.rg is walker._rg and parts.layer is walker._layer and parts.positions is env.positions
+    assert parts.shared is env.shared and parts.log == env.session._log
+    nodes = list(parts.node_map.values())
+    assert all(any(stop is node for node in nodes) for stop in walker._rotation)
+    assert isinstance(parts.build_path_graph(dict(parts.node_map)), Success)
+
+
+def test_extras_prepare_failure_exits_5_before_capture_and_link(env, extras):
+    """C20 a3: a `prepare` Failure is `error: <text>` and exit 5; no capture started, no link made, no stop control."""
+    extras.prepared = Failure("the rune models did not load")
+    env.lines = []
+    assert env.run() == 5
+    assert env.calls == ["make_positions"] and env.stops == []
+    assert env.log == ["prepare", "cleanup:after_keys", "cleanup:after_logs", "step:after_keys", "step:after_logs"]
+    assert ("error: the rune models did not load", True) in env.lines
+    assert not (env.out / "stop.json").exists()
+
+
+def test_extras_open_failure_exits_2_after_connect_and_releases_the_keys(env, extras):
+    """C20 a3: an `open` Failure is `error: <text>` and exit 2, after connect; the keys are released and the link closed."""
+    extras.opened = Failure("rune_attempts.jsonl could not be opened")
+    env.lines = []
+    assert env.run() == 2
+    assert env.log == ["prepare", "connect", "open", "cleanup:after_keys", "cleanup:after_logs", "release_all",
+                       "step:after_keys", "step:after_logs", "link.close"]
+    assert ("error: rune_attempts.jsonl could not be opened", True) in env.lines
+    assert env.stops == [] and not (env.out / "stop.json").exists()
+
+
+@pytest.mark.parametrize("step", ["prepare", "open"])
+def test_extras_prepare_and_open_run_before_their_cancel_check(env, extras, monkeypatch, step):
+    """C20 a2/a3 (U25R m2): a stop flagged before `extras.prepare` (while the route loads) or before `extras.open` (while
+    the leg log opens) still lets that call run, because each cancel check comes after its step: a run cancelled there
+    asks the extras for cleanup steps and `stop_keys` only after they were prepared and opened. Ends 0, `cancelled`."""
+    if step == "prepare":
+        real_load = session._load_route
+
+        def load(map_csv, character):
+            result = real_load(map_csv, character)
+            env.session.stop("button")
+            return result
+
+        monkeypatch.setattr(session, "_load_route", load)
+    else:
+        real_open = session.JsonlLegLog.open
+
+        def open_log(*args, **kwargs):
+            result = real_open(*args, **kwargs)
+            env.session.stop("button")
+            return result
+
+        monkeypatch.setattr(session.JsonlLegLog, "open", open_log)
+    assert env.run() == 0
+    assert step in env.log and env.walks == 0
+    stop_json = _json(env.out / "stop.json")
+    assert stop_json["reason"] == "cancelled" and stop_json["trigger_source"] == "button"
+    assert _ended(env.events).text == "cancelled/button"
+
+
+def _leg_ends(env) -> list[tuple[int, int, str]]:
+    return [(rec["lap"], rec["leg"], rec["outcome"]) for rec in _lines(env.out / session.LEGS_FILE)]
+
+
+def _hooked(extras: FakeExtras) -> list[tuple[int, int, str]]:
+    return [(ev.lap, ev.leg, str(ev.record.outcome)) for ev in extras.legs]
+
+
+def _time_out_once(monkeypatch, at: tuple[int, int], keep_moves: bool) -> list:
+    """Wrap `RouteWalker.walk_leg` so the first leg `at` (lap, leg) comes back `TIMED_OUT`, with its moves or none."""
+    original = RouteWalker.walk_leg
+    done: list = []
+
+    def walk_leg(self, lap, leg, src, dst):
+        rec = original(self, lap, leg, src, dst)
+        if (lap, leg) == at and not done:
+            done.append(rec)
+            rec = dataclasses.replace(rec, outcome=LegOutcome.TIMED_OUT, moves=rec.moves if keep_moves else (),
+                                      off_graph=0)
+        return rec
+
+    monkeypatch.setattr(RouteWalker, "walk_leg", walk_leg)
+    return done
+
+
+def test_extras_between_legs_follows_each_reached_leg(env, extras):
+    """C20 a4: the hook reaches the walker; one `BetweenLegs` per leg in `legs.jsonl`, all reached here."""
+    assert env.run() == 0
+    ends = _leg_ends(env)
+    assert len(ends) > 2 and all(outcome == "reached" for _, _, outcome in ends)
+    assert _hooked(extras) == ends
+
+
+def test_extras_between_legs_follows_a_timed_out_leg_that_made_a_move(env, extras, monkeypatch):
+    """C20 a4 (R10): a TIMED_OUT leg that sent a move gets the hook too (the walker then tries the same stop again)."""
+    done = _time_out_once(monkeypatch, (1, 1), keep_moves=True)
+    assert env.run() == 0
+    assert done and done[0].moves  # the leg really moved
+    ends = _leg_ends(env)
+    assert (1, 1, "timed_out") in ends and _hooked(extras) == ends
+
+
+def test_extras_between_legs_never_follows_a_lost_leg(env, extras, monkeypatch):
+    """C20 a4: a TIMED_OUT leg with no move is the lost-leg sink's, which stops the walker: no hook after it."""
+    _time_out_once(monkeypatch, (1, 1), keep_moves=False)
+    assert env.run() == 10
+    assert _json(env.out / "stop.json")["reason"] == "no_position"
+    assert (1, 1, "timed_out") in _leg_ends(env)
+    assert [(lap, leg) for lap, leg, _ in _hooked(extras)] == [(0, 0), (1, 0)]
+
+
+def test_extras_on_stop_runs_before_the_walker_stops(env, extras, monkeypatch):
+    """C20 a5: `_on_stop` calls `extras.on_stop()` before `walker.stop_now()`."""
+    _log_stop_now(monkeypatch, env.log)
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            env.session.stop("button")
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    assert env.log.count("on_stop") == 1 and env.log.index("on_stop") + 1 == env.log.index("stop_now")
+    assert _json(env.out / "stop.json")["reason"] == "stopped"
+
+
+def test_extras_on_stop_runs_for_a_stop_in_the_countdown(env, extras, monkeypatch):
+    """C20 a5: a stop in the countdown reaches `extras.on_stop` though the walker was never handed over."""
+    _log_stop_now(monkeypatch, env.log)
+    env.countdown_s = 5.0
+    env.on_sleep = lambda n: env.session.stop("button") if n == 2 else None
+    assert env.run() == 0
+    assert "on_stop" in env.log and "stop_now" not in env.log and "after_walk" not in env.log
+    assert env.walks == 0 and _json(env.out / "stop.json")["reason"] == "cancelled"
+
+
+def test_without_extras_a_stop_logs_no_extras_line(env, monkeypatch):
+    """C20 a1 at `_on_stop`: with `extras=None` a stop calls nothing of the extras, so it logs no error line (a
+    mutant that calls `extras.on_stop()` on None would log `on_stop failed: extras: AttributeError: ...`)."""
+    env.lines = []
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            env.session.stop("button")
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    assert _json(env.out / "stop.json")["reason"] == "stopped"
+    assert [text for text, error in env.lines if error] == []
+
+
+@pytest.mark.parametrize("source", ["hotkey", "sigint", "timer"])
+def test_a_raising_extras_on_stop_still_stops_the_walk(env, extras, monkeypatch, source):
+    """C20 a5b (RUNE224-U05b I1): `on_stop` runs on the stop worker's thread with no `try` around it; a raise in
+    `extras.on_stop` is one error line and the walker is still stopped (F12, Ctrl+C and `--minutes` each)."""
+    extras.on_stop_raises = RuntimeError("boom")
+    env.later_stop = True
+    env.lines = []
+    hooked: list = []
+    monkeypatch.setattr(threading, "excepthook", hooked.append)
+    _log_stop_now(monkeypatch, env.log)
+
+    def before(lap: int, leg: int) -> None:
+        if (lap, leg) == (1, 1):
+            env.stops[0].trigger(source)
+            env.stops[0].deliver()
+
+    _patch_walk_leg(monkeypatch, before)
+    assert env.run() == 0
+    assert env.log.count("stop_now") == 1
+    stop_json = _json(env.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == ("stopped", source)
+    assert [text for text, error in env.lines if error] == ["on_stop failed: extras: RuntimeError: boom"]
+    assert hooked == []
+
+
+@pytest.mark.parametrize(("walker_reason", "end", "source", "code", "stop_reason"), [
+    ("stopped", "link_down", None, 1, "link_down"),
+    ("max_laps", "no_position", None, 10, "no_position"),
+    ("max_laps", "off_graph", None, 10, "off_graph"),
+    ("max_laps", "off_map", None, 10, "off_map"),
+    ("max_laps", "no_route", None, 14, "no_route"),  # also a trip after the last leg of a --laps run (test 13d)
+    ("stopped", "no_route", "hotkey", 14, "no_route"),  # no user-stop guard: the trigger's source goes into stop.json
+    ("max_laps", "bad_minimap", None, 12, "bad_minimap"),
+    ("max_laps", None, None, 0, "max_laps"),  # None: today's mapping
+    ("off_map", None, None, 10, "off_map"),
+    ("stopped", None, "hotkey", 0, "stopped"),
+])
+def test_extras_end_reason_maps_to_the_exit_code(env, extras, monkeypatch, walker_reason, end, source, code,
+                                                 stop_reason):
+    """C20 a6 (and H157's `no_route` → 14, H150's trip `bad_minimap` → 12): the extras' end is read from the summary."""
+    summary = RunSummary(0, 1, walker_reason)
+
+    def run(self):
+        env.stops[0].trigger_source = source
+        return Success(summary)
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    extras.end = end
+    env.lines = []
+    assert env.run() == code
+    stop_json = _json(env.out / "stop.json")
+    assert (stop_json["reason"], stop_json["trigger_source"]) == (stop_reason, source)
+    assert extras.summaries == [summary]
+    assert env.lines[-1] == (f"stopped: {stop_reason}" + ("" if source is None else f" ({source})"), False)
+
+
+def test_a_trip_no_route_ends_14_after_the_trips_own_line(env, extras):
+    """C20 amendment (5) at the seam: the trip's own line (through `RunParts.log`, with the error flag), then the
+    session's `stopped: no_route`, in that order; exit 14, `stop.json` reason `no_route`."""
+    def on_call(name: str) -> None:
+        if name == "after_walk":
+            assert extras.parts is not None
+            extras.parts.log("rune trip: no route to the rune", True)
+
+    extras.on_call = on_call
+    extras.end = "no_route"
+    env.lines = []
+    assert env.run() == 14
+    assert _json(env.out / "stop.json")["reason"] == "no_route"
+    assert env.lines[-2:] == [("rune trip: no route to the rune", True), ("stopped: no_route", False)]
+    assert _ended(env.events).text == "no_route/"
+
+
+def test_extras_end_reason_is_not_asked_without_a_summary(env, extras, monkeypatch):
+    """C20 step 9: a walk that raised has no summary, so `end_reason` is not asked; `after_walk` still runs."""
+    monkeypatch.setattr(RouteWalker, "run", _raise_kaboom)
+    extras.end = "no_route"
+    assert env.run() == 7
+    assert "after_walk" in env.log and "end_reason" not in env.log
+    assert _json(env.out / "stop.json")["reason"] == "error"
+
+
+def test_extras_keys_land_in_session_json_and_stop_json(env, extras):
+    """C20 a7: `session_keys` after the walk's own keys (no key in both), `stop_keys` in `stop.json`."""
+    assert env.run() == 0
+    assert not set(extras.keys) & WALK_KEYS
+    data = _json(env.out / "session.json")
+    assert set(data) == WALK_KEYS | set(extras.keys)
+    assert {key: data[key] for key in extras.keys} == extras.keys
+    assert _json(env.out / "stop.json") == {"reason": "max_laps", "rune_trips": 0, "trigger_ns": None,
+                                            "trigger_source": None}
+
+
+def test_a_raising_extras_cleanup_still_writes_stop_json_and_closes(env, extras):
+    """C20 a8 (RUNE224-U05b M2): a raise in `extras.cleanup` is one error line per phase and adds no steps; `stop.json`
+    is still written with the run's own reason, and the link and the stop control are still closed."""
+    extras.cleanup_raises = RuntimeError("boom")
+    env.lines = []
+    assert env.run() == 0
+    assert _json(env.out / "stop.json")["reason"] == "max_laps"
+    assert env.log[-2:] == ["link.close", "stop.close"] and not any(name.startswith("step:") for name in env.log)
+    assert [text for text, error in env.lines if error] == ["cleanup failed: extras: RuntimeError: boom"] * 2

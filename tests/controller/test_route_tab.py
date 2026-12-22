@@ -168,6 +168,28 @@ def test_the_bad_picture_and_failed_leg_sentences_are_these_words():
     assert BAD_PICTURE_STOP_S == 10.0 and (session.FAILED_LEGS_STOP, session.LEG_TIMEOUT_S) == (3, 20.0)
 
 
+NO_ROUTE_SENTENCE = ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a "
+                     "node near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and "
+                     "need measuring. Details: the console box on the Setup tab.")
+
+
+@pytest.mark.parametrize("code", [14, 0, 10, 11, 12, 13])
+@pytest.mark.parametrize("source", ["", "hotkey"])
+def test_ended_text_for_no_route_goes_by_the_reason_under_any_code(code, source, folder):
+    """C20 amendment (6) (H157): a rune trip that found no route to the rune ends the rune run with reason `no_route`
+    (exit 14). Its sentence comes before the code table, whatever the code, with no folder name; it names no rune and
+    no place (the trip's own line in the console box does)."""
+    text = f"no_route/{source}"
+    assert endedText(code, text, folder) == NO_ROUTE_SENTENCE == endedText(code, text, None)
+    assert folder.name not in NO_ROUTE_SENTENCE and "Ended (exit" not in NO_ROUTE_SENTENCE
+
+
+@pytest.mark.parametrize("text", ["none/", "max_laps/", "stopped/hotkey", "link_down/", "anything"])
+def test_ended_text_for_code_14_without_the_reason_reads_the_same(text, folder):
+    """C20 amendment (6): code 14 with no `no_route` reason reads as the reason does."""
+    assert endedText(14, text, folder) == NO_ROUTE_SENTENCE == endedText(14, text, None)
+
+
 @pytest.mark.parametrize("code", [6, 7])
 @pytest.mark.parametrize("text", ["none/", "stopped/hotkey", "x"])
 def test_ended_text_walker_failed_names_the_folder_once(code, text, folder):

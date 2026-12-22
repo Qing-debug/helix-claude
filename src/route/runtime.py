@@ -354,7 +354,7 @@ def ensure_elevated(*, log: Callable[[str], None] = _print_error) -> Elevation:
 def check_out(out: Path, names: Iterable[str]) -> Result[None, str]:
     """B19-D2: refuse an `--out` that is a file or already holds one of `names` (paths relative to `out`).
 
-    Shared by the walk CLI and the movement measurement tool; the first name found is the one reported.
+    Shared by the walk CLI, the measurement tool, the Route tab (gui/route_tab.py) and the rune run (rune_solver/run.py); the first name found is the one reported.
     """
     if out.exists() and not out.is_dir():
         return Failure(f"{out} is not a folder; choose a new --out")
@@ -404,12 +404,19 @@ def run_cleanup(steps: Iterable[tuple[str, Callable[[], object]]], *,
         raise held
 
 
-def start_capture(shared) -> threading.Thread:
+def start_capture(shared, camera=None) -> threading.Thread:
     """Start the minimap capture thread (`src.vision`'s loop, started again when it breaks: `capture_with_restarts`,
-    CAPRST241) writing into `shared`, as `src/main.py` does."""
+    CAPRST241) writing into `shared`, as `src/main.py` does.
+
+    `camera` is the shared camera (`src.vision.camera.get_camera`'s wrapper, rune plan C7, R5), for a caller that also
+    grabs with it; with None the loop takes the monitor's own, the same one. A restart makes a new camera inside that
+    one wrapper (`CameraWrapper.renew`, H156), so the caller's grabs use the new camera too. Not annotated: an import of
+    `src.vision.camera` here breaks import-linter contract e (`pyproject.toml`)."""
     from src.vision.vision import capture_with_restarts
 
-    thread = threading.Thread(target=capture_with_restarts, args=(shared,), name="minimap-capture", daemon=True)
+    kwargs = {} if camera is None else {"camera": camera}
+    thread = threading.Thread(target=capture_with_restarts, args=(shared,), kwargs=kwargs, name="minimap-capture",
+                              daemon=True)
     thread.start()
     return thread
 

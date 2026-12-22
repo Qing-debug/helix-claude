@@ -246,20 +246,43 @@ def test_start_capture_runs_the_capture_with_restarts(monkeypatch):
 
 
 def test_capture_with_restarts_hands_the_loop_to_the_supervisor(monkeypatch):
+    """Each try runs the loop with the tracker the supervisor hands it and the monitor's shared camera (`get_camera(0,
+    1)`); from the second try on the camera is made again inside that wrapper first (`renew`, H156), and with a camera
+    passed in, `get_camera` is never asked (INT1: the merged capture restart and the rune solver's shared camera)."""
     vision_mod = pytest.importorskip("src.vision.vision")
-    got = []
+
+    class Wrapper:
+        renewed = 0
+
+        def renew(self):
+            self.renewed += 1
+
+    own, loops, got = Wrapper(), [], []
+    monkeypatch.setattr(vision_mod, "get_camera", lambda *args: own if args == (0, 1) else pytest.fail(f"{args}"))
+    monkeypatch.setattr(vision_mod, "capture_and_process_minimap",
+                        lambda shared, tracker, camera: loops.append((shared, tracker, camera, camera.renewed)))
     monkeypatch.setattr("src.vision.capture_restart.run", lambda shared, capture, **kw: got.append((shared, capture)))
     vision_mod.capture_with_restarts("shared")
-    assert got == [("shared", vision_mod.capture_and_process_minimap)]
+    (shared, capture), = got
+    assert shared == "shared"
+    capture("shared", "tracker")
+    capture("shared", "tracker")
+    assert loops == [("shared", "tracker", own, 0), ("shared", "tracker", own, 1)]
+    given, loops[:], got[:] = Wrapper(), [], []
+    monkeypatch.setattr(vision_mod, "get_camera", lambda *args: pytest.fail("get_camera asked with a camera given"))
+    vision_mod.capture_with_restarts("shared", camera=given)
+    for _ in range(3):
+        got[0][1]("shared", "tracker")
+    assert loops == [("shared", "tracker", given, 0), ("shared", "tracker", given, 1), ("shared", "tracker", given, 2)]
 
 
 def test_capture_with_restarts_hands_its_say_on(monkeypatch):
     vision_mod = pytest.importorskip("src.vision.vision")
     got = []
-    monkeypatch.setattr("src.vision.capture_restart.run", lambda shared, capture, **kw: got.append((shared, capture, kw)))
+    monkeypatch.setattr("src.vision.capture_restart.run", lambda shared, capture, **kw: got.append((shared, kw)))
     said = []
     vision_mod.capture_with_restarts("shared", said.append)
-    assert got == [("shared", vision_mod.capture_and_process_minimap, {"say": said.append})]
+    assert got == [("shared", {"say": said.append})]
     got.clear()
     vision_mod.capture_with_restarts("shared")  # no say: the console, as before
-    assert got[0][2] == {"say": print}
+    assert got[0][1] == {"say": print}

@@ -218,8 +218,9 @@ def test_tracker_writes_the_frame_and_the_flag_under_the_lock():
 # ---- the capture loop itself (fake grab, no camera) ---------------------------------------------------------------
 
 class FakeScreen:
-    """Stands in for `cameraGrab`: crops `gray` to the region asked for, with a little capture noise; `script(screen)`
-    runs before every grab and may change `gray` (the minimap moves, a window covers it); `Stop` ends the loop."""
+    """Stands in for the camera's grabs (`stand_in_camera`): crops `gray` to the region asked for, with a little capture
+    noise; `script(screen)` runs before every grab and may change `gray` (the minimap moves, a window covers it); `Stop`
+    ends the loop."""
 
     def __init__(self, gray, script=None, max_grabs=80, noise=2):
         self.gray, self.script, self.max_grabs, self.noise = gray, script, max_grabs, noise
@@ -243,6 +244,34 @@ class FakeScreen:
         return cv2.cvtColor(picture.astype(np.uint8), cv2.COLOR_GRAY2BGR)
 
 
+def stand_in_camera(grab):
+    """The shared camera (`camera.get_camera`) for the loop tests: its `grab_frame` is the whole-screen search's grab,
+    `grab(camera, None)`; the minimap grabs go through the patched `vision._grab_stamped`."""
+    camera = SimpleNamespace()
+    camera.grab_frame = lambda: grab(camera, None)
+    return camera
+
+
+def stand_in_get_camera(camera):
+    """The `get_camera` of the loop tests. The loop makes its own camera only for monitor 1 of device 0
+    (`get_camera(0, 1)`, which `output_idx = 1` in `vision.py` names; U11 review m1), so any other arguments fail the test
+    at once. Without the assert a camera for the wrong monitor would still be handed this stand-in."""
+    def get_camera(device_idx, output_idx):
+        assert (device_idx, output_idx) == (0, 1)
+        return camera
+    return get_camera
+
+
+def refuse_under_the_lock(shared, grab):
+    """`grab` with a check in front: no camera grab is made while `shared.minimap_frame_lock` is held (rune plan C7, R5; U11
+    review m2). The scripts that run inside the fake grab (`Watch`) take that lock themselves and it is not reentrant, so
+    a grab made under it would hang the test for ever; this fails it at once instead."""
+    def checked(camera, region=None):
+        assert not shared.minimap_frame_lock.locked(), "a camera grab was made under minimap_frame_lock"
+        return grab(camera, region)
+    return checked
+
+
 @pytest.fixture
 def run_loop(monkeypatch, capsys):
     vision_mod = pytest.importorskip("src.vision.vision")  # needs Windows and bettercam
@@ -256,9 +285,10 @@ def run_loop(monkeypatch, capsys):
             clock["now"] += seconds_per_grab
             return screen.grab(camera, region)
 
-        monkeypatch.setattr(vision_mod.bettercam, "create", lambda **_kw: object())
-        monkeypatch.setattr(vision_mod.vision, "cameraGrab", ticking_grab)  # the whole-screen search
-        monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (ticking_grab(camera, region), next(stamps)))
+        checked_grab = refuse_under_the_lock(shared, ticking_grab)  # both the search and the minimap grabs go through it
+        camera = stand_in_camera(checked_grab)  # grab_frame is the whole-screen search
+        monkeypatch.setattr(vision_mod, "get_camera", stand_in_get_camera(camera))
+        monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (checked_grab(camera, region), next(stamps)))
         monkeypatch.setattr(vision_mod, "_monotonic", lambda: clock["now"])
         monkeypatch.setattr(vision_mod.time, "sleep", sleeps.append)
         with pytest.raises(Stop):
@@ -478,30 +508,32 @@ def test_loop_pause_is_the_setting(run_loop, monkeypatch):
 
 def test_grab_stamped_retries_without_sleeping(monkeypatch):
     """WALKFIX Task 9 (T89R-m1): `run_loop` replaces `_grab_stamped`, so `test_loop_pause_is_the_setting` cannot see a
-    `time.sleep` inside it. This runs the real one over a `frame_wait` that returns no picture once: it asks again at once,
-    with no sleep. (A wait made some other way than `time.sleep` is not seen; the measured arms of the key-timing check
-    are the real check of the timing.)"""
+    `time.sleep` inside it. This runs the real one over a camera whose `grab_stamped` returns no picture once: it asks
+    again at once, with no sleep. (A wait made some other way than `time.sleep` is not seen; the measured arms of the
+    key-timing check are the real check of the timing.)"""
     vision_mod = pytest.importorskip("src.vision.vision")
     answers = iter([None, ("picture", 123)])
     asked = []
     sleeps = []
 
-    def grab_new_frame_stamped(camera, region):
-        asked.append((camera, region))
-        return next(answers)
+    class Camera:  # the shared camera (camera.py): `grab_stamped` is one waiting try under its lock
+        def grab_stamped(self, region):
+            asked.append(region)
+            return next(answers)
 
-    monkeypatch.setattr(vision_mod.frame_wait, "grab_new_frame_stamped", grab_new_frame_stamped)
     monkeypatch.setattr(vision_mod.time, "sleep", sleeps.append)
-    assert vision_mod._grab_stamped("camera", "region") == ("picture", 123)
-    assert asked == [("camera", "region")] * 2
+    assert vision_mod._grab_stamped(Camera(), "region") == ("picture", 123)
+    assert asked == ["region"] * 2
     assert sleeps == []
 
 
 def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypatch, capsys):
     """CAPRST241-C1: a minimap grab raises ValueError("Invalid Region ...") once, as `frame_wait` does when the locked box
     is outside the screen after a display change. Through `vision.capture_with_restarts` the loop starts again with a new
-    camera and a new search, and publishes the right crop again."""
+    camera and a new search, and publishes the right crop again. The camera is the real `camera.get_camera` wrapper over
+    a patched `bettercam.create`: the restart makes the new camera inside it (`renew`, INT1)."""
     vision_mod = pytest.importorskip("src.vision.vision")  # needs Windows and bettercam
+    import src.vision.camera as camera_mod
     a, spots = build_screen()
     shared = new_shared()
     watch = Watch(shared)
@@ -513,8 +545,10 @@ def test_loop_restarts_after_a_grab_error_and_publishes_the_right_spot(monkeypat
         watch(screen)
 
     screen = FakeScreen(a, script, max_grabs=30)
-    monkeypatch.setattr(vision_mod.bettercam, "create", lambda **kw: creates.append(kw) or object())
-    monkeypatch.setattr(vision_mod.vision, "cameraGrab", screen.grab)
+    monkeypatch.setattr(camera_mod, "_cameras", {})
+    monkeypatch.setattr(camera_mod.bettercam, "create", lambda **kw: creates.append(kw) or object())
+    monkeypatch.setattr(camera_mod.frame_wait, "grab_new_frame_stamped",
+                        lambda cam, region=None: (screen.grab(cam, region), next(stamps)))  # the whole-screen search
     monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (screen.grab(camera, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
     with pytest.raises(Stop):
