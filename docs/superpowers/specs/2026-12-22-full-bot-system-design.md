@@ -826,7 +826,7 @@ class RunEvent: ...                                            # exists; two mor
 | `ActiveSkill`, `ActiveKit`, `kit_for` | `src/profile/active_kit.py` | B3 | route-run; Tk for the editor | B2, B7, B8 | `Failure` naming the skill and the key |
 | `Key`, `key_from_name`, `key_name`, `BOARD_PNP`, `MoveKeys` | `src/input/protocol.py` | B4 | any | B2, B3, B5, B6; B7 through `src.profile` | `Failure` for an unknown name |
 | `InputLayer.cast`, `.switch_window` | `src/input/input_layer.py` | B4 | route-run only | B2 (`cast`), B6 (`switch_window`, `tap`), B5 (`tap`, `sequence`), simulator | `Failure(InputError)`; `ABORTED` when the run ended meanwhile |
-| `RunePolicy`, `RuneStep`, `FarmFacts` | `src/rune_solver/policy.py` | B5 | route-run | B2 | pure; unknown EXP counts as no EXP |
+| `RunePolicy`, `RuneStep`, `FarmFacts`, and the definitions of `RuneView` and `VisitLimit` | `src/rune_solver/policy.py` | B5 | route-run | B2 | pure; unknown EXP counts as no EXP |
 | `RuneView`, `VisitLimit`, `RuneHooks`, `RuneRunExtras.farm_hooks`, `.use_running_capture`, `.view`, `.visit`, `.walk_to_stop` | `src/rune_solver/run.py` | B5 | route-run | B2; `RuneView` also B7 through `FarmStatus` | `TripResult.outcome` |
 | `HookDid`, `BetweenMoves`, `LapStep` | `src/route/walker.py`, defined in §2.2 | B2 | route-run | B2 | |
 | `StopReport`, new `RunExtras` members, `RunEvent.data` | `src/route/session.py`, defined in §4.10 | B2 | route-run | B6, B7 | |
@@ -1036,11 +1036,12 @@ Every method returns after the board has reported the end of the schedule, so `S
 
 ```python
 @dataclass(frozen=True)
-class VisitLimit: max_tries: int = 4; max_s: float = 120.0
+class VisitLimit: max_tries: int = 4; max_s: float = 120.0       # VisitLimit and RuneView are defined in src/rune_solver/policy.py and re-exported by run.py (B5b W1)
 @dataclass(frozen=True)
 class RuneView:                             # about the newest rune number only
-    rune: int | None                        # RuneSighting.rune; None = none seen in this run
-    present: bool                           # the newest look that counts found its icon; a look while she may hide it does not count (§4.5)
+    rune: int | None                        # the number under which this rune was first seen (RuneEntry.rune; a later watch number at the same place within 10 minutes is the
+                                            # same rune; TripResult.rune out of visit is the same number); None = none seen in this run
+    present: bool                           # seen now (the newest look that counts found its icon; a look while she may hide it does not count, §4.5) and at least twice at this place (B5b §2.2)
     first_seen_ns: int | None
     visits: int; tries: int                 # of this rune number; tries as C6 counts them
     last_visit_end_ns: int | None
