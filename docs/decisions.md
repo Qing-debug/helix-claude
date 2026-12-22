@@ -3907,6 +3907,8 @@ Ruling: none of the three can stop at the first human input, so agents do those 
 
 What follows: agents press no key in the game until the farm command and its checks exist. Cost: tests run later. Undo: delete this rule.
 
+Amended by H212 (2026-12-22): for night tests agents run walks and `measure_moves.py` with nobody at the PC, behind the night guard; see there.
+
 ## H188 (2026-12-22): False alarms are shown to be rare from recordings and from short runs an agent watches, with nothing asked of Hong (ruled by the orchestrator under H176)
 
 Adjudicated in `notes/ADJ268.md` (DES-A-F2-D1).
@@ -3914,6 +3916,8 @@ Adjudicated in `notes/ADJ268.md` (DES-A-F2-D1).
 Before the first unattended key: the covered-window test, the Alt+Tab and title bar tests, and no false alarm in the existing full-screen recordings and in 1 hour recorded with no key on an idle PC. Then sessions of 3 minutes (10 minutes after five clean ones in a row), with an agent looking about every 15 s, which never stands in for a rule. The first phase passes with 2.5 hours of pictures with no false alarm, 1 hour of it moving. Hong is asked for no play and no watching.
 
 Reason: he does not want to be involved, and a false alarm only stops the keys. Cost: more false stops early on. Undo: the numbers in section 7 of the system design.
+
+Amended by H212 (2026-12-22): night tests behind the night guard may send keys with nobody at the PC before these conditions are met; see there.
 
 ## H189 (2026-12-22): An agent stops a run with a stop file, never with Ctrl+C (ruled by the orchestrator under H176)
 
@@ -4090,3 +4094,25 @@ SPECS274b-D1 = A. Reason: his standing fact "Bad map files must be obvious, with
 Ruling: when the app takes over farm points by itself after a map was saved again (design B7 E2), it makes the same check of the minimap size as the `restamp` command of the farm-file tool (design B8). When the sizes differ the points count as not usable.
 
 Phase 2, not built yet. Cost if wrong: one more message. Undo: one sentence in B7.
+
+## H211 (2026-12-22): Every check that needs the game is done at night (Hong, in chat)
+
+Page question orch274-1 (QB478).
+
+Decision (Hong), verbatim: "i'd rather you do all the things that require maplestory to be on overnight. That way you have constant access overnight to test everything you need"
+
+The orchestrator's reading (not Hong's words): every check that needs the game is batched into the night, and he gets no daytime request for the game. H169, H187, H203 and H56 stay as they are (10 minutes without input, the walk command line only, stop at the first input). Before the first night he must hear what to set up, and he says when the game is ready. It amends no ruling. Undo: Hong says so.
+
+## H212 (2026-12-22): Night tests may run with nobody at the PC, behind a guard that stops at a person's first input (Hong, in chat)
+
+NIGHTPLAN-D1 (QB479), put to him: may the walk run tonight while he sleeps, an agent watching and a guard script stopping it at the first touch? Option B: five walks of 3 minutes, then two of 10 minutes. The risk named: a Lie Detector nobody answers.
+
+Decision (Hong), verbatim: "we'll do B, but is that really enough to test out everything you need to test? Im giving oyu full access to testEVERYTHING you need to test"
+
+A second message, verbatim: "you may take control over the PC, using the keyobard and mouse as you wish"
+
+The orchestrator's reading of the first message, told to him (not Hong's words): option B with the guard built and reviewed first (`scripts/full-bot/night/night_walk.py` in the main checkout, gitignored). After its clean walks agents may go on the same night, and on later nights, with whatever else needs testing (measuring her moves with `measure_moves.py`, longer walks, later attacks, buffs, runes, whole farm runs) without asking again each time, step by step from short to long; one bad end stops the keys for that night. Unchanged: H56, stop at a person's first input, nobody at the PC, the Lie Detector is never answered, H15 (flash, probe, soak only with the game closed), no rune run before B5a U7a.
+
+The orchestrator's reading of the second, told to him (not Hong's words): agents may use the PC's keyboard and mouse for things outside the game (Windows settings, terminals), for example to pause Windows updates themselves. Never into the game or its window, because key presses and clicks made by software are what the anti-cheat can recognise (H56, H169: keys only through the board), and never during a test, because it would look like a person's input to the guard.
+
+It amends H187 and H188, for night tests. Undo: Hong says so.

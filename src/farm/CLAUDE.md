@@ -1,8 +1,10 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far only the needs-a-look file is built.
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and the record types of `farm.jsonl`.
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
+- `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. `validate_farm`, `farm_notes`: not built yet (U2).
+- `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 
 ## Seams
 
@@ -10,6 +12,13 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - The run: `mark_running` (last step before a run; a Failure = no start) → `complete_needs_look` (the end needs a look) or `remove_needs_look` (only when the end may restart). Both give `Failure(OTHER_RUN)` and change nothing when the note names another run folder.
 - After the look: `clear_after_person_looked` only from a person's click; `clear_after_agent_look` for agents, through the command. Both leave a copy `needs_look_cleared.json` in the run folder; a later copy, or one for a note without a run folder (then in `state_dir`), has a time stamp in its name. No copy is ever overwritten.
 - `stop_asked`, `remove_stop_file`: the file `stop_now`. An agent makes it only while the note says "running": `mark_running` removes an older one.
+
+## Farm file
+
+- A run calls `load_farm_file` (file, map hash, stops). `read_farm_file` skips the map and is only for `restamp`'s callers.
+- `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`.
+- `save_farm_file` runs the reader's value checks, refuses a path whose name is not the plan's own, and writes nothing on a problem. It fsyncs before the replace.
+- `BLUE_NODE` and `MAX_LISTED_PROBLEMS` are copies of `map_format`'s (`src/farm` imports only `src.controller.node`); `tests/farm/test_plan.py` compares them.
 
 ## The rule behind every branch
 
