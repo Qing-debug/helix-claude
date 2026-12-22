@@ -574,7 +574,7 @@ From v2 on `decode_notification` accepts a `REJECTED` answer with any version by
 
 On the PC `Key` stays an `IntFlag` with more bits and `Step.mask` stays, and only `encode_play` turns the difference between two masks into the key code. **The seven existing keys keep their bit values 1 to 64, and new keys start at 128:** `steps.jsonl` stores the mask as a number and the viewer builds `Key(mask)` from it (`src/route_view/model.py`), so old runs would otherwise show wrong keys.
 `actions.py` and `SimLink` take the keys of the moves from `MoveKeys` instead of the fixed `Key.E` and `Key.ALT`; with the defaults they behave as today. `MoveKeys` holds an optional key per kind of move, because a class may have no teleport or a key of its own for its way up (§4.12).
-  `SimLink` tells moves apart by every press of a schedule, not only by the first press of each key as today: the keys of an air jump (arrow held, jump key twice) are played as a 4 px `jump_off` today (R3c §1.6, run). A schedule that uses a key of `MoveKeys` and matches no known move ends the simulated run with an error that lists the keys; it is never taken for another move or for a cast. The harness listener knows only the seven keys (`src/input/harness/vk_codes.py`); DES-B4 extends its table, because M1 needs Tab.
+  `SimLink` tells moves apart by every press of a schedule, not only by the first press of each key as today: the keys of an air jump (arrow held, jump key twice) are played as a 4 px `jump_off` today (R3c §1.6, run). A schedule that uses a key of `MoveKeys` and matches no known move ends the simulated run with an error that lists the keys (`SimLink` raises `UnknownMove`, B4); it is never taken for another move or for a cast. The harness listener knows only the seven keys (`src/input/harness/vk_codes.py`); DES-B4 extends its table, because M1 needs Tab.
 
 Shared names (§4.11): `Key`, `key_from_name`, `key_name`, `BOARD_PNP`, `MoveKeys`, `InputLayer.cast`, `InputLayer.switch_window`. The existing methods of `InputLayer` stay.
 
@@ -1012,7 +1012,7 @@ A profile file holds key names, and `load_profile` turns them into `Key`. `src.p
 **Input (`src/input/`, DES-B4).**
 
 ```python
-class Key(IntFlag): ...                     # LEFT, RIGHT, UP, DOWN, E, ALT, SPACE keep 1 to 64; from 128 on: the other letters A to Z, N0 to N9 (digits), F1 to F11, CTRL, SHIFT, TAB, ENTER, ESC and the rest of an ordinary keyboard. No F12: it ends the run
+class Key(IntFlag): ...                     # LEFT, RIGHT, UP, DOWN, E, ALT, SPACE keep 1 to 64; from 128 on: the other letters A to Z, N0 to N9 (digits), F1 to F11, CTRL, SHIFT, TAB, ENTER, ESC and the rest of an ordinary keyboard (the 75 members of B4 §2.3: without F12, which ends the run, Windows, Menu, the lock keys, Print Screen, Pause, Backspace, the number pad and the right-hand modifiers; B4)
 def key_from_name(name: str) -> Result[Key, str]        # "Q", "1", "CTRL"; a digit is written as the digit
 def key_name(key: Key) -> str                           # the reverse, for one key
 BOARD_PNP: tuple[int, int, int] = (1, 0x02E5, 0x0000)   # source, vendor and product the board reports (§4.4); the human-input watch finds the board by it or by SessionInfo.address
@@ -1026,7 +1026,7 @@ class InputLayer:
         # stopped: asked after the reaction wait, right before link.play; True = Failure(ABORTED) and nothing is sent (B2a P1). Farm runs pass the run's stop flag:
         # without it a key can go down up to 1.0 s after a stop, for up to 0.15 s
     def cast(self, key: Key, *, hold_with: Key | None = None, hold_ms: float | None = None, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]
-        # one press of key; hold_with goes down before it and up after it (the skill's arrow, or an arrow to turn); hold_ms None = drawn from TimingModel
+        # one press of key; hold_with goes down before it and up after it (the skill's arrow, or an arrow to turn): an arrow or None, anything else is a Failure; a given hold_ms is kept exactly, hold_ms None = drawn from TimingModel (B4)
     def switch_window(self, n: int) -> Result[ActionRecord, InputError]      # Alt held, Tab n times, 1 <= n <= 7
 ```
 
