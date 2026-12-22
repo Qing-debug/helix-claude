@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Literal
+from typing import Literal, get_args, get_type_hints
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
 _TOP_LEVEL = 300  # the highest character level
@@ -82,6 +82,10 @@ class KitSkill:
     moves_character: bool = False
 
 
+# the fields that take one of a few words: the words are read off the annotations, so they are written once
+_WORDS = {name: get_args(get_type_hints(KitSkill)[name]) for name in ("arrow", "arrow_timing", "lives", "ground")}
+
+
 def rows_for(kit: Sequence[KitSkill], level: int) -> tuple[KitSkill, ...]:
     """The rows usable at `level`, in kit order."""
     return tuple(skill for skill in kit
@@ -144,6 +148,8 @@ def _skill_problems(kit: Sequence[KitSkill]) -> list[str]:
                 problems.append(f"{skill.id}: a SEQUENCE needs steps")
         elif skill.steps:
             problems.append(f"{skill.id}: only a SEQUENCE has steps")
+        problems += [f"{skill.id}: {name} is one of {', '.join(words)}, not {getattr(skill, name)!r}"
+                     for name, words in _WORDS.items() if getattr(skill, name) not in words]
         if not skill.source.strip():
             problems.append(f"{skill.id}: no source")
     return problems

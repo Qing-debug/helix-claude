@@ -136,11 +136,23 @@ def test_two_rows_of_one_id_cover_the_levels_together():
     pytest.param(SOUND + (_skill("a-b", 31),),
                  ["a-b: an id has lower case letters, digits and _ only, and starts with a letter"],
                  id="id with a hyphen"),
+    pytest.param((STRIKE, _skill("first", 40), SUMMON, _skill("last", 40)),
+                 ["first and last: both have order 40 at level 10"], id="equal order, rows apart"),
+    pytest.param(SOUND + (_skill("other", 31, arrow="Down"),),
+                 ["other: arrow is one of none, up, down, side, not 'Down'"], id="unknown word"),
     pytest.param(SOUND + (_skill("other", 31, source=""),), ["other: no source"], id="no source"),
     pytest.param(SOUND + (_skill("other", 31, source="  "),), ["other: no source"], id="blank source"),
 ])
 def test_kit_problems_finds(kit, problems):
     assert kit_problems(kit) == problems
+
+
+def test_every_problem_is_listed_not_only_the_first():
+    kit = (dataclasses.replace(STRIKE, until_level=29),
+           _skill("slash", 101, role=Role.FILLER, from_level=40, until_level=99),
+           _skill("other", 31, needs=("ghost", "spook")))
+    assert kit_problems(kit) == ["levels 30 to 39: no FILLER", "levels 100 to 300: no FILLER",
+                                 "other: nothing in the kit is called ghost", "other: nothing in the kit is called spook"]
 
 
 # --- the classes of the table and Kanna's rows ------------------------------------------------------------------
