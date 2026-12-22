@@ -1,0 +1,31 @@
+{
+ "note": "Each picture is a 1366x768 game picture that is black except the layout's exact_boxes (the numbers, the bars, the level, the landmark). hp, mp, exp and level are what the picture shows, read by eye from enlarged crops; null = not readable there (covered or no HUD).",
+ "pictures": [
+  {"file": "ff2-0000.009.png", "from": "data/recordings/ff2_2026-10-21/0000.009.png", "hp": "1991/2117", "mp": "6748/7311", "exp": "46,245[56.75%]", "level": 46},
+  {"file": "wb-00000.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00000.png", "hp": "2078/2243", "mp": "7973/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00001.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00001.png", "hp": "2135/2243", "mp": "8053/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00002.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00002.png", "hp": "2135/2243", "mp": "7973/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00003.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00003.png", "hp": "2135/2243", "mp": "7973/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00009.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00009.png", "hp": "2243/2243", "mp": "8073/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00073.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00073.png", "hp": "2223/2243", "mp": "7913/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00117.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00117.png", "hp": "2243/2243", "mp": "7973/8073", "exp": "98,602[82.35%]", "level": 51},
+  {"file": "wb-00408.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00408.png", "hp": "2268/2268", "mp": "8185/8225", "exp": "726[0.56%]", "level": 52},
+  {"file": "wb-00413.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00413.png", "hp": "2268/2268", "mp": "8125/8225", "exp": "7,294[5.64%]", "level": 52, "exp_bar_runs_behind": true},
+  {"file": "wb-00430.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00430.png", "hp": "2268/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52},
+  {"file": "wb-00618.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00618.png", "hp": "2032/2268", "mp": "8220/8225", "exp": "20,900[16.16%]", "level": 52},
+  {"file": "wb-00619.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00619.png", "hp": "2021/2268", "mp": "8220/8225", "exp": "20,900[16.16%]", "level": 52},
+  {"file": "wb-01081.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/01081.png", "hp": "1508/2268", "mp": "8166/8225", "exp": "20,900[16.16%]", "level": 52, "hp_number_hidden_by_fill_end": true},
+  {"file": "screen-105453-0.png", "from": "data/full-bot/screens/full-20261222-105453-0.png", "hp": "2294/2294", "mp": "8378/8378", "exp": "87,259[62.48%]", "level": 53},
+  {"file": "screen-105538-1.png", "from": "data/full-bot/screens/full-20261222-105538-1.png", "hp": "2294/2294", "mp": "8378/8378", "exp": "87,259[62.48%]", "level": 53},
+  {"file": "wb-00840.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00840.png", "hp": "1074/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52},
+  {"file": "wb-00921.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00921.png", "hp": "846/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52},
+  {"file": "wb-00708.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00708.png", "hp": "1501/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_number_hidden_by_fill_end": true},
+  {"file": "wb-00728.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00728.png", "hp": "1361/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_number_hidden_by_fill_end": true},
+  {"file": "wb-00793.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00793.png", "hp": "1181/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_number_hidden_by_fill_end": true},
+  {"file": "wb-00832.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00832.png", "hp": "1084/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_number_hidden_by_fill_end": true},
+  {"file": "wb-00864.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00864.png", "hp": "1073/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_bar_reads_short": true},
+  {"file": "wb-00826.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00826.png", "hp": "1117/2268", "mp": "8225/8225", "exp": "20,900[16.16%]", "level": 52, "hp_bar_reads_short": true},
+  {"file": "wb-00255.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00255.png", "hp": null, "mp": null, "exp": null, "level": 51, "covered_from_x": 660},
+  {"file": "wb-00327.png", "from": "data/runes/capture/wild_boar_land_2026-12-14/00327.png", "hp": null, "mp": null, "exp": null, "level": null, "no_hud": true}
+ ]
+}
