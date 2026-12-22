@@ -12,7 +12,7 @@ the best Stage A box, the crop, Stage B, the sort by x1 and an explicit `torchvi
 sleep or burst; the weights are the tracked ones in `assets/models`, named by repo-relative `WEIGHTS_A` / `WEIGHTS_B`.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -193,9 +193,11 @@ def read_crop(crop_bgr: np.ndarray, b: ArrowDetector) -> Result[tuple[ArrowBox, 
     return Success(boxes)
 
 
-def read_panel(frame_bgr: np.ndarray, t_ns: int, a: PanelDetector, b: ArrowDetector) -> Result[PanelRead, ReadFailure]:
+def read_panel(frame_bgr: np.ndarray, t_ns: int, a: PanelDetector, b: ArrowDetector,
+               on_panel: Callable[[tuple[int, int, int, int]], None] | None = None) -> Result[PanelRead, ReadFailure]:
     """Stage A on the frame, then Stage B on the panel it found. `t_ns` is stored in the read as given. A failure
-    after the panel was found carries its box in `panel_xyxy`."""
+    after the panel was found carries its box in `panel_xyxy`. `on_panel` gets that box between the two stages, so
+    before Stage B's time has passed and whatever Stage B then says (DES-B5a 2.4)."""
     found = a.find(frame_bgr)
     if not is_successful(found):
         return Failure(ReadFailure(ReadError.MODEL, f"Stage A: {found.failure()}", None, ()))
@@ -203,6 +205,8 @@ def read_panel(frame_bgr: np.ndarray, t_ns: int, a: PanelDetector, b: ArrowDetec
     if panel is None:
         detail = f"Stage A found no panel above confidence {CONF} that has an area inside the frame"
         return Failure(ReadFailure(ReadError.NO_PANEL, detail, None, ()))
+    if on_panel is not None:
+        on_panel(panel)
     x1, y1, x2, y2 = panel
     arrows = read_crop(frame_bgr[y1:y2, x1:x2], b)
     if not is_successful(arrows):

@@ -289,7 +289,7 @@ def test_space_write_failed_and_no_panel_ends_no_panel_with_space_failed():
     rig = _rig(tap=InputError.WRITE_FAILED, panels=(None,))
     res = rig.run()
     assert res.outcome is AttemptOutcome.NO_PANEL and res.space_failed is True and rig.sent("sequence") == []
-    assert res.detail == "Space: WRITE_FAILED; no panel within 2 s"
+    assert res.detail == "interact key: WRITE_FAILED; no panel within 2 s"
 
 
 def test_sequence_aborted_ends_stopped_with_pressed_filled():

@@ -509,10 +509,10 @@ def test_approach_stopped(rg, monkeypatch):
 
 
 def test_attempt_stopped_reads_no_outcome(rg, monkeypatch):
-    rig = make(rg, monkeypatch, [IN], [attempt_result(O.STOPPED, detail="stopped before Space")])
+    rig = make(rg, monkeypatch, [IN], [attempt_result(O.STOPPED, detail="stopped before the interact key")])
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.STOPPED, IN)
-    assert records[0].detail == "stopped before Space"
+    assert records[0].detail == "stopped before the interact key"
     assert rig.attempts.outcomes == []
 
 

@@ -8,7 +8,8 @@ U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen cap
 `RecordingPanelDetector`; C18 (the rune trip, build unit U22) added `FakeWatch`, `ScriptedAttempts` (with the
 `attempt_result` and `outcome_read` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
 `FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; C20 (the rune run, build unit U28) gave
-`FakeWatch` its `start` and `stop`; later tasks add their own.
+`FakeWatch` its `start` and `stop`; DES-B5a's U5 (the farm's hooks) added `FakeFarm` and gave `ScriptedAttempts.attempt`
+the three keywords of the hooks; later tasks add their own.
 """
 import bisect
 import threading
@@ -17,9 +18,11 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from returns.result import Failure, Success
 
+from src.input.protocol import Key
 from src.route.leg_log import LegOutcome, LegRecord, MoveEntry
 from src.route.walker import WalkerConfig
 from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.hooks import RuneHooks
 from src.rune_solver.solve import AttemptResult, OutcomeRead
 from src.rune_solver.trip_graph import TripMap
 
@@ -496,9 +499,11 @@ class ScriptedAttempts:
         monkeypatch.setattr(module, "read_outcome", self.read_outcome)
         return self
 
-    def attempt(self, frames, layer, a, b, spin, clock, stop, params, t_arrived_ns, avoid=frozenset()):
+    def attempt(self, frames, layer, a, b, spin, clock, stop, params, t_arrived_ns, avoid=frozenset(),
+                interact_key=Key.SPACE, may_press=None, panel_seen=None):
         self.attempts.append(dict(frames=frames, layer=layer, a=a, b=b, spin=spin, clock=clock, stop=stop,
-                                  params=params, t_arrived_ns=t_arrived_ns, avoid=avoid))
+                                  params=params, t_arrived_ns=t_arrived_ns, avoid=avoid, interact_key=interact_key,
+                                  may_press=may_press, panel_seen=panel_seen))
         if self._clock is not None:
             self.attempt_times.append(self._clock.now)
         self._current = _scripted(self._script, len(self.attempts))
@@ -516,6 +521,49 @@ class ScriptedAttempts:
         if self.on_outcome is not None:
             self.on_outcome(len(self.outcomes))
         return self._current[1]
+
+
+class FakeFarm:
+    """A stand-in for the farm behind `RuneHooks`: `hooks` holds its three callables and `interact_key`. `may_press`
+    call k answers `answers[k]`, True once they are used up. Each call is kept in `calls` as `(name, argument)`
+    (`panel_seen`'s argument is the pair `(box, until_ns)`) and, with a `clock`, its `now` in `times`; then
+    `on_call(name, k)` runs (k counts the calls of that name from 1), e.g. to move the character or set a stop event."""
+
+    def __init__(self, answers: Sequence[bool] = (), *, interact_key: Key = Key.SPACE, clock=None,
+                 on_call: Callable[[str, int], None] | None = None) -> None:
+        self._answers = list(answers)
+        self.clock = clock
+        self.on_call = on_call
+        self.calls: list[tuple] = []
+        self.times: list[int] = []
+        self.hooks = RuneHooks(interact_key, self._may_press, self._panel_seen, self._idle)
+
+    def _call(self, name: str, argument) -> int:
+        self.calls.append((name, argument))
+        if self.clock is not None:
+            self.times.append(self.clock.now)
+        k = sum(call[0] == name for call in self.calls)
+        if self.on_call is not None:
+            self.on_call(name, k)
+        return k
+
+    def _may_press(self, after_ns: int) -> bool:
+        k = self._call("may_press", after_ns)
+        return self._answers[k - 1] if k <= len(self._answers) else True
+
+    def _panel_seen(self, box: tuple[int, int, int, int], until_ns: int) -> None:
+        self._call("panel_seen", (box, until_ns))
+
+    def _idle(self, before_interact: bool) -> None:
+        self._call("idle", before_interact)
+
+    def asked(self) -> list[int]:
+        """The `after_ns` of every `may_press` call."""
+        return [argument for name, argument in self.calls if name == "may_press"]
+
+    def seen(self) -> list[tuple]:
+        """The `(box, until_ns)` of every `panel_seen` call."""
+        return [argument for name, argument in self.calls if name == "panel_seen"]
 
 
 class FailingSink:

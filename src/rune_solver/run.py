@@ -9,7 +9,7 @@ Exit codes (R11; walk.py's list with the rune run's additions): 0 done · 1 run 
 · 2 usage (no --supervised, a --laps below 1, a bad --minutes or --seed, a bad --param), an --out that already holds a
 run or an attempt log, a trips folder that already exists, or a leg log or attempt log that cannot be opened · 3 no first
 frame or no character found · 4 connect failed · 5 map, route graph, character icon, rune icon or either model's
-weights failed to load · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
+weights failed to load, or a model could not run · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
 10 the character was lost: a leg timed out with no move, it stood more than 6 px from every platform, or a trip that ended
 lost was the last thing a --laps run did · 11 Helix is not running as administrator, so F12 could not stop the walk with
 MapleStory in front (H82; the CLI does not relaunch itself, RT-FIX-1b) · 12 the minimap picture was bad for 10 s in a row
@@ -23,7 +23,8 @@ process is elevated (11, whatever `HELIX_NO_ELEVATE` says), then runs `session.R
 `setattr(run, ...)` reaches the run.
 
 The run's order, at the session's points (`RunSession._run`, R11): `prepare` loads the rune icon, the watch's own
-character locator, both models and the shipped spinning solver, before capture (exit 5 on a failure); `start_capture`
+character locator, both models and the shipped spinning solver, and runs each model twice on a black picture (`_warm_up`:
+the first run of a model is slower than the later ones), before capture (exit 5 on a failure); `start_capture`
 takes the run's one camera (`_make_camera`, monitor 2) and starts the minimap thread on it (`_start_capture`), which
 makes it; the session waits for the first frame, finds the character and connects the link; `open` opens
 `rune_attempts.jsonl` in the run folder, right after the leg log (exit 2); `attach`, right after the walker is built,
@@ -32,7 +33,7 @@ clock, with that locator as its `dot`, so a rune her dot covers is not gone), th
 `RuneTrip` (the session's map, planner generator, walker config with its 20 s leg limit, frame waiter, ropes and
 console line; the attempt log through `PrintingRuneSink`; the saved bursts under the trips folder), a `TripLog` over
 it and the `RuneRotation`, and sets the rotation into the slot the walker calls between legs; the stop control starts;
-`before_countdown` prints the spinning-arrows line and starts the watch; the walk; `after_walk` notes the run's end;
+`before_countdown` prints the spinning-arrows line and the models' times and starts the watch; the walk; `after_walk` notes the run's end;
 `end_reason` gives a trip's end to the exit code (a trip's `NO_ROUTE`, `BAD_MINIMAP` or `LINK_DOWN` first, whatever
 the walker's summary says; then a trip that ended lost in the hook after the last leg of a `--laps` run). F12, Ctrl+C,
 the timer and a lost rotation leg all run `on_stop`, which sets the trip's stop event before the session stops the
@@ -98,6 +99,7 @@ import math
 import secrets
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -114,6 +116,7 @@ from src.route.walker import BetweenLegs, Clock, PositionSource, RealClock, RunS
 from src.rune_solver import attempt_log, spawn, spinning
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.hooks import RuneHooks as RuneHooks  # re-exported: the farm takes it from here (DES-B5a S1)
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import CameraFrameSource, FrameSource, HookSlot, PrintingRuneSink, TripLog
@@ -129,6 +132,8 @@ _TRIPS_ROOT = _REPO / "data" / "runes" / "trips"
 _CHARACTER = _REPO / "assets" / "chr"  # the watch's dot: the same icon and mask the walker's locator loads
 _countdown_s = 5.0
 _WATCH_PERIOD_S = 1.0  # wall time between the rune watch's looks
+_WARM_SHAPE = (1080, 1920, 3)  # the black picture both models run on before the run: a whole monitor
+_SLOW_READ_S = 0.3  # both models' second run together: a farm must hear of the panel within 0.7 s of its first picture
 
 # --param: the fields that take 0 (reach_px, same_platform_px and outcome_spot_px are distances, 0 is "dead on"), the one
 # that takes any value (a signed offset), and the two that Hong's ruling fixes (H193; N4 B14), each with the words that
@@ -204,6 +209,28 @@ def _load_detectors() -> Result[tuple[PanelDetector, ArrowDetector], str]:
     return Success((panel.unwrap(), arrow.unwrap()))
 
 
+def _warm_up(panel: PanelDetector, arrow: ArrowDetector, now_s: Callable[[], float] = time.perf_counter
+             ) -> Result[tuple[tuple[str, bool], ...], str]:
+    """Runs both models twice on a black picture (DES-B5a 2.4), so the slow first run of each is not the one that reads
+    a rune's panel. The console lines to print, each with its error flag: the times, and a warning when the second runs
+    are slow. A `Failure` names the model that cannot run at all."""
+    black = np.zeros(_WARM_SHAPE, np.uint8)
+    took: list[float] = []
+    for name, model in ((("panel", panel.find), ("arrow", arrow.boxes)) * 2):
+        start = now_s()
+        ran = model(black)
+        took.append(now_s() - start)
+        if not is_successful(ran):
+            return Failure(f"{name} model: {ran.failure()}")
+    lines = [(f"rune models ready: first run {took[0]:.2f} s (panel) and {took[1]:.2f} s (arrows), "
+              f"second run {took[2]:.2f} s and {took[3]:.2f} s", False)]
+    read_s = took[2] + took[3]
+    if read_s > _SLOW_READ_S:
+        lines.append((f"warning: reading one rune picture takes {read_s:.2f} s on this PC (more than {_SLOW_READ_S:g} s), "
+                      "so the rune panel is noticed late", True))
+    return Success(tuple(lines))
+
+
 # ---- the run's extras (R11) -------------------------------------------------------------------------------------------
 
 class RuneRunExtras:
@@ -221,6 +248,7 @@ class RuneRunExtras:
                  load_locator: Callable[[], Result[RuneLocator, str]],
                  load_character: Callable[[], Result[CharacterLocator, str]],
                  load_detectors: Callable[[], Result[tuple[PanelDetector, ArrowDetector], str]],
+                 warm_up: Callable[[PanelDetector, ArrowDetector], Result[tuple[tuple[str, bool], ...], str]],
                  make_camera: Callable[[], object],
                  start_capture: Callable[[object, object], object],
                  make_frames: Callable[[object], FrameSource],
@@ -232,6 +260,7 @@ class RuneRunExtras:
         self._load_locator = load_locator
         self._load_character = load_character
         self._load_detectors = load_detectors
+        self._warm_up = warm_up
         self._make_camera = make_camera
         self._start_capture = start_capture
         self._make_frames = make_frames
@@ -242,6 +271,7 @@ class RuneRunExtras:
         self._panel: PanelDetector | None = None
         self._arrow: ArrowDetector | None = None
         self._spin: SpinSolver | None = None
+        self._model_lines: tuple[tuple[str, bool], ...] = ()  # `_warm_up`'s, printed once there is a console line
         self._camera: object | None = None
         self._rune_log: JsonlRuneLog | None = None
         self._slot = HookSlot()
@@ -257,8 +287,8 @@ class RuneRunExtras:
         self._run_end_ns: int | None = None
 
     def prepare(self) -> Result[None, str]:
-        """The rune icon, the watch's character icon, then both models, then the shipped spinning solver; a `Failure`
-        names what failed (exit 5)."""
+        """The rune icon, the watch's character icon, then both models with their first runs, then the shipped spinning
+        solver; a `Failure` names what failed (exit 5)."""
         located = self._load_locator()
         if not is_successful(located):
             return Failure(f"rune icon: {located.failure()}")
@@ -268,6 +298,10 @@ class RuneRunExtras:
         detectors = self._load_detectors()
         if not is_successful(detectors):
             return Failure(detectors.failure())  # the seam names the model (`panel weights:` or `arrow weights:`)
+        warmed = self._warm_up(*detectors.unwrap())
+        if not is_successful(warmed):
+            return Failure(warmed.failure())
+        self._model_lines = warmed.unwrap()
         self._locator = located.unwrap()
         self._character = character.unwrap()
         self._panel, self._arrow = detectors.unwrap()
@@ -339,10 +373,13 @@ class RuneRunExtras:
         }
 
     def before_countdown(self) -> None:
-        """The spinning-arrows line when its accuracy is unverified, then the watch starts (after the capture thread and
+        """The spinning-arrows line when its accuracy is unverified, the models' times, then the watch starts (after the capture thread and
         the stop control, before the countdown, so a rune already on the map is seen at the first hook)."""
         if spinning.ACCURACY_UNVERIFIED and self._log is not None:
             self._log(f"spinning arrows: {spinning.METHOD_NAME}, accuracy unverified", False)
+        if self._log is not None:
+            for text, is_error in self._model_lines:
+                self._log(text, is_error)
         if self._watch is not None and self._clock is not None:
             self._watch_started_ns = self._clock.now_ns()
             self._watch.start()
@@ -492,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         return 11
 
     extras = RuneRunExtras(params, overrides, trips, load_locator=_load_locator, load_character=_load_character,
-                           load_detectors=_load_detectors,
+                           load_detectors=_load_detectors, warm_up=_warm_up,
                            make_camera=_make_camera, start_capture=_start_capture, make_frames=_make_frames,
                            make_watch=_make_watch, watch_period_s=_WATCH_PERIOD_S)
     settings = session.RunSettings(map_csv=args.map, character=args.character, laps=args.laps, minutes=minutes,
