@@ -732,7 +732,7 @@ Responsibility: a validated pair of map CSV and farm file for the map the charac
 
 Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `validate_farm`, `save_farm_file`.
 
-- The validator refuses: a farm file for another class (`load_farm_file` compares its `class_key`); a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); a rotation with fewer than two stops (B2a P6: she never moves, so no move proves that the keys reach the game and nothing is ever cast); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
+- The validator refuses: a farm file for another class (`load_farm_file` compares its `class_key`); a leg without a path for this class (`check_legs`, with the two stops named); an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); a rotation with fewer than two stops (B2a P6: she never moves, so no move proves that the keys reach the game and nothing is ever cast); an attack the kit does not have (unknown to the class, or no active attack while attacks are asked for; a placed skill that is only not active at this level is a log line, B8 3); a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
 - P1 maps are drafted by an agent from a saved minimap picture, with the existing rope finder, then checked by the validator and by a simulator run on that map. No map file exists for the map the character is on now (R1g §5).
 - Nodes whose platform the class cannot reach, or cannot leave again, are no reason to refuse: one line at the start names them, because a rune there would end the run (§3.3, point 7).
 - Choosing a map. Only maps with monsters of level 60 or more are private copies, and up to 4 players can still share one; below that anybody can walk in (R2a §9). For the character of this run (Kanna, level 53), monsters of level 58 to 62 give 1.05x EXP (R1b §1f). So the rule is: a compact map with level 60+ monsters if she kills them fast enough, else the map she stands on, accepting more run ends by other players.
@@ -831,7 +831,7 @@ class RunEvent: ...                                            # exists; two mor
 | `RuneView`, `VisitLimit`, `RuneHooks`, `RuneRunExtras.farm_hooks`, `.use_running_capture`, `.view`, `.visit`, `.walk_to_stop` | `src/rune_solver/run.py` | B5 | route-run | B2; `RuneView` also B7 through `FarmStatus` | `TripResult.outcome` |
 | `HookDid`, `BetweenMoves`, `LapStep` | `src/route/walker.py`, defined in §2.2 | B2 | route-run | B2 | |
 | `StopReport`, new `RunExtras` members, `RunEvent.data` | `src/route/session.py`, defined in §4.10 | B2 | route-run | B6, B7 | |
-| `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `save_farm_file`, `validate_farm` | `src/farm/plan.py` | B8 | route-run; Tk for the editor | B2, B6, B7 | `Failure` naming the file and the entry; `Problem` list |
+| `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `save_farm_file`, `validate_farm`, `farm_notes` | `src/farm/plan.py` | B8 | route-run; Tk for the editor | B2, B6, B7 | `Failure` naming the file and the entry; `Problem` list |
 | `StopCause`, `SafetyMonitor`, `WatchRules`, `unsure`, `may_press`, `restart_rule` | `src/farm/safety.py` | B6 | any | B2, and B5 through `RuneHooks` | see each |
 | `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` | `src/farm/start.py` | B6 | route-run | B2 | `Failure`; `close_run` never raises |
 | `NeedsLook`, `mark_running`, `read_needs_look`, `clear_after_person_looked`, `clear_after_agent_look` | `src/farm/needs_look.py` | B6 | route-run writes, Tk reads and clears; the agent's command clears too | B2, B7 | a damaged file counts as present |
@@ -1101,9 +1101,10 @@ class FarmPlan:
     def stop_for(self, lap: int, leg: int) -> StopPlan                  # the stop a leg walks TO: lap 0 → stop 0, else (leg + 1) % len(stops)
 @dataclass(frozen=True)
 class Problem: where: str; text: str        # "stop 3 at (81, 40)", and one sentence for the user; every problem blocks the start
-def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str) -> Result[FarmPlan, str]      # also checks hash, index, pos and class_key
+def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str) -> Result[FarmPlan, str]      # also checks hash, index, pos and class_key; finds the CSV at path.parent / plan.map_csv, so a farm file lies in the CSV's folder (B8 2)
 def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]
 def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]     # pure; an empty list = may run. The class name for check_legs is CLASS_TABLE[plan.class_key].name
+def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]      # pure; lines to log after an empty validate_farm; FarmExtras.ready() logs them right after run_start_checks returned the plan (B8 1)
 ```
 
 **Safety, start and end (`src/farm/safety.py`, `start.py`, `needs_look.py`, `human_input.py`, `focus.py`; DES-B6).**
