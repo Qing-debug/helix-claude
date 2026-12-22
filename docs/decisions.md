@@ -4082,3 +4082,11 @@ B8-U1-D1, from the standing fact "Bad map files must be obvious, with how to fix
 Ruling: the reader of a farm file refuses one that is named for one map while its `map_csv` names another.
 
 Cost if wrong: one more refusal message. Undo: the `normcase` check at the end of `read_farm_file` and its test (branch `p2-b8`).
+
+## H210 (2026-12-22): The app too keeps no farm points when the minimap size of a saved map differs (ruled by the orchestrator, as Hong, under H176)
+
+SPECS274b-D1 = A. Reason: his standing fact "Bad map files must be obvious, with how to fix them".
+
+Ruling: when the app takes over farm points by itself after a map was saved again (design B7 E2), it makes the same check of the minimap size as the `restamp` command of the farm-file tool (design B8). When the sizes differ the points count as not usable.
+
+Phase 2, not built yet. Cost if wrong: one more message. Undo: one sentence in B7.
