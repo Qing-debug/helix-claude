@@ -88,6 +88,7 @@ def test_the_totals_are_added_up_in_pytests_words():
 # ---- real runs on a tiny suite: exit codes, what is printed ---------------------------------------------------------
 
 OK = "def test_ok(): pass\n"
+SLOW = "import pytest\n@pytest.mark.slow\ndef test_slow(): pass\n"
 
 
 @pytest.fixture
@@ -115,26 +116,25 @@ def tiny(tmp_path, monkeypatch, capfd):
 
 
 @pytest.mark.slow
-def test_a_green_run_adds_up_the_groups_and_the_alone_part(tiny):
+def test_a_green_run_adds_up_the_groups_and_the_alone_part(tiny):  # the second group has nothing left to run
     code, out = tiny({
-        "test_a.py": OK + "import pytest\n@pytest.mark.skip\ndef test_skipped(): pass\n",
-        "test_b.py": OK + "import pytest\n@pytest.mark.slow\ndef test_slow(): pass\n",
-        "test_c.py": "import pytest\n@pytest.mark.alone\n@pytest.mark.parametrize('n', [1, 2])\ndef test_timed(n): pass\n",
+        "test_a.py": OK + "import pytest\n@pytest.mark.skip\ndef test_skipped(): pass\n" + SLOW,
+        "test_b.py": "import pytest\n@pytest.mark.alone\n@pytest.mark.parametrize('n', [1, 2])\ndef test_timed(n): pass\n",
     })
     lines = out.splitlines()
     assert code == 0, out
     assert [line.split("  ")[:2] for line in lines[:4]] == [
         ["PASS", "ruff check ."], ["PASS", "basedpyright"], ["PASS", "lint-imports --no-cache"],
         ["PASS", 'pytest -m "not slow"']]
-    assert "4 passed, 1 skipped (group1" in lines[3] and "alone" in lines[3]
+    assert "3 passed, 1 skipped (group1" in lines[3] and "alone" in lines[3]
     assert lines[4].startswith("ALL PASS  (fast, total ") and len(lines) == 5
 
 
 @pytest.mark.slow
 def test_a_failing_test_prints_its_part_and_exits_1(tiny):
-    code, out = tiny({"test_a.py": OK, "test_b.py": "def test_bad(): assert 1 == 2, 'the reason'\n"}, "--full")
+    code, out = tiny({"test_a.py": OK + SLOW, "test_b.py": "def test_bad(): assert 1 == 2, 'the reason'\n"}, "--full")
     assert code == 1, out
-    assert "FAIL  pytest  (" in out and "1 failed, 1 passed" in out
+    assert "FAIL  pytest  (" in out and "1 failed, 2 passed" in out
     assert out.count("the reason") >= 1 and "tests/test_b.py" in out and "did not run" not in out
     assert out.splitlines()[-1].startswith("FAILED: pytest  (total ")
 
@@ -143,7 +143,17 @@ def test_a_failing_test_prints_its_part_and_exits_1(tiny):
 def test_a_group_that_dies_fails_the_check_and_names_the_tests_that_did_not_run(tiny):
     code, out = tiny({"test_a.py": OK, "test_b.py": "import os\ndef test_dies(): os._exit(0)\n"})
     assert code == 1, out
+    assert "---- group2: exit 0: " in out
     assert "1 tests did not run (2 collected, 1 ran):\n  tests/test_b.py::test_dies" in out
+
+
+@pytest.mark.slow
+def test_a_file_that_no_group_got_fails_the_check(tiny, monkeypatch):
+    monkeypatch.setattr(check, "find_test_files", lambda root: ["tests/test_a.py"])
+    code, out = tiny({"test_a.py": OK, "test_b.py": OK})
+    assert code == 1, out
+    assert "FAIL  pytest" in out and "---- " not in out
+    assert "1 tests did not run (2 collected, 1 ran):\n  tests/test_b.py::test_ok" in out
 
 
 @pytest.mark.slow
