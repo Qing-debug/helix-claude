@@ -130,7 +130,7 @@ class MapDraft: stem: str; minimap_size: tuple[int, int]; surfaces: tuple[Surfac
 1. each stop is a blue node, in order; it must lie on a surface and not be blocked, else `Failure`;
 2. each surface gets a node 2 px inside each end, marked as left or right edge; moved inwards to the first free x when blocked; a surface under 5 px wide gets the free x's it has;
 3. a surface with `node_xs` gets its nodes exactly there (and its stops), instead of step 2 and of the next step; the first and the last are marked as its edges. An x off the surface or blocked is a `Failure`. An empty `node_xs` means no node for now: the surface is only in the ground file and counts as a coverage gap. This is how the agent repairs a draft that `prove` refuses;
-4. between neighbours more than `spacing_px` apart, a node at the largest free x within `spacing_px` of the left one, repeated. None free: the gap stays and is listed; the simulator decides (a 24 px gap between two ropes at y 35 walked fine, a 50 px gap stalled `[ran]`);
+4. between neighbours more than `spacing_px` apart, or more than 6 rows apart (a walk link's rise), a node at the largest free x within both limits of the left one, repeated. None free: that stretch stays a gap and is listed, and placing goes on from the first free x beyond it; the simulator decides (a 24 px gap between two ropes at y 35 walked fine, a 50 px gap stalled `[ran]`);
 5. `can_fall` = `droppable`.
 
 Nodes come out surface by surface in the draft's order, from left to right, stops first in their own order. The order matters: `PathGraph` breaks a tie by it (§3).
@@ -182,9 +182,9 @@ The parts run in several processes at once (`--jobs`). Here part 1 takes about 2
 
 Why 125 laps and why three seeds: drafts of this map without nodes on some surfaces passed 20 laps with one seed and ended `off_map` after 8 to 11 laps with another; and one node shift of an earlier draft passed with seed 0 and ended the run with seeds 1 and 2 `[ran]`.
 
-**B. Better or worse (a number).** `score_plan(plan, draft, walk_s, lock_s, targets, hits_to_kill) -> PlanScore`:
+**B. Better or worse (a number).** `score_plan(plan, draft, walk_s, lock_s, targets, hits_to_kill, *, moves_to=None) -> PlanScore`:
 
-- `lap_s` = mean lap of `prove` (`walk_s`) + sum of `attacks` x `lock_s` + expected move attacks x `lock_s`.
+- `lap_s` = mean lap of `prove` (`walk_s`) + sum of `attacks` x `lock_s` + expected move attacks x `lock_s`. Expected move attacks = the sum over stops of move_attack x moves_to[i], the mean number of moves on the way to stop i; moves_to None counts 1 for every stop, a lower bound.
 - `coverage` = spawns within reach of a stop with attacks / all spawns.
 - `kills_per_lap` = sum over stops of min(`spawn_points`, `attacks` x `targets` / `hits_to_kill`) x min(1, `lap_s` / 7.56).
 - `kills_per_hour` = 3600 / `lap_s` x `kills_per_lap`; `ceiling` = 3600 / 7.56 x all spawns (R1b §1b); `score` = their quotient, 0 to 1.
@@ -332,7 +332,7 @@ orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
 `spawn_points` follow from the 11 px rule and the even spread of §2.4, until U4b has counted. `place` [], `move_attack` 0.0, `portals` [[5, 19], [157, 46]], `safe_spot` null, scale 16.0.
 - *Two attacks:* hits of about 600 to 800 can be read in the pictures of 2026-12-14, when she was level 51 (read by eye, rough), so one six-hit cast does about 4,000 of 8,000 HP. Oni's damage comes on top.
 - *`move_attack` 0.0 first,* so the first runs show the plain loop; the second plan to compare by M12 is 0.5.
-- *Score with guesses* (lock 0.7 s, 38 spawns by the 11 px rule, 6 targets, 2 casts to kill): lap 13.9 + 14 x 0.7 = 23.7 s, 21 kills a lap, about 3,200 an hour of a ceiling of 18,100, score 0.18. Arithmetic, not a forecast. It says that walking, not killing, is the larger half of the lap.
+- *Score with guesses* (lock 0.7 s, 43 spawns by the 11 px rule over the 15 surfaces of the table, 6 targets, 2 casts to kill): lap 13.9 + 14 x 0.7 = 23.7 s, 21 kills a lap, about 3,200 an hour of a ceiling of 20,500, score 0.16, coverage 0.49. Arithmetic, not a forecast. It says that walking, not killing, is the larger half of the lap.
 
 She hangs on the rope at x 96 now. The rope rule (H88) takes her off it at the start of the first leg; nothing special is needed.
 
