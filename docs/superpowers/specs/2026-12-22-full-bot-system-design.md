@@ -170,7 +170,7 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
   [object: session : RunSession]                                        (the full start order is in §3.1)
      ├─2  prepare()          ▶ [object: farm_extras : FarmExtras]       returns Result[None, str] → stored as prepared; Failure = exit 5
      ├─2a attach(parts=RunParts(...)) ▶ [object: farm_extras]           returns None; only keeps the parts
-     ├─3  ready()            ▶ [object: farm_extras]                    returns Result[None, StopReport] → stored as ready; inside: files against the map, first HudState, arm the watches, FocusKeeper.bring_to_front()
+     ├─3  ready()            ▶ [object: farm_extras]                    returns Result[None, StopReport] → stored as ready; inside: files against the map, first HudState, arm the watches, FocusKeeper.bring_to_front(mode=p.focus_mode)
      ├─4  run()              ▶ [object: walker : RouteWalker]           returns Success(RunSummary) → stored as summary; a measurement runs the callable from farm_extras.body() here instead (§4.10)
      │      ├─5 between_moves(ev=BetweenMoves(...)) ▶ [object: engine : FarmEngine]   returns HookDid → stored as did
      │      └─6 between_legs(ev=BetweenLegs(lap, leg, record)) ▶ [object: engine]     returns None
@@ -848,9 +848,9 @@ class ScreenFrame:
 @dataclass(frozen=True)
 class Overlay:
     box: Box
-    first_seen_ns: int                # the picture with the first change at this place; it is listed from the second picture on that shows it, and a fade-in does not start it again (§4.1)
+    first_seen_ns: int                # t_ns of the first picture that shows it; it is listed from the second one on, and a fade-in does not start it again (§4.1)
     kind: Literal["unknown", "death", "rune_panel", "known"]
-    name: str                         # the entry of the known-windows file for "known"; "whisper" for an unknown one that is a whisper line (O20); else ""
+    name: str                         # "known": the entry of the known-windows file; "unknown": "lie_detector" when its title was found, "whisper" for a whisper line (O20); else ""
 @dataclass(frozen=True)
 class ExpReading: level: int | None; points: int | None; fraction: float | None      # what exp_gain compares; made from a HudState or from a HudRecord
 @dataclass(frozen=True)
