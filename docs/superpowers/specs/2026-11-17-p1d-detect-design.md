@@ -11,14 +11,16 @@ wheen someone else has joined the current map so that we can swap to a new chann
 Everything else eis unnnecessary work for now".
 
 This feature builds the first half: Helix notices that another player is on the current map. The channel change that
-will use it is later work (Hong's pd192-4, below); nothing in this feature presses a key.
+will use it is later work (Hong's pd192-4, below); nothing in this feature presses a key. Since Hong's answer of
+2026-12-14 (H164, below) a detection also ends the walk.
 
 ## Goals
 
 1. While a walk runs, Helix watches the minimap picture it already captures for the dot of another player.
 2. A dot that stays on the minimap for 2 seconds counts as "someone joined".
 3. A player who is already on the map when the walk starts counts the same as one who arrives later.
-4. On a detection Helix shows it in the Route tab (and on the walk CLI's console) and keeps walking.
+4. On a detection Helix shows it in the Route tab (and on the walk CLI's console) and ends the walk, so that no more
+   keys are sent (H164; until 2026-12-14 the goal was to show it and walk on).
 
 ## Non-goals
 
@@ -42,6 +44,9 @@ progress.md:95-99`; question bank QB330-QB334), recorded in H109 and H110.
 - pd192-2, how long a dot counts (QB331): "2 seconds".
 - pd192-3, a player already there at Start (QB332): "Count it, the same as a new arrival" (option A).
 - pd192-4, what Helix does on a detection (QB333): "Show it in the Route tab and keep walking" (option A).
+  **Replaced** on 2026-12-14 by Hong's answer to orch242-1 (H164), verbatim: "Later on, we'll implement the
+  functionality that lets us swap channels for now, do A." A = end the walk when another player is seen, and send no
+  more keys.
 - pd192-5, merge rule (QB334): "Change your rule for Feature D only: build it off the route-walking branch, merge after
   review and your in-game sign-off" (option A). H4 is amended for D only (H110).
 
@@ -175,10 +180,11 @@ kind: with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frame
 
 **The watcher** (`src/watch/watcher.py`). A daemon thread `watch`, started by `RunSession` beside the recorder thread
 when the walk starts and closed in its cleanup. It polls the shared frame 10 times a second (as the recorder does,
-`RECORD_FPS`), copies nothing under the lock (it takes the reference, as `record_minimap.shared_frames` does), runs the
-finder and the tracker outside the lock, and on "joined" or "left" calls the callbacks `RunSession` gave it. It never
-stops the run and never presses a key. A finder that raises is reported once and the watcher stops watching; the walk
-goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
+`RECORD_FPS`), copies nothing under the lock (it takes the reference, as `record_minimap.shared_frames` does), runs
+the finder and the tracker outside the lock, and on "joined" or "left" calls the callbacks `RunSession` gave it. It
+never stops the run itself and never presses a key: `RunSession` does the stopping, on its report (H164). A finder
+that raises is reported once and the watcher stops watching; the walk goes on. The simulator and
+`tools/route_tab_sim.py` pass no watcher.
 
 ## What Hong sees (PD194-D2, made provisionally)
 
@@ -197,14 +203,18 @@ goes on. The simulator and `tools/route_tab_sim.py` pass no watcher.
   as `count_party`. Unticked, only strangers count. It is not remembered when the app is closed. The console line
   counts per class, so with party counted it can read "1 party, 1 stranger".
 - The walk CLI prints the same console lines. No window, sound, dialog or focus change (spec
-  `2026-10-31-route-tab-design.md` 5.12). The walk's end texts and exit codes do not change: a detection does not end
-  the run.
+  `2026-10-31-route-tab-design.md` 5.12).
+- A detection ends the walk (H164). After the "joined" line the console box (and the walk CLI's terminal) says "So the
+  walk stops here. No more keys are sent.", and at the end "stopped: other_player (other_player)". `stop.json` reads
+  reason `other_player`, the exit code is 15, and the Route tab's status line says "Ended: Helix saw another player on
+  this map at 14:03:07, so the walk stopped. No more keys were sent. Details: the console box on the Setup tab."
+  (without " at 14:03:07" if the time cannot be read).
 - If the watcher cannot watch (it fails to start, or the finder raises): one console line and the same words as a
   warning on the Route tab's status line, as a recording failure shows, "Not watching for other players: <reason>. The
-  walk goes on." Without the warning the status line would read plain "Running" for the whole run, which looks like
-  "nobody came". If only the report of a detection fails (the watcher still watches), the warning says so instead:
-  "Could not report another player: <reason>. Watching and the walk go on." On the walk CLI the printed line is the
-  report.
+  walk goes on, but it will not stop if another player comes." Without the warning the status line would read plain
+  "Running" for the whole run, which looks like "nobody came". If only the report of a detection fails (the watcher
+  still watches), the warning says so instead: "Could not report another player: <reason>. The walk stops all the
+  same." On the walk CLI the printed line is the report.
 
 ## What is recorded (PD194-D3, made provisionally)
 
@@ -231,7 +241,7 @@ minimap recording (H62, `frames/`) already shows the dots themselves.
 | Finder, positives | Every positive frame gives at least one dot of its class (not counting the orange diamond beside the own dot). |
 | Finder, negatives | 0 counted dots on every negative frame, and 0 dots of any class (the orange diamond beside the own dot included): the 2,109 frames that exist (2026-11-17), all Fossil Foundry 2, well under the 5,000 first aimed for; one map's negatives cannot show another map's red art, so other maps are covered only by the in-game sign-off and later runs (the scorer prints the number). |
 | Cost | One finder call on the minimap frame Helix captures (162x82 on Fossil Foundry 2, the only map with a map file; real frames, with the own dot and the orange diamond) under 2 ms at p99 on the dev PC, so 10 calls a second take under 2% of one core (the capture loop takes about 12.5%, H80). Measured 2026-11-17 (PD198-ADJ): p99 0.4 to 0.75 ms with the PC near idle, 1.7 ms with other work running. A bigger minimap costs more CPU but not detection time (one call stays far under the watcher's 100 ms period) and the finder takes any size: on the largest real minimaps seen (Hong's screenshots, 427x177 and 298x283 with the panel frame; web captures up to 437x210 and 400x263) p99 was 1.7 to 5.5 ms, and on an 800x500 test frame, far larger than any minimap seen, 7 to 14 ms (15.8 ms with `tools/check.py` running). Time it again when a map whose minimap is larger than about 440x290 gets a map file. |
-| In-game sign-off (supervised, Hong) | A stranger (or Hong's second account, not in his party) entering the map is shown within 2 to 3 s; one already there at Start is shown about 2 s after the walk starts; "left" is shown after they go; 0 detections over his solo supervised walks. |
+| In-game sign-off (supervised, Hong) | A stranger (or Hong's second account, not in his party) entering the map stops the character within 2 to 3 s, and the status line says why; one already there at Start ends the walk about 2 s after it starts; 0 detections over his solo supervised walks. |
 
 ## Shipping
 
