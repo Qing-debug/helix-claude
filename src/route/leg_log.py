@@ -17,7 +17,7 @@ torn line itself is left as it is.
 import contextlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Protocol
@@ -71,6 +71,8 @@ class LapRecord:
     end_ns: int
     legs: int
     all_reached: bool
+    # the walker's `next_rotation` hook cut the lap short; repr=False keeps the repr the trace test pins
+    cut: bool = field(default=False, repr=False)
 
 
 class LegSink(Protocol):
@@ -134,6 +136,7 @@ def lap_to_json(rec: LapRecord) -> dict:
         "duration_s": (rec.end_ns - rec.start_ns) / 1e9,
         "legs": rec.legs,
         "all_reached": rec.all_reached,
+        **({"cut": True} if rec.cut else {}),  # only in a cut lap, so every other lap's line stays as it was
     }
 
 
