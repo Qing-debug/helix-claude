@@ -774,7 +774,7 @@ class RunEvent: ...                                            # exists; two mor
     data: object | None = None                                 # a FarmStatus for "farm", a RuneView for "rune", the StopReport for "ended" when one ended the run (B2b S3); the session itself never reads it
 ```
 
-- **`ready()`** runs on the session's thread after the countdown's cancel check and before the recorder, the time limit and `walker.run()`. A `Failure` ends the run with the report's code and reason, and the walker never starts.
+- **`ready()`** runs on the session's thread after the countdown's cancel check and before the recorder, the time limit and `walker.run()`. A `Failure` ends the run with the report's code and reason, and the walker never starts. `FarmExtras` repeats `InputLayer.release_all()` every 50 ms from `on_stop()` until `ready()` has returned, the guard it also brings for `body()`, because one call does not cut an Alt+Tab or tap that is still in its reaction wait (B6a 2).
 - **How a safety cause becomes an exit code.** A cause calls `RunSession.stop(source=cause.reason)`, from any thread, which works before and after `StopControl.start`. The walker then ends as `stopped`, which today gives exit 0. So the mapping asks `stop_report(trigger_source)` first, and
   so do the two places that give `cancelled` (the end of the countdown and a stop during `ready()`).
 - **Precedence of the exit mapping.** First `stop_report`, when it is not `None`: its code and reason win over `link_down`, `no_route`, `bad_minimap`, `off_map`, `unreached`, `stopped` and `cancelled`, and also over a crash (6, 7), whose error text is then added to `stop.json`. After it the order of today, unchanged.
@@ -1128,18 +1128,18 @@ class WatchRules:                                               # between the le
 HOLD_AFTER_S = 0.4; STATE_MAX_AGE_S = 2.0; GUARD_WAIT_S = 1.0; UNKNOWN_WINDOW_S = 1.0; FOCUS_LOST_S = 0.6      # [first values]
 def unsure(state: HudState | None, now_ns: int, *, overlay_age_s: float = HOLD_AFTER_S) -> str | None
     # None = keys may go out; else the reason in words: no state or older than STATE_MAX_AGE_S, not anchor_ok, title_active is not True, hp is None, dead is not False, an "unknown" overlay with state.t_ns - first_seen_ns of at least overlay_age_s
-def may_press(hud: HudWatch, after_ns: int, timeout_s: float = GUARD_WAIT_S) -> bool     # §4.5: waits for two states in a row newer than after_ns; True when unsure of the second is None, with overlay_age_s = the time between the two
+def may_press(hud: HudWatch, after_ns: int, timeout_s: float = GUARD_WAIT_S, *, now_ns: Callable[[], int] = time.perf_counter_ns) -> bool   # now_ns: B2b passes the run's clock (B6a 4)     # §4.5: waits for two states in a row newer than after_ns; True when unsure of the second is None, with overlay_age_s = the time between the two
 def restart_rule(code: int, reason: str | None, trigger_source: str | None, look: FinalLook | None) -> Literal["may_restart", "needs_look"]   # pure; look None = ready() was not called, so condition 1 of §4.6 decides alone
 
 @dataclass(frozen=True)
-class FinalLook: clear: bool; pictures: int; text: str; picture: Path | None     # pictures = fresh ones seen; text = what was in the way
+class FinalLook: clear: bool; pictures: int; text: str; picture: Path | None     # pictures = fresh ones seen; text = what was in the way; defined in src/farm/run_end.py, re-exported by start.py (B6a 6)
 STATE_DIR = <main checkout>/data/farm   # needs_look.json and stop_now (§4.6; B6a 2.5); another folder only in the simulator and in tests, through FarmParts.state_dir
 def refuse_start(*, unattended: bool, looked_at: float | None, state_dir: Path = STATE_DIR) -> Result[None, str]      # §3.1, step 3: needs-a-look file, 10 minutes idle, age of the agent's look (looked_at: time.time())
 @dataclass(frozen=True)
 class StartParts: run: RunParts; farm_file: Path; kit: ActiveKit; hud: HudWatch; safety: SafetyMonitor; focus: FocusKeeper; focus_mode: Literal["auto", "manual"]; class_key: str; moves: MoveSet; measuring: bool; unattended: bool; stopped: Callable[[], bool]
     # class_key and moves: the profile's class and the MoveSet the route graph was built with. measuring = make_farm_session got a plan; not_measured is then not asked
 def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]              # §3.1, step 11, a to e in that order; the first key goes out in e
-def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool, hud: HudWatch, run_folder: Path, state_dir: Path = STATE_DIR) -> FinalLook | None
+def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool, hud: HudWatch | None, run_folder: Path, state_dir: Path = STATE_DIR, now_ns: Callable[[], int] = time.perf_counter_ns) -> FinalLook | None
     # called by FarmExtras.ended(): final look (None when reached_ready is False), restart_rule, needs-a-look file, sound. The caller stops the watches afterwards
     # detail = the sentence of the StopReport that FarmExtras gave for this end; "" when the session named the end by itself. It becomes NeedsLook.detail
 
