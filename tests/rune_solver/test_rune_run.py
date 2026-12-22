@@ -164,14 +164,15 @@ REFUSED = [  # (id, extra arguments, --supervised given, text the error line mus
     ("seed_negative", ["--seed", "-1"], True, "--seed"),
     ("param_not_a_number", ["--param", "reach_px=x"], True, "reach_px"),
     ("param_unknown_name", ["--param", "nope=1"], True, "nope"),
-    ("param_int_field_given_a_float", ["--param", "reach_px=2.5"], True, "reach_px"),
+    ("param_int_field_given_a_float", ["--param", "same_platform_px=2.5"], True, "same_platform_px"),
     ("param_nan", ["--param", "panel_wait_s=nan"], True, "panel_wait_s"),
     ("param_inf", ["--param", "burst_s=inf"], True, "burst_s"),
     ("param_zero_where_above_zero", ["--param", "burst_s=0"], True, "burst_s"),
     ("param_zero_walks", ["--param", "approach_walks=0"], True, "approach_walks"),
     ("param_negative_distance", ["--param", "reach_px=-1"], True, "reach_px"),
-    ("param_retry_wait_s_is_the_specs", ["--param", "retry_wait_s=8"], True, "retry_wait_s"),
+    ("param_retry_wait_s_is_the_specs", ["--param", "retry_wait_s=2"], True, "retry_wait_s"),
     ("param_retry_wait_s_any_value", ["--param", "retry_wait_s=9"], True, "retry_wait_s"),
+    ("param_exact_px_zero", ["--param", "exact_px=0"], True, "exact_px"),
     ("param_name_twice", ["--param", "reach_px=5", "--param", "reach_px=6"], True, "reach_px"),
     ("param_without_equals", ["--param", "reach_px"], True, "must be NAME=VALUE"),
 ]
@@ -248,11 +249,18 @@ def test_5_the_trips_refusal_says_the_ruled_words(rig, capsys):  # RUNE250-U27-D
                                        "(the folder is named after the second the run starts)\n")
 
 
-@pytest.mark.parametrize("value", ["8", "9"])
+@pytest.mark.parametrize("value", ["2", "9"])
 def test_5_the_retry_wait_refusal_says_the_ruled_words(rig, capsys, value):  # RUNE250-U27-D1
     assert rig.main("--param", f"retry_wait_s={value}") == 2
     assert capsys.readouterr().err == ("error: --param retry_wait_s cannot be changed: "
-                                       "the rune design fixes the wait after a failed solve at 8 s\n")
+                                       "the rune design fixes the wait after a failed solve at 2 s\n")
+
+
+@pytest.mark.parametrize("value", ["0.5", "3"])
+def test_params_refuse_unreached_wait_s(rig, capsys, value):  # Hong's number too (H193)
+    assert rig.main("--param", f"unreached_wait_s={value}") == 2
+    assert capsys.readouterr().err == ("error: --param unreached_wait_s cannot be changed: the rune design fixes the "
+                                       "wait after a rune that was not reached at 0.5 s\n")
 
 
 def test_5_an_argparse_error_returns_2_and_never_raises(rig, capsys):
@@ -269,7 +277,9 @@ ACCEPTED = [  # every one of these passes the usage checks, so a run that is not
     pytest.param(["--param", "reach_px=0", "--param", "same_platform_px=0", "--param", "outcome_spot_px=0"],
                  id="distances_take_zero"),
     pytest.param(["--param", "reach_px=5", "--param", "burst_s=2", "--param", "panel_wait_s=1e-3",
-                  "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3"], id="int_and_float_fields"),
+                  "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3", "--param", "exact_px=1"],
+                 id="int_and_float_fields"),
+    pytest.param(["--param", "reach_px=6.5"], id="reach_px_takes_a_decimal"),
     pytest.param(["--param", f"gone_frames={10 ** 400}"], id="a_huge_whole_number_is_not_a_float_overflow"),
     pytest.param(["--laps", "1", "--minutes", "0.5", "--seed", "7", "--class", "kanna", "--record"],
                  id="the_walks_own_options"),
@@ -395,7 +405,7 @@ def test_6c_the_param_values_are_the_extras_params_and_overrides_with_the_stampe
     assert rig.main("--param", "reach_px=5", "--param", "panel_wait_s=1.5", "--param", "rune_dy_px=-4") == 5
     [(params, overrides, trips)] = built
     assert overrides == {"reach_px": 5, "panel_wait_s": 1.5, "rune_dy_px": -4}
-    assert [type(v) for v in overrides.values()] == [int, float, int]
+    assert [type(v) for v in overrides.values()] == [float, float, int]
     assert params == RuneParams(reach_px=5, panel_wait_s=1.5, rune_dy_px=-4)
     assert trips == rig.trips
 
@@ -933,8 +943,8 @@ def test_17_importing_run_and_runtime_loads_no_capture_model_or_vision_module():
 # `stop.json` rune keys (`rune_trips`, `rune_ended_by`, `run_end_ns`) are piece e's (RUNE252-U29a; Ruling [local]
 # RUNE251-U28-D2KEYS).
 
-FAR_RUNES = ((90, 57), (120, 57), (70, 57))  # floor icons (test_trip.py's FLOOR_RUNE first): ground 3 px below each
-UNLINKED_RUNE = (150, 10)  # test_trip.py's T1 rune: ground (150, 13), a point no link of the FF2 map reaches
+FAR_RUNES = ((90, 56), (120, 56), (70, 56))  # floor icons (test_trip.py's FLOOR_RUNE first): ground 4 px below each
+UNLINKED_RUNE = (150, 9)  # test_trip.py's T1 rune: ground (150, 13), a point no link of the FF2 map reaches
 
 
 def _xy(pos) -> str:
@@ -943,7 +953,7 @@ def _xy(pos) -> str:
 
 def _show_rune(monkeypatch, sim, where: tuple[int, int], place=None, then=None) -> list:
     """Rune 1 shows (present, first seen now) at the hook after leg `where` = (lap, leg), just before the rotation looks:
-    at `place(read)`, `read` being where the walker would read the character then, or at `read` itself (in reach: |dy|
+    at `place(read)`, `read` being where the walker would read the character then, or 1 px above `read` (in reach: |dy|
     3 from its ground point, the `same_platform_px` edge, as test_trip.py's IN). `then()` runs after it is added.
     Returns `[(pos, read, plays)]`: the rune's position, that read and the link's play count at that moment."""
     original = RuneRotation.__call__
@@ -953,7 +963,7 @@ def _show_rune(monkeypatch, sim, where: tuple[int, int], place=None, then=None) 
         if (ev.lap, ev.leg) == where and not shown:
             now = sim.clock.now_ns()
             read = read_of(sim.world.position_at(now), sim.world.params)  # no rng draw, unlike the source's read
-            pos = read if place is None else place(read)
+            pos = (read[0], read[1] - 1) if place is None else place(read)  # ground 4 px below: |dy| 3
             shown.append((pos, read, sim.link.plays))
             sim.watches[0].add(now, RuneSighting(1, pos, now, now, True, 0, None))
             if then is not None:
@@ -1002,7 +1012,7 @@ def _stopped_after(legs: list[dict], where: tuple[int, int]) -> None:
 
 def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeypatch, capsys):
     """Plan test 8b (PC201-FIX I1, PC202-FIX I-A): rune 1 shows in reach where the last leg of `--laps 1` ends (T, the
-    last hook) and rune 2, at another place, from T + 3 s, inside the trip's 8 s retry wait after attempt 1 failed;
+    last hook) and rune 2, at another place, from T + 1 s, inside the trip's 2 s retry wait after attempt 1 failed;
     the wait finds rune 2, a new rune number, so rune 1 is gone (R9) and the script's SOLVED is never asked for. No
     hook follows, so rune 2 is never tripped: `rune_trips` holds rune 1 only, `rune_sightings` both, rune 2 first seen
     no later than `run_end_ns`; exit 0, `rune_ended_by` and `trigger_ns` null."""
@@ -1011,7 +1021,7 @@ def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeyp
 
     def rune_2() -> None:
         [(pos, read, plays)] = shown
-        t_ns = sim.clock.now_ns() + 3_000_000_000
+        t_ns = sim.clock.now_ns() + 1_000_000_000
         added.append((next(p for p in FAR_RUNES if p != tuple(pos)), t_ns))
         sim.watches[0].add(t_ns, RuneSighting(2, added[0][0], t_ns, t_ns, True, 0, t_ns - 1_000_000_000))
 
@@ -1315,8 +1325,8 @@ def test_13d_a_trips_no_route_after_the_last_leg_of_laps_1_exits_14_not_0(sim, m
     legs = _lines(sim.out / "legs.jsonl")
     assert (legs[-1]["lap"], legs[-1]["leg"]) == (1, last)
     out = capsys.readouterr().out
-    [plain] = [line for line in out.splitlines() if line.startswith("[err] rune 1 at (150, 10): the map has no route")]
-    _in_order(out, [f"rune 1 at (150, 10): trip starts after leg (1, {last})", plain,
+    [plain] = [line for line in out.splitlines() if line.startswith("[err] rune 1 at (150, 9): the map has no route")]
+    _in_order(out, [f"rune 1 at (150, 9): trip starts after leg (1, {last})", plain,
                     f"rune 1 attempt 1: no_route (no path from {_xy(read)} to (150, 13))", "stopped: no_route"])
 
 

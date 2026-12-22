@@ -77,7 +77,7 @@ Where the plan is silent:
   `--laps`, `--minutes`, `--seed`) say what `walk.py` says, with "the rune run" for "walk" in the first; the `--param`
   refusals each name the argument they refuse and say why (`_parse_params`); the trips folder refusal names the folder.
 - The `--param` checks run after `--seed` and before the `--out` checks (they need no file); an item is checked in this
-  order: the `NAME=VALUE` form, the name, `retry_wait_s`, a repeated name, the value, its range. The value is parsed as
+  order: the `NAME=VALUE` form, the name, the two fixed waits, a repeated name, the value, its range. The value is parsed as
   the type of the field's default (`int` or `float`), so `int("2.5")` fails and `float("nan")` and `float("inf")` are
   refused as not finite.
 - The trips folder is `_TRIPS_ROOT / <the stamp>`, the stamp `_RUNS_ROOT`'s default `--out` uses, whatever `--out` is.
@@ -131,10 +131,11 @@ _countdown_s = 5.0
 _WATCH_PERIOD_S = 1.0  # wall time between the rune watch's looks
 
 # --param: the fields that take 0 (reach_px, same_platform_px and outcome_spot_px are distances, 0 is "dead on"), the one
-# that takes any value (a signed offset), and the one the spec fixes (specC:L15; N4 B14). Every other field is above 0.
+# that takes any value (a signed offset), and the two that Hong's ruling fixes (H193; N4 B14), each with the words that
+# name its wait in the refusal. Every other field is above 0.
 _ZERO_OK = frozenset({"reach_px", "same_platform_px", "outcome_spot_px"})
 _ANY_VALUE = frozenset({"rune_dy_px"})
-_FIXED = "retry_wait_s"
+_FIXED = {"retry_wait_s": "after a failed solve", "unreached_wait_s": "after a rune that was not reached"}
 
 
 # ---- seams (tests monkeypatch these) ----------------------------------------------------------------------------------
@@ -407,7 +408,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, default=None, help="run folder (default data/runes/runs/<UTC stamp>)")
     parser.add_argument("--record", action="store_true", help="accepted for older commands; every run records")
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
-                        help="set a RuneParams field for this run (repeatable; retry_wait_s cannot be set)")
+                        help="set a RuneParams field for this run (repeatable; retry_wait_s and "
+                             "unreached_wait_s cannot be set)")
     return parser
 
 
@@ -423,8 +425,9 @@ def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | N
             return {}, f"--param {item!r} must be NAME=VALUE"
         if name not in names:
             return {}, f"--param {name}: not a rune parameter (the names are {', '.join(names)})"
-        if name == _FIXED:
-            return {}, f"--param {name} cannot be changed: the rune design fixes the wait after a failed solve at {getattr(defaults, name):g} s"
+        if name in _FIXED:
+            return {}, (f"--param {name} cannot be changed: the rune design fixes the wait {_FIXED[name]} at "
+                        f"{getattr(defaults, name):g} s")
         if name in overrides:
             return {}, f"--param {name} given more than once"
         kind = type(getattr(defaults, name))

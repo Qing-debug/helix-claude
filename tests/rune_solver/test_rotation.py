@@ -44,8 +44,8 @@ from src.rune_solver.watch import RuneSighting
 
 REPO = Path(__file__).resolve().parents[2]
 READ_CAP = 20
-POS_1 = (90, 57)  # C15's floor icon
-POS_2 = (120, 57)  # another place: a new rune number (R8)
+POS_1 = (90, 56)  # C15's floor icon
+POS_2 = (120, 56)  # another place: a new rune number (R8)
 STOPS = (O.STOPPED, O.LINK_DOWN, O.BAD_MINIMAP, O.NO_ROUTE)  # BAD_MINIMAP: H150; NO_ROUTE: H157
 
 
@@ -258,9 +258,9 @@ NO_CLASS = "no character class selected"
 
 def line_4c(*, no_key: bool) -> str:
     """C18b rule 4's line c for rune 1 at POS_1 with a trip graph that could not be built, word for word."""
-    return ("rune 1 at (90, 57): the rune's ground point, (90, 60), could not be added to the map's routes "
+    return ("rune 1 at (90, 56): the rune's ground point, (90, 60), could not be added to the map's routes "
             f"({NO_CLASS}); the run stops here" + (", and no key was pressed for this rune" if no_key else "")
-            + ". (90, 57) is the centre of the rune's icon on the minimap, and (90, 60) is where the bot takes the "
+            + ". (90, 56) is the centre of the rune's icon on the minimap, and (90, 60) is where the bot takes the "
             "rune to stand on the ground.")
 
 
@@ -425,7 +425,7 @@ def sim12(ff2: FF2, monkeypatch, *, hooked: bool = True, fail_build: int = 0, re
 
 
 def test_12_a_rune_trip_between_two_legs_on_the_simulator(ff2, monkeypatch):
-    """Plan test 12 with H157's amendment: rune 1 shown at (90, 57) from the end of leg (1, 2) and `present=False` once
+    """Plan test 12 with H157's amendment: rune 1 shown at (90, 56) from the end of leg (1, 2) and `present=False` once
     the trip ends → exactly one trip, run after leg (1, 2)'s record is written, which walks to the rune (keys sent)
     and ends SOLVED; the next record is leg (1, 3); the sink holds only rotation legs (hard rule 6); `run` completes
     its `max_laps`; the map's graph, its `node_map` and the legs after the trip are as in a run with no trip."""
