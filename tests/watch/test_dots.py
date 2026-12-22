@@ -483,3 +483,10 @@ def test_map_art_filling_a_corner_is_not_a_dot():
     img = frame()
     box(img, 0, 0, 6, 6, STRANGER_RGB)
     assert find_dots(img) == []
+
+
+def test_a_block_of_colour_that_fills_the_picture_is_not_a_dot():
+    # Every direction leaves the picture before it meets anything, so no direction shows a frame.
+    img = np.empty((9, 9, 3), np.uint8)
+    img[:] = STRANGER_RGB
+    assert find_dots(img) == []
