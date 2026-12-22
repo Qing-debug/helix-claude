@@ -413,10 +413,10 @@ class _TimedModels:
         return self._run("arrow", picture)
 
 
-@pytest.mark.parametrize(("second", "warned"), [((0.10, 0.19), False), ((0.10, 0.21), True)])
-def test_warm_up_runs_each_model_twice_and_warns_when_the_second_run_is_slow(second, warned):
+@pytest.mark.parametrize(("second", "warned"), [((0.29, 0.50), False), ((0.31, 0.10), True)])
+def test_warm_up_runs_each_model_twice_and_warns_when_the_panel_model_is_slow(second, warned):
     """The first run of a model is slow and must not be the one that reads a rune's panel; what counts for the farm's
-    0.7 s is the second run of both, 0.3 s (DES-B5a 2.4)."""
+    0.7 s is the panel model's second run, 0.3 s: the farm is told before the arrow model runs (DES-B5a 2.4)."""
     models = _TimedModels((1.5, 0.5, *second))
     lines = REAL_WARM_UP(models, models, now_s=lambda: models.now).unwrap()  # type: ignore[arg-type]
     assert models.shapes == [("panel", (1080, 1920, 3)), ("arrow", (1080, 1920, 3))] * 2
@@ -424,8 +424,8 @@ def test_warm_up_runs_each_model_twice_and_warns_when_the_second_run_is_slow(sec
                         f"and {second[1]:.2f} s", False)
     assert [is_error for _, is_error in lines[1:]] == ([True] if warned else [])
     if warned:
-        assert lines[1][0] == ("warning: reading one rune picture takes 0.31 s on this PC (more than 0.3 s), so the "
-                               "rune panel is noticed late")
+        assert lines[1][0] == ("warning: looking for the rune panel takes 0.31 s a picture on this PC (more than 0.3 s), "
+                               "so a farm run may take the panel for an unknown window and stop")
 
 
 @pytest.mark.parametrize(("answers", "text"), [((Failure("no memory"),), "panel model: no memory"),

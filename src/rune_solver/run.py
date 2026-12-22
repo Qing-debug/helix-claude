@@ -133,7 +133,9 @@ _CHARACTER = _REPO / "assets" / "chr"  # the watch's dot: the same icon and mask
 _countdown_s = 5.0
 _WATCH_PERIOD_S = 1.0  # wall time between the rune watch's looks
 _WARM_SHAPE = (1080, 1920, 3)  # the black picture both models run on before the run: a whole monitor
-_SLOW_READ_S = 0.3  # both models' second run together: a farm must hear of the panel within 0.7 s of its first picture
+_SLOW_PANEL_S = 0.3  # the panel model's second run. A farm must hear of the panel within 0.7 s of its first picture, and at
+#   worst that takes two runs of this model (one picture just before the panel, one with it) and `panel_poll_s`, 0.05 s;
+#   the arrow model runs after the farm was told
 
 # --param: the fields that take 0 (reach_px, same_platform_px and outcome_spot_px are distances, 0 is "dead on"), the one
 # that takes any value (a signed offset), and the two that Hong's ruling fixes (H193; N4 B14), each with the words that
@@ -212,8 +214,8 @@ def _load_detectors() -> Result[tuple[PanelDetector, ArrowDetector], str]:
 def _warm_up(panel: PanelDetector, arrow: ArrowDetector, now_s: Callable[[], float] = time.perf_counter
              ) -> Result[tuple[tuple[str, bool], ...], str]:
     """Runs both models twice on a black picture (DES-B5a 2.4), so the slow first run of each is not the one that reads
-    a rune's panel. The console lines to print, each with its error flag: the times, and a warning when the second runs
-    are slow. A `Failure` names the model that cannot run at all."""
+    a rune's panel. The console lines to print, each with its error flag: the times, and a warning when the panel model's
+    second run is slow. A `Failure` names the model that cannot run at all."""
     black = np.zeros(_WARM_SHAPE, np.uint8)
     took: list[float] = []
     for name, model in ((("panel", panel.find), ("arrow", arrow.boxes)) * 2):
@@ -224,10 +226,9 @@ def _warm_up(panel: PanelDetector, arrow: ArrowDetector, now_s: Callable[[], flo
             return Failure(f"{name} model: {ran.failure()}")
     lines = [(f"rune models ready: first run {took[0]:.2f} s (panel) and {took[1]:.2f} s (arrows), "
               f"second run {took[2]:.2f} s and {took[3]:.2f} s", False)]
-    read_s = took[2] + took[3]
-    if read_s > _SLOW_READ_S:
-        lines.append((f"warning: reading one rune picture takes {read_s:.2f} s on this PC (more than {_SLOW_READ_S:g} s), "
-                      "so the rune panel is noticed late", True))
+    if took[2] > _SLOW_PANEL_S:
+        lines.append((f"warning: looking for the rune panel takes {took[2]:.2f} s a picture on this PC (more than "
+                      f"{_SLOW_PANEL_S:g} s), so a farm run may take the panel for an unknown window and stop", True))
     return Success(tuple(lines))
 
 
