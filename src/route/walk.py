@@ -12,8 +12,9 @@ walk with MapleStory in front (RT-FIX-1, H82; the CLI does not relaunch itself, 
 for 10 s in a row: it stopped updating, or the character's dot could not be found on it (H152); `stop.json`
 reason `capture_broken` when Helix's screen capture had stopped working then and starting it again had not brought it
 back (H156, CAPRST241-D1) · 13 the character did not
-reach a stop in 3 tries in a row (each a leg that sent keys and ran out of its 20 s; H153). 8 is the live link check's
-own code, never `main`'s.
+reach a stop in 3 tries in a row (each a leg that sent keys and ran out of its 20 s; H153) · 15 another player was seen
+on the minimap, so the walk ended (H164; `stop.json` reason `other_player`). 8 is the live link check's own code, never
+`main`'s.
 
 `main` checks its arguments (exit 2 before anything starts), then that the process is elevated (RT-FIX-1, H82; if it is
 not it prints `runtime.NOT_ELEVATED_CLI_TEXT` and returns 11, whatever `HELIX_NO_ELEVATE` says: a relaunch would take the
