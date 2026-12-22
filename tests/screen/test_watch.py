@@ -253,6 +253,21 @@ def test_covered_hp_bar_makes_hud_unseen(name):
     assert state.game_box[:2] == AT
 
 
+def test_what_anchored_needs():
+    """The minimap, the landmark and the HP: the state says so, and `look` is told the same."""
+    no_landmark = hud.picture(UNCOVERED)
+    x1, y1, x2, y2 = LAYOUT.landmark_box
+    no_landmark[y1:y2, x1:x2] = 0
+    finder = ScriptedFinder()
+    watch = new_watch(windows=finder)
+    states = [watch.step(frame(game, n, dy=dy)) for n, (game, dy) in enumerate([
+        (UNCOVERED, SMALL), (UNCOVERED, None), (no_landmark, SMALL), ("wb-00255", SMALL), (UNCOVERED, SMALL)])]
+    assert [(s.minimap_seen, s.hud_seen, s.hp is not None) for s in states] == [
+        (True, True, True), (False, True, True), (True, False, True), (True, False, False), (True, True, True)]
+    assert [s.anchor_ok for s in states] == [True, False, False, False, True]
+    assert finder.anchored == [cut.anchored for cut in finder.cuts] == [s.anchor_ok for s in states]
+
+
 @pytest.mark.parametrize("at", [(-30, 228), (443, 400), (700, 228)])
 def test_half_off_screen_is_not_anchored(at):
     screen = np.zeros((1080, 1920, 3), np.uint8)
@@ -504,6 +519,15 @@ def test_stop_twice_and_from_callback(live):
     watch.stop()
 
 
+def test_picture_that_comes_with_the_stop_is_left():
+    shared, reader = SharedFrame(), Reader()
+    watch = new_watch(shared, reader=reader)
+    LostTracker(shared).publish_screen(frame(UNCOVERED, 1))
+    watch.stop()
+    assert watch._turn(None) is None
+    assert (reader.states, reader.beats, watch.latest()) == ([], 0, None)
+
+
 def test_stop_does_not_wait_for_a_picture(live, monkeypatch):
     monkeypatch.setattr(watch_module, "PICTURE_WAIT_S", 1000.0)
     watch, _, _ = live()
@@ -537,6 +561,7 @@ def test_start_refused_when_period_is_off():
     assert watch.start().failure() == "the whole-monitor picture is switched off"
     shared.screen_period_s = 0.2                                           # a refused start may be tried again
     assert is_successful(watch.start())
+    assert (watch._thread.name, watch._thread.daemon) == ("hud-watch", True)
     assert watch.start().failure() == "the HUD watch can be started only once"
     watch.stop()
     assert watch.start().failure() == "the HUD watch can be started only once"
