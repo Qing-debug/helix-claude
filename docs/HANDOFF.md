@@ -33,7 +33,7 @@ The user wanted **all of Phase 1 designed up front so they can set Claude off an
 
 Already reflected in the vision/specs unless noted:
 
-- **Autonomy while away:** live keystrokes into a test window (including to the paired ESP32) only while MapleStory is NOT running (check it is not running before sending keys); **no running the bot in the game while the user is away** (the early bot would look more bot-like — no attacking, rough timing — and a flagged account gets lie detectors it would fail); may compile and flash the ESP32 whenever needed.
+- **Autonomy while away:** live keystrokes into a test window (including to the paired ESP32) only while MapleStory is NOT running (before sending keys, Hong says in this session that it is closed, H66; if he has not said so, ask him; never list running programs, H56); **no running the bot in the game while the user is away** (the early bot would look more bot-like — no attacking, rough timing — and a flagged account gets lie detectors it would fail); may compile and flash the ESP32 whenever needed.
 - **Git:** one branch per feature, pushed to `origin`; merge rule as in item 7 above. Written into each spec's Shipping section.
 - **Reliability targets:** Claude sets a number per feature, records it in that spec, and the user can override later. Written into each spec.
 - **Firmware** copied into this repo and flashed from there; the user's sketchbook copy stays untouched.

@@ -38,12 +38,8 @@ ESPTOOL=$(ls -d ~/AppData/Local/Arduino15/packages/esp32/tools/esptool_py/*/ | t
 FQBN=esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc
 ```
 
-Before anything that flashes, resets, monitors or connects, check that MapleStory is not running. If this prints
-anything, stop:
-
-```powershell
-Get-Process | Where-Object { $_.ProcessName -match 'maple' } | Select-Object ProcessName, Id
-```
+Before anything that flashes, resets, monitors or connects, Hong says in this session that MapleStory is closed
+(H66). If he has not said so, ask him. Never list running programs (H56).
 
 ## Port lookup (re-run before each flash, monitor or reset)
 
@@ -157,7 +153,7 @@ board until the default build is flashed over it. This `--build-property` form i
 
 ## Pairing
 
-Run with MapleStory closed (see the check above) and the board on USB. The board's BLE address is
+Run with MapleStory closed (see the rule above) and the board on USB. The board's BLE address is
 `10:20:BA:4E:27:71` (`0x1020BA4E2771`). Python reaches the custom characteristics only after pair, reset, reconnect,
 not straight after a fresh pair (the spec's "Constraints and facts", Helix `ISSUES.md` #4; root cause not investigated).
 

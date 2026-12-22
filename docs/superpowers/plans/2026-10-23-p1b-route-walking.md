@@ -1531,10 +1531,11 @@ def main(argv: list[str] | None = None) -> int
 - [ ] **Live link check (MapleStory closed; Windows, board paired).** With the game closed there is no minimap, so
   the default `_wait_first_frame` fails (exit 3) before `connect`; this check patches the seams instead.
   This check sends real keys, so it refuses to run while MapleStory runs (PB-B19), the way Feature A's `probe`,
-  `soak` and `session_starts` do. They all call `soak.maple_check()` (`src/input/harness/soak.py:518`; it returns
-  `(ok, text)` and is not ok if any process image name contains "maple", any case, or the `tasklist` list cannot be
-  read), at `probe.py:1003` (and `:1065`), `soak.py:554` and `session_starts.py:155`. Reuse it; do not write another
-  check.
+  `soak` and `session_starts` do. Before it, Hong says in this session that MapleStory is closed (H66); if he has not
+  said so, ask him; never list running programs (H56). The tools all call `soak.maple_check()`
+  (`src/input/harness/soak.py`; it returns `(ok, text)` and, since H60, asks "Is MapleStory closed? y/n" instead of
+  reading the program list). Reuse it; do not write another check. The process lists in the guard texts below are the
+  old check's, kept as history.
   Each attempt uses a fresh folder `A = data/route/linkcheck/<UTC stamp>` (the listener appends to `keys.jsonl`,
   so a retry in the same folder would mix runs).
   0. Before the listener starts (it blocks the bot keys system-wide, so nothing may be running yet), run the guard
