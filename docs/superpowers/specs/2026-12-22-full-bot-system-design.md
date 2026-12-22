@@ -1,7 +1,7 @@
 # Full Kanna farming bot: top-level system design (DES-A)
 
 Status: top layer of a top-down design, written 2026-12-22 on branch `p2-design`, based on code commit `eb2df2a` (`p2-bot`).
-Corrected the same day after the review `DES-A-R` and the adjudication `ADJ267`. The names the subsystems share are in §4.11.
+Corrected the same day after the reviews `DES-A-R` and `DES-A-R2` and the adjudications `ADJ267` and `ADJ268`. The names the subsystems share are in §4.11.
 Readers: agents that write the subsystem designs (DES-B), the plans and the code. This file fixes what each subsystem
 promises the others. It does not design the inside of any subsystem.
 
@@ -11,20 +11,20 @@ promises the others. It does not design the inside of any subsystem.
 |---|---|---|---|
 | 1 | 48 | Feature list | every feature with phase, state today and mania.bot counterpart |
 | 2 | 89 | Architecture | where the farming loop sits, diagrams, threads, camera ownership, packages: 2.1 L91, 2.2 L100, 2.3 L148, 2.4 L214, 2.5 L248 |
-| 3 | 277 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L279, 3.2 L324, 3.3 L373 |
-| 4 | 418 | Contracts | types and promises per subsystem: 4.1 L426, 4.2 L448, 4.3 L471, 4.4 L486, 4.5 L531, 4.6 L553, 4.7 L619, 4.8 L639, 4.9 L650, 4.10 L660, 4.11 L687 |
-| 5 | 998 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
-| 6 | 1050 | In-game measurement plan | what must be measured in the game, how, for which phase |
-| 7 | 1079 | Phases | phases with gates |
-| 8 | 1104 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L1106, 8.2 L1129 |
-| 9 | 1147 | Subsystem designs to write next | DES-B1 to B9 with sizes and order |
-| 10 | 1167 | Risks and open facts | risks and open facts O1 to O20: 10.1 L1169, 10.2 L1187 |
+| 3 | 294 | The run loop | a run from start to end, order of priority, runes with time budget: 3.1 L296, 3.2 L341, 3.3 L390 |
+| 4 | 442 | Contracts | types and promises per subsystem: 4.1 L450, 4.2 L486, 4.3 L509, 4.4 L524, 4.5 L569, 4.6 L600, 4.7 L670, 4.8 L691, 4.9 L702, 4.10 L714, 4.11 L754 |
+| 5 | 1092 | Keyboard focus with nobody at the PC | how the game gets the focus without asking Windows |
+| 6 | 1154 | In-game measurement plan | what must be measured in the game, how, for which phase |
+| 7 | 1184 | Phases | phases with gates |
+| 8 | 1210 | Decisions this design rests on or changes | decisions relied on and changed: 8.1 L1212, 8.2 L1240 |
+| 9 | 1260 | Subsystem designs to write next | DES-B1 to B9 with sizes and order |
+| 10 | 1280 | Risks and open facts | risks and open facts O1 to O20: 10.1 L1282, 10.2 L1301 |
 
 **Source keys.** Every fact carries one of these. `R1a` to `R1g`, `R2a`, `R2b` and `INT1` are the research and
 integration notes in `.superpowers/orchestrator/2026-12-22-full-bot/notes/` (`R1a-mania.md`, `R1b-farming.md`,
-`R1c-kanna.md`, `R1d-anticheat.md`, `R1f-capabilities.md`, `R1g-screen.md`, `R2a-game.md`, `R2b-kanna-mania.md`, `INT1.md`); `DES-A-R` and `ADJ267` are the review and the adjudication of this file, in the same folder. R2a and R2b win where they differ from R1b and R1c (R1b §5e on the Lie Detector is wrong, R2b §7 corrects R1c); a section follows as `R1b §2.4`.
-`H…` is a heading in `docs/decisions.md`; H168 to H179 are not in that file yet and stand in that run's
-`ledger-run.md` and `ledger-R.md`. `file:line` is the code at `eb2df2a`. `[inference]` is this design's own deduction.
+`R1c-kanna.md`, `R1d-anticheat.md`, `R1f-capabilities.md`, `R1g-screen.md`, `R2a-game.md`, `R2b-kanna-mania.md`, `INT1.md`); `DES-A-R`, `DES-A-R2`, `ADJ267` and `ADJ268` are the reviews and adjudications of this file and `R0` the weighing of Hong's open questions, in the same folder. R2a and R2b win where they differ from R1b and R1c (R1b §5e on the Lie Detector is wrong, R2b §7 corrects R1c); a section follows as `R1b §2.4`.
+`H…` is a heading in `docs/decisions.md`; H160 to H197 are being written into it on branch `p2-docs`; until that is merged they stand in that run's
+`ledger-run.md`, `ledger-R.md` and `ledger-DES.md`. `file:line` is the code at `eb2df2a`. `[inference]` is this design's own deduction.
 `[first value]` is a number nobody has measured or published: it is a named parameter and its measurement is in section 6.
 
 **Words.** A *stop* (noun, in a route) is a blue node of the map's rotation (`src/controller/map_format.py`). To avoid a
@@ -60,7 +60,7 @@ Priorities: **P1** to **P4** are the phases of §7. "Not planned" has its reason
 | F6 | HP and MP potions | The character does not die for want of a potion | P1 | Missing (R1f §2) | Not documented by mania (R1a §2); parity does not cover it |
 | F7 | Run end on F12 | F12 releases all keys at once | P1 | Exists: `src/route/runtime.py:82` | Start/Stop hotkey |
 | F8 | Run end on human input | Touching the mouse or keyboard ends the run (H169) | P1 | Missing: no mouse hook, no input-device watch in `src/` (grep for the raw input, mouse hook and last-input names found only the F12 and harness keyboard hooks) | none |
-| F9 | Run end on a Lie Detector or any unknown window | The bot lets go of the keys within about 1.5 s, says why, makes a sound on the PC and refuses every unattended start until a person has looked at the game (H172, H5, §4.6) | P1, a gate item | Missing on every branch (R1f §2). The game does have a Lie Detector (R2a §0) | Lie detector: detect, alert, solve. Helix never solves |
+| F9 | Run end on a Lie Detector or any unknown window | The bot lets go of the keys within about 1.5 s, says why, makes a sound on the PC and refuses every unattended start until the end has been looked at and cleared (H172, H5, §4.6, point 3) | P1, a gate item | Missing on every branch (R1f §2). The game does have a Lie Detector (R2a §0) | Lie detector: detect, alert, solve. Helix never solves |
 | F10 | Other players | A player on the map ends the run after 2 s, in farm runs and plain walks (Hong, 2026-12-14; H164). This matters now: at level 53 the maps are mostly shared, and even a private copy takes up to 4 players (R2a §9) | P1 | Detection built on `p1d-detect` (unmerged); it never ends a run by design (R1f §3.8) | Max Others, CC Delay |
 | F11 | Death | P1: the run ends with "died". P3: revive by holding the interact key (R2a §4), get back from town, go on, with a limit | P1 / P3 | Missing | Auto Revive, CC After Death |
 | F12 | Run end when nothing is gained | Ends when no EXP comes for a set time | P1 | Missing | Stop on No Exp |
@@ -175,7 +175,7 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
 {thread: capture}      [object: capture loop] ──11 publish(frame, frame_ns)──▶ [object: shared : SharedInfo]   returns None
 {thread: hud-watch}    [object: hud : HudWatch] ──12 on_state(state=state)──▶ [object: rules : WatchRules]   returns None
                           └─ inside: 12a report(cause=StopCause.DIED, detail=text) ▶ [object: safety : SafetyMonitor]   returns None (only when a rule of §4.6 fires)
-{thread: watch}        [object: players : Watcher] ──13 on_event(event=PresenceEvent(kind="joined", ...))──▶ [object: rules : WatchRules]   returns None
+{thread: watch}        [object: players : Watcher] ──13 on_presence(event=PresenceEvent(kind="joined", ...))──▶ [object: rules : WatchRules]   returns None   (the Watcher was built with on_event=rules.on_presence)
                           └─ inside: 13a report(cause=StopCause.OTHER_PLAYER, detail=text) ▶ [object: safety]   returns None
 {thread: human-input}  [object: human : HumanInputWatch] ──14 report(cause=StopCause.HUMAN_INPUT, detail=device kind)──▶ [object: safety]   returns None
 {thread: F12 hook}     [object: stop_control : StopControl] ──15 on_stop()──▶ [object: session]
@@ -198,7 +198,7 @@ Key: `[object: name : Class]` is an instance; `method()` is a call; `{thread: na
                  └─ wait_lock(ms=choice.skill.lock_ms)                      returns False when the run ends meanwhile
 2   [object: farm_extras : FarmExtras].prepare()
         ├─ load_profile(path=profile_path)          returns Result[Profile, str] → stored as profile
-        ├─ kit_for(kit=KANNA_KIT, profile=profile)  returns Result[ActiveKit, str] → stored as kit
+        ├─ kit_for(kit=KITS[profile.class_key], profile=profile)  returns Result[ActiveKit, str] → stored as kit
         └─ rune.prepare()                           returns Result[None, str]
 3   [object: farm_extras : FarmExtras].ready()
         └─ run_start_checks(p=StartParts(...))      returns Result[FarmPlan, StopReport] → stored as plan   (steps a to e of §3.1, src/farm/start.py)
@@ -253,7 +253,7 @@ and is touched on `route-run` only. Other threads get immutable snapshots.
 |---|---|---|---|
 | `src/screen/` | the whole package: types, HUD readers, overlay finder, `HudWatch`, picture recorder | nothing (a leaf) | everything else |
 | `src/watch/` | comes with `p1d-detect`; gains the `beat` callback | nothing (a leaf) | everything else |
-| `src/classes/` | `kit.py` (types) and `kanna_kit.py` (data) | nothing (contract b) | everything else |
+| `src/classes/` | `kit.py` (types), `kanna_kit.py` (data) and `kits.py` (class key to kit) | nothing (contract b) | everything else |
 | `src/input/` | §4.4 | nothing (contract a) | everything else |
 | `src/profile/` | the whole package: `Profile`, reader and writer, `ActiveKit` | `src.classes`, and of `src.input` only the module `protocol` (for `Key`) | everything else |
 | `src/rune_solver/` | `policy.py`, the bounded visit, `RuneHooks` (§4.5) | as today | `src.farm`, `src.screen`, `src.watch`, `src.profile`, `src.gui`, `src.main` |
@@ -326,7 +326,7 @@ Arming comes before focus because H169 allows keys only while a watch for a pers
 `FarmExtras.on_stop()` itself calls `InputLayer.release_all()`, and every wait inside `ready()` looks at the stop flag.
 
 **An unattended start also needs a look by the agent that starts it.** In the 5 minutes [first value] before the start the agent looks at one picture of both monitors: no lock screen, administrator prompt, message box or full-screen remote window, no Claude Code
-question waiting for an answer, and no window over the game. The start command takes the time of that look and refuses an older one; the picture of both monitors is not kept, because it can show Hong's windows. This look also covers what the
+question waiting for an answer, no window over the game, and the pet is out. The start command takes the time of that look and refuses an older one; the picture of both monitors is not kept, because it can show Hong's windows. This look also covers what the
 unknown-window rule cannot: a window that was already open when the run started (§4.1).
 
 **The run.**
@@ -349,7 +349,7 @@ thing that applies; after acting, the next decision point starts again from the 
 - *Budget of a stop.* `choose()` returns `None` when the stop's budget is used: the number of attacks in the stop's entry in the farm file, plus, at the stop with the most spawn points only, the attacks that fill up the wave (Pace, below). Rows 4 to 6 together
   take at most `STOP_MAX_S` = 10 s per stop [first value]; time spent in rows 1 to 3 does not count.
 - *Rows 0 to 2* are looked at in every turn. *Row 6* comes once, after the last attack.
-- *After a rune visit* the loop ends at once, because she no longer stands at the stop.
+- *After a rune visit* the loop ends, because she no longer stands at the stop: at once, or after a solve once the walk to stop 1 and the wait there are over (§3.3, point 9).
 - *After a leg that did not reach its stop* (`ev.record.outcome` is `TIMED_OUT`; the walker calls the hook then too) rows 5 and 6 are left out.
 
 | Rank | What | Condition | Action | Where |
@@ -376,7 +376,7 @@ the newest `HudState` says `dead == False` and shows no unknown window, also ins
 | Walking, attacking, casting | usually 0.7 s, at worst about 3 s | one move: reaction wait, schedule, settle of 0.15 to 2.0 s |
 | Leaving a rope | up to three moves | the hook is not called on a rope move (§2.2) |
 | Rune visit: walking, waiting, just before the interact key | as while walking | `between_moves` in the trip's walker, and the `idle` callback (§4.5) |
-| Rune visit: from the interact key to the outcome | about 7 s, at worst 8 s | 2.0 s panel, 1.2 s burst, up to 1 s until the guard has two pictures newer than the burst (§4.5), about 1 s of arrow keys, 3.0 s outcome. No other key may go out while the panel is open. This is why row 2 drinks at 80 % before a try |
+| Rune visit: from the interact key to the look after the step away | about 8.5 s, at worst 9.5 s | 2.0 s panel, 1.2 s burst, up to 1 s until the guard has two pictures newer than the burst (§4.5), about 1 s of arrow keys, 3.0 s outcome, 1.5 s to step away and look. No other key may go out while the panel is open. This is why row 2 drinks at 80 % before a try |
 | Bad minimap picture or unreadable HUD | up to 10 s, then the run ends | the bot is blind and sends no key at all (row 1, H152) |
 
 **Pace.** The game refills monsters every 7.56 s and killing faster than one full clear per wave gains nothing (R1b §1b). The engine therefore
@@ -403,9 +403,13 @@ as it costs under 180 s of farming, and every minute of waiting pushes all later
 | Current leg finishes | 3 s usual, 30 s worst | One leg is a few moves; H153 with C7 caps it |
 | Walk to the rune | 15 s | About one lap of the only measured map (12.9 s) |
 | One try: panel, burst, reading, four keys, outcome | 8 s | `panel_wait_s` 2.0, `burst_s` 1.2, `outcome_window_s` 3.0 (`rune_params.py`), keys about 1 s [inference]; the game gives 10 s for the arrows (R1b §2.2) |
-| Pause after a failed try | 8 s | `retry_wait_s`, as built. It is a parameter: Hong's later words say 2 s, and question QB454 on this is open. 2 s is enough, because the 3 s outcome window already covers the game's block of about 3 s (R1b §2.2) |
-| **First try finished** | **about 30 s** | sum |
-| **Four tries finished** | **about 80 s** | H126 judges the reader on 4 tries |
+| Step away and look whether the rune is gone | 1.5 s | H192, §4.5 [estimate, R0] |
+| Pause after a failed solve | 2 s | H193: `retry_wait_s` = 2.0 in place of H157's 8 s. With the 3 s outcome window that is past the game's block of 3 to 4 s |
+| Walk back to the rune's spot | 0.7 s | [estimate, R0] |
+| Pause after "not reached" | 0.5 s | H193, a number of its own (`unreached_wait_s`); no key was pressed at the rune, so there is no block to wait for |
+| **First try finished** | **about 30 s** | 2 + 3 + 15 + 8 + 1.5 |
+| **Four tries finished** | **about 66 s** | 20 + 4 x 9.5 + 3 x 2.7. H126 judges the reader on 4 tries |
+| **The same, as the visit counts it** | **about 61 s of 120 s** | The visit starts with the walk to the rune. So four tries fit, with about 59 s to spare for a longer walk and for rounds that are not tries |
 
 **Policy** (`RunePolicy.decide`, a pure function over `RuneView` and `FarmFacts`, §4.11; owner DES-B5, called by the engine; all numbers are parameters). It amends H157 for farm runs (C1, §8.2).
 1. **Go** at the next `between_legs` call after the rune is seen.
@@ -416,13 +420,15 @@ as it costs under 180 s of farming, and every minute of waiting pushes all later
    If EXP did come, the sighting is doubtful, since a real rune leaves 0x by then: farming goes on, with one visit every 5 minutes. A test run may set `rune_end_min` to 10 to look at the saved tries sooner.
 6. **Failed answers carry over.** An answer that failed for this rune is not pressed again in a later visit to the same rune (DC9). Today the list lives in one trip (`_Trip.failed` in `trip.py`); it moves to `RuneTrip`, kept per rune number like `_keyed`.
 7. **No route to the rune ends the run at once** with exit 14 (H157, kept: Hong's words are "stop the run and alert the user").
-8. The supervised rune run (`python -m src.rune_solver.run`) keeps H157 as it is: no limit on tries, no farming between them.
+8. The supervised rune run (`python -m src.rune_solver.run`) keeps H157: no limit on tries, no farming between them. Only the waits change there too, 2 s and 0.5 s instead of 8 s (H193).
+9. **After a solved rune she goes to stop 1 and waits** (H194, Hong's words of 2026-12-14). The engine calls `RuneRunExtras.walk_to_stop` for the first stop of the map CSV and then waits `after_rune_wait_s` = 7 s there, so that the monsters are back. During the walk and the wait rows 0, 1, 2 and 4 of §3.2 act, but no attack. Then the `between_legs` loop ends and the rotation goes on with its next leg from there.
+   0 means "carry on at once", without the walk to stop 1. A stop 1 that was not reached skips the wait. The number is a field of `RunePolicy`, so a profile sets it under `rune`. M16 compares both on EXP per hour.
 
 | Case | What happens |
 |---|---|
-| Solved in some visit | The engine logs the time from sighting to solve and goes back to the rotation; the walker plans again from where she stands |
+| Solved in some visit | The engine logs the time from sighting to solve, she goes to stop 1 and waits 7 s (point 9), and the rotation goes on; the walker plans again from where she stands |
 | The board refuses the arrow keys | Not a try and rules out no answer, but the 120 s run on (C6, H154). Logged as its own kind, "arrow input ignored" |
-| The panel never opens (wrong spot or wrong key) | Not a try; the 120 s end the visit. A visit without any panel is one line of its own in the log, because the reader is not at fault |
+| The panel never opens (wrong spot or wrong key) | Not a try. Before the next press she walks to the rune's own spot (§4.5); the 120 s end the visit. A visit without any panel is one line of its own in the log, because the reader is not at fault |
 | A false sighting: purple map art or a purple player dot (R2a §3) | The visits end by their limits, EXP keeps coming at minute 20, so farming goes on (point 5) |
 | The rune was already there at the start | Its real age is unknown; the clock starts at the first sighting and the EXP test decides |
 | The rune is gone (another player used it) | The visit ends as `RUNE_GONE`; farming goes on |
@@ -467,8 +473,13 @@ Shared names (§4.11): `ScreenFrame`, `Overlay`, `HudState`, `HudWatch`, `exp_ga
   - *The rune panel.* `expect(kind="rune_panel", box, until_ns)` makes the overlay of the panel count as `rune_panel` until that time, also one that is already listed as unknown. `box` is the panel box of the solver's own model, in screen px, and need not be equal to the window the overlay finder sees. They are the same window when their overlap (intersection over union) is at least 0.5, as `PANEL_SAME_IOU` in `solve.py`, and the overlay's area is at most 1.3 times that of `box` [first values]. DES-B1 checks both numbers on the recorded panels (`data/runes/`), and M8 on the first real ones. A window that is larger, elsewhere, or still there afterwards is unknown.
   - *Known windows:* a data file with one entry per harmless window or notice, learned from recordings (its place, its look, the recording it came from). A match gets the kind `known`. An entry matches by look, never by place alone. No entry may match either of the two third-party Lie Detector pictures (O18).
   - *Masks:* fixed small areas where things come and go all the time, such as the buff icons, chat lines, quickslots with their cooldown shading and summon gauges. The masks together cover at most 15 % of the game picture [first value], and the covered-window test (§7) also pastes its windows over them: a window of 200 x 150 px or more must be found wherever it lies, because part of it always lies outside every mask.
-  - The false-alarm budget in §7 says how good this must be before a run may start unattended.
+  - The false-alarm budget in §7 says how good this must be before the first unattended key and before each gate.
 - **EXP.** The EXP bar prints a number and a percentage (87,259 and 62.48 %, R1g §1). `exp_points` and `level` are given only when the printed number, the printed percentage and the length of the bar agree to within half a percentage point; otherwise they are `None`, because one misread digit would look like a gain; `level` must also read the same in two pictures in a row, because a misread level would look like a level-up. `exp` is the fraction, from the printed percentage when it is readable, else from the bar, where one pixel is 0.073 %.
+- **Picture format and what is kept: DES-B1 chooses both.** C: has 47 GB free (2026-12-22). At 5 per second, one hour of whole game pictures is about 16 GB as PNG or 7 GB as JPEG at quality 95 (one frame measured, ADJ268), so the 2.5 hours of phase 1 as PNG take about 40 GB and the 10 hours of phase 2 fit in neither form. What the choice must keep:
+  - The readers and the finder give the same answers on the saved form as on the live picture; their tests and the budget of §7 run on that form.
+  - The last 60 s [first value] before every end are always there, because clearing an end needs the last 10 s (§4.6, point 3).
+  - Free space is checked at the start and during the recording, with limits like `START_FREE_BYTES` and `RECORD_FLOOR_BYTES` of `session.py`. Below the lower one only the newest 60 s are kept, one log line says so, and the run goes on.
+  - Only stretches kept at the full pace count towards the hours of §7.
 - Failure results: a reader that cannot read gives `None`. When the watch itself fails it calls `on_error` once and ends; `WatchRules` makes that `watch_dead`.
 - Must never: grab from the camera, keep or save the whole monitor picture (other windows may be on it; only the game picture may be written to disk), press a key.
 
@@ -559,7 +570,7 @@ Shared names (§4.11): `Key`, `key_from_name`, `key_name`, `BOARD_PNP`, `MoveKey
 
 Responsibility: from a sighting to `SOLVED` or a counted failure, within the limits the farm gives.
 
-Shared names (§4.11): `RunePolicy`, `RuneStep`, `FarmFacts`, `RuneView`, `VisitLimit`, `RuneHooks`, and the new methods `farm_hooks`, `use_running_capture`, `view` and `visit` of `RuneRunExtras`. Existing and used as they are: `TripResult`, `AttemptOutcome`, `RuneSighting`.
+Shared names (§4.11): `RunePolicy`, `RuneStep`, `FarmFacts`, `RuneView`, `VisitLimit`, `RuneHooks`, and the new methods `farm_hooks`, `use_running_capture`, `view`, `visit` and `walk_to_stop` of `RuneRunExtras`. Existing and used as they are: `TripResult`, `AttemptOutcome`, `RuneSighting`.
 
 - **The visit's end.** `visit` returns the outcome of its last round when the limit is used up. Whether the rune is still there is in `view()`. The farm's policy (§3.3) decides about the next visit.
 - **Potions during a visit (I-1 of the review).** `RuneTrip.run` goes from one try to the next without a `walk_leg`, so the walker's hook does not run there. The trip therefore calls `idle` in every slice of `_retry_wait`, in the approach's own waits, and
@@ -573,6 +584,14 @@ Shared names (§4.11): `RunePolicy`, `RuneStep`, `FarmFacts`, `RuneView`, `Visit
 - **What counts as a try (C6).** `max_tries` counts only rounds whose four arrow keys the board accepted. Refused arrow keys (H154), a refused interact key, no panel and arrows that could not be read are not tries; all of them use the 120 s.
   H154 is decided but **not built**: today `solve.py` and step 4 of `RuneTrip.run` treat a refused send like a sent one and add its answer to `failed`. DES-B5 makes it its **first build unit** (`solve.py`, `attempt_log.py` with the value "arrow input ignored", the readers of the log), before the bounded visit, because the visit counts by it.
 - Exists and stays: the watch, the temporary node at the rune (H157), the trip, the readers, the attempt log and its pinned keys (R1f §4).
+- **Builds that Hong's answers and the rulings of 2026-12-22 need (H192, H193).** All of them belong to DES-B5:
+  - *Step away, then look.* The character's dot hides the rune icon fully within 2.5 px and she stands within 2 px of it, so "the icon is gone" says nothing while she stands there (R0, orch263-1), and a wrong answer would count as solved. After the outcome window she steps off the icon, far enough that neither her dot nor the pet covers it, and only then the look decides between `SOLVED` and a failed try.
+  - *Reach up to 7.5 px* to the side (H165) in place of `reach_px` = 3. When the interact key opened no panel, the next round first walks to the rune's own spot and presses there.
+  - *A rune hidden for a moment is not gone.* A look of `RuneWatch` counts as "not there" only when she is more than about 9 px [first value] from the rune's place. Otherwise the rune gets a new number, and with it the four tries of a visit, the failed answers and `first_seen_ns` start again.
+  - *The height check before the interact key stays,* with its number set: `rune_dy_px` about 1 px (H166, measured on Hong's recording) instead of 0. A wrong number shows in the log as "not reached".
+  - *The waits:* `retry_wait_s` = 2.0 after every round in which the interact key went out, `unreached_wait_s` = 0.5 (new) after a round in which it did not.
+- **The pet is always out during runs** (H192), so it can cover the icon too: the step away is sized with it, and the agent's look before a start checks that it is there (§3.1).
+- **Sign-off labels (H191).** For the gate of phase 2 an agent says of each saved case which four arrows the pictures show and whether the rune was solved. It works from the saved pictures alone and never sees the solver's answer first. A run without a labelled case is skipped, not failed; all sign-off runs together need at least one. The flag "accuracy unverified" (`spinning.ACCURACY_UNVERIFIED`) stays until Hong himself takes it off (H126).
 - To add: the icon asset (cut offline from the repo's marked rune frames, `data/runes/spawn/base/icon_boxes.json`, R1g §1), measured `RuneParams`, H154, bounded visits, failed answers kept per rune number across visits (§3.3, point 6), the `idle` callback, the farm's policy in place of `RuneRotation`'s "one trip per rune".
 - Failure results: `TripResult.outcome`; `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` end the run as today (`rotation.py:71`).
 - Purple alone does not make a rune: one source gives purple as a colour of some other players too, so shape and exact colour decide (R2a §3).
@@ -598,7 +617,7 @@ The rune watch is not a safety watch: when it fails, the run goes on without run
 | `HUMAN_INPUT` | any input from a device that is not the board, except the F12 key, which has its own path | 23 | `human_input` |
 | `FOCUS_LOST` | the HUD is uncovered but the title bar looks inactive for 0.6 s (§5) | 24 | `focus_lost` |
 | `NO_FOCUS` | §5 | 24 | `no_focus` |
-| `NO_EXP` | No gain (`exp_gain`, or the bar when the number is unreadable) for 120 s of farming; EXP that cannot be read counts as no gain. The clock stands still during a rune visit | 25 | `no_exp` |
+| `NO_EXP` | No gain (`exp_gain`, or the bar when the number is unreadable) for 120 s of farming; EXP that cannot be read counts as no gain. The clock stands still during a rune visit and the wait after a solve (§3.3). Without an attack in the kit there is no farming time, so this rule never fires. It is off while a rune is present and older than `rune_end_min`, because then `RUNE_UNSOLVED` asks the same question | 25 | `no_exp` |
 | `RUNE_UNSOLVED` | the 2 minutes of §3.3 point 5 brought no EXP | 26 | `rune_unsolved` |
 | `SUPPLIES` | three drinks without a rise | 27 | `supplies` |
 | `HUD_UNREADABLE` | HP, death state or title bar unreadable, or picture older than 2 s, for 10 s | 28 | `hud_unreadable` |
@@ -606,6 +625,8 @@ The rune watch is not a safety watch: when it fails, the run goes on without run
 
 - `OTHER_PLAYER` has code 15 and not 22, because plain walks end for the same event (Hong's decision of 2026-12-14, orch242-1 "for now, do A"; H164 is to be written) and their approved plan (`OTHERSTOP264`) uses 15 with this reason. One event has one code; 22 stays unused.
 - **One owner of "first".** `StopControl` records the first trigger and its source. A safety cause counts as the end of the run only when that first source is its own reason; when F12 came first, the run ended by F12, and the cause is only logged.
+- **An agent's stop (H189, owner DES-B6).** While a run lasts, `SafetyMonitor.beat` (at least once a second, also when no picture comes) and `check` look for the file `data/farm/stop_now` and call `RunSession.stop(source="agent")`, before and after `arm()`. The run ends as `stopped` with exit 0; the source is not on the closed list below, so the end needs a look. `prepare()` removes a stop file left from an earlier run, and `ended()` removes the one it obeyed.
+  An agent never uses Ctrl+C, which counts as a person's stop, and never kills the process, which leaves no final look.
 - **No new picture is not a cause.** While the rune solver takes its burst, or the capture restarts (H156), no picture arrives. That is neither a covered window, nor a lost focus, nor a dead watch; only the 10 s of `HUD_UNREADABLE` run.
 
 **The needs-a-look rule.** It is stated only here; every other section points to it. After each end of a farm run there is one question: may the next run start with nobody at the PC? There are two answers, *may restart unattended* and *needs a look*.
@@ -617,7 +638,7 @@ The answer is **needs a look**, unless both conditions hold. This is also the an
 |---|---|---|
 | Planned | 0 | `max_laps`; `plan_done`; `stopped` (`timer`) |
 | By a person | 0, 23 | `stopped` or `cancelled` (`hotkey`, `sigint`, `button`, `window_close`, `app_focus`, `countdown_focus`); `human_input` |
-| Another player | 15 | `other_player`. The next unattended start waits until the dot has been gone for 5 minutes [first value] |
+| Another player | 15 | `other_player`. The next unattended start waits until the dot has been gone for 5 minutes [first value]. No code keeps that time: it is a line in the agent's checklist (DES-B6), two looks at the minimap at least 5 minutes apart with no other player's dot in either; step c of §3.1 looks once more |
 | Refused before the first key for a reason that is not the game's picture | 2, 4, 5, 9, 11 | |
 
 Everything else needs a look: today 1, 3, 6, 7, 10, 12, 13, 14, 20, 21, 24 to 29. A new code or reason needs a look until a decision puts it on the list.
@@ -626,13 +647,15 @@ Everything else needs a look: today 1, 3, 6, 7, 10, 12, 13, 14, 20, 21, 24 to 29
 uncovered and `dead == False`, and the last one lists no unknown overlay that is 0.4 s old (`HOLD_AFTER_S`), so one flash of a skill does not block the next run. No fresh picture means not clear. This catches a window that opened in the same second as another end, for example a Lie Detector right after the time limit.
 
 *How it works.*
-1. `prepare()` writes `data/farm/needs_look.json` with the state "running", the run folder and the time, before the capture starts and so before the first key. Only `ended()` (§4.10) removes it, and only when `restart_rule` says `may_restart`. In every other case `ended()` completes it with the
-   exit code, the reason, what the final look showed and the path of the last game picture. A crash, a killed process or a power cut leaves the file as it was, so an agent ends its test runs by the time limit and never by killing the process. So "needs a look" is what happens when nothing else happens.
+1. `prepare()` writes `data/farm/needs_look.json` with the state "running", the run folder and the time, before the capture starts and so before the first key. Of the run itself only `ended()` (§4.10) removes it, and only when `restart_rule` says `may_restart`. In every other case `ended()` completes it with the
+   exit code, the reason, what the final look showed and the path of the last game picture. A crash, a killed process or a power cut leaves the file as it was, so an agent ends its test runs by the time limit or the stop file (above) and never by killing the process. So "needs a look" is what happens when nothing else happens.
 2. While the file exists, `prepare()` refuses every unattended start (exit 5; the text names the earlier reason and the picture) and leaves the file as it is. A start from the command line always counts as unattended. A start in the app shows the reason and the picture and goes on only after the person has clicked
    "I have looked at the game", which removes the file.
-3. Only a person removes the file. An agent never deletes or changes it, however harmless the picture looks to it.
-   No program without this check may run unattended in the game: the plain walk (`src/route/walk.py`), the rune run (`src/rune_solver/run.py`) and `src/route/harness/measure_moves.py`, as they are today, need a person at the PC.
-   Unattended measurements go through `FarmExtras` (§4.9).
+3. **Who clears the file (H186).** A person may always clear it. An agent may clear it only when all of these hold. (a) It has looked at the recorded pictures of the last 10 s [first value] before the end and at a live picture of both monitors, and the live one shows the game uncovered and the character alive on the farm map. (b) It can name what ended the run, and it is one of: a rule that misread a free game picture, a game notice named from its text, another program's window, a fault of the bot or the board, a death. (c) If anything lay over the game, a second agent that got only the pictures and this rule, not the first one's answer, names the same thing. (d) The cause is repaired or written down (§7).
+   **Only Hong clears it** when the pictures show, or cannot rule out, a Lie Detector or any other test, task, countdown or question; a message to her from a player or a GM; the login screen, a disconnect or the Truth Booth; when no picture of the end exists; or when the two agents disagree. The exit code does not decide this, because a covered window can end under several codes.
+   An agent clears with `python -m src.farm.needs_look clear --cause "<what it saw>" [--second "<what the second agent saw>"]`, which moves the file with both texts into the run folder. It never deletes or edits the file by hand.
+
+   **What may run with nobody at the PC (H187).** The plain walk (`src/route/walk.py` and the app's Start), the rune run (`src/rune_solver/run.py`) and `src/route/harness/measure_moves.py` need a person at the PC: they cannot stop at the first human input, which H169 demands, and they do not get these checks. With nobody at the PC the same jobs run through `FarmExtras`: a walk is a farm run with a profile without skills and with `solve_runes = False`, a rune run the same with `solve_runes = True`, a measurement a plan of moves (§4.9). An agent starts only from the farm command line (`python -m src.farm.run` or a tool of `src/farm/measure/`), never with the app's Start button, because the app takes a click for a person.
 4. An end that needs a look plays a sound on the PC and shows the reason in the app.
 
 Consequence for a covered window: whichever reader notices it first, `unknown_window` after 1.0 s, `focus_lost`, `hud_unreadable`, the walker's own `bad_minimap`, `off_map` or `unreached`, or a time limit in the same second, the run ends in this one state. The name of the cause may differ, the block does not.
@@ -654,13 +677,14 @@ Shared names (§4.11): `Profile`, `SkillOverride`, `load_profile`, `save_profile
 
 | File | Holds | Why there |
 |---|---|---|
-| `profiles/<name>.json` (gitignored, like `maps/`) | class, level, key per skill id, teleport, jump, interact, pick-up and potion keys, HP and MP limits, `loot`, `focus`, time limit, rune numbers that differ from the defaults | Belongs to a character, not to a map |
+| `profiles/<name>.json` (gitignored, like `maps/`) | class, level, key per skill id, teleport, jump, interact, pick-up and potion keys, HP and MP limits, `loot`, `focus`, time limit, `solve_runes`, rune numbers that differ from the defaults (among them `after_rune_wait_s`) | Belongs to a character, not to a map |
 | `maps/<stem>.farm.json` beside the map, like the rope file (H94) | `FarmPlan` (§4.11): per stop its number in the rotation **and** its position, attacks, facing, casts to place there, move-attack chance on the way to it; safe spot; portal marks; the minimap size and a hash of the map CSV it belongs to | The map CSV has three readers and a fixed header (root `CLAUDE.md`, Map CSVs); it stays untouched, and a map without a farm file still walks |
 | `farm.jsonl`, `farm_summary.json` in the run folder | §4.9 | Beside the existing run files |
 | `data/farm/needs_look.json` (gitignored) | state, run folder, time, exit code, reason, final look, picture path (§4.6) | One per PC, because it says something about the game on this PC and not about a run |
 
 GUI: one main tab as H155 decided (not built yet): settings rows across the top (profile, map, time limit), one status line with a History button, the picture and the saved runs below. Start builds the session through
 `src.farm.session.make_farm_session(settings, shared, capture_running=True, on_event=..., log=...)`, which also serves the command line `python -m src.farm.run`, so app and agent runs are the same run. New `RunEvent` kinds (§4.10): `farm`, at most one per second and one at the end, with a `FarmStatus` in `data`, and `rune`, one line per finished visit.
+**Two rules for its lines (H196, DES-B7).** The four lines about the minimap search (queue `SharedInfo.minimap_lines`, built and not read by anything yet) go only to the message list behind the History button of the new main tab; the status line keeps "Running..." and the warnings, and the old tabs get nothing. When a run ends after 3 failed tries at one stop (exit 13), the last line names it by its number, "stop 5", counted as the app shows the stops, instead of "its next stop".
 Editors for keys, skills and farm points follow in P2.
 Must never: a dialog, focus or window-style call during a run; a Tk call from another thread (R1f §4).
 
@@ -670,7 +694,7 @@ Responsibility: a validated pair of map CSV and farm file for the map the charac
 
 Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `validate_farm`, `save_farm_file`.
 
-- The validator refuses: a stop no route reaches; an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order.
+- The validator refuses: a stop no route reaches; an upward move that starts on a portal (pressing Up on a portal leaves the map [general game knowledge, O12]); a stop inside a rope zone (H91 to H93); an attack the kit does not have; a map size that differs from the live minimap; a list of stops that is not exactly the map's blue nodes in their order. A profile without skills is allowed (§4.6, point 3): the farm file's attacks and casts are then left out, with one log line.
 - P1 maps are drafted by an agent from a saved minimap picture, with the existing rope finder, then checked by the validator and by a simulator run on that map. No map file exists for the map the character is on now (R1g §5).
 - Choosing a map. Only maps with monsters of level 60 or more are private copies, and up to 4 players can still share one; below that anybody can walk in (R2a §9). At level 53, monsters of level 58 to 62 give 1.05x EXP (R1b §1f). So the rule is: a compact map with level 60+ monsters if she kills them fast enough, else the map she stands on, accepting more run ends by other players.
 - First candidates from one guide, layouts mostly unpublished (R2a §9): Silent Swamp (50 to 70, stacked platforms with a hidden portal; the guide calls it hard below about 60), Ice Valley II (65 to 80), The Desert Of Serenity (75 to 90, small and flat). The bot cannot travel between maps before P3, so in P1 and P2 the character is on the chosen map before a run starts.
@@ -681,7 +705,8 @@ Shared names (§4.11): `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `val
 - **The yardstick, defined once: EXP per hour** = the sum of `exp_gain` over all neighbouring readings of a run, in EXP points, divided by the hours from the first farm action to the run's end. Rune visits, waits and potions are inside that time.
   `exp_gain` (§4.11) handles a level-up: the points still missing on the old level plus the points on the new one, where the size of the old level is its points divided by its percentage. So the fall of the bar at a level-up is a gain, and a percentage never enters a comparison, because one percent is worth more EXP at a higher level.
   Kills are not on the screen as a number. Compare only runs of 30 minutes or more (short ones can catch an extra wave, R1b §1d), on the same map and at most one level apart, because EXP per monster depends on the level (R1b §1f). A run in which `exp_points` was unreadable for more than 5 % of its time has no yardstick.
-- `PictureRecorder` (§4.11, DES-B1) records the game picture during every in-game session at the pace of `SCREEN_PERIOD_S`, and passively beside a person who plays. Its files feed the reader tests, the false-alarm budget (§7), M6 and M7.
+- `PictureRecorder` (§4.11, DES-B1) records the game picture during every in-game session at the pace of `SCREEN_PERIOD_S`, and with no key and no run on an idle PC. Its files feed the reader tests, the false-alarm budget (§7), M6 and M7.
+  For the second case DES-B1 builds the command `python -m src.farm.measure.record_game`: it starts the capture through `runtime.start_capture` on a `SharedFrame`, then `HudWatch` and `PictureRecorder`, builds no link and presses nothing. It lives in `src/farm/`, because `src/screen/` may not reach the capture.
 - **Measurement tools** (`src/farm/measure/`, DES-B9) are farm runs whose rotation is replaced: the tool hands `make_farm_session` a `plan`, a function that gets `MeasureParts` and sends its own list of casts, moves and waits. Everything else is the farm run: start checks, watches, time limit, run end, final look, needs-a-look file, pictures. There is no side door.
   The plan calls `before_key()` before every key and returns when it gives False. It writes one `MeasureRecord` per step through `FarmLog`. `NO_EXP` and `RUNE_UNSOLVED` do not run, because a plan has no farming time. A finished plan ends with exit 0 and `plan_done`, which is a planned end (§4.6).
 - The farm simulator (`src/farm/sim/`, DES-B2, built on `src/route/sim/`, §2.5) has: any key accepted, monsters that refill every 7.56 s at given points, attack boxes from the kit, HP that falls and rises, a rune that appears, scripted `HudState` and scripted watches, handed in through `FarmParts`, because `session_args` reach only `RunSession`. That is enough to test the order in §3.2, pace, rune policy and every end cause without the game. It proves logic, not farming speed.
@@ -746,19 +771,19 @@ class RunEvent: ...                                            # exists; two mor
 | `exp_gain` | `src/screen/exp.py` | B1 | any | B2, B9 | `None` |
 | `PictureRecorder`, `load_pictures` | `src/screen/record.py` | B1 | game-recorder | B2 (runs it in every farm run), B6 (false alarms), B9 (M6, M7) | a write error is one log line and ends the recording, never the run |
 | `Watcher`, `PresenceEvent` | `src/watch/` (on `p1d-detect`) | B6 for the new `beat` parameter | watch | B6 | `on_error` once, then the thread ends |
-| `SkillKind`, `Reach`, `KitSkill`, `KANNA_KIT` | `src/classes/kit.py`, `kanna_kit.py` | B3 | import time | B2, B7, B8, B9 | unmeasured fields are `None` |
+| `SkillKind`, `Reach`, `KitSkill`, `KANNA_KIT`, `KITS` | `src/classes/kit.py`, `kanna_kit.py`, `kits.py` | B3 | import time | B2, B7, B8, B9 | unmeasured fields are `None` |
 | `Profile`, `SkillOverride`, `load_profile`, `save_profile` | `src/profile/profile.py` | B3 | route-run; Tk for the editor | B2, B5 (numbers), B6 (`focus`), B7 | `Failure` naming the file and the entry |
 | `ActiveSkill`, `ActiveKit`, `kit_for` | `src/profile/active_kit.py` | B3 | route-run; Tk for the editor | B2, B7, B8 | `Failure` naming the skill and the key |
 | `Key`, `key_from_name`, `key_name`, `BOARD_PNP` | `src/input/protocol.py` | B4 | any | B2, B3, B5, B6; B7 through `src.profile` | `Failure` for an unknown name |
 | `MoveKeys`, `InputLayer.cast`, `.switch_window` | `src/input/input_layer.py` | B4 | route-run only | B2 (`cast`), B6 (`switch_window`, `tap`), B5 (`tap`, `sequence`), simulator | `Failure(InputError)`; `ABORTED` when the run ended meanwhile |
 | `RunePolicy`, `RuneStep`, `FarmFacts` | `src/rune_solver/policy.py` | B5 | route-run | B2 | pure; unknown EXP counts as no EXP |
-| `RuneView`, `VisitLimit`, `RuneHooks`, `RuneRunExtras.farm_hooks`, `.use_running_capture`, `.view`, `.visit` | `src/rune_solver/run.py` | B5 | route-run | B2; `RuneView` also B7 through `FarmStatus` | `TripResult.outcome` |
+| `RuneView`, `VisitLimit`, `RuneHooks`, `RuneRunExtras.farm_hooks`, `.use_running_capture`, `.view`, `.visit`, `.walk_to_stop` | `src/rune_solver/run.py` | B5 | route-run | B2; `RuneView` also B7 through `FarmStatus` | `TripResult.outcome` |
 | `HookDid`, `BetweenMoves` | `src/route/walker.py`, defined in §2.2 | B2 | route-run | B2 | |
 | `StopReport`, new `RunExtras` members, `RunEvent.data` | `src/route/session.py`, defined in §4.10 | B2 | route-run | B6, B7 | |
 | `FarmPlan`, `StopPlan`, `Problem`, `load_farm_file`, `save_farm_file`, `validate_farm` | `src/farm/plan.py` | B8 | route-run; Tk for the editor | B2, B6, B7 | `Failure` naming the file and the entry; `Problem` list |
 | `StopCause`, `SafetyMonitor`, `WatchRules`, `unsure`, `may_press`, `restart_rule` | `src/farm/safety.py` | B6 | any | B2, and B5 through `RuneHooks` | see each |
 | `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` | `src/farm/start.py` | B6 | route-run | B2 | `Failure`; `close_run` never raises |
-| `NeedsLook`, `mark_running`, `read_needs_look`, `clear_after_person_looked` | `src/farm/needs_look.py` | B6 | route-run writes, Tk reads and clears | B2, B7 | a damaged file counts as present |
+| `NeedsLook`, `mark_running`, `read_needs_look`, `clear_after_person_looked`, `clear_after_agent_look` | `src/farm/needs_look.py` | B6 | route-run writes, Tk reads and clears; the agent's command clears too | B2, B7 | a damaged file counts as present |
 | `HumanInputWatch`, `idle_seconds`, `FocusKeeper` | `src/farm/human_input.py`, `focus.py` | B6 | human-input; route-run | B2 (starts and stops them) | `Failure`; `idle_seconds` gives `None`, which counts as "not idle" |
 | `Mode`, `FarmStatus`, `FarmExtras`, `FarmSettings`, `MeasureParts`, `FarmParts`, `make_farm_session` | `src/farm/extras.py`, `session.py` | B2 | route-run; `make_farm_session` on Tk or the command line | B7, B9 | `Failure[str]` from `make_farm_session` |
 | `CastRecord`, `DrinkRecord`, `RuneVisitRecord`, `HudRecord`, `SafetyRecord`, `MeasureRecord` | `src/farm/records.py` | B2 | route-run, and the reporting thread for `SafetyRecord` | B6, B9 (writes `MeasureRecord`) | |
@@ -816,6 +841,7 @@ def load_pictures(folder: Path) -> Iterator[ScreenFrame]                # in the
 
 `on_state` is called once per new picture. `beat` is called at least once per second, also while no picture comes. All three callbacks run on hud-watch, must return at once, and an exception in one of them is a failure of the watch. `SharedInfo` and `runtime.SharedFrame` get `screen: ScreenFrame | None` (without the type in `SharedFrame`, §4.10), `screen_lock` and `screen_new`, a `threading.Condition` on that lock;
 only the capture thread writes them, through `LostTracker.publish_screen(frame: ScreenFrame) -> None`. The new parameter of `Watcher` is `beat: Callable[[], None] | None = None`, with the same promise.
+`Watcher.on_error` gives `(reason, stopped)`. `FarmExtras` passes it on to `WatchRules.on_watch_error("watch", reason)` only when `stopped` is True; with False the watch goes on, so that is one log line and no `WATCH_DEAD`. `RunSession` on `p1d-detect` has a `make_watcher` of its own, started after the countdown: `make_farm_session` passes none, and the `Watcher` of `FarmExtras` is the only one in a farm run.
 
 **Kit (`src/classes/`) and profile (`src/profile/`), DES-B3.**
 
@@ -835,22 +861,24 @@ class KitSkill:
     at_character: bool                      # press with Down held, so the summon strikes at Kanna
     source: str                             # note and section, or measurement id
 KANNA_KIT: tuple[KitSkill, ...]
+KITS: Mapping[str, tuple[KitSkill, ...]]    # src/classes/kits.py: {"kanna": KANNA_KIT}; the keys are those of session.CLASSES, which a test checks
 
 @dataclass(frozen=True)
 class SkillOverride: cooldown_s: float | None; duration_s: float | None      # None = the kit's value
 @dataclass(frozen=True)
 class Profile:
-    name: str; class_key: str               # class_key: a key of session.CLASSES ("kanna")
+    name: str; class_key: str               # class_key: a key of KITS ("kanna"); load_profile refuses any other
     level: int
     keys: Mapping[str, Key]                 # KitSkill.id → key
     teleport_key: Key; jump_key: Key; interact_key: Key
     pickup_key: Key | None                  # must be set when loot = "key"
+    skills: Mapping[str, SkillOverride]     # by KitSkill.id; empty = no override
+    rune: Mapping[str, float]               # field names of RunePolicy that differ from its defaults; empty = none
     hp_key: Key | None; mp_key: Key | None  # None = Helix does not drink, a pet does; the log says so at the start
     hp_low: float = 0.50; mp_low: float = 0.20; hp_before_rune: float = 0.80
     loot: Literal["pet", "key"] = "pet"; focus: Literal["auto", "manual"] = "auto"
     minutes: float | None = None            # time limit; FarmSettings.minutes wins
-    skills: Mapping[str, SkillOverride]     # by KitSkill.id
-    rune: Mapping[str, float]               # field names of RunePolicy that differ from its defaults
+    solve_runes: bool = True                # False = no rune icon, models, watch or visits
 def load_profile(path: Path) -> Result[Profile, str]; def save_profile(profile: Profile, path: Path) -> Result[None, str]
 @dataclass(frozen=True)
 class ActiveSkill:
@@ -893,7 +921,7 @@ class VisitLimit: max_tries: int = 4; max_s: float = 120.0
 @dataclass(frozen=True)
 class RuneView:                             # about the newest rune number only
     rune: int | None                        # RuneSighting.rune; None = none seen in this run
-    present: bool                           # the newest look found its icon
+    present: bool                           # the newest look that counts found its icon; a look while she may hide it does not count (§4.5)
     first_seen_ns: int | None
     visits: int; tries: int                 # of this rune number; tries as C6 counts them
     last_visit_end_ns: int | None
@@ -909,6 +937,7 @@ class RuneStep(Enum): FARM = "farm"; GO = "go"; END = "end"             # END: t
 class RunePolicy:                           # the numbers of §3.3; field names are the names a profile may use
     max_tries: int = 4; visit_s: float = 120.0; laps_between: int = 1
     rune_end_min: float = 20.0; quiet_s: float = 120.0; late_every_s: float = 300.0
+    after_rune_wait_s: float = 7.0          # the wait at stop 1 after a solve (§3.3, point 9); 0 = carry on at once, without the walk
     def decide(self, view: RuneView, farm: FarmFacts) -> RuneStep       # pure
     def limit(self) -> VisitLimit
 @dataclass(frozen=True)
@@ -922,6 +951,7 @@ class RuneRunExtras: ...                    # exists
     def use_running_capture(self) -> None                               # the app's case, before run(): keep the shared camera, start nothing (§4.10)
     def view(self) -> RuneView
     def visit(self, ev: BetweenLegs, limit: VisitLimit) -> TripResult   # blocks route-run; call it only while view().present
+    def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None      # after a solve: walks to the blue node at pos with the trip's walker. None = she is there; UNREACHED = farm on without the wait; else the run is ending, as after visit
 ```
 
 `src/rune_solver` writes the type of `Box` out, because it may not import `src.screen`. `TripResult.outcome` tells the engine how to go on: `NO_ROUTE`, `LINK_DOWN`, `BAD_MINIMAP` and `STOPPED` mean that the run is ending and the engine returns at once; after every other value it farms on.
@@ -936,7 +966,7 @@ class StopPlan:
     attacks: int                            # attacks of row 5 at this stop, 0 = none
     face: Literal["left", "right"] | None   # turn there before the first attack; None = as she arrives
     place: tuple[str, ...]                  # KitSkill.ids that are cast only at this stop
-    spawn_points: int                       # monsters' spawn points in reach; the stop with the most gets the extra attacks of the pace rule
+    spawn_points: int                       # monsters' spawn points in reach; the stop with the most gets the extra attacks of the pace rule; when two are equal, the first in the order of the map CSV
     move_attack: float                      # 0 to 1: chance of an attack before each move on the way TO this stop
 @dataclass(frozen=True)
 class FarmPlan:
@@ -998,6 +1028,7 @@ class NeedsLook:                                                # data/farm/need
 def mark_running(run_folder: str) -> Result[None, str]          # §3.1, step 3; Failure = no start
 def read_needs_look() -> NeedsLook | None                       # None = no file; a file that cannot be read comes back as state "running" with the error in detail
 def clear_after_person_looked() -> Result[None, str]            # who may call it: §4.6, point 3
+def clear_after_agent_look(cause: str, second: str | None) -> Result[None, str]   # §4.6, point 3; keeps the file, with both texts, as needs_look_cleared.json in the run folder
 
 class HumanInputWatch:
     def __init__(self, safety: SafetyMonitor) -> None
@@ -1037,7 +1068,7 @@ class FarmParts:                                                # for the simula
     state_dir: Path | None = None                               # must be set in the simulator and in tests: a simulated run that ends well would otherwise remove the real needs-a-look file
 def make_farm_session(settings: FarmSettings, shared: FrameHolder, *, capture_running: bool, on_event: Callable[[RunEvent], None], log: Callable[[str, bool], None],
                       plan: Callable[[MeasureParts], None] | None = None, parts: FarmParts = FarmParts(), **session_args) -> Result[RunSession, str]
-    # capture_running: True in the app, False on the command line; who then starts the capture and gives the rune solver its camera: §4.10
+    # capture_running: True in the app and in the simulator (its pictures come from the simulator, its rune object from parts.rune), False on the command line; who then starts the capture and gives the rune solver its camera: §4.10
     # plan: a measurement. It runs on route-run after ready() in place of walker.run() (RunExtras.body); when it returns, the run ends with exit 0, plan_done
     # session_args go to RunSession unchanged: the app passes may_walk (H64), the simulator make_link, make_clock and make_stop. start_capture is not among them
     # builds FarmExtras, then the session with it, then calls SafetyMonitor.bind(stop=session.stop). Presses nothing; run() starts the run
@@ -1123,7 +1154,7 @@ P1 never tries to take the focus back in the middle of a run.
 ## 6. In-game measurement plan
 
 **Safe conduct for every in-game step** (H169, and R1d §5 for caution). Before: PC idle for 10 minutes, no human input since, game on the second monitor, board answering, both monitors looked at (§3.1), the PC's display and sleep time-outs at "never" (so today, DES-A-R M-9; a locked screen gives no picture). During: all of §4.6 armed, keys only through the board, a time limit on each
-session (3 minutes at first), the game picture recorded. End at the first human input. After an end that needs a look (§4.6) no further session starts before a person has looked. After: write down what was seen, whatever the result. Nothing that inspects processes or windows runs while the game is open. A missing ban the next day proves nothing (R1d §5).
+session (3 minutes at first), the game picture recorded. End at the first human input. After an end that needs a look (§4.6) no further session starts before the end has been cleared (§4.6, point 3). After: write down what was seen, whatever the result. Nothing that inspects processes or windows runs while the game is open. A missing ban the next day proves nothing (R1d §5).
 Everything marked "closed" needs no game and runs first, under H15 and H66.
 
 **This waits for Hong's word.** Flashing the board, M1, the first part of M2 and M4 may run only while MapleStory is closed, and an agent may rely on that only when Hong has said so in the same session (H15, H66). No design works around it: not by judging from the picture that the game is closed, and not by running these steps with the game open.
@@ -1145,7 +1176,8 @@ The wording of the request is in ADJ267 ("The one request to Hong"). Until he an
 | M10 | Summon and buff durations on her level, whether Oni vanishes or idles; does the cooldown show on the quickslot | Pictures over 3 minutes | open | P2 |
 | M11 | The death window, how long the interact key must be held, the place of revival | Only when a death happens by itself; never caused on purpose | open | P3 |
 | M12 | EXP per hour (the yardstick of §4.9) for each version of the bot on the same map | 30-minute runs, two per version | open | from P1 |
-| M15 | False ends per hour of the window, focus and HUD rules: the false-alarm budget of §7 | Recorded pictures played through `HudWatch.step` and `WatchRules`; the recordings come from `PictureRecorder` beside a person who plays (no key of ours, no run) and from every session; then one watched run | open for recording, closed for playing back | P1, before any unattended key in the game |
+| M16 | EXP per hour with `after_rune_wait_s` = 7 against 0 (§3.3, point 9). The gain or loss is expected to be under 1 % (R0), so "no difference seen" is a possible result and leaves the 7 s | Runs as in M12 with a solved rune in each, at least two per setting | open | P2 |
+| M15 | False ends per hour of the window, focus and HUD rules: the false-alarm budget of §7 | Recorded pictures played through `HudWatch.step` and `WatchRules`; the recordings come from `PictureRecorder` with no key on an idle PC (`python -m src.farm.measure.record_game`, §4.9), and from every session | open for recording, any for playing back | P1: step 1 before any unattended key, step 3 before the gate |
 
 Each measured number lands in its data file (`HudLayout`, `KitSkill`, `RuneParams`, the profile) with the measurement id as its source. A number still missing keeps its default, and the run log says so.
 
@@ -1154,19 +1186,20 @@ Each measured number lands in its data file (`HudLayout`, `KitSkill`, `RuneParam
 Every phase ends with a full green `tools/check.py --full`, both simulator runs, an independent review, and its in-game gate. The ladder inside each gate is 3 minutes, 10 minutes, then the full length; a run that ends for a wrong reason sends the ladder back to the start.
 "Wrong reason" means anything but the time limit, human input, or a true event (a real player, a real death). One exception: after a false alarm of a window, focus or HUD rule that has been repaired and passes the budget below, the ladder goes on at the step it was on.
 
-**The false-alarm budget (M15).** A false alarm is an end by `unknown_window`, `focus_lost`, `died` or `hud_unreadable`, a final look that is not clear, or a start refused by step b or c of §3.1, with nothing over the game and nothing wrong. Every one of them blocks the unattended runs until a person has looked, so a gate must not be tried before it can be passed.
-- *Rule.* Before a gate with an unattended run of length L is tried, the current version of the readers and rules must have gone through at least **5 x L** of pictures from real play **with no false alarm**: 2.5 hours for phase 1, 10 hours for phase 2, 20 hours for phase 3 [first values].
+**The false-alarm budget (M15).** A false alarm is an end by `unknown_window`, `focus_lost`, `died` or `hud_unreadable`, a final look that is not clear, or a start refused by step b or c of §3.1, with nothing over the game and nothing wrong. Every one of them blocks the unattended runs until it is cleared (§4.6, point 3) and repaired, so a gate must not be tried before it can be passed.
+- *Rule.* Before a gate with an unattended run of length L is tried, the current version of the readers and rules must have gone through at least **5 x L** of recorded game pictures, at least two fifths of it with a character that moves and fights, **with no false alarm**: 2.5 hours for phase 1, 10 hours for phase 2, 20 hours for phase 3 [first values].
   No alarm in T hours means, with 95 % confidence, a true rate below 3 / T per hour (the statistical "rule of three"). So a run of length L then ends without a false alarm in at least 55 of 100 cases, and probably in many more. It is a limit that makes the gate reachable, not a proof that it will pass.
-- *Step 1, offline.* For phase 1 at least 2 of the 2.5 hours are recorded pictures, 5 per second, at least 1 hour of it with a character that moves and fights. No key of ours is needed for them. They must contain, each at least once: a level-up, a quest or event notice, a rune notice, busy chat, buff icons that come and go, a summon that appears and vanishes, another player walking by, HP below 50 %. What is missing is named in the report of phase 0 and added when it is first seen.
-- *Step 2, watched.* Then one run of 30 minutes with every rule of §4.6 armed as usual, while a person sits at the PC, started it, touches nothing and says of each end whether it was right. Several shorter runs that add up to 30 minutes count too.
-- *Step 3, unattended.* Only then may anything press keys in the game with nobody at the PC, measurement sessions included.
-- *A false alarm in any step or later:* its pictures go into the set, the cause is repaired (a known window, a mask, a reader), and the whole set runs again. The recording it was found in stays as a test but no longer counts towards the hours.
+- *Step 1, no key.* Before the first unattended key in the game: the covered-window test of phase 0 passes; M1 (a person's input is told from the board's), the first part of M2 and the title-bar difference of its second part are shown; and the current rules go without a false alarm through all full-screen recordings there are (`data/runes/capture/wild_boar_land_2026-12-14`, 20 minutes of real play, and `data/recordings/ff2_2026-10-21`) and through 1 hour [first value] recorded with no key on an idle PC while she stands. No person is needed.
+- *Step 2, short sessions, watched by an agent.* Unattended runs and measurement sessions of 3 minutes, and of 10 minutes after five clean ones in a row, with every rule of §4.6 armed. An agent looks at the newest recorded picture all the time, may end the run with the stop file (§4.6), and says of each end whether it was right. It looks about every 15 s, so it never stands in for a rule. Every session's pictures join the set.
+- *Step 3, the gate.* It is tried when the set holds 5 x L with no false alarm, at least two fifths of it with a character that moves and fights. For phase 1 that is 2.5 hours, 1 hour of it moving. Nothing waits for Hong to play or to sit at the PC; pictures of his own play count when he starts the recorder himself.
+- *Contents.* Wanted in the set: a level-up, a quest or event notice, a rune notice, busy chat, buff icons that come and go, a summon, another player, HP below 50 %. What has not been seen yet is listed in the phase report and does not hold up a gate.
+- *A false alarm in any step or later:* its pictures go into the set, the cause is repaired (a known window, a mask, a reader), and the whole set runs again; the covered-window test runs again too, because each new mask or known window can hide something. The recording it was found in stays as a test but no longer counts towards the hours.
 - *It cannot be met by a blind rule:* the covered-window test of phase 0 runs with the same settings and in the same command, and both must pass.
 
 | Phase | What the bot can do afterwards | Gate in the game | Ends a run |
 |---|---|---|---|
-| **0 Groundwork** | No farming yet. Wire v2 and the identity on the board, screen readers with the known windows and masks, `src/farm/` with the simulator, `p1d-detect` merged, the farm map file, M1 to M7 done | Focus sequence works 5 times out of 5; HUD readings right on 200 checked pictures; steps 1 and 2 of the false-alarm budget passed for phase 1; 0 keys after a run end. **Covered-window test**, offline on recorded pictures: a window pasted over the minimap, over the HP bar, over both, and over neither, each while farming and during a rune try. Also windows that fade in over 0.5 s and over 1 s, one that starts during a rune burst, and one that opens between the guard's answer and the arrows. In every case the keys end within 1.5 s after the first picture that shows a change (after a rune burst: after the first picture that follows it), the needs-a-look file stays, and the next unattended start is refused. No arrow goes out when the window is in both of the guard's pictures; when it opens later or is still too faint in them, arrows may go out, and the rest holds. The same for a window that appears in the second in which the time limit, F12 or another player ends the run, and for a killed process | all of §4.6 |
-| **1 Farm one map for 30 minutes, unattended and safe** | F1 to F15 as marked P1: route, filler attack, Oni and the other skills of her level, potions, runes tried within the budget, every run-end rule, log and summary, start from the app or the command line | One 30-minute run that ends by its time limit. `exp_gain` is above 0 in every 2-minute window outside rune visits. No death. Every rune seen gets a visit within 30 s. A staged human input ends the run within 0.2 s. The covered-window test of phase 0 still passes | as phase 0, plus time limit, no EXP, rune unsolved (§3.3, point 5) |
+| **0 Groundwork** | No farming yet. Wire v2 and the identity on the board, screen readers with the known windows and masks, `src/farm/` with the simulator, `p1d-detect` merged, the farm map file, M1 to M7 done | Focus sequence works 5 times out of 5; HUD readings right on 200 checked pictures; step 1 of the false-alarm budget passed; 0 keys after a run end. **Covered-window test**, offline on recorded pictures: a window pasted over the minimap, over the HP bar, over both, and over neither, each while farming and during a rune try. Also windows that fade in over 0.5 s and over 1 s, one that starts during a rune burst, and one that opens between the guard's answer and the arrows. In every case the keys end within 1.5 s after the first picture that shows a change (after a rune burst: after the first picture that follows it), the needs-a-look file stays, and the next unattended start is refused. No arrow goes out when the window is in both of the guard's pictures; when it opens later or is still too faint in them, arrows may go out, and the rest holds. The same for a window that appears in the second in which the time limit, F12 or another player ends the run, and for a killed process | all of §4.6 |
+| **1 Farm one map for 30 minutes, unattended and safe** | F1 to F15 as marked P1: route, filler attack, Oni and the other skills of her level, potions, runes tried within the budget, every run-end rule, log and summary, start from the app or the command line | The false-alarm budget is met (step 3). One 30-minute run that ends by its time limit. `exp_gain` is above 0 in every 2-minute window outside rune visits. No death. Every rune seen gets a visit within 30 s. A staged human input ends the run within 0.2 s. The covered-window test of phase 0 still passes | as phase 0, plus time limit, no EXP, rune unsolved (§3.3, point 5) |
 | **2 Runes proven, full kit, real app** | Whole kit by level, measured locks and reaches, skip chance and mixed order, safe spot, one main tab with profile, skill and farm-point editors | Two runs of 2 hours. Runes by Hong's bar H128: at least 10 timed runes, every one solved within 2 minutes of spawning, retries included; a rune that was there at the start must be solved too; a rune first seen less than 2 minutes before the run's end is not counted; only Hong may rule a rune out, for a reason outside the bot. The median time from sighting to solve is reported beside it. EXP per hour above phase 1 on the same map (M12) | the same |
 | **3 Goes on after interruptions** | Revive by the interact key and get back to the map, chests, inventory and supplies, breaks, several routines and maps by level | A 4-hour run that survives one natural interruption, or the same proven in the simulator if none happens. At most 2 deaths per hour, then the run ends: each death costs 80 % of EXP and drops for 5 to 15 minutes at this level (R2a §4) | plus repeated deaths, bag full |
 | **4 Faster** | Chained teleports, teleport and attack in one schedule, shorter settling, route tuned to the wave, map drafted from the minimap | EXP per hour at least 20 % above phase 2 on the same map, with no more run ends | the same |
@@ -1195,7 +1228,12 @@ Run lengths beyond 30 minutes start only after the shorter gate has passed; R1d 
 | H128 | The bar for the rune feature: the gate of phase 2 (§7) |
 | H109 (comes into `docs/decisions.md` with the merge of `p1d-detect`) | Hong cut Feature D to one job, noticing another player, and parked the rest: the Lie Detector, whispers, the white room, the screen trail. H168 (the full bot) and H172 (what it does on a Lie Detector) bring back what F9 and F18 need: unknown windows with the Lie Detector, whispers (O20) and a log. The detector for other players is used as built; its rule to keep walking (pd192-4) was replaced by H164 |
 | H155 | One main tab with one status line and a History button; §4.7 builds it |
-| H126 | The rune reader is judged on 4 tries; the "accuracy unverified" label stays until it is lifted by decision |
+| H126 | The rune reader is judged on 4 tries; the "accuracy unverified" flag stays until Hong takes it off (§4.5) |
+| H165, H166 | Hong, 2026-12-15: the interact key works up to 7.5 px from the rune; the height number is about 1 px, from his recording: §4.5 |
+| H186 to H189 | Rulings of 2026-12-22 (ADJ268): who clears a needs-a-look end, and which programs never run unattended (§4.6); the false-alarm evidence without a person (§7); an agent's stop file (§4.6) |
+| H191, H192 | Rune sign-off labels by an agent that does not see the solver's answer; the rune builds of §4.5 |
+| H194 | After a solved rune: stop 1, 7 s, as Hong wrote: §3.3, point 9 |
+| H196, H197 | The lines of the main tab (§4.7); `p1-share` stays out (§9) |
 | H178 | Heroic world: maps of level 60+ monsters are copies, no spawn booster |
 | H104 (b) | The key-timing check stays gated on Hong; M4 uses `soak` instead |
 
@@ -1205,13 +1243,15 @@ The orchestrator ruled these under H176 after the adjudication ADJ267. None is a
 
 | # | Decision before | Ruled | Reason | Cost if wrong | Undo |
 |---|---|---|---|---|---|
-| C1 | H157 (orch240-3, Hong): a rune not reached is retried every 8 s "with no limit" | Amended for farm runs: a visit is at most 4 tries or 120 s, one lap of farming between visits, no limit on the number of visits. The run ends after minute 20 only once 2 minutes of farming bring no EXP. Failed answers carry over between visits (§3.3). The supervised rune run keeps H157 | His wish is persistence, and it stays. Unattended, standing at a rune for hours earns nothing; ending at 10 minutes would throw away the rest of the run and would end every run on a map with a false sighting | Up to 10 more minutes at 0.35x and 0.2x | `rune_end_min` = 10 |
+| C1 | H157 (orch240-3, Hong): a rune not reached is retried every 8 s "with no limit" | Amended for farm runs: a visit is at most 4 tries or 120 s, one lap of farming between visits, no limit on the number of visits. The run ends after minute 20 only once 2 minutes of farming bring no EXP. Failed answers carry over between visits (§3.3). The supervised rune run keeps H157 but for the waits (H193) | His wish is persistence, and it stays. Unattended, standing at a rune for hours earns nothing; ending at 10 minutes would throw away the rest of the run and would end every run on a map with a false sighting | Up to 10 more minutes at 0.35x and 0.2x | `rune_end_min` = 10 |
 | C2 | None: not a change. pd192-4 ("show other players and keep walking") was replaced by Hong himself on 2026-12-14 (orch242-1 = A: end the walk, no more keys) | Farm runs and plain walks end when the detector says "joined" (2 s). H164 is to be written | His own word | Farming time lost to passers-by | The cause is only logged |
 | C3 | H76 (an orchestrator ruling, not Hong's): `walker.py` is frozen except for named items | One more optional hook, `between_moves`, off by default, with the rules of §2.2 | Reaction within a move | One field and one call | Hook `None`; potions then wait up to 20 s |
 | C4 | None: Hong dropped the "do not restructure `vision.py`" rule himself (H135). H104 still binds: no picture lost, keys not later | Two publish points in the capture loop (§2.4), on by default only if M4 shows the keys no later | One camera, one grabbing thread | Late keys or fewer minimap pictures; M4 shows both | The period constant set to "off" |
 | C5 | H55 (QB116, Hong: "C: no automatic check" of the focus) | Amended for farm runs only: the check by picture of §5 is allowed. Plain walks keep H55, as amended by H64 | His only reason against a check was H56, and this one asks Windows nothing. A build that needs a Windows call for it is refused | Good runs end early | `focus_lost` is only logged |
 | C6 | None: H154 is kept, and this design names it | Refused arrow keys do not count to the 4 tries but use the 120 s (§4.5) | H154 rules the try; the 120 s limit time, not tries | A few more rounds inside the same 120 s | Count them |
 | C7 | H153 (Hong): a leg has 20 s | Amended: the time of the walker's hook is left out, up to 10 s per leg; 3 failed legs and "the same stop again" stay (§2.2) | He limited walking time, about three times his longest walk; farming between moves did not exist | A stuck leg is noticed up to 10 s later | The cap set to 0 s |
+
+One more change came with the rulings on Hong's open questions: **H193** amends the 8 s of H157 in both kinds of rune run to 2 s after a failed solve and 0.5 s after "not reached" (§3.3). Reason: his words of 2026-12-14. Cost if wrong: some presses fall into the game's block and open no panel. Undo: two numbers.
 
 D6 replaces no decision: the identity of today was the library's default. D2 also replaces the wire format of PA-D1 (binary v1) by v2 (§4.4); the command and answer set stays.
 
@@ -1223,19 +1263,19 @@ Estimates are the total context of the agent that writes the design.
 
 | Unit | Scope | Inputs | Gives to / takes from (names in §4.11) | Estimate | Built |
 |---|---|---|---|---|---|
-| **DES-B1** Screen readers | §4.1, the two publish points (§2.4) with `SharedInfo.screen`, known windows and masks, `exp_gain`, `PictureRecorder`; M2, M3, M4 | R1g and its pictures, R2a §0, §3, §4, M13, `src/vision/`, `src/rune_solver/harness/record_screen.py` | gives `HudState`, `HudWatch` to B2, B6; the recorder to B6, B9 | ~120k | 2 |
-| **DES-B2** Farming engine | §4.2, the hook (§2.2), `choose`, `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, records, `make_farm_session`, `src/farm/sim/`, the import contracts of §2.5 | `walker.py`, `session.py`, `rune_solver/run.py` | takes from all; gives `FarmStatus` and `make_farm_session` to B7, records to B9, `RuneHooks` to B5, `StopReport` to B6 | ~150k | 3 |
+| **DES-B1** Screen readers | §4.1, the two publish points (§2.4) with `SharedInfo.screen`, the same fields in `runtime.SharedFrame`, known windows and masks, `exp_gain`, `PictureRecorder` with its picture format and the rule for what is kept, the command `record_game` (§4.9); M2, M3, M4 | R1g and its pictures, R2a §0, §3, §4, M13, `src/vision/`, `src/rune_solver/harness/record_screen.py` | gives `HudState`, `HudWatch` to B2, B6; the recorder to B6, B9 | ~120k | 2 |
+| **DES-B2** Farming engine | §4.2, the hook (§2.2), `choose`, `CooldownBook`, `FarmExtras`, the start order (§3.1), all changes to `session.py` (§4.10), pace, records, `make_farm_session` with `plan` and `FarmParts`, `src/farm/sim/`, the import contracts of §2.5 | `walker.py`, `session.py`, `rune_solver/run.py` | takes from all; gives `FarmStatus` and `make_farm_session` to B7, records to B9, `RuneHooks` to B5, `StopReport` to B6 | ~150k | 3 |
 | **DES-B3** Kit and profile | §4.3, profile part of §4.7, `kit_for`, the kit table by level | R1c, R2b | gives `Profile`, `ActiveKit` to B2, B7, B8 | ~80k | 3 |
 | **DES-B4** Board | §4.4: wire v2, firmware, identity, `Key`, `MoveKeys`, `cast`, `switch_window`, the listener's key table, `SimLink`'s keys | `src/input/`, `firmware/`, the library `ESP32_NIMBLE_Keyboard` | gives `Key` to B3, `cast` to B2, `switch_window` to B6 | ~120k | 1 |
-| **DES-B5** Runes in the farm | §3.3 with `RunePolicy`, §4.5: H154 as the first build unit, icon asset, bounded visits, failed answers across visits, the guard's two questions, `idle`, M8 | `src/rune_solver/`, R2a (panel, colours), `data/runes/` | gives `RuneView`, `visit`, `RunePolicy` to B2; takes `RuneHooks` | ~130k | 5 |
-| **DES-B6** Safety, focus, human input | §4.6 with the exit codes 20 to 29, `WatchRules`, `restart_rule` and the needs-a-look file, §5, `run_start_checks`, `close_run`, `Watcher`'s `beat`, the command that measures the false-alarm budget (M15), the in-game test protocol of §6 as a runnable checklist, M1, M2 | B1's names, `runtime.py`, `p1d-detect` | gives `SafetyMonitor`, `unsure`, `may_press`, the start and end functions to B2, `NeedsLook` to B7 | ~130k | 4 |
-| **DES-B7** App | GUI part of §4.7: the main tab of H155, start and status in P1, editors in P2 | `src/gui/`, H155 | takes `make_farm_session`, `FarmStatus`, `NeedsLook`, `Profile`, `FarmPlan` | ~130k | 6 |
+| **DES-B5** Runes in the farm | §3.3 with `RunePolicy`, §4.5: H154 as the first build unit, icon asset, bounded visits, failed answers across visits, the guard's two questions, `panel_seen` on the first box, `idle`, `use_running_capture`, `walk_to_stop`, the builds of H192 and H193, the sign-off labels (H191), M8 | `src/rune_solver/`, R2a (panel, colours), `data/runes/` | gives `RuneView`, `visit`, `RunePolicy` to B2; takes `RuneHooks` | ~130k | 5 |
+| **DES-B6** Safety, focus, human input | §4.6 with the exit codes 20 to 29, `WatchRules`, `restart_rule` and the needs-a-look file with the agent's `clear` command, the stop file, `focus_pass`, §5, `run_start_checks`, `close_run`, `Watcher`'s `beat`, the command that measures the false-alarm budget (M15), the in-game test protocol of §6 as a runnable checklist, M1, M2 | B1's names, `runtime.py`, `p1d-detect` | gives `SafetyMonitor`, `unsure`, `may_press`, the start and end functions to B2, `NeedsLook` to B7 | ~130k | 4 |
+| **DES-B7** App | GUI part of §4.7: the main tab of H155 with the two rules of H196, start and status in P1, editors in P2 | `src/gui/`, H155 | takes `make_farm_session`, `FarmStatus`, `NeedsLook`, `Profile`, `FarmPlan` | ~130k | 6 |
 | **DES-B8** Farm maps | §4.8, the farm file, validator, the first map, map choice | R2a (maps), map editor, rope finder | gives `FarmPlan` to B2, B6, B7 | ~90k | 3 |
-| **DES-B9** Log and measurement | §4.9: `FarmLog`, the summary with the yardstick, tools for M5 to M7, M10, M12 | `measure_moves.py` | takes the records, `exp_gain`, `load_pictures` | ~80k | 5 |
+| **DES-B9** Log and measurement | §4.9: `FarmLog`, the summary with the yardstick, tools for M5 to M7, M10, M12, M16 as plans (`MeasureParts`) or farm runs | `measure_moves.py` | takes the records, `exp_gain`, `load_pictures` | ~80k | 5 |
 
 **All nine designs can be written at the same time,** because every name they share is fixed in §4.11, §2.2 and §4.10 and no design waits for the text of another. A unit that must change a shared name reports it instead of changing it alone.
 "Built" is the order of building: B4 first, then B1, then B2 with B3 and B8, then B6, then B5 and B9, and the P1 part of B7 last. A unit that is built before a sibling uses a small stand-in for it in its tests.
-Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g", INT1 notes), `p1-minimap-lost`, `p1-cleanup`.
+Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g", INT1 notes), `p1-minimap-lost`, `p1-cleanup`. `p1-share` stays out of this run and is not merged (H197).
 
 ## 10. Risks and open facts
 
@@ -1247,13 +1287,14 @@ Merges needed first: `p1d-detect` into `p2-bot` (rename its import contract "g",
 | Running on the game's own PC: the one seller that documents its setup requires a second PC for official servers, reason unknown (R1d finding 4) | Unknown | Swappable ends (§2.5); decided by the ruling in `ledger-R.md` |
 | A Lie Detector appears and nobody answers (R2a §0; best-sourced cause of a ban, R1d finding 5) | Truth Booth, a flagged account, possibly a ban | The bot lets go of the keys, leaves the window open and blocks every unattended start until a person has looked (§4.6); it cannot pass the test (H172). This risk stays open by decision |
 | Oni's icon on the minimap covers or imitates Kanna's dot (R2b §3) | Wrong position, wrong moves | M13 before anything else in the game; if true, DES-B1 gets the fix in `src/route/character.py` |
-| The unknown-window rule gives false alarms (level-up, quest and event notices; she passes level 60 soon) | Runs end early and block the next one | Known windows and masks from phase 1 on (§4.1); the false-alarm budget before any unattended run (§7) |
+| The unknown-window rule gives false alarms (level-up, quest and event notices; she passes level 60 soon) | Runs end early and block the next one | Known windows and masks from phase 1 on (§4.1); the false-alarm budget: step 1 before the first unattended key, step 3 before each gate (§7) |
 | The masks or a known window hide a real Lie Detector | Keys go on during a test | Masks at most 15 % of the picture, entries match by look, the covered-window test runs with the same settings (§4.1, §7) |
 | Her damage is low, she does not kill in one or two hits (R1c §8) | Low EXP, monsters in the way | Map choice by level (§4.8); measured in M12 |
 | Her skill set changes at each job level and by patches | Wrong casts | Kit is data with a source per row |
 | Another program covers the game (seen, R1g §5) | Blind bot, and nobody can tell it from a Lie Detector | The run ends as `unknown_window` after 1.0 s and needs a look (§4.6) |
 | Alt+Tab puts farm keys into one of Hong's windows | A few seconds of keys there; the table in ADJ267 D4 says what each could do | Checks 1 and 2, the proof in two directions, the first action a move (§5) |
-| A false alarm blocks the unattended runs until a person has looked | Hours without tests | Accepted: a missed Lie Detector costs more. The budget of §7 keeps it rare |
+| A false alarm blocks the unattended runs until it is cleared | Minutes to an hour of agent work | An agent may clear it when the pictures rule out a test (§4.6, point 3) |
+| An agent takes a Lie Detector for something harmless | One more run on a flagged character | It must name the thing, a second agent must agree without knowing the first answer, and doubt goes to Hong |
 | At level 53, maps below level 60 are shared with other players | More run ends by `other_player` | Prefer maps with level 60+ monsters |
 | The new pairing after the identity change fails | No board until re-paired | Done with the game closed, by the documented script steps; undo is flashing the old sketch |
 
