@@ -11,10 +11,15 @@ Watching for other players (Feature D plan Task 6; PD194-D2 and PD194-D3 made pr
 (walk.py passes `src.watch.watcher.Watcher`; the simulator and `tools/route_tab_sim.py` pass none) the
 watcher is built and started right after the recorder thread, and closed by the cleanup step `watch` right after
 `record` (no step when building it raised: there is no watcher to close). Its "joined" and "left" reach `_on_players` on
-the watcher's thread: one console line, a `players` event and a `players.jsonl` line (`PLAYERS_FILE`, not in
+the watcher's thread: a console line (two on "joined"), a `players` event and a `players.jsonl` line (`PLAYERS_FILE`, not in
 `OUT_FILES`: written only on a detection). Every watcher failure, a build or start exception included, reaches
-`_on_watch_error`: one line and a `warning` event, as the recorder's failure does; it never raises. A detection never
-changes the exit code, `stop.json` or the `ended` text.
+`_on_watch_error`: one line and a `warning` event, as the recorder's failure does; it never raises.
+A "joined" ends the walk (H164, which amends H109): before it reports anything, `_on_players` asks for a stop with source
+`OTHER_PLAYER` through `stop()`, the path of F12 and the tab's Stop, so the stop control's worker stops the walker and
+lets the keys go; the watcher's thread never calls the link. The run ends with `stop.json` reason `other_player`, exit
+15. The first stop asked for keeps its source: F12 before the "joined" ends the run `stopped`, exit 0. The walker's own
+ends (`link_down`, `off_map`, `bad_minimap`, `max_laps`) win over it; it wins over `unreached`, as a user's stop does. A
+watcher that cannot watch does not end the walk (H195).
 
 Rulings this builds on top of the plan text:
 - B19-D1 (lost character), amended by H153: every leg has a `LEG_TIMEOUT_S` (20 s since H153; 60 s before) timeout,
@@ -184,6 +189,8 @@ _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 # One line per "joined" or "left" (PD194-D3). Not in OUT_FILES: it is written only on a detection, and a folder holding
 # only this file is not a run's.
 PLAYERS_FILE = "players.jsonl"
+OTHER_PLAYER = "other_player"  # H164: the stop a "joined" asks for; its trigger source and stop.json's reason
+OTHER_PLAYER_STOP_LINE = "So the walk stops here. No more keys are sent."  # the console line after "joined"'s own
 _LINK_LOG = logging.getLogger("src.input.link")  # link.py's logger, by its name (the harness tools use it too)
 # The words of the warning beside "Running" for a leg that sent moves and ran out of its time (H160, wording W2 of
 # STATUS261). Past tense: the line stays after the character recovers. The kind is the key of `RunSession._warn`.
@@ -208,7 +215,8 @@ def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
 
 
 def _user_stopped(source: str | None) -> bool:
-    """True when the stop control holds a stop that is not the lost-leg sink's own: F12, Ctrl+C, the timer, a cancel."""
+    """True when the stop control holds a stop that is not the lost-leg sink's own: F12, Ctrl+C, the timer, a cancel,
+    another player seen (`OTHER_PLAYER`, which the end mapping has already dealt with when it asks this)."""
     return source is not None and source not in _LOST_SOURCES
 
 
@@ -658,12 +666,16 @@ class RunSession:
         self._log(text, True)
 
     def _on_players(self, event: PresenceEvent) -> None:
-        """The watcher's `on_event`, called on its thread: the console line, a `players` event, a `players.jsonl` line.
-        An exception from `log` or `on_event` goes back to the watcher, which reports it through `_on_watch_error`."""
+        """The watcher's `on_event`, called on its thread. "joined" asks for the stop first (H164), so a report that
+        fails cannot keep the walk going; then the console lines, a `players` event, a `players.jsonl` line. An
+        exception from `log` or `on_event` goes back to the watcher, which reports it through `_on_watch_error`."""
+        if event.kind == "joined":
+            self.stop(OTHER_PLAYER)
         now = _wall_now()
         clock = now.astimezone().strftime("%H:%M:%S")  # local, as the Saved runs list shows times
         if event.kind == "joined":
             self._log(_joined_line(event.dots, clock), False)
+            self._log(OTHER_PLAYER_STOP_LINE, False)
             self._on_event(RunEvent("players", f"Another player is on this map (since {clock})."))
         else:
             self._log(f"The other player has left the map ({clock}).", False)
@@ -687,13 +699,15 @@ class RunSession:
 
     def _on_watch_error(self, reason: str, stopped: bool) -> None:
         """The one place a watcher failure is reported: a build or start exception, the watcher's own `on_error` (no
-        minimap picture, a finder error: `stopped` True) and an `on_event` failure inside it (`stopped` False, watching
-        goes on, so the line must not say "Not watching"). One line and a `warning` event, as the recorder's failure.
+        minimap picture, a finder error: `stopped` True; the walk goes on unwatched, H195) and an `on_event` failure
+        inside it (`stopped` False: a "joined" has asked for the stop before anything in it can fail, so the line says
+        that the walk stops). One line and a `warning` event, as the recorder's failure.
         Never raises: an `on_error` that raises leaves the watcher's thread dead with its end unset (PD199-R5)."""
         if stopped:
-            line = f"Not watching for other players: {reason}. The walk goes on."
+            line = (f"Not watching for other players: {reason}. The walk goes on, but it will not stop if another "
+                    "player comes.")
         else:
-            line = f"Could not report another player: {reason}. Watching and the walk go on."
+            line = f"Could not report another player: {reason}. The walk stops all the same."
         with contextlib.suppress(Exception):
             self._log(line, True)
         with contextlib.suppress(Exception):
@@ -1034,6 +1048,8 @@ class RunSession:
 
             # C20a step 9: the extras' end (a rune trip's) is read only when the walk returned a summary
             end = extras.end_reason(summary) if extras is not None and summary is not None else None
+            # Read once: a stop that lands on another thread while the end is worked out must not mix two ends (H164)
+            source = stop.trigger_source
             if error is not None:
                 stop_payload = {"reason": "error", "error": error}
             elif summary is not None and (summary.reason == "link_down" or end == "link_down"):
@@ -1051,11 +1067,15 @@ class RunSession:
             elif summary is not None and summary.reason == "bad_minimap":  # H152: 10 s of bad pictures in a row
                 stop_payload = {"reason": "bad_minimap"}
                 code = 12  # the walker's end line is the console line; this adds none
-            elif summary is not None and summary.reason == "unreached" and not _user_stopped(stop.trigger_source):
+            elif (summary is not None and source == OTHER_PLAYER
+                  and summary.reason in ("stopped", "unreached")):  # H164: the watcher's "joined" asked for this stop
+                stop_payload = {"reason": OTHER_PLAYER}
+                code = 15
+            elif summary is not None and summary.reason == "unreached" and not _user_stopped(source):
                 stop_payload = {"reason": "unreached"}  # H153: the third failed leg in a row (LEG237-D2 = A)
                 code = 13  # the walker's end line is the console line; this adds none
-            elif summary is not None and stop.trigger_source in _LOST_SOURCES:
-                stop_payload = {"reason": stop.trigger_source}
+            elif summary is not None and source in _LOST_SOURCES:
+                stop_payload = {"reason": source}
                 code = 10
             elif end in _LOST_SOURCES or end == "off_map":  # a trip that ended lost (RUNE223-U04-D1, ruled A)
                 stop_payload = {"reason": end}
