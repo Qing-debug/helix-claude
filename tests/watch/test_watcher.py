@@ -396,7 +396,9 @@ def own_dot_frame(with_party_member: bool = False) -> np.ndarray:
     img[30:36, 30:36] = OWN_RGB
     img[30:38, 36:40] = DIAMOND_PART_RGB  # 4x8, against the own dot (the shape that fills 1,821 of 2,044 real frames)
     if with_party_member:
-        img[60:69, 80:89] = PARTY_CORE_RGB  # a 9x9 orange dot far from the own dot
+        img[57:72, 77:92] = (190, 190, 190)  # an orange dot far from the own dot: its grey ring,
+        img[59:70, 79:90] = (95, 95, 95)  # its dark outline
+        img[60:69, 80:89] = PARTY_CORE_RGB  # and its 9x9 core
     return img
 
 
