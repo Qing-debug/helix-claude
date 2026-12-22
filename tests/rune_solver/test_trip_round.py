@@ -7,11 +7,13 @@ round's record.
 
 import pytest
 from rune_fakes import attempt_result, outcome_read
-from test_trip import (IN, KEYS_1, OUT, READ_1, RUNE, RUNE_POS, O, Rig, _ff2, make, real_parts, refused_parts, run,
-                       sighting, tried)
+from test_trip import (HANGING, IN, KEYS_1, OUT, POLL_NS, READ_1, ROPE_RUNE, ROPES, RUNE, RUNE_POS, UP_THERE, WAIT_NS, O,
+                       Rig, _ff2, make, real_parts, refused_parts, run, sighting, tried)
 
+from src.controller.rope_file import read_ropes
 from src.input.link import InputError
 from src.route.leg_log import LegOutcome
+from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.rune_solver.trip import Answer, RoundResult, TripResult, _Trip
 
@@ -102,6 +104,25 @@ def test_round_result_of_the_real_attempt(rg, monkeypatch, call, error, outcome,
                                                                               panel_opened)
     names = ("UP", "LEFT", "DOWN", "RIGHT")
     assert got.answer == ((names, names) if is_try else None)
+
+
+def test_round_result_end_pos_is_the_last_read_after_a_rope_key(rg, monkeypatch):
+    """`end_pos` is where the rope key left her, not `char_pos`, the read Space was sent from."""
+    zones = RopeZones.build(read_ropes(ROPES).unwrap().ropes, rg.params)
+    rig = make(rg, monkeypatch, [HANGING], [NO_PANEL], rune_pos=ROPE_RUNE, ropes=zones)
+    rig.layer.on_call = lambda name, args: rig.positions.set([UP_THERE]) if name == "teleport" else None
+    got, _ = one_round(rig)
+    assert (got.outcome, got.end_pos, rig.sink.attempts[0].char_pos) == (O.NO_PANEL, UP_THERE, HANGING)
+
+
+# ---- The loop ----
+
+def test_the_retry_wait_counts_from_the_rounds_end_not_from_after_its_record(rg, monkeypatch):
+    """`RoundResult.end_ns` is the record's: 3 s spent on writing it are part of the wait, not on top of it."""
+    rig = make(rg, monkeypatch, [IN], [FAIL, SOLVE],
+               on_write=lambda rec: rig.clock.sleep(3.0) if rec.attempt == 1 else None)
+    _, records = run(rig)
+    assert WAIT_NS <= records[1].start_ns - records[0].end_ns < WAIT_NS + POLL_NS
 
 
 # ---- TripResult.tries ----
