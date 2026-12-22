@@ -9,7 +9,8 @@ U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen cap
 `attempt_result` and `outcome_read` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
 `FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; C20 (the rune run, build unit U28) gave
 `FakeWatch` its `start` and `stop`; DES-B5a's U5 (the farm's hooks) added `FakeFarm` and gave `ScriptedAttempts.attempt`
-the three keywords of the hooks; later tasks add their own.
+the three keywords of the hooks; U6a (the wait for a closed panel) gave `attempt_result` its `t_panel_first_ns`; later
+tasks add their own.
 """
 import bisect
 import threading
@@ -426,12 +427,14 @@ class FakeWatch:
 
 
 SENT_KEYS = ("UP", "DOWN", "LEFT", "RIGHT")
+LONG_AGO_NS = -60 * S  # a panel first seen then has closed by itself long before any time a `FakeClock` shows
 
 
 def attempt_result(outcome: AttemptOutcome | None = None, **fields) -> AttemptResult:
     """An `AttemptResult`: with outcome None, an attempt that sent four arrow keys (`read` and `pressed`
     `SENT_KEYS`, a panel box, the clock fields 0, as C17's `read_outcome` needs); with an outcome, one that ended with
-    it and sent no arrow key. `fields` replace any field."""
+    it and sent no arrow key. `fields` replace any field. A result with a panel box has a `t_panel_first_ns`, as a real
+    one; left out, it is `LONG_AGO_NS`, so a trip knows of a panel and need not wait for it to close (U6a)."""
     sent = outcome is None
     values: dict = dict(outcome=outcome, read=SENT_KEYS if sent else None, pressed=SENT_KEYS if sent else None,
                         detail="", spinning_method=None, accuracy_unverified=False,
@@ -439,6 +442,8 @@ def attempt_result(outcome: AttemptOutcome | None = None, **fields) -> AttemptRe
                         t_space_ns=0 if sent else None, t_panel_ns=0 if sent else None, t_read_ns=0 if sent else None,
                         t_keys_done_ns=0 if sent else None)
     values.update(fields)
+    if values["panel_xyxy"] is not None:
+        values.setdefault("t_panel_first_ns", LONG_AGO_NS)
     return AttemptResult(**values)
 
 

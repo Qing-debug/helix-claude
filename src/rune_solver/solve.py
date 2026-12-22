@@ -39,6 +39,10 @@ window. Where the plan is silent or says two things:
 - A locator `Failure` takes the frame (it is not matched again) but is no look: it neither adds to nor ends a run of
   absent looks.
 - `panel_frame` is kept whenever the panel check's `full_frame` succeeded, a `find` failure too.
+
+`read_outcome` is wrong whenever she stands within 5 px of the icon, because her dot hides it: every wrong answer then
+reads as `SOLVED`. DES-B5a 2.5 replaces it. `wait_outcome` and `judge_look` (U6a) are the two parts that walk nowhere;
+the step away between them, and their use by the trip, are U6b's, and `read_outcome` goes in U7a.
 """
 
 import threading
@@ -94,6 +98,8 @@ class AttemptResult:
     #   step 2): the key may never have reached the game, so C18 step 4 sends no rope key after it (RUNE225-F1R-m1)
     arrows_cut: bool = False  # NOTIFY_FAILED on the arrow keys: the board played only part of the list, so the answer
     #   was never fully typed and C18 rules it out for no later attempt (H154)
+    t_panel_first_ns: int | None = None  # the stamp of this attempt's first picture with a panel box, whatever the
+    #   arrow model then said of it; None: no box. The game closes the panel about 10 s after it (DES-B5a 2.5)
 
 
 @dataclass
@@ -113,6 +119,7 @@ class _Progress:
     t_keys_done_ns: int | None = None
     space_failed: bool = False
     arrows_cut: bool = False
+    t_panel_first_ns: int | None = None
 
     def end(self, outcome: AttemptOutcome | None, detail: str = "") -> AttemptResult:
         spun = self.read is not None and Arrow.SPINNING.name in self.read
@@ -124,7 +131,7 @@ class _Progress:
             spinning_method=self.spin_name if spun else None, accuracy_unverified=spun and not verified,
             panel_xyxy=self.panel_xyxy, burst=self.burst, burst_region=self.burst_region, t_space_ns=self.t_space_ns,
             t_panel_ns=self.t_panel_ns, t_read_ns=self.t_read_ns, t_keys_done_ns=self.t_keys_done_ns,
-            space_failed=self.space_failed, arrows_cut=self.arrows_cut)
+            space_failed=self.space_failed, arrows_cut=self.arrows_cut, t_panel_first_ns=self.t_panel_first_ns)
 
 
 def _names(boxes: tuple[ArrowBox, ...]) -> tuple[str, ...]:
@@ -177,8 +184,7 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
         progress.space_failed = True
 
     # 3. The panel wait
-    waited = _wait_for_panel(progress, frames, a, b, clock, stop, params,
-                             None if panel_seen is None else _PanelReport(panel_seen))
+    waited = _wait_for_panel(progress, frames, a, b, clock, stop, params, _PanelReport(progress, panel_seen))
     if isinstance(waited, AttemptResult):
         return waited
     panel, frame_wh = waited
@@ -266,16 +272,23 @@ def _guard(progress: _Progress, may_press: Callable[[int], bool] | None, after_n
 
 
 class _PanelReport:
-    """Tells the farm where the panel is (DES-B5a 2.4): on the attempt's first box, and again on a box that overlaps
-    the last reported one less than `PANEL_MOVED_IOU`. A panel nobody announced is an unknown window, which ends the
-    run after 1 s."""
+    """Hears of every panel box before its arrows are read. It keeps the stamp of the attempt's first one, from which the
+    trip knows how long the panel can stay open (DES-B5a 2.5). And it tells the farm, when there is one, where the panel
+    is (2.4): on the first box, and again on a box that overlaps the last reported one less than `PANEL_MOVED_IOU`. A
+    panel nobody announced is an unknown window, which ends the run after 1 s."""
 
-    def __init__(self, panel_seen: Callable[[tuple[int, int, int, int], int], None]) -> None:
+    def __init__(self, progress: _Progress,
+                 panel_seen: Callable[[tuple[int, int, int, int], int], None] | None) -> None:
+        self._progress = progress
         self._panel_seen = panel_seen
         self._reported: tuple[int, int, int, int] | None = None
 
     def box(self, t_ns: int, box: tuple[int, int, int, int]) -> None:
         """`box` was seen in the picture taken at `t_ns`."""
+        if self._progress.t_panel_first_ns is None:
+            self._progress.t_panel_first_ns = t_ns
+        if self._panel_seen is None:
+            return
         if self._reported is not None and _iou(box, self._reported) >= PANEL_MOVED_IOU:
             return
         self._reported = box
@@ -311,7 +324,7 @@ def _retry(spin_name: str, read: tuple[str, ...] | None, directions: Sequence[Ar
 
 
 def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, b: ArrowDetector, clock: Clock,
-                    stop: threading.Event, params: RuneParams, report: _PanelReport | None
+                    stop: threading.Event, params: RuneParams, report: _PanelReport
                     ) -> tuple[PanelRead, tuple[int, int]] | AttemptResult:
     """C16 step 3: read frames until a panel with four arrows shows or `panel_wait_s` has passed since the interact
     key; `report` hears of each box before its arrows are read.
@@ -330,7 +343,7 @@ def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, 
             clock.sleep(params.panel_poll_s)
             continue
         frame, t_ns = grabbed.unwrap()
-        read = read_panel(frame, t_ns, a, b, None if report is None else partial(report.box, t_ns))
+        read = read_panel(frame, t_ns, a, b, partial(report.box, t_ns))
         if is_successful(read):
             panel = read.unwrap()
             progress.read, progress.panel_xyxy, progress.t_panel_ns = _names(panel.arrows), panel.panel_xyxy, t_ns
@@ -461,3 +474,78 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
         return window.end(AttemptOutcome.FAILED, "rune still shown, panel gone", panel_gone=True,
                           panel_frame=panel_frame)
     return window.end(AttemptOutcome.UNKNOWN, "panel still shown", panel_gone=False, panel_frame=panel_frame)
+
+
+# ---- The new judging (DES-B5a 2.5, U6a): the two parts of it that walk nowhere. The trip joins them from U6b on ----
+
+@dataclass(frozen=True)
+class WindowRead:
+    """What `wait_outcome` saw after the arrow keys; it judges nothing."""
+
+    minimaps: tuple[tuple[np.ndarray, int], ...]  # each new RGB minimap picture of the window, a copy, with its clock stamp
+    panel_frame: tuple[np.ndarray, int] | None  # the BGR full frame taken when the window was over, with its stamp; None:
+    #   the grab failed, or a stop came
+    stopped: bool  # a stop ended the window
+
+
+@dataclass(frozen=True)
+class Look:
+    """One new minimap picture, taken after she stepped clear of the rune."""
+
+    t_ns: int
+    dot: tuple[int, int] | None  # the centre of her dot, minimap px, as `CharacterLocator` gives it (not the walker's
+    #   point 3 px below it); None: not found
+    icon: bool  # a rune icon was matched within `outcome_spot_px` of the rune
+
+
+def wait_outcome(shared, frames: FrameSource, t_keys_done_ns: int, clock: Clock, stop: threading.Event,
+                 params: RuneParams) -> WindowRead:
+    """Lets the game show what the arrow keys did: keeps every new minimap picture until `outcome_window_s` after
+    `t_keys_done_ns`, then takes one full frame. It judges nothing, because she still stands on the icon and hides it,
+    whether the answer was right or not. `shared` as in `read_outcome`, and a new picture by the same rule (a frame
+    object not taken before), so the first one may be older than the keys. Never raises."""
+    minimaps: list[tuple[np.ndarray, int]] = []
+    end_ns = t_keys_done_ns + round(params.outcome_window_s * _NS_PER_S)
+    last_frame = None  # a reference, not an id() (as in read_outcome)
+    while clock.now_ns() <= end_ns and not stop.is_set():
+        with shared.minimap_frame_lock:
+            frame = shared.minimap_frame
+            if frame is not None and frame is not last_frame:
+                minimaps.append((frame.copy(), clock.now_ns()))
+                last_frame = frame
+        clock.sleep(params.outcome_poll_s)
+    if stop.is_set():
+        return WindowRead(tuple(minimaps), None, stopped=True)
+    return WindowRead(tuple(minimaps), frames.full_frame().value_or(None), stopped=False)
+
+
+def judge_look(looks: Sequence[Look], rune_pos: tuple[int, int], params: RuneParams) -> tuple[AttemptOutcome, str]:
+    """Is the rune at `rune_pos` (its icon's centre, minimap px) still there? The outcome and its text, from the pictures
+    since she stood clear of it, in time order. Pure, so a saved case replays to the same answer.
+
+    - The icon seen on one picture: `FAILED`, wherever her dot is. A solved rune's icon is long gone by now.
+    - Not seen for `clear_look_s` on at least `gone_frames` pictures in a row: `SOLVED`. A picture counts for this only
+      with her dot at least `clear_px` from the rune, on x or on y (the watch's rule, `RuneWatch._hidden`): nearer, or
+      with no dot found, it says nothing, and the time starts again at the next one that counts.
+    - Neither within `look_limit_s` of the first picture: `UNKNOWN`. So `UNKNOWN` on the pictures so far means "take
+      another one" until that time has passed, which only the caller's clock can tell when no new picture comes."""
+    limit_ns = round(params.look_limit_s * _NS_PER_S)
+    clear_ns = round(params.clear_look_s * _NS_PER_S)
+    absent = 0  # the pictures in a row that count and show no icon, and the time of the first of them
+    since_ns = 0
+    for look in looks:
+        if look.t_ns - looks[0].t_ns > limit_ns:
+            break
+        if look.icon:
+            return AttemptOutcome.FAILED, "rune still shown"
+        if look.dot is None or (abs(look.dot[0] - rune_pos[0]) < params.clear_px
+                                and abs(look.dot[1] - rune_pos[1]) < params.clear_px):
+            absent = 0
+            continue
+        if absent == 0:
+            since_ns = look.t_ns
+        absent += 1
+        away_ns = look.t_ns - since_ns
+        if absent >= params.gone_frames and away_ns >= clear_ns:
+            return AttemptOutcome.SOLVED, f"rune absent on {absent} pictures in {away_ns / _NS_PER_S:.1f} s"
+    return AttemptOutcome.UNKNOWN, "no clear look at the rune"

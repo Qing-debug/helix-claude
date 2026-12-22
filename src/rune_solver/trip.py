@@ -56,6 +56,10 @@ DES-B5a 2.1 (U5): a farm gives its wishes as `RuneHooks` (`RuneTrip.set_hooks`).
 (`_arrive`), first lets the farm use the pause (`idle(True)`: drink or wait, never move her) and reads again
 (`_idle`); that read is the interact key's stimulus and the guard's time. The solve attempt gets the farm's interact
 key, guard and `panel_seen`. Without hooks a round makes the same calls as before.
+DES-B5a 2.5, point 2 (U6a): a round can end with the rune panel open (its arrows not read, the guard's no, arrow keys
+refused, an outcome read that did not see it gone), and Left and Right are walking keys and panel answers. `_Trip.panel`
+says so, and `_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses,
+and in `run` when the trip ends `SOLVED` or `RUNE_GONE`, before the walk back and the rotation's next leg.
 """
 
 import sys
@@ -631,6 +635,8 @@ _TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE, Attempt
                         AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP, AttemptOutcome.NO_ROUTE})
 # C18b rule 6: the trip's ends after which the run goes on, so the trip walks back onto the map from ground it lacks
 _WALK_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE})
+_CLOSED_POLL_S = 0.2  # `_wait_panel_closed`: from the start of one look for the panel to the next
+_CLOSED_PICTURES = 2  # and how many pictures in a row without a box say that it is closed
 
 Answer = tuple[tuple[str, ...], tuple[str, ...]]  # one answer to a rune: (Arrow names read, Key names pressed)
 
@@ -642,7 +648,7 @@ class RoundResult:
     outcome: AttemptOutcome  # the round's record's
     is_try: bool  # the board accepted the four arrow keys, or may have: the record's `pressed` is not None (H154)
     interact_sent: bool  # Space went out, or may have (False: no attempt, or the key was refused)
-    panel_opened: bool  # the panel model gave a box, a WRONG_COUNT read's too
+    panel_opened: bool  # the panel model gave a box, whatever the arrow model then said of it
     answer: Answer | None  # the answer of a try, SOLVED too; None after a list played only in part (`arrows_cut`),
     #   because that answer was never fully typed. The caller adds it to the failed answers unless SOLVED
     end_ns: int  # clock time when the round was over, the record's: the retry wait counts from here
@@ -681,6 +687,8 @@ class _Trip:
     #   adds them, `_round` only reads them; one _Trip per trip, so a new trip starts with none
     exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
+    panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
+    #   None: no panel is known to be open. `_round` sets it, and `_wait_panel_closed` alone clears it
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
@@ -735,9 +743,7 @@ class RuneTrip:
         self._hooks: RuneHooks | None = None  # the farm's wishes (`set_hooks`); None: a run without a farm
 
     def set_hooks(self, hooks: RuneHooks | None) -> None:
-        """The farm's wishes for every later round (DES-B5a 2.1), set before the first one; None: as without a farm.
-        Until B5a U6a is in, a farm must not set them: after a guard's no before the arrow keys the panel is still
-        open, and nothing yet keeps the next round from walking into it."""
+        """The farm's wishes for every later round (DES-B5a 2.1), set before the first one; None: as without a farm."""
         self._hooks = hooks
 
     def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult:
@@ -764,6 +770,8 @@ class RuneTrip:
             # Step 7: the end, or the next cycle.
             if last.outcome in _TRIP_ENDS or last.lost is not None:
                 break
+        if last.outcome in _WALK_BACK:  # the run goes on, and she walks next: here, or on the rotation's next leg
+            self._wait_panel_closed(trip)  # a stop ends it too; the walkers see it at their first check
         result = TripResult(trip.rune, trip.n, last.outcome, trip.end_pos, last.lost, tries)
         return self._back_onto_the_map(result, trip.built, lap, leg)
 
@@ -775,13 +783,20 @@ class RuneTrip:
         `walk_leg` record (hard rule 6)."""
         params = self._params
         clock = self._clock
-        # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked).
-        start_ns = clock.now_ns()
+        # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked). Between the
+        # two, not a key before the panel an earlier round left open is closed (DES-B5a 2.5); the wait can take 10 s, so
+        # the gone check and the rune's place come after it.
+        start_ns = now_ns = clock.now_ns()
         if self._stop.is_set():
             return self._end(trip, start_ns, start_ns, None, AttemptOutcome.STOPPED, "stopped before the attempt")
+        if trip.panel is not None:
+            if self._wait_panel_closed(trip) is not None:
+                return self._end(trip, start_ns, clock.now_ns(), None, AttemptOutcome.STOPPED,
+                                 "stopped while the rune panel was open")
+            now_ns = clock.now_ns()
         seen = self._sighting(trip.rune)
         if seen is None:
-            return self._end(trip, start_ns, start_ns, None, AttemptOutcome.RUNE_GONE, "rune gone before the attempt")
+            return self._end(trip, start_ns, now_ns, None, AttemptOutcome.RUNE_GONE, "rune gone before the attempt")
         trip.rune_pos = seen.pos  # the same rune number, so within the watch's moved_px (R8)
         # C18b rule 2: the trip graph, its walker and its approach, built in the first cycle after the gone check
         # and again only when the rune's ground point moved (the watch may move the rune by up to moved_px). A
@@ -822,6 +837,9 @@ class RuneTrip:
             outcome_detail = read_back.detail
         else:
             outcome = res.outcome
+        # A panel that opened may still be open, unless the outcome read looked and saw it gone (DES-B5a 2.5).
+        if res.t_panel_first_ns is not None and not (read_back is not None and read_back.panel_gone):
+            trip.panel = res.t_panel_first_ns
         # A Space that did nothing on a rope (RUNE225-U05-ADJ-D1 = A): Space was sent (space_failed False) and no
         # panel came. From the read Space's stimulus came from (step 3's in-reach read, or the approach's), the
         # walker's no-op rope order toward the rune node's x (C15 step 7; C18b rule 5: `tg.node`).
@@ -847,7 +865,7 @@ class RuneTrip:
         # A try's answer (DC9, PC201), but not after a list the board played only in part (`arrows_cut`, H154).
         answer = (res.read, res.pressed) if res.read is not None and res.pressed is not None else None
         done = RoundResult(outcome, is_try=res.pressed is not None, interact_sent=res.t_space_ns is not None,
-                           panel_opened=res.panel_xyxy is not None, answer=None if res.arrows_cut else answer,
+                           panel_opened=res.t_panel_first_ns is not None, answer=None if res.arrows_cut else answer,
                            end_ns=end_ns, end_pos=trip.end_pos, detail=detail)
         # Where the next round presses (DES-B5a 2.6); a round that shows neither leaves it as it was.
         if done.panel_opened:
@@ -974,6 +992,33 @@ class RuneTrip:
         if node is not None:
             walker.walk_leg(lap, leg, None, node)
         return result
+
+    def _wait_panel_closed(self, trip: _Trip) -> AttemptOutcome | None:
+        """DES-B5a 2.5, point 2: wait until the rune panel an earlier round left open is closed (`trip.panel`, which this
+        clears). Left and Right are walking keys and panel answers, so nothing walks, and the interact key is not
+        pressed, before this has returned None; `STOPPED` when a stop came first. No panel known to be open: at once.
+
+        Closed is: `_CLOSED_PICTURES` full frames in a row, `_CLOSED_POLL_S` apart, with no box from the panel model, or
+        `panel_life_s` since the panel's first picture, when the game itself has closed it. One picture is not enough,
+        because an effect can hide the panel for a moment. A box anywhere is the panel (one first seen while it opened had
+        another box), and a failed grab or model run says nothing, so it counts as open."""
+        if trip.panel is None:
+            return None
+        clock = self._clock
+        until_ns = trip.panel + round(self._params.panel_life_s * _NS_PER_S)
+        without = 0  # pictures without a box, in a row
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED
+            now_ns = clock.now_ns()
+            if without == _CLOSED_PICTURES or now_ns >= until_ns:
+                trip.panel = None
+                return None
+            found = self._frames.full_frame().bind(lambda grabbed: self._a.find(grabbed[0]))
+            without = without + 1 if is_successful(found) and found.unwrap() is None else 0
+            next_ns = min(now_ns + round(_CLOSED_POLL_S * _NS_PER_S), until_ns)
+            if without < _CLOSED_PICTURES:
+                clock.sleep(max(0, next_ns - clock.now_ns()) / _NS_PER_S)
 
     def _wait_s(self, last: RoundResult) -> float:
         """How long after `last`'s end the next round may start (H193, DES-B5a 2.7): `retry_wait_s` when the interact
