@@ -1,4 +1,4 @@
-// Helix wire protocol, version 2: command parser and notification encoders.
+// Helix wire protocol, version 2: command parser and notification encoders, and the identity the board reports.
 // Header-only and free of Arduino includes so the host test (firmware/test/test_protocol.cpp) builds it with g++.
 // All multi-byte fields are little-endian. The golden vectors are firmware/test/vectors.json (shared with the Python
 // tests). tests/input/test_firmware_constants.py reads this file as text: a constexpr declaration holds only plain
@@ -149,3 +149,17 @@ inline size_t encode_pong(uint8_t* out, uint16_t seq, uint16_t itvl, uint16_t la
 }
 
 }  // namespace proto
+
+// The PnP ID (characteristic 0x2A50) the board reports; Windows reads it when it pairs. The PC finds the board by it:
+// protocol.py BOARD_PNP. PNP_SOURCE 1 = the vendor number is a Bluetooth SIG company id; 0x02E5 is Espressif's.
+// PNP_VERSION is the wire version as BCD (2.0.0) and changes only with it.
+namespace identity {
+constexpr uint8_t PNP_SOURCE = 1;
+constexpr uint16_t PNP_VENDOR = 0x02E5, PNP_PRODUCT = 0x0000, PNP_VERSION = 0x0200;
+inline void pnp_id(uint8_t out[7]) {
+    out[0] = PNP_SOURCE;
+    uint8_t* p = proto::detail::put_u16(out + 1, PNP_VENDOR);
+    p = proto::detail::put_u16(p, PNP_PRODUCT);
+    proto::detail::put_u16(p, PNP_VERSION);
+}
+}  // namespace identity

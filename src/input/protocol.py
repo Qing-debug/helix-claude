@@ -161,6 +161,8 @@ CODE_BY_KEY: dict[Key, int] = {
 _ALL_KEYS = sum(CODE_BY_KEY)
 _MODIFIERS = sum(key for key, code in CODE_BY_KEY.items() if code >= MOD_MIN)
 
+BOARD_PNP: tuple[int, int, int] = (1, 0x02E5, 0x0000)  # source, vendor, product (protocol.h `identity`)
+
 # A key's name is its member name, except the digits: "1", never "N1".
 _KEY_BY_NAME: dict[str, Key] = {
     name[1:] if name[0] == "N" and name[1:].isdigit() else name: key for name, key in Key.__members__.items()}

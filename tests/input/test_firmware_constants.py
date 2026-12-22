@@ -3,7 +3,8 @@
 Reads firmware/Helix_BLE/protocol.h and Helix_BLE.ino as text (nothing is compiled or flashed), so a wire change fails
 here on whichever side was forgotten. The golden vectors (firmware/test/vectors.json) pin the byte layouts; this pins the
 named values: version, opcodes, notification kinds, DONE status and REJECTED reason codes, PONG flag bits, the size
-limits, the range of the key codes, the characteristic UUIDs and the advertised device name.
+limits, the range of the key codes, the identity (PnP ID) the board reports, the characteristic UUIDs and the
+advertised device name.
 """
 import ast
 import inspect
@@ -68,7 +69,8 @@ CONST = _constexprs()
 
 def test_the_parsers_find_what_they_check():
     assert {"VER", "MAX_STEPS", "MAX_CMD", "KIND_ACCEPTED", "KIND_DONE", "KIND_REJECTED", "KIND_PONG",
-            "MAX_SUM_DELTA", "DOWN_BIT", "CODE_MIN", "CODE_MAX", "MOD_MIN"} <= CONST.keys()
+            "MAX_SUM_DELTA", "DOWN_BIT", "CODE_MIN", "CODE_MAX", "MOD_MIN", "PNP_SOURCE", "PNP_VENDOR", "PNP_PRODUCT",
+            "PNP_VERSION"} <= CONST.keys()
     for name in ("Op", "Reject", "PongFlag", "DoneStatus"):
         assert _enum(name)
 
@@ -119,6 +121,11 @@ def test_every_key_code_is_one_the_board_accepts():
     assert modifiers == {protocol.Key.CTRL, protocol.Key.SHIFT, protocol.Key.ALT}
     for key in codes.keys() - modifiers:
         assert CONST["CODE_MIN"] <= codes[key] <= CONST["CODE_MAX"], key
+
+
+def test_board_pnp_is_the_identity_the_board_reports():
+    assert protocol.BOARD_PNP == (CONST["PNP_SOURCE"], CONST["PNP_VENDOR"], CONST["PNP_PRODUCT"]) == (1, 0x02E5, 0)
+    assert CONST["PNP_VERSION"] == protocol.VER << 8  # the wire version as BCD: 2.0.0
 
 
 def test_play_len_is_the_encoded_length():

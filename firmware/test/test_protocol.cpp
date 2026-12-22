@@ -226,6 +226,16 @@ static void check_refused_events() {
     }
 }
 
+// ---- identity::pnp_id ----
+static void check_pnp_id() {
+    uint8_t id[8];
+    std::memset(id, 0xEE, sizeof id);
+    identity::pnp_id(id);
+    const std::string got = to_hex(id, 7);   // source, then vendor, product, version, each u16 little-endian
+    CHECK(got == "01e50200000002", "pnp_id = %s, want 01e50200000002", got.c_str());
+    CHECK(id[7] == 0xEE, "pnp_id wrote past its 7 bytes");
+}
+
 static std::string default_vectors_path() {
     std::string f = __FILE__;
     size_t slash = f.find_last_of("/\\");
@@ -254,6 +264,7 @@ int main(int argc, char** argv) {
         else CHECK(false, "%s: expect has neither kind, op nor reject", name.c_str());
     }
     check_refused_events();
+    check_pnp_id();
 
     std::printf("%d command vectors, %d notification vectors, %d pc_only skipped, %d checks\n", commands,
                 notifications, skipped, g_checks);
