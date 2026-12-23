@@ -149,6 +149,12 @@ def read_set(path: Path) -> list[Entry]:
     names = [entry.name for entry in entries]
     if twice := {name for name in names if names.count(name) > 1}:  # one keep file per name, and no hour counts twice
         raise _WrongUse(f"two entries are called {', '.join(sorted(twice))}")
+    seen: set[Path] = set()
+    for entry in entries:
+        files = {path for path, _ in _old_files(entry.folder, entry.pictures)} if entry.form == "old" else set()
+        if files & seen:
+            raise _WrongUse(f"{entry.name}: another entry has some of these pictures too, so their time would count twice")
+        seen |= files
     return entries
 
 
@@ -357,20 +363,20 @@ def _looks(states: Sequence[HudState], old: bool) -> tuple[list[Found], list[Spa
     found: list[Found] = []
     passed_over: list[Span] = []
     start = stamps[0]
-    while (look := _one_look(states, stamps, start)) is not None:
+    while (look := _one_look(states, stamps, start, old)) is not None:
         end, clear, text = look
-        # How far the pictures of an old recording lie apart says nothing about the capture of a run.
-        paced = old and text.startswith(("not clear: no fresh picture", "not clear: the pictures stopped"))
         if clear and text != "clear":
             passed_over.append((start, end))
-        elif not clear and not paced:
+        elif not clear and not (old and text.startswith("not clear: no fresh picture")):
             found.append(Found(start, end, start, "final_look", text))
         start += round(FINAL_LOOK_S * _S)
     return found, passed_over
 
 
-def _one_look(states: Sequence[HudState], stamps: Sequence[int], start: int) -> tuple[int, bool, str] | None:
-    """The end and the answer of a final look that begins at `start`; None when the recording ends first."""
+def _one_look(states: Sequence[HudState], stamps: Sequence[int], start: int, old: bool) -> tuple[int, bool, str] | None:
+    """The end and the answer of a final look that begins at `start`; None when the recording ends first. How far the
+    pictures of an old recording lie apart says nothing about the capture of a run, so there the look ends with its last
+    picture: what that one shows still counts."""
     end, last = start + round(FINAL_LOOK_S * _S), start + round((FINAL_LOOK_S + LOOK_MORE_S) * _S)
     if stamps[-1] < end:
         return None
@@ -380,7 +386,8 @@ def _one_look(states: Sequence[HudState], stamps: Sequence[int], start: int) -> 
             return None
         end = min(stamps[count], last)
         count += stamps[count] <= last
-    return end, *judge_look(states[begin:count], start, end)
+    judged_to = stamps[count - 1] if old and count > begin else end
+    return end, *judge_look(states[begin:count], start, judged_to)
 
 
 def _refused_starts(states: Sequence[HudState], needs_mp: bool) -> list[Found]:
@@ -606,7 +613,8 @@ def run(args: argparse.Namespace, state_dir: Path) -> int:
         if not new.pictures:
             raise _WrongUse(f"{entry.folder} holds no picture")
         known = began[entry.name]
-        new.first_ns = new.first_ns if known is None else min(known, new.first_ns)
+        if known is not None and thinned[entry.name] is not None:  # else the folder may hold another recording now
+            new.first_ns = min(known, new.first_ns)
         file.put(entry, new)
         played[entry.name] = new
         print(f"{entry.name}: {new.pictures} pictures played, {new.pictures / new.took_s:.1f} per second", flush=True)
@@ -636,6 +644,9 @@ def run(args: argparse.Namespace, state_dir: Path) -> int:
         "verdict": "not passed" if wrong else "passed"})
     _write_keep_files(folder, judged, sum_, state_dir)
 
+    for entry, one, h in judged:
+        if thinned[entry.name] is None and not entry.found_here:
+            print(f"{entry.name}: {h * 3600:.0f} of its {(one.last_ns - one.first_ns) / _S:.0f} s were tested")
     for alarm in alarms:
         print(f"ALARM {alarm['recording']} at {alarm['second']:.1f} s: {alarm['cause']}: {alarm['detail']}")
     print(f"{hours:.2f} hours, {moving:.2f} of them moving, {front:.2f} with the game in front; {passed_over} single bad "

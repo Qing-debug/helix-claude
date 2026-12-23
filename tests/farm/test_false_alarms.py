@@ -236,6 +236,16 @@ def test_true_events_stay_in_place_when_a_recording_is_thinned(bench: Bench) -> 
     assert bench.code() == 2
 
 
+def test_seconds_count_from_the_recording_that_is_in_the_folder_now(bench: Bench) -> None:
+    bench.add("a", states(10))
+    bench.result()
+    bench.entries.clear()
+    folder = bench.add("a", [dataclasses.replace(state, t_ns=state.t_ns + 50 * S) for state in states(10, (4, 6, window(54)))],
+                       true_events=[{"from_s": 4, "to_s": 6, "what": "his own menu"}])
+    (folder / "seg-000002.hxp").write_bytes(b"another recording")
+    assert bench.alarms() == []
+
+
 # --- the verdict and the files -----------------------------------------------------------------------------------------
 
 def test_result_and_verdict(bench: Bench) -> None:
@@ -380,6 +390,17 @@ def test_an_old_folder_without_stamps_has_the_time_in_the_names(tmp_path: Path) 
     assert [frame.t_ns for frame in load_old(tmp_path, (1, 2, 3, 4))] == [304_000_000, 2_500_000_000, 11_900_000_000]
 
 
+def test_a_bad_picture_counts_where_an_old_recording_has_few(bench: Bench, old_folder: Path) -> None:
+    """The look from 0 to 2 s has one picture, 1.2 s before its end. A run's capture would have stopped; here it is the pace."""
+    made = [dataclasses.replace(FINE, t_ns=T0 + round(at * S), dead=at == 0.8) for at in (0, 0.8, 2.1, 3.1, 4.1, 5.1)]
+    (old_folder / "stamps.csv").write_text("index,t_ns\n" + "\n".join(f"{i},{s.t_ns}" for i, s in enumerate(made)), encoding="utf-8")
+    cv2.imwrite(str(old_folder / "00003.png"), np.zeros((4, 4, 3), np.uint8))
+    bench._states[""] = made
+    bench.plays.append("")
+    bench.entries = [{"folder": "old", "form": "old", "kind": "play", "class_key": "kanna", "minimap_box": [1, 2, 3, 4], "front": True}]
+    assert bench.alarms() == [("final_look", 0.0)]
+
+
 def test_an_old_folder_may_stand_twice(bench: Bench, old_folder: Path) -> None:
     bench._states[""] = states(5, (0, 5, {"title_active": False}), pace_s=1)
     bench.plays.append("")  # `load_old` is the real one and does not say which recording it plays
@@ -389,8 +410,9 @@ def test_an_old_folder_may_stand_twice(bench: Bench, old_folder: Path) -> None:
     assert [(alarm["recording"], alarm["cause"]) for alarm in result["alarms"]] == [("old 00000-00002", "focus_lost")]
     assert result["hours"] == 0  # one picture a second is not the pace of a run
     assert list(bench.folder.glob("keep-*")) == []  # `record keep` cannot read it
-    bench.entries[1]["pictures"] = "00003-00009"
-    assert bench.code() == 2
+    for wrong in ("00003-00009", "00002-00005"):  # an unknown name; a picture of the first entry
+        bench.entries[1]["pictures"] = wrong
+        assert bench.code() == 2, wrong
 
 
 # --- through the real readers ------------------------------------------------------------------------------------------
