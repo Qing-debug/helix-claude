@@ -1,9 +1,9 @@
 """Tests for src.route.character at the edge of the minimap (EDGE279): the character's dot is read where the picture's
 edge cuts part of it off, and where too little is left to be sure the locator says "miss", never a wrong position.
 
-The pictures are real minimaps cropped so that the crop's edge runs through the dot, which leaves the pixels the game
-shows there (it draws a marker over the edge as the same marker, cut: `tests/fixtures/watch/stranger_at_the_edge.png`),
-and synthetic frames for the places a crop can't give. `cut` is the number of the icon's 10 columns or rows that lie
+The game draws her dot over the edge as the same dot, cut: test 10 has real pictures of it (Wild Boar Land, a jump above
+the top edge). The other pictures are real minimaps cropped so that the crop's edge runs through the dot, which leaves the
+same pixels, and synthetic frames for the places a crop can't give. `cut` is the number of the icon's 10 columns or rows that lie
 outside: at the left and top edge the reported coordinate is 5 - cut, at the right and bottom one size - 5 + cut.
 """
 
@@ -197,3 +197,13 @@ def test_9_the_smallest_picture_and_changing_sizes(locator):
     for _ in range(2):
         assert locator.locate(small).unwrap() == (2, 7)
         assert locator.locate(big).unwrap() == (160, 62)
+
+
+@pytest.mark.parametrize("name, centre", [
+    ("cut_by_the_top_edge", (24, 1)),
+    ("cut_by_the_top_edge_less", (20, 2)),
+    ("cut_over_the_quest_mark", (24, 0)),
+    ("gone_over_the_top_edge", None),  # only the quest mark behind her still shows
+])
+def test_10_a_dot_the_game_itself_cut_is_read(locator, name, centre):
+    assert locator.locate(_rgb(FIXTURES / f"{name}.png")).value_or(None) == centre
