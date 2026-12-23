@@ -99,6 +99,14 @@ def test_judge_look_needs_pictures_until_the_end():
     assert judge_look(covered, START, START + 2 * S) == (False, "not clear: the pictures stopped" + OVER)
 
 
+def test_look_open_leaves_out_pictures_from_before_the_look():
+    """The budget hands over a recording's older states too. Counted, one of them would end the look at 2 s, and the one
+    misread picture at its end would block where the live look goes on and excuses it."""
+    last_one_bad = script([GOOD] * 9 + [NOTHING])
+    for older in (NOTHING, DEAD):
+        assert run_end.look_open([replace(older, t_ns=START - S), *last_one_bad], START, START + 2 * S)
+
+
 # --- take_final_look
 
 class Hud:

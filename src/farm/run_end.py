@@ -44,9 +44,10 @@ def look_open(states: Sequence[HudState], start_ns: int, now_ns: int) -> bool:
     misread picture at the very end is excused, or confirmed, by those after it."""
     if now_ns < start_ns + FINAL_LOOK_S * _NS:
         return True
-    if now_ns >= start_ns + (FINAL_LOOK_S + LOOK_MORE_S) * _NS or any(state.dead is True for state in states):
+    fresh = [state for state in states if state.t_ns > start_ns]  # as `judge_look`: the budget hands over older ones too
+    if now_ns >= start_ns + (FINAL_LOOK_S + LOOK_MORE_S) * _NS or any(state.dead is True for state in fresh):
         return False
-    return len(_bad(states)) == 1 and not _excused(states)
+    return len(_bad(fresh)) == 1 and not _excused(fresh)
 
 
 def judge_look(states: Sequence[HudState], start_ns: int, end_ns: int) -> tuple[bool, str]:
