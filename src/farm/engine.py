@@ -76,7 +76,7 @@ EXP_LINE_S = 1.0         # the longest wait for a readable EXP at the border of 
 SEND_S = 0.37            # reaction 0.23, hold 0.12, link 0.02: what an attack takes besides its lock, before one was timed
 _KEYS = frozenset({ActionKind.DRINK, ActionKind.CAST, ActionKind.LOOT})
 _NO_LINK = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
-_ENDS_THE_RUN = frozenset({AttemptOutcome.NO_ROUTE, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
+ENDS_THE_RUN = frozenset({AttemptOutcome.NO_ROUTE, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
                            AttemptOutcome.STOPPED})
 _NO_RUNE = RuneView(None, False, None, 0, 0, None, None)
 _SPENT = {
@@ -321,7 +321,7 @@ class FarmEngine:
         result = rune.visit(ev, self._p.policy.limit())
         end_ns = self._clock.now_ns()
         self._mode = Mode.FARM
-        self._over = self._over or result.outcome in _ENDS_THE_RUN
+        self._over = self._over or result.outcome in ENDS_THE_RUN
         self._write(RuneVisitRecord(t0, ev.lap, ev.leg, at.pos, view.rune, view.first_seen_ns, end_ns, result.attempts,
                                     result.tries, result.outcome.value))
         self._last, self._facing, self._slots_done = None, None, 0
@@ -337,7 +337,7 @@ class FarmEngine:
         stop = self._target = self._p.plan.stops[0]
         got = rune.walk_to_stop(ev, stop.pos)
         self._last = self._facing = None  # its last move was in no call of `between_moves`
-        self._over = self._over or got in _ENDS_THE_RUN
+        self._over = self._over or got in ENDS_THE_RUN
         if got is None:
             at = _At(ev.lap, ev.leg, stop.pos, stop, True, Mode.FARM, at_stop=True)
             came_ns = self._clock.now_ns()

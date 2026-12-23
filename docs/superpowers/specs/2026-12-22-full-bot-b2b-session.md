@@ -110,7 +110,7 @@ All on route-run. A receiver that raises there would stop the run, so `FarmExtra
 ```python
 class Phase(Enum): NEW; READY; WALK; BODY; OVER       # written on route-run only
 class FarmExtras:                                     # one per run; implements RunExtras
-    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, parts: FarmParts, on_event, say
+    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, measurement | None, parts: FarmParts, on_event, say, seed; as built it, FarmSettings, FarmParts and MeasureParts live in extras.py and there is no Phase
     def bind(self, stop: Callable[[str], None]) -> None    # RunSession.stop; make_farm_session calls it beside SafetyMonitor.bind
 ```
 
@@ -121,12 +121,12 @@ class FarmExtras:                                     # one per run; implements 
 | `open(out)` | `log.open(out)`, `rune.open(out)` | exit 2 |
 | `between_moves`, `next_rotation` (properties) | give `FarmExtras`' own bound methods: engine there → hand over; none → `NOTHING` / `GO_ON`. `between_moves` first looks at the rune watch (below) | |
 | `attach(parts)` | keep the parts; `safety.use_clock(parts.clock.now_ns)`; build `WatchRules`, `HudWatch`, `PictureRecorder(hud, out / "pictures", say)`, `HumanInputWatch(safety, log=parts.log)`, the player `Watcher`, `FocusKeeper(layer, hud, rules, positions, stop.is_set, board_events=human.board_events, clock=parts.clock, log=parts.log)` (so `human` is made before it), `ReleaseGuard(layer.release_all, lambda text: parts.log(text, True))`; `rune.attach(parts)`. Starts nothing | a raise is a wiring fault and leaves the run as a crash, before F12 is on and before any key |
-| `session_keys()` | the rune's keys and one key `farm` (B9 S2, accepted): `class_key`, `profile` (the file as read), `farm_file`, `farm_file_sha256`, `solve_runes` (as it counts in this run), `after_rune_wait_s`, `unattended`, `measurement` (S8; `null` without a plan), `kit`: per id `kind`, `key`, `lock_ms`, `lock_measured` (= `skill.skill.lock_ms is not None`), `cooldown_s`, `duration_s`, `needs`, with the final values of `ActiveSkill` | never raises |
+| `session_keys()` | the rune's keys and one key `farm` (B9 S2, accepted): `class_key`, `profile` (the file as read), `farm_file`, `farm_file_sha256`, `solve_runes` (as it counts in this run), `after_rune_wait_s`, `unattended`, `watched` (its opposite), `measurement` (S8; `null` without a plan), `kit`: per id `kind`, `key`, `lock_ms`, `lock_measured` (= `skill.skill.lock_ms is not None`), `cooldown_s`, `duration_s`, `needs`, with the final values of `ActiveSkill` | never raises |
 | `before_countdown()` | `rune.before_countdown()`, then `hud.start()`, `recorder.start()`, `human.start()`, `players.start()`, each in its own `try`. A `Failure` of `human.start()` needs nothing from us (it holds `WATCH_DEAD` itself, B6b). A `Failure` or exception of hud or players, or an exception of human → `rules.on_watch_error(<watch>, text)`, so `arm()` refuses in step 11c with 29. A recorder that does not start is one log line. A `rune.before_countdown()` that raises is kept as the rune watch's fault (below) | none |
 | `ready()` | §2.4 | its `StopReport` |
 | `body()` | `None`, or with a plan a function that runs `plan(MeasureParts(parts, kit, hud, log, engine.before_key, self.link_failed))` inside the release guard. Last field of `MeasureParts`: `link_failed: Callable[[str], None]   # the board refused three keys in a row or the link is gone: ends the run with 1, link_down; then return at once` (B9 S10) | |
 | `between_legs(ev)` | the look at the rune watch (below), then `engine.between_legs(ev)` | |
-| `on_stop()` | `_stop.set()`; `rune.on_stop()`; `guard.stop()`. Nothing else: it must not stop `HudWatch`, which the final look needs | |
+| `on_stop()` | `_stop.set()`; `guard.stop()`; `rune.on_stop()` (last: when it raises, the keys are being let go already). Nothing else: it must not stop `HudWatch`, which the final look needs | |
 | `after_walk()` | `safety.disarm()`; the last look at the rune watch, without the event; `rune.after_walk()`; phase `OVER` | never raises |
 | `end_reason(summary)` | `rune.end_reason(summary)` or `None` without a rune object | |
 | `stop_report(source)` | `None` source → `None`. `"link_down"` with `_link_text` set → `StopReport(1, "link_down", text)`. `safety.first()` when its reason equals the source. Else `None`. Keeps the `detail` it gave for `ended` | never raises |
@@ -198,7 +198,7 @@ self._phase = READY
 with guard:
     checked = run_start_checks(StartParts(run=parts, farm_file, kit, hud, safety, focus, focus_mode=profile.focus, class_key, moves,
                                           measuring=plan is not None, unattended, stopped=_stop.is_set,
-                                          idle_seconds=FarmParts' or the real one, needs_mp=profile.mp_key is not None))      # steps a to e; the first key goes out in e
+                                          idle_seconds=FarmParts' or the real one, needs_mp=data.mp and profile.mp_key is not None))      # steps a to e; the first key goes out in e
     Failure -> remember its detail, return it
     for line in farm_notes(plan, rg, kit): say(line)
     engine = FarmEngine.make(EngineParts(..., measuring=plan is not None))      # measuring: forgotten, no potion is ever drunk in a plan
@@ -216,13 +216,13 @@ with guard:
 
 In this order; every step may answer `Failure[str]`, nothing is started and no file written:
 1. `load_profile(settings.profile)`; `data = CLASS_TABLE[profile.class_key]`; `moves_for(data, profile.level, profile.move_numbers)`; `kit_for(data.kit, profile)`.
-2. `settings.farm_file.resolve() == farm_path_for(settings.map_csv, profile.class_key).resolve()`, else "the farm file of this map and class is <path>". Reason: `load_farm_file` finds its CSV beside itself (B8), so another folder or stem would check another map than the one she walks.
+2. `settings.farm_file.resolve() == farm_path_for(settings.map_csv, profile.class_key).resolve()`, else "the farm file of this map and class is <path>". Reason: `load_farm_file` finds its CSV beside itself (B8), so another folder or stem would check another map than the one she walks. Then `read_farm_file` for the plan's portals, which go into `RunSession(portals=)` (outline spec, "Portals"); a farm file that is missing or unreadable is refused here already.
 3. `runtime.check_out(settings.out, session.OUT_FILES + (ATTEMPTS_FILE, "farm.jsonl", "farm_summary.json"))`.
 4. Layout. 5. `capture_running=False` → `shared.screen_period_s = SCREEN_PERIOD_S`. Then, in both cases, `shared.screen_period_s is None` → "the picture of the whole game is switched off, so a farm run cannot start" (C4). In the simulator the holder sets 0.2.
 6. `FarmLog()`, `SafetyMonitor(log, state_dir)`, the rune object: `None` without runes and with a plan; else `(parts.rune or farm_rune_extras)(trips)` with `trips = settings.out / "runes"`. `farm_rune_extras` is imported from `src.rune_solver.run` inside the function, and only when runes are on and `parts.rune` is `None`, because the import loads the solver (B5b W3). Until B5b's V4 it is F1's stub, which raises `NotImplementedError`; that becomes `Failure("this version cannot solve runes yet; set solve_runes to false in the profile")`, exit 5 before anything starts. So farming without runes can be built and tried first, and a run with runes switched on never farms on silently without them. V4 takes this catch out with the stub. The pictures of a run lie with the run, and step 3 has already refused a folder that holds an earlier one. A plan's `out` may lie anywhere `check_out` allows, so also in `data/farm/measure/`. `capture_running=True` → `rune.use_running_capture()`.
 7. `RunSettings(map_csv, character=class_key, laps, minutes = settings.minutes or profile.minutes, countdown_s = 0 when profile.focus == "auto" else settings.countdown_s, seed, out)`.
    `FarmSettings` gets the last field `count_party: bool = True` (B7, accepted; H124); it goes into `RunSettings.count_party` (so into `session.json`) and into the player `Watcher`.
-8. `RunSession(run_settings, shared, on_event=, log=, extras=extras, moves=moves, gate_sends=True, start_capture=<below>, **session_args)`; `make_watcher` stays `None`.
+8. `RunSession(run_settings, shared, on_event=, log=, extras=extras, moves=moves, gate_sends=True, start_capture=<below>, make_watcher=None, **session_args)`. An unattended run with neither a limit nor an attack is refused before this: the engine's `NO_EXP` is off without an attack, so nothing would end it. So are minutes that are not above 0 or above what a `Timer` can count (49 days), NaN too: with them there would be no time limit.
 9. `safety.bind(session.stop)`, `extras.bind(session.stop)`.
 
 `start_capture`: `None` when the capture runs; else `rune.start_capture`, or `runtime.start_capture` without a rune object. `session_args` is open for every other keyword of `RunSession`: the app passes `may_walk` and `sigint=False` (B7, accepted), the command line `sigint=True`, the simulator the seams of §2.8. One that names `start_capture`, `extras`, `moves`, `gate_sends` or `make_watcher` is a `TypeError` of Python's own (given twice): no check of ours.
@@ -267,7 +267,7 @@ No lock is held while calling `session.stop`: `ReleaseGuard._lock` is taken insi
 | `farm.jsonl` cannot be written | one line, the run goes on; `open` failing at the start is exit 2 |
 | `needs_look.json` cannot be written | `mark_running` fails: exit 5. At the end: the file stays "running" and blocks |
 
-**Command line.** `python -m src.farm.run --map <csv> --profile <file> [--laps N] [--minutes M] [--seed S] [--out DIR] --looked-at <time.time() value>`: `unattended=True` always, `SharedFrame()`, `capture_running=False`, `sigint=True`, `log` = the session's print. Usage 2, not elevated 11 (as `walk.py`), `Failure` of `make_farm_session` 5 with one `error:` line. Default `out`: `data/farm/runs/<UTC stamp>`.
+**Command line.** `python -m src.farm.run --map <csv> --profile <file> [--laps N] [--minutes M] [--seed S] [--out DIR] (--looked-at <time.time() value> | --watched)`: exactly one of the two. `--looked-at` → `unattended=True`; `--watched` (PATH293-D1: a person sits at the PC and watches the run until it ends) → `unattended=False`, `looked_at=None`, so exactly the start checks of an attended run (B6b 2.3, 2.4) and every watch as always. `SharedFrame()`, `capture_running=False`, `sigint=True`, `log` = the session's print. Usage 2, not elevated 11 (as `walk.py`), `Failure` of `make_farm_session` 5 with one `error:` line, an exception that leaves the run 7. Default `out`: `data/farm/runs/<UTC stamp>` in the main checkout (`STATE_DIR / "runs"`).
 
 ### 2.8 The farm simulator (`src/farm/sim/`)
 

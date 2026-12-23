@@ -152,7 +152,7 @@ source_modules = ["src.gui"]
 forbidden_modules = [
     "src.farm.choose", "src.farm.cooldowns", "src.farm.drinks", "src.farm.engine", "src.farm.exp_clock",
     "src.farm.extras", "src.farm.farm_log", "src.farm.focus", "src.farm.human_input", "src.farm.map_draft",
-    "src.farm.measure", "src.farm.pace", "src.farm.records", "src.farm.run_end",
+    "src.farm.measure", "src.farm.pace", "src.farm.records", "src.farm.run", "src.farm.run_end",
     "src.farm.safety", "src.farm.sim", "src.farm.start", "src.farm.status", "src.farm.summary",
 ]
 allow_indirect_imports = true
