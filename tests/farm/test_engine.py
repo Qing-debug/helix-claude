@@ -19,7 +19,7 @@ from returns.primitives.exceptions import UnwrapFailedError
 from returns.result import Failure, Result, Success
 
 from src.classes.classes import Kanna
-from src.classes.kit import SkillKind
+from src.classes.kit import Role, SkillKind
 from src.controller.controller import MapleAgent
 from src.farm.engine import HOLD_BACKSTOP_S, SLICE_S, EngineParts, FarmEngine
 from src.farm.plan import FarmPlan
@@ -596,7 +596,9 @@ def test_nothing_call_is_cheap():
 
 # --- with the walker
 
-def test_five_simulated_laps_reach_every_stop_and_no_move_key_falls_into_a_lock():
+def _simulated(laps: int, *skills: Any, solved_rune_after_s: float | None = None
+               ) -> tuple[Rig, MemorySink, list[tuple[Key, ...]]]:
+    """The engine with the real walker over the route simulator: the rig, the legs and laps, and every other key press."""
     agent = MapleAgent(characterClass=Kanna())
     agent.loadMap(FIXTURES / "fossil_foundry_2.csv").unwrap()
     assert agent.pathGraph is not None
@@ -606,21 +608,33 @@ def test_five_simulated_laps_reach_every_stop_and_no_move_key_falls_into_a_lock(
                      NoiseConfig(), np.random.default_rng(1), rotation[-1].minimap_position)
     pressed: list[tuple[Key, ...]] = []
     stops = tuple(dataclasses.replace(STOP, index=i, pos=node.minimap_position) for i, node in enumerate(rotation))
-    rig = Rig(ATTACK, BUFF, stops=stops, opened=False,
+    rig = Rig(*skills, stops=stops, opened=False,
               board=lambda clock: SimLink(world, clock, SimParams(), on_other=lambda keys, end_ns: pressed.append(keys)))
+    if solved_rune_after_s is not None:
+        rune = _give_rune(rig, SOLVED)
+        rune.now = dataclasses.replace(rune.now, first_seen_ns=rig.clock.now_ns() + round(solved_rune_after_s * S))
     rig.hud.shows = lambda t: BAD if t % 30 > 29 else {"hp": 0.4} if t % 20 < 1 else {}
     sink = MemorySink()
     walker = RouteWalker(rg, rotation, rig.layer, SimPositionSource(world, rig.clock, 0.0, np.random.default_rng(2)),
                          rig.clock, sink, np.random.default_rng(3),
-                         WalkerConfig(use_stimulus=False, max_laps=5, between_moves=rig.engine.between_moves,
-                                      between_legs=rig.engine.between_legs))
+                         WalkerConfig(use_stimulus=False, max_laps=laps, between_moves=rig.engine.between_moves,
+                                      between_legs=rig.engine.between_legs, next_rotation=rig.engine.next_rotation))
     walker.run().unwrap()
+    return rig, sink, pressed
+
+
+def _no_move_inside_a_lock(rig: Rig, sink: MemorySink) -> bool:
+    sent = [move.t_ns for leg in sink.legs for move in leg.moves]
+    return not [line for line in rig.of(CastRecord) if any(line.t_ns < at < line.done_ns + 900_000_000 for at in sent)]
+
+
+def test_five_simulated_laps_reach_every_stop_and_no_move_key_falls_into_a_lock():
+    rig, sink, pressed = _simulated(5, ATTACK, BUFF)
     assert {leg.outcome for leg in sink.legs} == {LegOutcome.REACHED}
     casts = rig.of(CastRecord)
     assert {line.why for line in casts} == {"keep_up", "move_attack", "attack"}
     assert len(pressed) == len(casts) + len(rig.of(DrinkRecord)) and rig.of(DrinkRecord) and rig.of(HoldRecord)
-    sent = [move.t_ns for leg in sink.legs for move in leg.moves]
-    assert not [line for line in casts if any(line.t_ns < at < line.done_ns + 900_000_000 for at in sent)]
+    assert _no_move_inside_a_lock(rig, sink)
 
 
 # --- the turn at a stop
@@ -715,7 +729,9 @@ class Visits(Rune):
         self.on_way: Callable[[], None] = lambda: None
 
     def view(self) -> RuneView:
-        return self.now
+        """Nothing before `now.first_seen_ns`, for a rune that comes up during the run."""
+        assert self.now.first_seen_ns is not None
+        return self.now if self.clock.now_ns() >= self.now.first_seen_ns else RuneView(None, False, None, 0, 0, None, None)
 
     def visit(self, ev: Any, limit: Any) -> Any:
         t0, outcome = self.clock.now_ns(), self.outcomes.pop(0)
@@ -733,12 +749,16 @@ class Visits(Rune):
         return self.way
 
 
+def _give_rune(rig: Rig, *outcomes: AttemptOutcome, way: AttemptOutcome | None = None) -> Visits:
+    rune = Visits(rig.clock, *outcomes, way=way)
+    object.__setattr__(rig.engine._p, "rune", rune)  # pyright: ignore[reportPrivateUsage]  # it needs the rig's clock
+    return rune
+
+
 def _rune_rig(*skills: Any, outcomes: tuple[AttemptOutcome, ...] = (SOLVED,), way: AttemptOutcome | None = None,
               policy: RunePolicy | None = None, stops: Any = THREE) -> tuple[Rig, Visits]:
     rig = Rig(*skills, stops=stops, policy=policy)
-    rune = Visits(rig.clock, *outcomes, way=way)
-    object.__setattr__(rig.engine._p, "rune", rune)  # pyright: ignore[reportPrivateUsage]  # it needs the rig's clock
-    return rig, rune
+    return rig, _give_rune(rig, *outcomes, way=way)
 
 
 def test_before_rune_skills_then_visit_then_loop_ends():
@@ -880,3 +900,31 @@ def test_a_rune_past_its_time_that_goes_away_leaves_the_whole_120_s_again():
             rune.now = dataclasses.replace(rune.now, present=False)
         rig.turn(1 + leg // 2, leg % 2)
     assert rig.ends == []
+
+
+# --- another class, with the walker
+
+def test_another_class_farms_simulated_laps_and_starts_the_rotation_anew_after_a_solved_rune():
+    """The rune comes up in the middle of lap 1. The stand-in's way to stop 1 leaves her where she is, so leg 0 of the
+    next lap has to find stop 2 from there."""
+    blade = active("blade", SkillKind.KEEP_UP, Role.SETUP, order=10, cooldown_s=120.0, duration_s=120.0)
+    blade = dataclasses.replace(blade, skill=dataclasses.replace(blade.skill, arrow="down"))
+    rage = active("rage", order=30, cooldown_s=10.0)
+    blow = active("blow", role=Role.FILLER, order=100)
+    rig, sink, _ = _simulated(4, blade, rage, blow, solved_rune_after_s=15.0)
+    assert {leg.outcome for leg in sink.legs} == {LegOutcome.REACHED}
+    assert [(lap.lap, lap.cut) for lap in sink.laps] == [(1, True), (2, False), (3, False), (4, False), (5, False)]
+    visit, = rig.of(RuneVisitRecord)
+    last = [leg for leg in sink.legs if leg.lap == 1][-1]
+    after, second = sink.legs[sink.legs.index(last) + 1:][:2]
+    assert (visit.lap, visit.leg) == (1, last.leg) and 0 < last.leg < 6
+    assert [(leg.lap, leg.leg, leg.dst) for leg in (after, second)] == [(2, 0, (82, 60)), (2, 1, (48, 61))]  # stops 2, 3
+    assert visit.end_ns < after.start_ns
+    casts = {name: [line for line in rig.of(CastRecord) if line.skill == name] for name in ("blade", "rage", "blow")}
+    for name, cooldown_s in (("blade", 120.0), ("rage", 10.0)):
+        assert len(casts[name]) > 1
+        assert all(b.t_ns - a.done_ns >= cooldown_s * S for a, b in zip(casts[name], casts[name][1:]))
+    assert len(casts["blow"]) > len(casts["rage"])
+    assert _no_move_inside_a_lock(rig, sink)
+    status = rig.engine.status()
+    assert (status.casts, status.drinks, status.runes_solved) == (len(rig.of(CastRecord)), len(rig.of(DrinkRecord)), 1)
