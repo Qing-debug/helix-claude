@@ -4383,6 +4383,8 @@ Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, 
 
 Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.
 
+Amended by H249: `_may_scroll` stays also after the merge of the mended finder.
+
 ## H241 (2026-12-23): "Nobody watching" in H240 means nobody at the PC; an agent that looks at pictures does not count (ruled by the orchestrator)
 
 `notes/B6b-3.md` (B6b-3-D1). H240 did not say whether a measuring run, or a run an agent watches, needs somebody too.
@@ -4390,6 +4392,8 @@ Cost if wrong: farming on scrolling maps with nobody watching waits for one unit
 Ruling: every start with nobody at the PC is refused on a map larger than the game's picture (1366x768), measuring runs and runs an agent watches included: exit 5, `stop.json` reason `camera_scrolls`. A farm file without `game_px_per_minimap_px` is refused the same way, because the map's size is then unknown. Reason: this is the strict reading of H240, and an agent that looks every few seconds can't stop a key in time. Both of his maps are larger than the picture, so until the window finder is mended there is no farm run without a person there.
 
 Built in `src/farm/start.py` (`_may_scroll`). It ends by itself: when the finder's fix unit (B1b-U2a-3) is reviewed and merged, H240 is lifted and `_may_scroll`, its call and its tests go out with that merge. Cost if wrong: farm runs started from the command line wait for that merge. Undo: remove `_may_scroll` with its call and tests. He may overturn it.
+
+Amended by H249: `_may_scroll` stays also after the merge of the mended finder.
 
 ## H242 (2026-12-23): After a floor is corrected, a portal still belongs to the floor within 6 px of it (ruled by the orchestrator, as Hong)
 
@@ -4446,3 +4450,29 @@ Built in `src/route/outline_notes.py` (`start_lines`) and `src/route/session.py`
 Ruling: his choice stands. While no run is going the last of these lines stands on the status line and all go to the message list. It takes the place of "Ready. Press Start, then click the game." and stands behind any other text, so the reason a run ended stays readable. "Minimap found." and "Minimap found again." go after 5 s [first value], and "Ready" comes back by itself. During a run they are in the list only.
 
 Built in `src/gui/route_tab.py` (`_showStatus`). Cost if wrong: one line and one test. Undo: Hong says so.
+
+## H249 (2026-12-23): The mended window finder is enough for a run Hong watches; runs with nobody at the PC stay refused on scrolling maps (ruled by the orchestrator; amends H240 and H241)
+
+`notes/ADJ294.md`, `notes/B1b-U2a-3.md`.
+
+Question (B1b-U2a-3-4-D1, ADJ294): the finder looks for the game's bot test, the Lie Detector, by its title, which is known only from two screenshots of other players. If the title looks different on Hong's client, the search without it is left. After the mend against false windows from clouds that search finds the test late when it fades in slowly (2 of 6 within 1.5 s, 5 of 6 by 2.2 s, camera standing), and not within 1.5 s when the camera moves (0 of 24, as before the mend). Is that enough?
+
+Ruling: yes for a run Hong watches: he sees the window, and F12 or his mouse ends the run. No for a run with nobody at the PC: nothing else is sure to stop the keys then, which is the reason of H240. So `_may_scroll` in `src/farm/start.py` does not go out with the merge of B1b-U2a-3, as H241 said. It goes out when one picture from Hong's own client shows that the title is found there, or when Hong accepts the gap. Reason: he prefers false stops over misses (H5).
+
+Cost if wrong: no farming without him on his two maps until then. Undo: remove `_may_scroll`, its call and its tests. He may overturn it.
+
+## H250 (2026-12-23): The farm command has a switch `--watched` for a run that Hong watches (ruled by the orchestrator)
+
+`notes/B2b-F4b.md`, `notes/B2b-F4bR.md` (PATH293-D1). The farm command could start only runs with nobody at the PC, so until the app has its farm panel nothing could start a run that Hong sits in front of.
+
+Ruling: `python -m src.farm.run` takes exactly one of `--looked-at` (nobody at the PC) and `--watched` (a person sits there and watches until the run ends). A watched start leaves out only the checks for an empty PC: the five proofs, the 10 idle minutes, the look at both monitors, numbers not measured yet, a scrolling map, and the limit for a profile without an attack. Every other check and every watch is as always. An agent gives `--watched` only when Hong said in the same session that he is watching this run. Reason: with the 10 idle minutes he could not click the game, and Wild Boar Land would be refused for its scrolling camera.
+
+No code can check that somebody really watches: that is the rule in the root CLAUDE.md. Built in `src/farm/run.py`. Cost if wrong: one switch to take out. Undo: remove it. He may overturn it.
+
+## H251 (2026-12-23): In a watched run Hong clicks the game himself; Helix never sends Alt+Tab there (ruled by the orchestrator)
+
+`notes/B2b-F4bR.md` (PATH293-D1b). With `focus` "auto", which is a new profile's value, Helix would bring the game to the front with Alt+Tab when it is not there, and that has not been proved in the game yet (M2).
+
+Ruling: a run started with `--watched` counts as `focus` "manual", whatever the profile says, also after M2: a line in the terminal says so, and he clicks the game in the 5 s after "Focus the game window". If the game is not in front then, the run ends with 24 (`no_focus`) and no key goes out. Reason: refusing such a start would make him change the profile that the night runs share, and "manual" left in it would stop the next night run.
+
+Built in `src/farm/run.py`, `src/farm/session.py` and `FarmSettings.focus`; `session.json` has the value that counted (`farm.focus`). Cost if wrong: one click he makes himself. Undo: take `focus="manual"` out of `run.py`. He may overturn it.
