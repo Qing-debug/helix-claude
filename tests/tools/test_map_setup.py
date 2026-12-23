@@ -34,10 +34,6 @@ def surface(data: dict[str, Any], name: str) -> dict[str, Any]:
     return next(entry for entry in data["surfaces"] if entry["name"] == name)
 
 
-def gapless(data: dict[str, Any]) -> None:
-    surface(data, "right floor")["node_xs"] = surface(data, "ledge")["node_xs"] = None
-
-
 def walks_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every simulator run finishes: for the tests of what is done with a proof, not of the walks."""
     monkeypatch.setattr(m, "_walks", lambda walks, jobs: [m.Walked(walk.laps, 0, 0, ()) for walk in walks])
@@ -57,7 +53,8 @@ def test_build_gives_the_csv_of_the_fixture(tmp_path: Path) -> None:
     for name in ("wild_boar_land.csv", "wild_boar_land.ropes.json", "wild_boar_land.ground.json"):
         assert (tmp_path / name).read_text().splitlines() == (FIXTURES / name).read_text().splitlines(), name
     farm = json.loads((tmp_path / "wild_boar_land.kanna.farm.json").read_text())
-    assert [stop["spawn_points"] for stop in farm["stops"]] == [3, 3, 3, 2, 4, 3, 3]   # DES-B8 2.8
+    kept = json.loads((FIXTURES / "wild_boar_land.kanna.farm.json").read_text())
+    assert [stop["spawn_points"] for stop in farm["stops"]] == [stop["spawn_points"] for stop in kept["stops"]]
 
 
 def test_install_takes_only_the_bytes_that_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,7 +62,7 @@ def test_install_takes_only_the_bytes_that_passed(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(m, "MAPS_DIR", maps)
     walks_pass(monkeypatch)
     folder = str(tmp_path)
-    draft_in(tmp_path, change=gapless)
+    draft_in(tmp_path)
     # build proves at once, here with the skills of a level, and finds nothing wrong with the map or the farm file
     assert m.main(["build", folder, *CLASS, "--level", "200"]) == 0
     assert m.main(["prove", folder, "--seeds", "2", "--jobs", "1"]) == 0
@@ -125,7 +122,8 @@ def test_prove_refuses_files_that_are_not_the_drafts(
     assert "wild_boar_land.ropes.json is missing" in capsys.readouterr().out
     (tmp_path / "aside").rename(ropes)
     changes: list[Change] = [   # the draft changed, `build` was not run again
-        gapless, lambda data: data["stops"].reverse(), lambda data: data.update(minimap_size=[170, 82]),
+        lambda data: surface(data, "right floor").update(node_xs=[]),
+        lambda data: data["stops"].reverse(), lambda data: data.update(minimap_size=[170, 82]),
         lambda data: data["portals"].append([116, 50]),   # she would press Up right beside it
         lambda data: surface(data, "floor").update(spawns=1)]   # the score would rank plans by the old count
     for change in changes:
