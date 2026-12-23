@@ -176,7 +176,9 @@ def test_a_recording_saves_pictures_and_prints_what_was_read(state_dir, capture,
     assert saved == len(list(load_pictures(out))) > 0
     said = capsys.readouterr().out
     assert f"pictures saved: {saved}" in said
-    assert "anchor_ok 100.0 %, HP 100.0 %, MP 100.0 %, EXP 100.0 %, level 100.0 %" in said
+    assert "anchor_ok 100.0 %, HP 100.0 %, MP 100.0 %, EXP 100.0 %, level " in said
+    read = int(re.search(r"of the (\d+) pictures read", said)[1])
+    assert f"level {100 * (read - 1) / read:.1f} %" in said      # a level counts from the second picture on
     assert "anchor_ok with HP, MP and EXP: 100.0 %" in said
     assert "full-pace hours: 0.000" in said and " GB written" in said
     assert not any(t.name in ("hud-watch", "game-recorder") and t.is_alive() for t in threading.enumerate())
