@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from returns.pipeline import is_successful
-from view_runs import FF2, G, GIT_HEAD, REPO_ROOT, default_header, make_folder, make_legs_folder, ns
+from view_runs import FF2, G, GIT_HEAD, REPO_ROOT, default_header, make_folder, make_legs_folder, make_outline_run, ns
 from view_tk import destroy_all, open_root, record_after
 
 from src.route.step_log import read_run
@@ -1097,3 +1097,13 @@ def test_a_live_picture_clears_a_stale_read_error(tmp_path, make_window):
     assert not window.background_ok and window._status.get().startswith("cannot read minimap.png: ")
     window.show(1, picture=_live_image())
     assert window.background_ok and window._status.get() == "" and window.shown_background == "live"
+
+
+def test_a_point_helix_added_is_small_hollow_grey_and_has_no_label(tmp_path, make_window):
+    _path, folder = make_outline_run(tmp_path)
+    window = make_window(folder)
+    nodes = window.canvas.find_withtag("node")
+    added = [item for item in nodes if window.canvas.itemcget(item, "fill") == ""]
+    assert len(added) == len(nodes) - 4 > 0
+    assert {window.canvas.itemcget(item, "outline") for item in added} == {"gray70"}
+    assert _labels(window) == ["#1", "#2"]

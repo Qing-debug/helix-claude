@@ -275,3 +275,22 @@ def test_offset_copy_moves_comments_ahead_of_the_header_and_writes_lf(tmp_path):
         b'blue_node,"(1, -1)",FALSE,FALSE,TRUE,FALSE\norange_node,"(30, 37)",TRUE,FALSE,FALSE,TRUE\n'
         b'blue_node,"(5, 8)",FALSE,TRUE,FALSE,FALSE\n')
     assert rng.integers(0, 1 << 30) == 536095522
+
+
+def test_a_map_drawn_as_platform_outlines_is_walked(tmp_path):
+    """OUTLINE spec 1: two floors drawn as their ends only; the walk goes up and down on the points Helix adds."""
+    path = tmp_path / "outline.csv"
+    path.write_text("""nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
+blue_node,"(10, 40)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(100, 40)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(10, 60)",FALSE,FALSE,TRUE,FALSE
+blue_node,"(100, 60)",FALSE,FALSE,FALSE,TRUE
+""")
+    ground = tmp_path / "ground.json"
+    ground.write_text(json.dumps({"minimap_size": [130, 100], "platforms": [
+        {"name": "upper", "droppable": True, "points": [[5, 40], [105, 40]]},
+        {"name": "floor", "droppable": False, "points": [[5, 60], [105, 60]]}]}))
+    result = run_sim(path, ground, 3, 1)
+    assert is_successful(result), result
+    report = result.unwrap()
+    assert (report.laps_completed, report.stalls) == (3, 0), report

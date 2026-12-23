@@ -11,6 +11,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from returns.pipeline import is_successful
+
 from src.route.leg_log import LegOutcome, LegRecord, MoveEntry, leg_to_json
 from src.route.params import MovementParams
 from src.route.step_log import MAP_COPY, STEPS_FILE, RunHeader, event_line, header_line
@@ -105,3 +107,28 @@ def make_legs_folder(tmp_path: Path) -> Path:
         for record in (leg0, leg1):
             f.write((json.dumps(leg_to_json(record)) + "\n").encode())
     return tmp_path
+
+
+# two floors 20 px apart, each drawn as its two ends (an outlined map: OUTLINE spec)
+OUTLINE_CSV = """nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
+blue_node,"(10, 40)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(100, 40)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(10, 60)",FALSE,FALSE,TRUE,FALSE
+blue_node,"(100, 60)",FALSE,FALSE,FALSE,TRUE
+"""
+OUTLINE_GROUND = {"minimap_size": [130, 100], "platforms": [
+    {"name": "upper", "droppable": True, "points": [[5, 40], [105, 40]]},
+    {"name": "floor", "droppable": False, "points": [[5, 60], [105, 60]]}]}
+
+
+def make_outline_run(tmp_path: Path) -> tuple[Path, Path]:
+    """(the outlined map, the folder of one simulated lap on it)."""
+    from src.route.sim.run import run_sim
+
+    path = tmp_path / "outline.csv"
+    path.write_text(OUTLINE_CSV)
+    ground = tmp_path / "ground.json"
+    ground.write_text(json.dumps(OUTLINE_GROUND))
+    ran = run_sim(path, ground, 1, 1, out_dir=tmp_path / "run")
+    assert is_successful(ran), ran
+    return path, tmp_path / "run"

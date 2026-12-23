@@ -1,9 +1,14 @@
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from src.controller.csv_parser import CSVParser
 from returns.result import Failure, Success, Result
 from returns.pipeline import is_successful
 import networkx as nx
-from src.controller.map_format import VERTICAL_LINK_PX, WALK_LINK_PX
+from src.controller.map_format import (BLUE_NODE, ORANGE_NODE, VERTICAL_LINK_PX, WALK_LINK_PX, OutlineGaps,
+                                       read_outline_gaps)
+from src.controller.outline import Completion, OutlineNode, Reach, RowRule, complete
+from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
 from src.controller.path_graph import PathGraph
 from src.controller.node import Node, CharacterNode
 from src.classes.classes import CharacterClass
@@ -51,13 +56,27 @@ class Controller:
 
 
 class MapleAgent:
-    def __init__(self, sharedInfo = None, CSV = None, characterClass = None, vertical_reach_px: int | None = None):
+    def __init__(self, sharedInfo = None, CSV = None, characterClass = None, vertical_reach_px: int | None = None,
+                 reach: Reach | None = None, row_rule: RowRule = RowRule(), portals: Sequence[tuple[int, int]] = (),
+                 complete_outline: bool = True):
         self.characterClass = characterClass
+        # The fill of an outlined map (outline.py): what the class reaches (None = its vertical number both ways), when two
+        # points are level (its level_px is edge_y_tolerance_level), the portals no way may start beside, and whether to
+        # fill at all (False: replaying a run folder, a map whose nodes were moved)
+        self.reach = reach
+        self.row_rule = row_rule
+        self.portals = tuple(portals)
+        self.complete_outline = complete_outline
+        self.outlined_nodes: dict[int, Node] = {}  # the map file's nodes, in file order
+        self.ropes: tuple[RopeMark, ...] = ()
+        self.outline_gaps: frozenset | None = frozenset()  # pairs answered "gap"; None: the line can't be read
+        self.outline_still_open: frozenset = frozenset()
+        self.completion: Completion | None = None
         self.vertical_reach_px = vertical_reach_px  # the run's own number (params.vertical_reach_px); None = the class's
         self.map_rotation_order = []
         self.sharedInfo = sharedInfo
         self.CSVParser = CSVParser(CSV = CSV)
-        self.node_map = {}
+        self.node_map: dict = {}
         self.pathGraph = None #deffered initialisation
         self.edge_y_tolerance_level = 2
         self.edge_x_tolerance_level = 2
@@ -69,6 +88,11 @@ class MapleAgent:
         self.map_rotation_order = []
         self.node_map = {}
         self.pathGraph = None
+        self.outlined_nodes = {}
+        self.ropes = ()
+        self.outline_gaps = frozenset()
+        self.outline_still_open = frozenset()
+        self.completion = None
 
 
     def setCharacterClass(self, character_class: CharacterClass) -> Result[BuildOutcome, str]:
@@ -95,6 +119,12 @@ class MapleAgent:
             return res_parse
 
         # Parse succeeded -> node_map is populated and survives from here.
+        self.outlined_nodes = dict(self.node_map)
+        res_beside = self._readBesideMap(Path(csv_path))
+        if not is_successful(res_beside):
+            self.setCSV(None)
+            self._clearMapState()
+            return Failure(res_beside.failure())
         if self.characterClass is None:
             return Success(BuildOutcome.PENDING_CHARACTER)  # genuinely waiting for a character, not an error
 
@@ -118,7 +148,47 @@ class MapleAgent:
         """
         self.CSVParser.CSV_file = Path(csv_path) if csv_path is not None else None
 
+    def _readBesideMap(self, path: Path) -> Result[None, str]:
+        """The rope marks beside the map and its `# outline_gaps` line (OUTLINE spec 1 and 4). A rope file that cannot
+        be read refuses the map; a gaps line that cannot be read only leaves every question open."""
+        roped = read_ropes(rope_file_for(path))
+        if not is_successful(roped):
+            return Failure(roped.failure())
+        self.ropes = roped.unwrap().ropes
+        positions = {node.minimap_position for node in self.outlined_nodes.values()}
+        try:
+            with open(path, "r") as file:
+                answers = read_outline_gaps(file, positions)
+        except (OSError, UnicodeDecodeError):  # the parser has just read it: only a file changed in between
+            answers = OutlineGaps(None, frozenset())
+        self.outline_gaps = answers.gaps
+        self.outline_still_open = answers.still_open
+        return Success(None)
+
+    def _fillOutline(self) -> None:
+        """node_map becomes the map file's nodes, then the points this class needs (OUTLINE spec 1 and 2), so his nodes
+        win every tie. The points added for a class before go; a node someone else put in (a character node) stays."""
+        own = {key: node for key, node in self.outlined_nodes.items() if key in self.node_map}  # not the deleted ones
+        others = {key: node for key, node in self.node_map.items() if key not in own and not node.added}
+        self.node_map = dict(own)
+        self.completion = None
+        if self.complete_outline and own and self.characterClass is not None:
+            reach = self.reach
+            if reach is None:
+                px = self.characterClass.max_vertical_traversal_dist
+                reach = Reach(px, px)
+            drawn = [OutlineNode(node.minimap_position, node.can_fall, node.is_left_platform_edge,
+                                 node.is_right_platform_edge, node.nodetype == BLUE_NODE) for node in own.values()]
+            self.completion = complete(drawn, self.ropes, reach,
+                                       replace(self.row_rule, level_px=self.edge_y_tolerance_level),
+                                       self.outline_gaps, self.portals, self.outline_still_open)
+            for point in self.completion.added:
+                node = Node(ORANGE_NODE, point.pos, point.can_fall, False, False, False, added=True)
+                self.node_map[node.uuid] = node
+        self.node_map.update(others)
+
     def setupAgent(self) -> Result[None, str]:
+        self._fillOutline()
         # STEP 1: Initialize PathGraph with references to MapleAgent's data containers + populate self.pathGraph with a functional pathgraph object
         setup_path_graph_res = self._setupPathGraph()
         if not is_successful(setup_path_graph_res):
