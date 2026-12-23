@@ -1,0 +1,40 @@
+{
+  "format": "helix-ropes",
+  "version": 1,
+  "minimap_size": [
+    162,
+    62
+  ],
+  "ropes": [
+    {
+      "x": 128,
+      "top_y": 21,
+      "bottom_y": 41
+    },
+    {
+      "x": 28,
+      "top_y": 23,
+      "bottom_y": 48
+    },
+    {
+      "x": 39,
+      "top_y": 4,
+      "bottom_y": 16
+    },
+    {
+      "x": 55,
+      "top_y": 1,
+      "bottom_y": 18
+    },
+    {
+      "x": 74,
+      "top_y": 12,
+      "bottom_y": 45
+    },
+    {
+      "x": 51,
+      "top_y": 32,
+      "bottom_y": 48
+    }
+  ]
+}

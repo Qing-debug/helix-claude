@@ -1,0 +1,266 @@
+{
+ "minimap_size": [
+  162,
+  62
+ ],
+ "platforms": [
+  {
+   "name": "lower",
+   "droppable": false,
+   "points": [
+    [
+     3.2,
+     49
+    ],
+    [
+     74.5,
+     49
+    ]
+   ]
+  },
+  {
+   "name": "step",
+   "droppable": false,
+   "points": [
+    [
+     74.6,
+     45
+    ],
+    [
+     80.2,
+     45
+    ]
+   ]
+  },
+  {
+   "name": "right",
+   "droppable": false,
+   "points": [
+    [
+     80.3,
+     41
+    ],
+    [
+     157,
+     41
+    ]
+   ]
+  },
+  {
+   "name": "ledge34",
+   "droppable": true,
+   "points": [
+    [
+     41,
+     34
+    ],
+    [
+     71.2,
+     34
+    ]
+   ]
+  },
+  {
+   "name": "bridge",
+   "droppable": true,
+   "points": [
+    [
+     91,
+     23
+    ],
+    [
+     148.5,
+     23
+    ]
+   ]
+  },
+  {
+   "name": "shelf",
+   "droppable": true,
+   "points": [
+    [
+     41.7,
+     17
+    ],
+    [
+     64,
+     17
+    ]
+   ]
+  },
+  {
+   "name": "f12",
+   "droppable": true,
+   "points": [
+    [
+     52,
+     12
+    ],
+    [
+     95,
+     12
+    ],
+    [
+     101,
+     11
+    ],
+    [
+     124.6,
+     11
+    ]
+   ]
+  },
+  {
+   "name": "rockR",
+   "droppable": true,
+   "points": [
+    [
+     124.7,
+     7.4
+    ],
+    [
+     136,
+     7
+    ],
+    [
+     139.6,
+     7
+    ]
+   ]
+  },
+  {
+   "name": "wood",
+   "droppable": true,
+   "points": [
+    [
+     12,
+     4
+    ],
+    [
+     47.3,
+     4
+    ]
+   ]
+  },
+  {
+   "name": "top",
+   "droppable": true,
+   "points": [
+    [
+     51.4,
+     1
+    ],
+    [
+     75,
+     1
+    ],
+    [
+     79,
+     2
+    ],
+    [
+     86.4,
+     3
+    ]
+   ]
+  },
+  {
+   "name": "A",
+   "droppable": true,
+   "points": [
+    [
+     29.2,
+     19.3
+    ],
+    [
+     36.7,
+     19.3
+    ]
+   ]
+  },
+  {
+   "name": "B",
+   "droppable": true,
+   "points": [
+    [
+     34.8,
+     15.6
+    ],
+    [
+     42.2,
+     15.6
+    ]
+   ]
+  },
+  {
+   "name": "npc",
+   "droppable": true,
+   "points": [
+    [
+     29.5,
+     30
+    ],
+    [
+     37,
+     30
+    ]
+   ]
+  },
+  {
+   "name": "D",
+   "droppable": true,
+   "points": [
+    [
+     24.2,
+     22.6
+    ],
+    [
+     31.7,
+     22.6
+    ]
+   ]
+  },
+  {
+   "name": "E",
+   "droppable": true,
+   "points": [
+    [
+     3,
+     26.4
+    ],
+    [
+     19.8,
+     26.4
+    ]
+   ]
+  },
+  {
+   "name": "G",
+   "droppable": true,
+   "points": [
+    [
+     79.3,
+     15.6
+    ],
+    [
+     86.7,
+     15.6
+    ]
+   ]
+  },
+  {
+   "name": "H",
+   "droppable": true,
+   "points": [
+    [
+     84.9,
+     19.4
+    ],
+    [
+     92.3,
+     19.4
+    ]
+   ]
+  }
+ ]
+}
