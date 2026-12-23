@@ -19,7 +19,7 @@ SPACING_PX = 18         # wanted distance of the points on a floor; WALK_LINK_PX
 WAY_EVERY_PX = 38       # each stretch of this length of an overlap gets a way [first value]
 WAY_NEAR_X_PX = 5       # two nodes this near in x are above each other (`MovementParams.near_x_px`)
 END_MARGIN_PX = 3       # a way stands this far inside both floors: `MovementParams.arrive_px` + 1
-PORTAL_PX = 8           # no way this near a portal on its lower floor, Up would enter it [first value]
+PORTAL_PX = 10          # no way this near a portal on its lower floor, Up would enter it (H234) [first value]
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ def mark_gap(
 ) -> GapAnswer:
     """What to write when the person answers "No, a gap" for `pair`, two points of the map, left one first. A short pair
     the walker would link gets the two end marks, any other an entry. An answer closes only its own pair: a pair that is
-    open now and that the new marks would make floor (row 3) goes into `still_open`."""
+    no floor now and that the new marks would make floor (row 3) goes into `still_open`."""
     left, right = pair
     gaps_after = set(gaps) - {pair}
     open_after = set(still_open) - {pair}
@@ -131,9 +131,9 @@ def mark_gap(
     for index, ends in ((right_end, (nodes[right_end].left_end, True)), (left_end, (True, nodes[left_end].right_end))):
         node = nodes[index]
         marked[index] = OutlineNode(node.pos, node.can_fall, ends[0], ends[1], node.stop)
-    open_now = set(_find_rows(nodes, rule, gaps_after, open_after).open_pairs)
+    floor_now = _find_rows(nodes, rule, gaps_after, open_after).floors
     floors = _find_rows(marked, rule, gaps_after, open_after).floors
-    open_after |= {closed for a, b in floors if (closed := (nodes[a].pos, nodes[b].pos)) in open_now}
+    open_after |= {(nodes[a].pos, nodes[b].pos) for a, b in floors if (a, b) not in floor_now}
     return GapAnswer(right_end, left_end, tuple(sorted(gaps_after)), tuple(sorted(open_after)))
 
 
@@ -156,6 +156,7 @@ def _find_rows(
     used = list(first.values())
     floors: list[tuple[int, int]] = []
     open_pairs: list[Pair] = []
+    wide: list[tuple[int, int]] = []  # over WALK_LINK_PX and not floor: asked, unless the floor goes on flat
     neighbours = _level_neighbours(nodes, used, rule)
     for a, b in neighbours:
         left, right = nodes[a], nodes[b]
@@ -167,6 +168,15 @@ def _find_rows(
         elif left.left_end and right.right_end and gaps is not None and pair not in still_open:
             floors.append((a, b))
         else:
+            wide.append((a, b))
+    # A pair is not asked when floor goes on flat from one of its points towards the other: that floor does not end there,
+    # so the question belongs to where it does end. A neighbour higher than that can be a low box on the floor. A pair
+    # that waits for the person's answer is always asked.
+    flat = [(a, b) for a, b in floors if abs(nodes[a].pos[1] - nodes[b].pos[1]) <= rule.level_px]
+    goes_on_right, goes_on_left = {a for a, _ in flat}, {b for _, b in flat}
+    for a, b in wide:
+        pair = (nodes[a].pos, nodes[b].pos)
+        if pair in still_open or (a not in goes_on_right and b not in goes_on_left):
             open_pairs.append(pair)
     open_pairs += [pair for pair in _long_slopes(nodes, used, rule, floors, neighbours) if not gaps or pair not in gaps]
     return _Rows(tuple(floors), tuple(open_pairs), _platforms(nodes, first, floors))

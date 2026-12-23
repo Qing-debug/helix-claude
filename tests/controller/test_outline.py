@@ -33,10 +33,10 @@ def load(name):
 
 def row(*points, y=50, can_fall=False):
     """Nodes on one height: 40 is a plain point, "40R" a right end, "40L" a left end, "40LR" both; (100, 60) has its own
-    height."""
+    height, (100, 60, "R") its own height and a mark."""
     out = []
     for point in points:
-        x, height, marks = (*point, "") if isinstance(point, tuple) else (point, y, "")
+        x, height, marks = (*point, "")[:3] if isinstance(point, tuple) else (point, y, "")
         if isinstance(point, str):
             marks = point.lstrip("0123456789")
             x = int(point[:len(point) - len(marks)])
@@ -117,7 +117,7 @@ def test_t1_a_ledge_nothing_reaches_adds_nothing():
     nodes, ropes = load("ff2_marked.csv")
     done = complete([*nodes, *row((140, 30), (155, 30))], ropes, KANNA)
     assert (done.added, done.notes) == ((), ())
-    assert done.open_pairs == (((112, 24), (140, 30)),)  # F1 to the letter; see "from the middle of a floor" below
+    assert done.open_pairs == ()  # (112,24)-(140,30) is not asked: the floor goes on flat from 112 (T17)
     assert done.platforms[-1] == (28, 29)
 
 
@@ -234,14 +234,6 @@ def test_f1_a_long_slope_is_only_asked_between_ends_that_face_each_other():
     assert complete(marked, (), KANNA).open_pairs == ()
 
 
-def test_f1_a_pair_may_begin_in_the_middle_of_a_floor():
-    """F1 to the letter: 40's end is 7 px higher than the ledge at 56, so the ledge's nearest level point is 28. Raised as
-    a question (O1-D1); a changed rule changes this test."""
-    nodes = row((10, 50), (28, 50), (40, 49), (56, 56))
-    nodes[2] = replace(nodes[2], right_end=True)
-    assert complete(nodes, (), KANNA).open_pairs == (((28, 50), (56, 56)),)
-
-
 def answer_no(nodes, pair, gaps, still_open):
     """A "No, a gap" as the editor writes it: the nodes with their new marks, `gaps` and `still_open`."""
     answer = mark_gap(nodes, pair, gaps, still_open=still_open)
@@ -327,6 +319,47 @@ def test_t15_i_a_long_slope_beside_the_short_pair():
     assert complete(nodes, (), KANNA).open_pairs == (slope,)
     _, gaps, still_open, done = after_no(nodes, *flat((40, 55)))
     assert (gaps, still_open, done.open_pairs) == ((), (), (slope,))
+
+
+def xs_of(nodes, done):
+    return [[nodes[i].pos[0] for i in members] for members in done.platforms]
+
+
+@pytest.mark.parametrize("points, still_open, asked, filled, platforms", [
+    pytest.param((10, 28, (40, 49, "R"), (56, 56)), (), [], [], [[10, 28, 40], [56]], id="A"),
+    pytest.param((10, 28, (40, 49), (56, 56)), (), [((40, 49), (56, 56))], [], [[10, 28, 40], [56]], id="B"),
+    pytest.param(((10, 56), (26, 49, "L"), 38, 56), (), [], [], [[10], [26, 38, 56]], id="C"),
+    pytest.param((10, 28, 46, (50, 54), (68, 54)), (), [], [], [[10, 28, 46], [50, 68]], id="D"),
+    pytest.param(("10L", "80R", (84, 54), (102, 54)), (), [], [(27, 50), (44, 50), (62, 50)], [[10, 80], [84, 102]], id="E"),
+    pytest.param((10, 28, (40, 46), (55, 46), (100, 53)), (), [((28, 50), (100, 53)), ((55, 46), (100, 53))], [],
+                 [[10, 28, 40, 55], [100]], id="F"),
+    pytest.param((33, (52, 42, "L"), (62, 46), (64, 42, "R"), (80, 46)), (), [((33, 50), (62, 46))], [],
+                 [[33], [52, 62, 64, 80]], id="G"),
+    pytest.param(("28L", (40, 49, "R"), (56, 56, "R"), (70, 56, "L")), [((28, 50), (56, 56))], [((28, 50), (56, 56))], [],
+                 [[28, 40], [56], [70]], id="H"),
+])
+def test_t17_where_a_question_may_begin(points, still_open, asked, filled, platforms):
+    nodes = row(*points)
+    done = complete(nodes, (), KANNA, still_open=still_open)
+    assert (list(done.open_pairs), added(done), xs_of(nodes, done)) == (asked, filled, platforms)
+
+
+def test_t17_k_wild_pig_land_without_its_marks_has_one_question():
+    nodes = [replace(n, left_end=False, right_end=False) for n in load("wild_pig_land_outline.csv")[0]]
+    assert complete(nodes, (), KANNA).open_pairs == (((60, 16), (86, 12)),)
+
+
+@pytest.mark.parametrize("points, no, ticked, kept, filled", [
+    pytest.param(("28L", (40, 49, "R"), (56, 56), (70, 56)), ((56, 56), (70, 56)),
+                 {(28, "L"), (40, "R"), (56, "R"), (70, "L")}, ((28, 50), (56, 56)), [], id="I"),
+    pytest.param(("10L", "80R", (84, 54), (98, 54)), ((84, 54), (98, 54)),
+                 {(10, "L"), (80, "R"), (84, "R"), (98, "L")}, ((10, 50), (84, 54)), [(27, 50), (44, 50), (62, 50)], id="J"),
+])
+def test_t17_a_no_never_makes_floor_of_a_pair_that_was_not_asked(points, no, ticked, kept, filled):
+    nodes = row(*points)
+    assert complete(nodes, (), KANNA).open_pairs == ()
+    nodes, gaps, still_open, done = after_no(nodes, no)
+    assert (marks(nodes), gaps, still_open, done.open_pairs, added(done)) == (ticked, (), (kept,), (kept,), filled)
 
 
 def test_a_short_pair_the_walker_does_not_link_gets_an_entry_and_no_marks():
@@ -510,7 +543,9 @@ def test_t10_another_class_gets_other_ways_on_the_same_outline():
 def test_t9_no_way_at_a_portal():
     nodes = two_floors()
     done = complete(nodes, (), KANNA, portals=[(28, 55)])
-    assert added(done) and all(abs(x - 28) > outline.PORTAL_PX for x, _ in added(done))
+    assert added(done) and all(abs(x - 28) > 10 for x, _ in added(done))
+    assert added(complete(nodes, (), KANNA, portals=[(39, 55)])) == [(28, 55)]  # 11 px beside the way
+    assert (28, 55) not in added(complete(nodes, (), KANNA, portals=[(38, 55)]))  # 10 px is too near (H234)
     assert added(complete(nodes, (), KANNA, portals=[(28, 40)])) == [(28, 55)]  # a portal on the upper floor
     done = complete([*row("20L", "36R", y=40), *row(*WIDE, y=55)], (), KANNA, portals=[(28, 55)])
     assert [(n.kind, n.args[2]) for n in done.notes] == [("no_way", "up or down")]
@@ -662,7 +697,8 @@ def answer_everything(nodes, owner, floors, rng, seen):
             nodes, gaps, still_open = answer_no(nodes, pair, gaps, still_open)
             after = set(outline._find_rows(nodes, RowRule(), gaps, still_open).open_pairs)
             lost = {p for p in before if p != pair and (nodes[at[p[0]]].right_end or nodes[at[p[1]]].left_end)}
-            assert after == set(before) - {pair} - lost
+            fresh = after - set(before)  # pairs not asked before that the new marks would make floor
+            assert after - fresh == set(before) - {pair} - lost and fresh <= set(still_open)
             assert not lost or kind == "short"
         else:
             still_open = tuple(p for p in still_open if p != pair)
