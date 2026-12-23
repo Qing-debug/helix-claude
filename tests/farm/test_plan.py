@@ -14,6 +14,7 @@ from returns.result import Result
 
 from src.controller import map_format
 from src.controller.csv_parser import CSVParser
+from src.controller.node import Node
 from src.farm import plan as plan_module
 from src.farm.plan import (
     FarmPlan,
@@ -531,10 +532,13 @@ def test_restamp_keeps_or_refuses(tmp_path):
 
     assert restamped == dataclasses.replace(plan, map_sha256=csv_sha256(moved_orange))
 
-    moved_blue = make_map(tmp_path, text=CSV_TEXT.replace("(30, 5)", "(31, 5)").replace("(50, 20)", "(50, 21)"))
+    # stop 1 is 3 px lower, which fits; stop 2 is 1 px sideways and stop 3 is 7 px lower, which do not
+    moved_blue = make_map(tmp_path, text=CSV_TEXT.replace("(10, 5)", "(10, 8)").replace("(30, 5)", "(31, 5)")
+                          .replace("(50, 20)", "(50, 27)"))
     message = refused(restamp(plan, node_map_of(moved_blue), csv_sha256(moved_blue)))
     assert "stop 2 is (30, 5) here and (31, 5) in the map" in message
-    assert "stop 3 is (50, 20) here and (50, 21) in the map" in message
+    assert "stop 3 is (50, 20) here and (50, 27) in the map" in message
+    assert "stop 1 " not in message
     assert "python tools/map_setup.py farm" in message and "test_map.csv" in message
 
     one_more = make_map(tmp_path, text=CSV_TEXT + 'blue_node,"(60, 20)",TRUE,FALSE,FALSE,FALSE\n')
@@ -544,6 +548,42 @@ def test_restamp_keeps_or_refuses(tmp_path):
     one_less = make_map(tmp_path, text=CSV_TEXT.replace('blue_node,"(50, 20)",TRUE,FALSE,FALSE,FALSE\n', ""))
     message = refused(restamp(plan, node_map_of(one_less), csv_sha256(one_less)))
     assert "stop 3 at (50, 20) is only in the farm file" in message
+
+
+def test_restamp_takes_the_new_height_of_a_stop_up_to_6_px(tmp_path):
+    csv_path, farm, plan = saved(tmp_path)
+    moved = make_map(tmp_path, text=CSV_TEXT.replace("(30, 5)", "(30, 8)").replace("(50, 20)", "(50, 14)"))
+
+    restamped = restamp(plan, node_map_of(moved), csv_sha256(moved)).unwrap()
+
+    first, second, third = plan.stops
+    assert restamped == dataclasses.replace(plan, map_sha256=csv_sha256(moved), stops=(
+        first, dataclasses.replace(second, pos=(30, 8)), dataclasses.replace(third, pos=(50, 14))))
+
+
+# the safe spot is the orange node (20, 5) of CSV_TEXT; `file` = where the changed map file has nodes at x 20,
+# `added` = where Helix added some to the map as loaded
+@pytest.mark.parametrize("file, added, now", [
+    ((8,), (), (20, 8)),        # follows the floor
+    ((11,), (), (20, 11)),      # 6 px: still the same place
+    ((12,), (), (20, 5)),       # 7 px: stays, and validate_farm names it
+    ((2, 8), (), (20, 5)),      # two nodes it could be: stays
+    ((5, 8), (), (20, 5)),      # a node still stands there
+    ((8,), (2,), (20, 8)),      # an added node is none it could go to
+    ((8,), (5,), (20, 8)),      # an added node does not hold it in place
+])
+def test_restamp_moves_the_safe_spot_to_the_one_node_above_or_below(tmp_path, file, added, now):
+    csv_path, farm, plan = saved(tmp_path)
+    row = 'orange_node,"(20, {})",TRUE,FALSE,FALSE,FALSE\n'
+    moved = make_map(tmp_path, text=CSV_TEXT.replace(row.format(5), "".join(row.format(y) for y in file)))
+    node_map = node_map_of(moved)
+    for y in added:
+        node = Node("orange_node", (20, y), True, False, False, False, added=True)
+        node_map[node.uuid] = node
+
+    restamped = restamp(plan, node_map, csv_sha256(moved)).unwrap()
+
+    assert restamped == dataclasses.replace(plan, map_sha256=csv_sha256(moved), safe_spot=now)
 
 
 def test_a_file_with_an_old_hash_can_be_read_and_restamped(tmp_path):
