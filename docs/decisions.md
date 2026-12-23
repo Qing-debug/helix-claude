@@ -4173,9 +4173,9 @@ Cost if wrong: one more question at the flash session. Undo: remove those lines.
 
 ## H219 (2026-12-23): A pause of up to 1.5 s in the minimap pictures does not restart the 2 seconds for another player (ruled by the orchestrator, as Hong, while he slept)
 
-CHUNK-SCREEN-D1, `notes/ADJ279.md`, under H176. The capture itself gives no minimap picture for 0.40 to 0.53 s every 22 s (it searches for the minimap again) and for about 1.2 s during a rune burst. The old limit of 0.5 s, an agent's value, threw the count away in about one search of three, so a player could be reported up to about 2.5 s late, although a player counts as seen after 2 s (H109) and then ends the walk (H164).
+CHUNK-SCREEN-D1, `notes/ADJ279.md`, under H176. The capture itself gives no minimap picture for 0.40 to 0.53 s every 22 s (it searches for the minimap again) and for about 1.2 s during a rune burst. The old limit of 0.5 s, an agent's value, threw the count away in about one search of three and in every burst, so a player could be reported up to about 2.5 s late after a search and 3.3 s after a burst, although a player counts as seen after 2 s (H109) and then ends the walk (H164).
 
-Ruling: when the dot is seen before and after a pause of up to 1.5 s (`PICTURE_GAP_S`), the player was there all along, so the walk ends at 2.0 s or at the first picture after the pause. A longer pause starts the 2 s again, as before. A pause never counts as "he has left". Not built when this was written: branch `p2-presence` holds no commit of it, and the texts of the P1d and B6a specs change with it.
+Ruling: when the dot is seen before and after a pause of up to 1.5 s (`PICTURE_GAP_S`), the player was there all along, so the walk ends at 2.0 s or at the first picture after the pause. A longer pause starts the 2 s again, as before. A pause never counts as "he has left". Built in 2bc27bb (branch `p2-presence`); the texts of the P1d and B6a specs changed with it. A later change of channel needs a new tracker (`src/watch/CLAUDE.md`, Traps).
 
 Cost if wrong: a run ends once with nobody there; it takes wrong dots on both sides of a pause. Undo: `PICTURE_GAP_S = GAP_S` in `src/watch/presence.py`. He may overturn it.
 
