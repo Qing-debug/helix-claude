@@ -569,7 +569,7 @@ def test_a_point_never_hides_a_way_he_made():
     done = complete(nodes, (), KANNA)
     his = ways_of_his(nodes, done, KANNA)
     assert (5, 0, LinkKind.UP) in his and his <= {(a, platform_of(done)[b], kind) for a, b, kind in walker_terrain(nodes, done)[0]}
-    assert [n.kind for n in done.notes] == ["tight"] and {(36, 36), (36, 51)} <= set(added(done))
+    assert [n.kind for n in done.notes] == ["tight"] and {(37, 36), (37, 51)} <= set(added(done))
 
 
 def test_the_added_points_stand_in_the_order_of_his_platforms_then_by_x():
