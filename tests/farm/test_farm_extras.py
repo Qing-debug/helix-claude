@@ -292,8 +292,9 @@ def test_a_lost_link_after_f12_is_f12s_stop(tmp_path: Path):
     assert (run.stop_json()["reason"], run.stop_json()["trigger_source"]) == ("stopped", "hotkey")
 
 
-@pytest.mark.parametrize("phase", ["ready", "plan"])
-def test_the_keys_are_let_go_while_the_phase_still_runs(tmp_path: Path, phase):
+@pytest.mark.parametrize(("phase", "rune"), [("ready", False), ("ready", True), ("plan", False)],
+                         ids=["ready", "ready, and the rune part raises", "plan"])
+def test_the_keys_are_let_go_while_the_phase_still_runs(tmp_path: Path, phase, rune):
     """A key that was past the gate when the stop came is down then, and no walker is there to let go of it."""
     heard = threading.Event()
     in_time: list[bool] = []
@@ -307,7 +308,9 @@ def test_the_keys_are_let_go_while_the_phase_still_runs(tmp_path: Path, phase):
             if phase == "ready":
                 stop_here()
             return super().bring_to_front(mode)
-    run = Run(tmp_path, plan=lambda parts: stop_here())
+    run = Run(tmp_path, plan=None if rune else lambda parts: stop_here(), rune=FakeRune() if rune else None)
+    if rune:
+        run.rune.raises["on_stop"] = "boom"
     run.parts = dataclasses.replace(run.parts, focus=partial(Front, run.world))
     release = run.link.release_all
     run.link.release_all = lambda: (heard.set(), release())[1]  # pyright: ignore[reportAttributeAccessIssue]
