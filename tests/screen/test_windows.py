@@ -172,6 +172,7 @@ def test_flat_pictures_have_no_title():
         assert title.best(flat + rng.integers(0, 2, flat.shape, np.uint8)).score < 0.6
 
 
+@pytest.mark.slow
 def test_title_with_something_on_it(empty):
     """8 px of it (one letter) under something light, at every place: at a limit of 0.8 half of them were missed."""
     x, y = wp.MADE_TITLE_IN_WINDOW
@@ -294,6 +295,7 @@ def cause_after(seen, box, opens):
     return float("inf")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [SMALL, MIDDLE])
 def test_window_opened_in_a_jump_is_found_at_next_scroll(size):
     """Rule 2 of 2.4: nothing known lies under it, but it stands while the world moves. Its age is that of its blocks."""
@@ -320,6 +322,7 @@ def test_guard_pair_after_a_hole(before_the_hole):
     assert ages(second, box_of(MIDDLE), start=20) == ([18, 19] if before_the_hole else [None, 1])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("look", ["light", "dark"])
 @pytest.mark.parametrize("size", [SMALL, MIDDLE, BIG])
 @pytest.mark.parametrize("fade_s", [0.5, 1.0])
@@ -339,6 +342,7 @@ def test_low_contrast_fade():
     assert cause_after(seen, box_of(MIDDLE), 3) <= 1.5
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("pictures", [3, 6])
 def test_jump_after_a_fade_keeps_the_window(pictures):
     """The jump takes the memory of every place but one under an overlay that is listed, and one that fades in is listed
@@ -354,6 +358,7 @@ def test_jump_after_a_fade_keeps_the_window(pictures):
     assert cause_after(seen, box_of(MIDDLE), opens) <= 1.5
 
 
+@pytest.mark.slow
 def test_listed_window_keeps_its_size_when_the_place_loses_its_memory():
     """A jump takes the memory of the places around it and a scroll brings those under the window, here in steps of 10 px,
     too short for rule 2 to see that it stands."""
@@ -370,6 +375,7 @@ def test_copy_of_the_same_picture(size):
     assert ages(seen, box_of(size)) == [None] * 4 + [1, 2, 3, 4, 5]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [SMALL, MIDDLE, BIG])
 @pytest.mark.parametrize("fade_s", [0.0, 0.5, 1.0])
 def test_window_while_scrolling(fade_s, size):
@@ -382,6 +388,7 @@ def test_window_while_scrolling(fade_s, size):
     assert cause_after(seen, box_of(size), 6) <= 1.5
 
 
+@pytest.mark.slow
 def test_jump_picture_is_not_remembered():
     """A cloud hangs over the place in the picture of the jump only: what is there afterwards is no window."""
     cameras = wp.route(("stand", 3), ("jump", 1), ("stand", 9), ("right", 6))
@@ -416,6 +423,7 @@ def test_big_window_with_a_still_camera(look):
     assert not finder.undecided(box_of(BIG))
 
 
+@pytest.mark.slow
 def test_real_jump_is_not_a_window():
     cameras = wp.route(("stand", 4), ("jump", 1), ("stand", 8), ("right", 6), ("jump", 1), ("right", 8))
     assert windows_seen(OverlayFinder(), film(cameras)) == [[]] * len(cameras)
@@ -493,6 +501,7 @@ def test_effect_that_ends_leaves_no_overlay():
     assert windows_seen(OverlayFinder(), [empty, *effects, empty, empty, effects[0], empty, empty]) == [[]] * 10
 
 
+@pytest.mark.slow
 def test_effect_ending_during_a_scroll():
     cameras = wp.route(("stand", 3), ("right", 12), ("stand", 4))
     games = [game if not 4 <= n < 8 else wp.paste(game, wp.noise(*MIDDLE, n), AT[MIDDLE])
@@ -507,6 +516,7 @@ def test_effect_above_the_bars_does_not_reach_them():
     assert overlay.box == (592, 576, 800, 704)
 
 
+@pytest.mark.slow
 def test_camera_stop_is_no_window():
     cameras = wp.route(("stand", 2), ("right", 6), ("stand", 7), ("left", 9), ("stand", 7))
     assert windows_seen(OverlayFinder(), film(cameras)) == [[]] * len(cameras)
@@ -522,6 +532,7 @@ def test_camera_that_stops_slowly_is_followed_to_the_last_step():
         assert not finder.undecided(box_of(MIDDLE)), step
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("way", ["right", "left"])
 def test_uncovered_fixed_sky_is_no_window(way):
     """The ground gives the sky free piece by piece, and covers it again."""
@@ -546,11 +557,13 @@ def test_window_opened_just_before_a_poor_scroll_is_found():
     assert cause_after(windows_seen(OverlayFinder(), games), box_of(MIDDLE), 3) <= 1.5
 
 
+@pytest.mark.slow
 def test_slow_fog():
     empty = wp.made_game((400, 200))
     assert windows_seen(OverlayFinder(), [wp.fog(empty, n) for n in range(40)]) == [[]] * 40
 
 
+@pytest.mark.slow
 def test_resting_monster():
     """It walks in, rests for 4 s and walks on. After 3 s it belongs to the world: the place is known again."""
     empty, monster = wp.made_game((400, 200)), wp.noise(120, 100, 1)
@@ -579,6 +592,7 @@ def test_window_under_a_mask_does_not_count():
     assert seen == [[]] * 8
 
 
+@pytest.mark.slow
 def test_same_answers_on_jpeg70():
     cameras = wp.route(("stand", 3), ("right", 5), ("stand", 5), ("right", 3), ("stand", 4))
     games = list(film(cameras, wp.solid_window(*MIDDLE, "dark"), opens=8, closes=12, fade_s=0.5))
