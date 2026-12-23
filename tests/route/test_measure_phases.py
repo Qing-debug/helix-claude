@@ -218,6 +218,8 @@ def test_the_profile_lines_are_printed_after_the_summary(rig, capsys):
     after = out.split("summary of 16 samples", 1)[1]
     assert '"side.usual_px": {"value": 19, "source": "M5 ' in after
     assert '"walk_px_per_s": {"value": ' in after
+    pasted = json.loads("{" + after.split("in the character's profile:\n", 1)[1].split("Teleports down", 1)[0] + "}")
+    assert "side.usual_px" in pasted  # the lines go into the profile's empty "move_numbers": {} as they are
 
 
 def test_the_side_time_runs_from_the_send_to_the_settled_position(rig, capsys):

@@ -1530,10 +1530,10 @@ class MapEditor:
         """Called by MapleGUI after the character picker changes (gui.py). Re-
         evaluates editor state that depends on the selected character: the Show
         edges checkbox, which needs a character to build a preview graph, and the
-        name beside it; with the edges shown, they are drawn again for the new
-        class. This is the hook the picker handler already invokes."""
+        name beside it; with the edges or the orphan marks shown, they are drawn
+        again for the new class. This is the hook the picker handler already invokes."""
         self._evaluateShowEdgesState()
-        if self._show_edges_var.get():
+        if self._show_edges_var.get() or self._show_orphans_var.get():
             self._renderNodes()
 
     def _buildPreviewGraph(self):

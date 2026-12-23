@@ -68,6 +68,18 @@ def test_a_class_switch_redraws_the_shown_edges(make_editor, monkeypatch):
     assert links.line_between(editor, (24, 60), (24, 40)).fill == "grey50"
 
 
+def test_a_class_switch_redraws_the_orphan_marks_without_show_edges(make_editor, monkeypatch):
+    monkeypatch.setitem(CLASS_TABLE, WALKER.key, WALKER)
+    editor = make_editor().editor
+    pick(editor, Kanna())
+    put_stack(editor, 20)
+    editor._show_orphans_var.set(True)
+    editor._renderNodes()
+    assert links.orphan_xs(editor) == set()
+    pick(editor, WALKER.character())
+    assert links.orphan_xs(editor) == {(24, 40)}  # Walker cannot get up there
+
+
 @pytest.mark.parametrize("fixture", ["fossil_foundry_2.csv", "ff2_marked.csv"])
 def test_kanna_drops_no_up_or_down_link(make_editor, fixture):
     editor = make_editor().editor

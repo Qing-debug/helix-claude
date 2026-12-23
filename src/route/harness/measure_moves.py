@@ -516,8 +516,8 @@ def _print_numbers(samples: Sequence[MoveSample], took_s: Sequence[float], measu
     lines, sentences = numbers_from(samples, took_s, measurement_id)
     if lines:
         print("lines for move_numbers in the character's profile:")
-        for name, number in lines.items():
-            print(f"  {json.dumps(name)}: {json.dumps(number)},")
+        # no comma after the last: pasted into an empty "move_numbers": {} the file must stay JSON
+        print(",\n".join(f"  {json.dumps(name)}: {json.dumps(number)}" for name, number in lines.items()))
     for sentence in sentences:
         print(sentence)
 
