@@ -1,6 +1,7 @@
 """The key-timing check (WALKFIX Task 10A, QB283 2b; Hong, QB283: "check that this does not make the keys late").
 
     python tools/key_timing_check.py [--out data/keytiming/<name>] [--commands 2000] [--seed 1] [--at X,Y]
+                                     [--screen [--period 0.2]]
 
 In a real walk the capture thread, the walker and the key timing share one Python process, and a capture that runs flat
 out (`vision.THREAD_SLEEP_DURATION_S` = 0) could delay the thread that sends the keys. The long input test (the soak,
@@ -43,7 +44,22 @@ the residual's n, p50 and p99), and `result.json` (the rules, every finished arm
 `"arm <k>: 130"` (the soak's own Ctrl+C code), and one between arms as `"between arms, after arm <k>: 130"` (`"before
 arm 1: 130"` before the first arm). A Ctrl+C at the question writes nothing, so the same `--out` can
 be used again. Exit 0 means a result was reached, "inconclusive"
-included; 2 a refusal (usage, `--out`, the MapleStory answer); 3 the capture did not find the test window.
+included (but for `--screen`'s HUD arm without its load, below); 1 a check that stopped, as above; 2 a refusal (usage,
+`--out`, the MapleStory answer); 3 the capture did not find the test window.
+
+`--screen` (M4 part b, B1a spec 2.10) asks the same of the whole-monitor picture (`SharedInfo.screen`). Everything above
+about the board, the question and the sink holds. Every arm runs with no pause (today's). Arms: picture off, then one
+every `--period` seconds with `HudWatch` and the recorder at work, then off again; only if the middle arm is "later", a
+fourth with the picture and neither of the two, to tell which part costs the time. The test window shows no game, so the
+watch reads made game pictures in place of each captured one (`MadeHudWatch`, `made_pictures`), and the recorder saves
+those into the arm's `pictures/` (about 1.6 GB in a default arm at 0.2 s; they show nothing of this PC). "Later" and the
+two off arms' agreement are the rule above; each off arm must also run flat out (more than FLAT_OUT_PER_S pictures a
+second). The result is "pass" (the middle arm is not later), "fail" (it is; the reason says which part, when the fourth
+arm could tell) or "inconclusive". After a "fail" at 0.2 s, run it again with `--period 0.5` (spec 2.10). An arm with
+the picture on carried its load only when it had at least LOAD_PART of the pictures its period gives (in the HUD arm:
+read as anchored, and saved), the recording did not fail, and the capture made at least LOAD_PART of arm 1's minimap
+pictures a second. A HUD arm without its load ends the check at once, "inconclusive", exit 1. Run folders are
+`<k>-screen-<off|hud|picture>/`, and `result.json` also has `"mode": "screen"` and `"period_s"`.
 
 `keys.jsonl` of each arm is a keylog and stays under `data/` (gitignored); this tool never opens it, the analysis code
 does (`analyze.load_run`).
@@ -55,18 +71,27 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:  # run as a script, sys.path[0] is tools/; imports are rooted at `src.` and `tools.`
     sys.path.insert(0, str(REPO))
 
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
 from returns.pipeline import is_successful  # noqa: E402
 from returns.result import Failure, Result, Success  # noqa: E402
 
+from src.farm.measure.record_game import HudRecording, saved_pictures  # noqa: E402
 from src.input.harness import analyze, listener, soak  # noqa: E402
 from src.route import runtime  # noqa: E402
+from src.screen.glyphs import Font  # noqa: E402
+from src.screen.layout import HudLayout  # noqa: E402
+from src.screen.types import HudState, ScreenFrame  # noqa: E402
+from src.screen.watch import HudWatch  # noqa: E402
 from tools import capture_load_window as window_tool  # noqa: E402
 
 DATA = REPO / "data"
@@ -94,6 +119,21 @@ RULES = {"BASELINE_PAUSE_MS": BASELINE_PAUSE_MS, "NO_PAUSE_MS": NO_PAUSE_MS, "SE
          "BASELINE_P99_TOLERANCE_MS": BASELINE_P99_TOLERANCE_MS, "LATER_P50_MS": LATER_P50_MS,
          "LATER_P99_MS": LATER_P99_MS}
 
+PERIOD_S = 0.2                  # --screen: seconds between two whole-monitor pictures (spec 2.10; 0.5 after a "fail")
+SCREEN_OFF, SCREEN_HUD, SCREEN_PICTURE = "off", "hud", "picture"    # --screen's arms
+PASS, FAIL = "pass", "fail"
+MAX_SCREEN_ARMS = 4
+LOAD_PART = 0.5                 # an arm with the picture on had its load with at least this part of what it should
+FLAT_OUT_PER_S = 1000 / BASELINE_PAUSE_MS    # more minimap pictures a second than the 20 ms pause can give
+SCREEN_RULES = {**{name: RULES[name] for name in ("BASELINE_P50_TOLERANCE_MS", "BASELINE_P99_TOLERANCE_MS",
+                                                  "LATER_P50_MS", "LATER_P99_MS")},
+                "MAX_ARMS": MAX_SCREEN_ARMS, "LOAD_PART": LOAD_PART, "FLAT_OUT_PER_S": FLAT_OUT_PER_S}
+
+# The HUD of the two made pictures: HP and MP as printed, EXP's points and percent (one level size in both)
+MADE_HUDS = (((2294, 2294), (1074, 2268), ("87,259", "62.48")), ((1501, 2268), (846, 2268), ("98,602", "70.60")))
+MADE_LEVEL = "25"
+MADE_MINIMAP = (190, 120)       # the minimap box's size, px; HudWatch reads only where its top left is
+
 CLICK_CONSOLE_TEXT = ("Before you answer: click this console window once with the mouse (the test window may have taken "
                       "the keyboard when it started), then type the answer here.")
 NO_PICTURE_TEXT = ("the capture did not find the test window's minimap: put the window on the second screen "
@@ -107,15 +147,19 @@ _clock = time.monotonic  # a seam: the tests give each arm a fake length
 class CountingFrame(runtime.SharedFrame):
     """The shared frame the capture writes into, counting the pictures published (each one is a new array) and noting
     whether the capture lost the minimap, or broke (`capture_down`, CAPRST241), since the last `reset` (`was_lost`). The capture raises `minimap_lost` once per
-    failed stretch (`minimap_follow.LostTracker.search_failed`) and clears it with the next picture, both under the lock."""
+    failed stretch (`minimap_follow.LostTracker.search_failed`) and clears it with the next picture, both under the lock.
+    `screens` counts the whole-monitor pictures published (--screen)."""
 
     def __init__(self) -> None:
         self.pictures = 0
+        self.screens = 0
+        self._screen = None
         self._frame = None
         self._lost = False
         self.was_lost = False
         self._down = None
-        super().__init__()  # sets minimap_frame and capture_down to None, through the properties below
+        super().__init__()  # sets minimap_frame, capture_down and screen to None, through the properties below
+        self.screen_period_s: float | None = None  # said again here: SharedFrame declares it as None only
 
     @property
     def minimap_lost(self) -> bool:
@@ -147,11 +191,22 @@ class CountingFrame(runtime.SharedFrame):
         if value is not None:
             self.pictures += 1
 
+    @property
+    def screen(self) -> ScreenFrame | None:
+        return self._screen
+
+    @screen.setter
+    def screen(self, value: ScreenFrame | None) -> None:
+        self._screen = value
+        if value is not None:
+            self.screens += 1
+
     def reset(self) -> None:
-        """Restart the count and the lost note; the last picture stays. A minimap still lost, or a capture still down, now counts as lost: the arm
+        """Restart the counts and the lost note; the last picture stays. A minimap still lost, or a capture still down, now counts as lost: the arm
         that starts has no load from its start."""
         with self.minimap_frame_lock:
             self.pictures = 0
+            self.screens = 0
             self.was_lost = self._lost or self._down is not None
 
 
@@ -200,6 +255,78 @@ def _close_window(window) -> None:
         window.wait(timeout=WINDOW_CLOSE_WAIT_S)
     except subprocess.TimeoutExpired:
         window.kill()
+
+
+# ---- the HUD arm's load (--screen) ---------------------------------------------------------------------------------
+
+def _write_text(game: np.ndarray, x: int, top: int, text: str, font: Font) -> None:
+    """Paints `text` in white with the font's own shapes, a column between two characters; a space is 4 columns."""
+    shapes = {glyph.char: glyph.rows for glyph in font}
+    for char in text:
+        if char == " ":
+            x += 4
+            continue
+        rows = shapes[char]
+        game[top:top + rows.shape[0], x:x + rows.shape[1]][rows] = 255
+        x += rows.shape[1] + 1
+
+
+def _text_width(text: str, font: Font) -> int:
+    shapes = {glyph.char: glyph.rows for glyph in font}
+    return sum(4 if char == " " else shapes[char].shape[1] + 1 for char in text) - 1
+
+
+def made_pictures(layout: HudLayout) -> list[ScreenFrame]:
+    """Two pictures of a monitor that is just the game under its title rows, as `HudWatch` reads it: the landmark, the
+    bars and numbers of MADE_HUDS and the level over a textured background (so that the recorder's record of one is about
+    as big as of a real picture, some 200 kB). Their stamp is 0: the watch gives each the captured picture's."""
+    width, height = layout.size
+    rng = np.random.default_rng(1)
+    coarse = rng.integers(20, 150, (height // 16, width // 16, 3), np.uint8)
+    smooth = cv2.resize(coarse, (width, height), interpolation=cv2.INTER_CUBIC).astype(np.int16)
+    background = np.clip(smooth + rng.integers(-5, 6, smooth.shape), 0, 160).astype(np.uint8)  # nothing near white
+    x1, y1, x2, y2 = layout.landmark_box
+    background[y1:y2, x1:x2] = layout.landmark
+    left, top = layout.minimap_dx, layout.title_h + layout.minimap_dy[0]
+    minimap_box = (left, top, left + MADE_MINIMAP[0], top + MADE_MINIMAP[1])
+    frames = []
+    for hp, mp, (points, percent) in MADE_HUDS:
+        game = background.copy()
+        for spec, colour, share in ((layout.hp, (90, 60, 230), hp[0] / hp[1]), (layout.mp, (230, 150, 60), mp[0] / mp[1]),
+                                    (layout.exp, (60, 200, 200), float(percent) / 100)):
+            x0, end = spec.bar_x
+            zero, full = spec.scale
+            rows = slice(spec.bar_rows[0], spec.bar_rows[1] + 1)
+            game[rows, x0:end] = (100, 100, 100)  # empty
+            game[rows, x0:max(x0, min(end, zero + round(share * (full - zero))))] = colour
+        for spec, printed in ((layout.hp, hp), (layout.mp, mp)):
+            _write_text(game, spec.number_box[0] + 40, spec.number_box[1], f"{printed[0]}/{printed[1]}",
+                        layout.fonts["hpmp"])
+        exp_text = f"{points} [{percent}%]"
+        centre = sum(layout.exp.scale) // 2  # the game centres this text, and HudWatch checks it
+        _write_text(game, centre - _text_width(exp_text, layout.fonts["exp"]) // 2, layout.exp.number_box[1], exp_text,
+                    layout.fonts["exp"])
+        _write_text(game, layout.level_box[0], layout.level_box[1], MADE_LEVEL, layout.fonts["level"])
+        monitor = np.zeros((layout.title_h + height, width, 3), np.uint8)
+        monitor[layout.title_h:] = game
+        frames.append(ScreenFrame(monitor, 0, minimap_box))
+    return frames
+
+
+class MadeHudWatch(HudWatch):
+    """The HUD arm's watch: for every whole-monitor picture the capture hands over, it reads a made game picture in its
+    place (two in turn). The test window shows no game, and a watch that finds none reads no number and gives the
+    recorder nothing to save, so the arm would not carry the load it is there to measure."""
+
+    def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None],
+                 beat: Callable[[], None], on_error: Callable[[str], None]) -> None:
+        super().__init__(shared, layout, on_state=on_state, beat=beat, on_error=on_error)
+        self._made, self._turns = made_pictures(layout), 0
+
+    def step(self, frame: ScreenFrame) -> HudState:
+        made = self._made[self._turns % len(self._made)]
+        self._turns += 1
+        return super().step(replace(made, t_ns=frame.t_ns))
 
 
 # ---- the analysis of one arm ---------------------------------------------------------------------------------------
@@ -255,6 +382,16 @@ class Arm:
     window_alive: bool = True   # the test window's process was still running when the arm's soak ended
     minimap_lost: bool = False  # the capture lost the test window's minimap at some point during the arm
     later: bool | None = None   # judged against the baselines; None for a baseline
+    what: str = ""              # what differs in this arm, in words; "" = the pause
+    screen: str = ""            # --screen's arm: SCREEN_OFF, SCREEN_HUD or SCREEN_PICTURE; "" in the pause mode
+    screen_pictures: int = 0    # whole-monitor pictures published during the arm
+    hud_anchored: int = 0       # SCREEN_HUD: pictures in which the watch read the HUD,
+    saved: int | None = None    # pictures the recorder saved (None: unknown),
+    hud_failed: str | None = None    # and the line that said a part of the recording had failed
+
+    @property
+    def label(self) -> str:
+        return self.what or f"pause {self.pause_ms} ms"
 
     @property
     def pictures_per_s(self) -> float:
@@ -263,7 +400,12 @@ class Arm:
 
 def arm_record(arm: Arm) -> dict:
     f = arm.figures
-    return {"k": arm.k, "pause_ms": arm.pause_ms, "seconds": round(arm.seconds, 3), "pictures": arm.pictures,
+    screen: dict[str, Any] = {}
+    if arm.screen:
+        screen = {"screen": arm.screen, "screen_pictures": arm.screen_pictures}
+    if arm.screen == SCREEN_HUD:
+        screen |= {"hud_anchored": arm.hud_anchored, "pictures_saved": arm.saved, "hud_failed": arm.hud_failed}
+    return {**screen, "k": arm.k, "pause_ms": arm.pause_ms, "seconds": round(arm.seconds, 3), "pictures": arm.pictures,
             "pictures_per_s": round(arm.pictures_per_s, 3), "walker_reads": arm.walker_reads,
             "window_alive": arm.window_alive, "minimap_lost": arm.minimap_lost, "delivery": f.delivery,
             "listener_alive": f.listener_alive, "residual_n": f.n, "residual_p50_ms": f.p50_ms,
@@ -308,23 +450,46 @@ def _residual(arm: Arm) -> tuple[float, float]:
 
 def invalid_reason(b1: Arm, n: Arm, b2: Arm) -> str | None:
     """Why the three first arms cannot be compared (the result is then "inconclusive"), or None."""
-    for arm in (b1, n, b2):
-        why = why_unusable(arm)
-        if why is not None:
-            return f"arm {arm.k} (pause {arm.pause_ms} ms) {why}"
+    why = _first_unusable(b1, n, b2)
+    if why is not None:
+        return why
     if n.pictures_per_s < FAST_FACTOR * b1.pictures_per_s:
         return (f"with no pause the capture made {n.pictures_per_s:.1f} pictures a second, under {FAST_FACTOR:g} times "
                 f"the {b1.pictures_per_s:.1f} of the first {BASELINE_PAUSE_MS} ms arm: the test window did not change "
                 "every frame (is it covered, or off the captured screen?)")
+    return _disagreement(b1, b2, f"{BASELINE_PAUSE_MS} ms")
+
+
+def _first_unusable(*arms: Arm) -> str | None:
+    for arm in arms:
+        why = why_unusable(arm)
+        if why is not None:
+            return f"arm {arm.k} ({arm.label}) {why}"
+    return None
+
+
+def _disagreement(b1: Arm, b2: Arm, baselines: str) -> str | None:
+    """Why two usable baseline arms are too far apart to judge another arm against, or None."""
     (p50_1, p99_1), (p50_2, p99_2) = _residual(b1), _residual(b2)
-    p50s, p99s = (p50_1, p50_2), (p99_1, p99_2)
-    if abs(p50s[0] - p50s[1]) > BASELINE_P50_TOLERANCE_MS:
-        return (f"the two {BASELINE_PAUSE_MS} ms baselines disagree: p50 {p50s[0]:.3f} and {p50s[1]:.3f} ms, more than "
+    if abs(p50_1 - p50_2) > BASELINE_P50_TOLERANCE_MS:
+        return (f"the two {baselines} baselines disagree: p50 {p50_1:.3f} and {p50_2:.3f} ms, more than "
                 f"{BASELINE_P50_TOLERANCE_MS:g} ms apart")
-    if abs(p99s[0] - p99s[1]) > BASELINE_P99_TOLERANCE_MS:
-        return (f"the two {BASELINE_PAUSE_MS} ms baselines disagree: p99 {p99s[0]:.3f} and {p99s[1]:.3f} ms, more than "
+    if abs(p99_1 - p99_2) > BASELINE_P99_TOLERANCE_MS:
+        return (f"the two {baselines} baselines disagree: p99 {p99_1:.3f} and {p99_2:.3f} ms, more than "
                 f"{BASELINE_P99_TOLERANCE_MS:g} ms apart")
     return None
+
+
+def _later_than(b1: Arm, b2: Arm) -> Callable[[Arm], bool]:
+    """The judge of one arm against the larger p50 and p99 of the two baselines; it also notes the arm's `later`."""
+    (p50_1, p99_1), (p50_2, p99_2) = _residual(b1), _residual(b2)
+    base_p50, base_p99 = max(p50_1, p50_2), max(p99_1, p99_2)
+
+    def is_later(arm: Arm) -> bool:
+        arm.later = keys_later(*_residual(arm), base_p50, base_p99)
+        return arm.later
+
+    return is_later
 
 
 class _Inconclusive(Exception):
@@ -337,12 +502,7 @@ def judge(play) -> tuple[int | str, str]:
     why = invalid_reason(b1, n, b2)
     if why is not None:
         return INCONCLUSIVE, why
-    (p50_1, p99_1), (p50_2, p99_2) = _residual(b1), _residual(b2)
-    base_p50, base_p99 = max(p50_1, p50_2), max(p99_1, p99_2)
-
-    def is_later(arm: Arm) -> bool:
-        arm.later = keys_later(*_residual(arm), base_p50, base_p99)
-        return arm.later
+    is_later = _later_than(b1, b2)
 
     def search_later(pause_ms: int) -> bool:
         arm = play(pause_ms)
@@ -370,6 +530,69 @@ def judge(play) -> tuple[int | str, str]:
         return INCONCLUSIVE, str(error)
 
 
+# ---- the decision rule of --screen ---------------------------------------------------------------------------------
+
+class _NoLoad(Exception):
+    """The HUD arm ran without its load: the check ends, "inconclusive", exit 1."""
+
+
+def load_missing(arm: Arm, b1: Arm, period: float) -> str | None:
+    """Why an arm with the picture on ran without the load it is there to measure ("lost its load: ..."), or None."""
+    least = LOAD_PART * arm.seconds / period
+    gives = f"half of what one every {period:g} s gives in {arm.seconds:.0f} s"
+    if arm.screen == SCREEN_HUD:
+        if arm.hud_failed is not None:
+            return f"lost its load: {arm.hud_failed}"
+        if arm.hud_anchored < least or arm.saved is None or arm.saved < least:
+            return (f"lost its load: the HUD watch read the HUD in {arm.hud_anchored} pictures and the recorder saved {arm.saved} "
+                    f"pictures; each must be at least {least:.0f}, {gives}")
+    elif arm.screen_pictures < least:
+        return (f"lost its load: only {arm.screen_pictures} whole-monitor pictures were published, under {least:.0f}, "
+                f"{gives}")
+    if arm.pictures_per_s < LOAD_PART * b1.pictures_per_s:
+        return (f"lost its load: the capture made {arm.pictures_per_s:.1f} pictures a second, under half the {b1.pictures_per_s:.1f} "
+                "of arm 1: the test window stopped redrawing, or something held the capture up")
+    return None
+
+
+def screen_invalid_reason(b1: Arm, hud: Arm, b2: Arm) -> str | None:
+    """Why --screen's three first arms cannot be compared, or None."""
+    why = _first_unusable(b1, hud, b2)
+    if why is not None:
+        return why
+    for arm in (b1, b2):
+        if arm.pictures_per_s <= FLAT_OUT_PER_S:
+            return (f"arm {arm.k} did not run flat out: {arm.pictures_per_s:.1f} pictures a second, and the "
+                    f"{BASELINE_PAUSE_MS} ms pause alone allows {FLAT_OUT_PER_S:g}: the test window did not change every "
+                    "frame (is it covered, or off the captured screen?)")
+    return _disagreement(b1, b2, "picture-off")
+
+
+def judge_screen(play, period: float) -> tuple[str, str]:
+    """Run --screen's arms through `play(pause_ms, screen) -> Arm` and decide: (PASS, FAIL or "inconclusive", why).
+    Raises `_NoLoad` as soon as the HUD arm turns out to have had no load."""
+    b1, hud = play(NO_PAUSE_MS, SCREEN_OFF), play(NO_PAUSE_MS, SCREEN_HUD)
+    why = load_missing(hud, b1, period)
+    if why is not None:
+        raise _NoLoad(f"arm {hud.k} ({hud.label}) {why}")
+    b2 = play(NO_PAUSE_MS, SCREEN_OFF)
+    why = screen_invalid_reason(b1, hud, b2)
+    if why is not None:
+        return INCONCLUSIVE, why
+    is_later = _later_than(b1, b2)
+    every = f"with a whole-monitor picture every {period:g} s"
+    if not is_later(hud):
+        return PASS, f"{every} and HudWatch and the recorder at work, the keys are not later than with it off"
+    picture = play(NO_PAUSE_MS, SCREEN_PICTURE)
+    later = f"{every} the keys are later"
+    why = why_unusable(picture) or load_missing(picture, b1, period)
+    if why is not None:
+        return FAIL, f"{later}; which of the two costs the time is not known: arm {picture.k} {why}"
+    if is_later(picture):
+        return FAIL, f"{later}, already without HudWatch and the recorder"
+    return FAIL, f"{later} only with HudWatch and the recorder; the picture alone is not later"
+
+
 # ---- the run -------------------------------------------------------------------------------------------------------
 
 class _Stopped(Exception):
@@ -385,10 +608,10 @@ class _Stopped(Exception):
         return f"{self.where} stopped" if self.where.startswith("arm ") else f"stopped {self.where}"
 
 
-def _arm_config(args: argparse.Namespace, k: int, pause_ms: int, out: Path) -> soak.SoakConfig:
+def _arm_config(args: argparse.Namespace, k: int, name: str, out: Path) -> soak.SoakConfig:
     """The soak of arm `k`: the same commands and seed in every arm, `--short` (a few thousand commands give fewer than
     the judge's samples per type, and nothing here is judged by it)."""
-    argv = ["--commands", str(args.commands), "--seed", str(args.seed), "--out", str(out / f"{k}-pause{pause_ms}ms"),
+    argv = ["--commands", str(args.commands), "--seed", str(args.seed), "--out", str(out / f"{k}-{name}"),
             "--short"]
     return soak.config_from_args(soak.parse_args(argv))
 
@@ -400,8 +623,11 @@ def _arm_line(arm: Arm) -> str:
     later = "baseline" if arm.later is None else ("yes" if arm.later else "no")
     listener_note = "" if f.listener_alive else ", listener lost"
     load_note = ("" if arm.window_alive else ", test window ended") + (", minimap lost" if arm.minimap_lost else "")
-    return (f"arm {arm.k}: pause {arm.pause_ms} ms, {arm.pictures_per_s:.1f} pictures/s{load_note}, residual p50 {p50} ms "
-            f"p99 {p99} ms (n {f.n}), Delivery {f.delivery}{listener_note}, later {later}")
+    screen_note = f", {arm.screen_pictures} whole-monitor pictures" if arm.screen else ""
+    if arm.screen == SCREEN_HUD:
+        screen_note += f", HUD read in {arm.hud_anchored}, saved {arm.saved}"
+    return (f"arm {arm.k}: {arm.label}, {arm.pictures_per_s:.1f} pictures/s{screen_note}{load_note}, residual p50 {p50} "
+            f"ms p99 {p99} ms (n {f.n}), Delivery {f.delivery}{listener_note}, later {later}")
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -423,26 +649,42 @@ def run_check(args: argparse.Namespace, out: Path, holder: CountingFrame, stand_
     pause_before: list[float] = []
     soak_running: list[int] = []  # [k] from the arm's soak start until its analysis is kept: a Ctrl+C there is "arm k"
 
-    def play(pause_ms: int) -> Arm:
+    def play(pause_ms: int, screen: str = "") -> Arm:
         k = len(arms) + 1
-        cfg = _arm_config(args, k, pause_ms, out)
-        print(f"\a>>> Arm {k} of up to {MAX_ARMS} (pause {pause_ms} ms) is starting. If the window titled "
+        what = _screen_text(screen, args.period) if screen else f"pause {pause_ms} ms"
+        cfg = _arm_config(args, k, f"screen-{screen}" if screen else f"pause{pause_ms}ms", out)
+        print(f"\a>>> Arm {k} of up to {MAX_SCREEN_ARMS if screen else MAX_ARMS} ({what}) is starting. If the window titled "
               f"'{listener.SINK_TITLE}' does not come to the front by itself, click it now (mouse only, no keys). "
               f"The soak waits up to {soak.START_WAIT_S:g} s for it.", flush=True)
         was = _set_capture_pause(pause_ms)
         if not pause_before:
             pause_before.append(was)
+        holder.screen_period_s = args.period if screen in (SCREEN_HUD, SCREEN_PICTURE) else None
         holder.reset()
         reads = stand_in.reads
         started = _clock()
         soak_running[:] = [k]
-        code = soak.run_soak(cfg, soak._new_link(), soak._start_sink, answered=text)
+        recording = None
+        if screen == SCREEN_HUD:  # after the question: run_check asked before the first arm
+            recording = HudRecording(holder, cfg.out, watch=MadeHudWatch)
+            begun = recording.start()
+            if not is_successful(begun):
+                raise _Stopped(f"arm {k}", soak.EXIT_ABORT, begun.failure())
+        try:
+            code = soak.run_soak(cfg, soak._new_link(), soak._start_sink, answered=text)
+        finally:
+            if recording is not None:
+                recording.stop()  # before the next arm, which must not have this load
         seconds = _clock() - started
-        pictures, lost = holder.pictures, holder.was_lost
+        pictures, lost, screens = holder.pictures, holder.was_lost, holder.screens
         window_alive = window.poll() is None  # None: still running; it cannot come back, so dead now is dead at the end
         if code != soak.EXIT_OK:
             raise _Stopped(f"arm {k}", code)
-        arm = Arm(k, pause_ms, seconds, pictures, stand_in.reads - reads, measure_arm(cfg.out), window_alive, lost)
+        arm = Arm(k, pause_ms, seconds, pictures, stand_in.reads - reads, measure_arm(cfg.out), window_alive, lost,
+                  what=what, screen=screen, screen_pictures=screens)
+        if recording is not None:
+            arm = replace(arm, hud_anchored=recording.anchor_ok, saved=saved_pictures(cfg.out),
+                          hud_failed=recording.failed)
         _write_json(cfg.out / ARM_FILE, arm_record(arm))
         arms.append(arm)
         soak_running.clear()
@@ -451,8 +693,11 @@ def run_check(args: argparse.Namespace, out: Path, holder: CountingFrame, stand_
     result: int | str | None = None
     reason = ""
     stopped: _Stopped | None = None
+    code = soak.EXIT_OK
     try:
-        result, reason = judge(play)
+        result, reason = judge_screen(play, args.period) if args.screen else judge(play)
+    except _NoLoad as error:
+        result, reason, code = INCONCLUSIVE, str(error), soak.EXIT_ABORT
     except _Stopped as error:
         stopped = error
     except KeyboardInterrupt:  # outside a soak, which catches its own: in an arm's analysis, or between arms (review m5)
@@ -464,8 +709,10 @@ def run_check(args: argparse.Namespace, out: Path, holder: CountingFrame, stand_
     finally:
         if pause_before:
             _set_capture_pause(pause_before[0])
-    summary = {"commands": args.commands, "seed": args.seed, "rules": RULES,
+    summary = {"commands": args.commands, "seed": args.seed, "rules": SCREEN_RULES if args.screen else RULES,
                "arms": [{**arm_record(arm), "later": arm.later} for arm in arms]}
+    if args.screen:
+        summary |= {"mode": "screen", "period_s": args.period}
     if stopped is not None:
         summary["stopped"] = str(stopped)
     else:
@@ -476,11 +723,23 @@ def run_check(args: argparse.Namespace, out: Path, holder: CountingFrame, stand_
     if stopped is not None:
         print(f"{stopped.report()}: {stopped.what}; the arms so far are kept in {out}", flush=True)
         return soak.EXIT_ABORT
-    if result == INCONCLUSIVE:
-        print(f"result: {INCONCLUSIVE}: {reason}", flush=True)
-    else:
-        print(f"result: {result} ms: {reason}", flush=True)
-    return soak.EXIT_OK
+    unit = "" if args.screen or result == INCONCLUSIVE else " ms"
+    print(f"result: {result}{unit}: {reason}", flush=True)
+    return code
+
+
+def _screen_text(screen: str, period: float) -> str:
+    if screen == SCREEN_OFF:
+        return "whole-monitor picture off"
+    with_or_not = "with" if screen == SCREEN_HUD else "without"
+    return f"a whole-monitor picture every {period:g} s, {with_or_not} HudWatch and the recorder"
+
+
+def _period(text: str) -> float:
+    value = float(text)
+    if not 0 < value < float("inf"):  # False for nan too
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds above 0")
+    return value
 
 
 def _at_text(text: str) -> str:
@@ -500,18 +759,27 @@ def _resolve_out(out: Path) -> Result[Path, str]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python tools/key_timing_check.py", description=(
         "Soaks with the capture running flat out on a test window, to see whether the keys get later without a pause "
-        "between pictures. Needs the board and the sink; MapleStory must be closed."))
+        "between pictures (with --screen: with the whole-monitor picture). Needs the board and the sink; MapleStory "
+        "must be closed."))
     parser.add_argument("--out", type=Path, default=None, help="result folder, new or empty, inside the repo's data/ "
                         "(default data/keytiming/<YYYYmmdd-HHMMSS>)")
     parser.add_argument("--commands", type=int, default=2000, help="commands per arm (default 2000, about 27 minutes)")
     parser.add_argument("--seed", type=int, default=1, help="the seed of every arm (default 1)")
     parser.add_argument("--at", type=_at_text, default=None, metavar="X,Y",
                         help="where the test window goes (default: the right edge of the primary screen, y 0)")
+    parser.add_argument("--screen", action="store_true",
+                        help="judge the whole-monitor picture, with HudWatch and the recorder, in place of the pause")
+    parser.add_argument("--period", type=_period, default=None, metavar="S",
+                        help=f"with --screen: seconds between two whole-monitor pictures (default {PERIOD_S:g})")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.period is not None and not args.screen:
+        parser.error("--period goes with --screen")
+    args.period = args.period or PERIOD_S
     out = args.out if args.out is not None else DATA / "keytiming" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     resolved = _resolve_out(out)
     if not is_successful(resolved):
@@ -521,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         print(f"error: {out} already exists and is not empty; choose a new --out", file=sys.stderr, flush=True)
         return soak.EXIT_REFUSED
-    refusal = soak.validate(_arm_config(args, 1, BASELINE_PAUSE_MS, out))
+    refusal = soak.validate(_arm_config(args, 1, "first", out))  # the commands and seed; every arm's are these
     if refusal is not None:
         print(refusal, file=sys.stderr, flush=True)
         return soak.EXIT_REFUSED
