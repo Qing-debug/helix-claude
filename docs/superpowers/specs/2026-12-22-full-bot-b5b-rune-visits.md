@@ -262,9 +262,9 @@ Tests first, in `test_rune_visits.py`: `test_view_before_attach_is_empty`; `test
 
 **V5. Joined run in the farm simulator. ~80k. Subtle: threads, run end.** After V4, B2a E4, B2b F6, B5a U7b. A test helper replaces `SimRune` by the real `RuneRunExtras` with a simulated watch, a made-up panel source and scripted readers (`test_rotation.Sim12` shows a trip on the simulated walker).
 Runs: solved in the first visit → stop 1, 7 s, a new lap; four wrong answers → one whole round of stops → second visit with four pairs in `avoid`; never solved, EXP falling by the penalty table → exit 26 between minute 20 and 31; HP falls below the limit in the retry wait → a drink there; F12 in every part of a visit → no key after it; a panel left open → no arrow before it is closed; no route → 14.
-Done: these pass, then M8 (B5a) may start. Sizes together ~380k over 5 units.
+Done: these pass, then M8b (B5a) may start. Sizes together ~380k over 5 units.
 
-### In the game (with M8, H169 rules)
+### In the game (with M8b, H169 rules)
 | Fact | Read from | Good when | If not |
 |---|---|---|---|
 | length of a visit | `RuneVisitRecord` `t_ns` to `end_ns` | first try finished 30 s after the sighting, a visit under 70 s | the step that is too long |

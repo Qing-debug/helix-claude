@@ -173,11 +173,10 @@ tests) is fed every new frame. "Joined" fires once when frames have had a player
 0.5 s (a dot passing behind an NPC icon or under the own dot for a moment does not restart the count; agent's value).
 "Left" fires when 2.0 s of new frames have had no player (agent's value, the same 2 s). After "left", the next 2 s of
 presence is a new "joined". The tracker starts when the walk starts, so a player already there is "joined" 2 s after
-Start, like any arrival. A frame that is not new (same object as the last one)
-counts as neither. A pause of more than 0.5 s with no new frame ends a stretch of absence; it ends a stretch of presence
-only when it is longer than 1.5 s (the minimap lost), because shorter ones are the capture's own: with a dot on both
-sides the player was there all along (H219). The count of the next stretch starts at the next frame of that
-kind: with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frames counted from 9.0 s.
+Start, like any arrival. A frame that is not new (same object as the last one: the minimap is lost, a map change)
+counts as neither; a gap of more than 0.5 s with no new frame ends the current stretch, a stretch of presence before
+"joined" or a stretch of absence before "left" alike (the count of the next stretch starts at the next frame of that
+kind: with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frames counted from 9.0 s).
 
 **The watcher** (`src/watch/watcher.py`). A daemon thread `watch`, started by `RunSession` beside the recorder thread
 when the walk starts and closed in its cleanup. It polls the shared frame 10 times a second (as the recorder does,

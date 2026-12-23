@@ -4175,7 +4175,7 @@ Cost if wrong: one more question at the flash session. Undo: remove those lines.
 
 CHUNK-SCREEN-D1, `notes/ADJ279.md`, under H176. The capture itself gives no minimap picture for 0.40 to 0.53 s every 22 s (it searches for the minimap again) and for about 1.2 s during a rune burst. The old limit of 0.5 s, an agent's value, threw the count away in about one search of three, so a player could be reported up to about 2.5 s late, although a player counts as seen after 2 s (H109) and then ends the walk (H164).
 
-Ruling: when the dot is seen before and after a pause of up to 1.5 s (`PICTURE_GAP_S`), the player was there all along, so the walk ends at 2.0 s or at the first picture after the pause. A longer pause starts the 2 s again, as before. A pause never counts as "he has left". Written on branch `p2-presence`, not tested when this was written.
+Ruling: when the dot is seen before and after a pause of up to 1.5 s (`PICTURE_GAP_S`), the player was there all along, so the walk ends at 2.0 s or at the first picture after the pause. A longer pause starts the 2 s again, as before. A pause never counts as "he has left". Not built when this was written: branch `p2-presence` holds no commit of it, and the texts of the P1d and B6a specs change with it.
 
 Cost if wrong: a run ends once with nobody there; it takes wrong dots on both sides of a pause. Undo: `PICTURE_GAP_S = GAP_S` in `src/watch/presence.py`. He may overturn it.
 
@@ -4249,7 +4249,7 @@ Ruling, final state, for two neighbouring points on one row:
 - A gap: they carry facing end marks, or he answered "gap" for them.
 - At most 19 px apart: floor, as the walker does today; a click on the floor line opens the question.
 - Over 19 px, the left one marked as left end and the right one as right end: floor.
-- Anything else over 19 px: asked in the editor, a gap in a run.
+- Anything else over 19 px: asked in the editor, a gap in a run (H233 says which pairs are not asked about).
 - Also asked: two unmarked outermost points facing each other whose heights differ by more than 6 px and by at most half their distance.
 - Save is not blocked; the Save box and one line at the start of a run name the open questions. A start refused for want of a way says: "Open the map in the map editor. It marks the place without a way, and every place where it needs an answer from you."
 - There is no separate question about a short break in the minimap's floor line.
@@ -4272,9 +4272,71 @@ H213's design, question D4 (`notes/ADJ280.md`, `notes/ADJ281.md`). Reason: what 
 
 Ruling:
 - `# outline_kept=(62, 1);(70, 0)`: points he put back or refused to have moved; they are not moved again.
-- `# outline_gaps=(60, 16)-(86, 12)`: pairs over 19 px that he answered "gap".
+- `# outline_gaps=(60, 16)-(86, 12)`: pairs over 19 px that he answered "gap"; with a `?` at the end a pair he has not answered yet, though both its points now carry end marks (H232).
 - Both stand right after `# minimap_size` and only when there is an entry. The editor refuses a file with a bad line and says how to fix it; a run never refuses a map for them.
 - A run writes `map_used.csv`, the map with the added points, beside `map.csv`; the replay's map check stays on `map.csv`.
 - A farm file's stop stays valid when its node has the same x and moved up or down by at most 6 px, and the safe spot follows the same way. The unit that moves points (O4b) waits for this (O5).
 
 Not built when this was written. Cost if wrong: farm points stay with a stop that moved to another floor at most 6 px away at the same x (the line names the stop); an older Helix drops the two comment lines at Save. Undo: delete the lines; the 6 px are one constant. He may overturn it.
+
+## H229 (2026-12-22): The first real runes come in two parts: a run Hong watches, then runes in the farm run (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`. The old single step M8 waited for the farm run, although a rune can be tried without it.
+
+Ruling: M8a is the supervised rune run (`python -m src.rune_solver.run`) with Hong at the PC, after unit B5a U7a; it is practice and never a sign-off run. M8b is runes in the farm run, after B5a U7b and B5b V5.
+
+Cost if wrong: ten minutes of his evening. Undo: the old heading in the B5a spec. He may overturn it.
+
+## H230 (2026-12-22): The rune command never runs with nobody at the PC (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`.
+
+Ruling: `python -m src.rune_solver.run` runs only with a person at the PC, also not behind the night guard. Runes with nobody there come only through the farm command, after B5b V5, with its window check and its stops for input and other players. Reason: the rune command looks for no window before its keys and notices no other player.
+
+Cost if wrong: rune tests with nobody there start later. Undo: a `rune` mode in the guard once the command has hooks and a watcher. He may overturn it.
+
+## H231 (2026-12-22): The party-dot reader keeps leaving out her own marker (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`.
+
+Ruling: the own-marker rule stays on. Reason: with two markers around her diamond, 80 of 15,000 pictures gave a false party dot without the rule and 34 with it.
+
+Cost if wrong: a party member standing on her is not noticed until they part. Undo: `OWN_MARKER_CLASSES = frozenset()` and its tests. He may overturn it.
+
+## H232 (2026-12-23): Outlined maps: an open floor question stays open after Save, and a platform drawn by its two marked ends is floor without a question (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ281B.md`, two rulings that complete H226 to H228.
+
+Ruling: (1) after "No, a gap" on a short pair, the open place beside it keeps its `?` until he answers it, also after Save, after a reload and in the start line of a run; the file remembers it with a `?` behind the pair in `# outline_gaps`. Reason: storing it as a gap at once loses real floor when he misses the sentence about it. (2) Over 19 px between a left-end mark and a right-end mark stays floor without a question. Reason: the most ordinary drawing, a platform by its two ends, looks the same as the rare wrong case (26 of 20,000 made-up rows), so the only cure would be to ask about every such platform.
+
+Not built when this was written. Cost if wrong: (1) a real floor stays a gap in runs while the `?` stands; (2) a floor line through the air, and a run that ends after three failed legs. Undo: (1) the words "or the pair is in `still_open`" in row 3 of the outline spec's table F1, in a file the `?`; (2) row 3 itself; one click on the line and "No, a gap" mends a map. He may overturn it.
+
+## H233 (2026-12-23): Outlined maps: a pair over 19 px apart is not asked about when the floor goes on flat from one of its points towards the other (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ282.md` (O1-D1, answer B with two corrections).
+
+Ruling: no question when the floor goes on, at most 2 px higher or lower, from one of the two points towards the other; a pair with a `?` in the file is always asked. Reason: asking every time puts odd questions into the middle of a floor (2 of 3 on Wild Pig Land), and the first form of the rule hid 51 to 58 real floors in 900 hard made-up maps, this one 4 to 5.
+
+Not built on this branch when this was written. Cost if wrong: a few real floors are silently taken as gaps, and a run does not name them at its start. Undo: remove the one condition; no map file changes. He may overturn it.
+
+## H234 (2026-12-23): A place where she presses Up keeps 10 px from a portal, not 8 (ruled by the orchestrator, as Hong)
+
+`notes/B8-U2R.md` (B8-U2R-D1). The spec's 8 px left out that she may stand 2 px from the place where a move starts; on Fossil Foundry 2 with a portal at (122, 60) the check reported nothing and the planner pressed Up at x 120.
+
+Ruling: `PORTAL_KEEP_X_PX` = 10 (5 for the start of the move, 2 for where she stands, 3 for half a portal). Reason: the rule is there so that she never presses Up on a portal and leaves the map.
+
+Cost if wrong: a node 9 or 10 px from a portal has to be moved although it was safe. Undo: the constant in `src/farm/plan.py` and its test. He may overturn it.
+
+## H235 (2026-12-23): Outlined maps: six details of how heights are corrected (ruled by the orchestrator, as Hong)
+
+`notes/O3F-ADJ.md`; they complete H224. 1 to 3 are built in `src/controller/outline_heights.py`; 4 to 6 are for the editor (unit O4b, not built when this was written).
+
+Ruling, each with its cost if wrong and its undo:
+1. When Helix has moved a platform's points and they stand 2 px or more from where she then stood, it asks, even when her line is only 0 or 1 px from his own place. One needless question; the condition in `is_none`.
+2. Over 6 px off beside a neighbouring platform he gets a hint, not a question. A hint in place of a right question; swap the two `if`s back.
+3. A picture that shows a floor where she did not stand does not count, and a hint says why, because 107 of 142 such moves ended over 3 px off. A right correction becomes a hint; one line.
+4. "Yes" to the question asked from her dot is remembered in `# outline_kept`, so the picture can't move the platform away again. That platform is never checked again; delete the comment line.
+5. A platform is checked again after she stood on it anew. A question while he walks about; leave out the case.
+6. The hint that asks him to stand at both ends gets one more sentence: "If this text stays, your points are more than 6 px off: move them to where she stands." One line of text; take it out.
+
+He may overturn each.
