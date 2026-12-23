@@ -17,6 +17,7 @@ from pathlib import Path
 from returns.result import Failure, Result, Success
 
 from src.farm.records import FarmRecord
+from src.farm.summary import summarize_run, write_summary
 from src.route.session import StopReport
 
 FARM_LOG = "farm.jsonl"
@@ -93,7 +94,8 @@ class FarmLog:
         return Failure(f"cannot write the farm log: {problem}")
 
     def close(self, end: StopReport | None) -> Result[None, str]:
-        """After the run. A second call does nothing; a log that was never opened writes nothing."""
+        """After the run: writes `farm_summary.json` too. A second call does nothing; a log that was never opened
+        writes nothing. Never raises."""
         with self._lock:
             if self._closed:
                 return Success(None)
@@ -105,5 +107,12 @@ class FarmLog:
                 os.fsync(file.fileno())
                 file.close()
             except OSError as error:
-                return Failure(f"cannot close the farm log: {error}")
-        return Success(None)
+                problem = f"cannot close the farm log: {error}"
+            else:
+                problem = None
+        assert self._out is not None
+        try:  # anything at all: the end of the run must go on to the needs-a-look file
+            write_summary(self._out, summarize_run(self._out, end, self.lost_lines))
+        except Exception as error:
+            problem = f"cannot write the farm summary: {type(error).__name__}: {error}"
+        return Success(None) if problem is None else Failure(problem)
