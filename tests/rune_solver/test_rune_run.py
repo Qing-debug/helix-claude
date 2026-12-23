@@ -50,6 +50,7 @@ from src.rune_solver import attempt_log, run, spawn, spinning
 from src.rune_solver import trip as trip_module
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import PrintingRuneSink
@@ -1471,6 +1472,17 @@ def _bare_extras() -> run.RuneRunExtras:
     return run.RuneRunExtras(RuneParams(), {}, Path("unused"), load_locator=_must_not_be_called,
                              load_character=_must_not_be_called, load_detectors=_must_not_be_called, **UNUSED_SEAMS,
                              watch_period_s=1.0)
+
+
+@pytest.mark.parametrize(("name", "args"), [
+    ("farm_hooks", (None,)), ("use_running_capture", ()), ("view", ()), ("visit", (None, VisitLimit())),
+    ("walk_to_stop", (None, (10, 20))), ("watch_fault", ()), ("farm_rune_extras", (Path("unused"),))])
+def test_rune_stubs_say_that_they_are_not_built(name, args):
+    """DES-B2b F1: what a farm run calls is there before B5b's V4 fills it in, and says so: an empty answer would make a
+    farm run that never visits a rune look like a good one. V4 deletes this test."""
+    owner = run if name == "farm_rune_extras" else _bare_extras()
+    with pytest.raises(NotImplementedError, match="rune visits are built in B5b V4"):
+        getattr(owner, name)(*args)
 
 
 @pytest.mark.parametrize(("ended_by", "reason", "last_lost", "expected"), [
