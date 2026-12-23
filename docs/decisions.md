@@ -4340,3 +4340,11 @@ Ruling, each with its cost if wrong and its undo:
 6. The hint that asks him to stand at both ends gets one more sentence: "If this text stays, your points are more than 6 px off: move them to where she stands." One line of text; take it out.
 
 He may overturn each.
+
+## H236 (2026-12-23): Outlined maps: Helix adds no point from which, or to which, she could press Up beside a portal (ruled by the orchestrator, as Hong)
+
+`notes/O1R.md` (O1-D2). It completes H225 and H234.
+
+Ruling: the points that Helix fills in never make an up move possible that starts within 10 px of a portal. So none stands beside a portal under another point, and none stands over a point that is beside a portal. Where no place is left, that floor gets no points and a note says so (`hole`: "a rope or a portal is too near"). Reason: the farm run's check refuses a map with such an up move and tells him to move the point, which he can't do with a point Helix added. Of 750 invented maps with portals the check refused 51 only because of the filled-in points, and none with this rule.
+
+Built in `src/controller/outline.py` (`_lifts_at_a_portal`). No program uses that file yet, and the editor does not know the portals: the rule works once the farm run passes them. Cost if wrong: she can't cross a floor beside a portal where his points above it stand 11 px or less apart, until he deletes one of them. Undo: take `and not self._lifts_at_a_portal(seat)` out of `_free`, with its tests; no map file changes. He may overturn it.
