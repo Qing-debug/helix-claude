@@ -158,12 +158,12 @@ def noise(w: int, h: int, seed: int) -> np.ndarray:
     return _texture(100 + seed, w, h, (150, 120, 190))
 
 
-def fog(game: np.ndarray, picture: int, px_per_picture: int = 4) -> np.ndarray:
+def fog(game: np.ndarray, picture: int, px_per_picture: int = 4, share: float = 0.35) -> np.ndarray:
     """The picture under soft clouds up to 35 % strong that drift slowly to the right."""
     clouds = np.random.default_rng(9).random((8, 24)).astype(np.float32)
     clouds = cv2.resize(clouds, (2 * GAME_W, GAME_H), interpolation=cv2.INTER_CUBIC)
     left = GAME_W - px_per_picture * picture
-    strength = 0.35 * np.clip(clouds[:, left:left + GAME_W, None], 0, 1)
+    strength = share * np.clip(clouds[:, left:left + GAME_W, None], 0, 1)
     return (game * (1 - strength) + 235 * strength).astype(np.uint8)
 
 

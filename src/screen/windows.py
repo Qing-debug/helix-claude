@@ -49,6 +49,7 @@ FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.80, 0.60      # with 0.70 an
 FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way,
 FADE_RISES = 6           # and grow by this many grey levels over the three pictures
 FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
+FADE_RESTS = 2           # and then its look has held for so many pictures: a window stops, a drifting cloud goes on
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
 SAME_WINDOW = 0.3        # a region that covers this much of an overlay is that overlay
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
@@ -176,6 +177,7 @@ class _Listed(NamedTuple):
     box: Box                          # in blocks
     first_seen_ns: int
     missed: int                       # pictures in a row without a region
+    sure: bool                        # a window for the run too; False = it may still be a cloud (`FADE_RESTS`)
 
 
 def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -324,9 +326,13 @@ class _Search:
             self.free[_blocks_of(mask)] = False
         self.free_count = max(1, int(self.free.sum()))
         self._started = False
-        self.listed: list[_Listed] = []
+        self._tracked: list[_Listed] = []
         self.shift: tuple[int, int] | None = (0, 0)
         self.unclear = True                   # the last pair was a jump or a poor scroll, or there was no picture yet
+
+    @property
+    def listed(self) -> list[_Listed]:
+        return [overlay for overlay in self._tracked if overlay.sure]
 
     def _start(self, grey: np.ndarray, half: np.ndarray, t_ns: int) -> None:
         shape = (GRID_H, GRID_W)
@@ -377,14 +383,15 @@ class _Search:
             self._memory = _half(self._memory_grey)
             self.known = _moved_blocks(self.known, shift) & free
         self._note_changes(half, t_ns, still, new, scroll)
-        covered = self._covered()
+        # What may still be a cloud keeps its memory in a jump, but does not freeze it.
+        covered, kept = self._covered(self.listed), self._covered(self._tracked)
         if jump:
-            self._forget(~still & ~covered, t_ns)
+            self._forget(~still & ~kept, t_ns)
         elif poor:
-            self._forget(unexplained & ~covered, t_ns)
+            self._forget(unexplained & ~kept, t_ns)
         differs = self.known & ~_same(half, self._memory)
         if poor:
-            old = still & self._came_new & differs & ~covered & (t_ns - self._since > WAIT_NS)
+            old = still & self._came_new & differs & ~kept & (t_ns - self._since > WAIT_NS)
             self._forget(old, t_ns)
             differs &= self.known
         fades = np.zeros_like(still) if jump else self._note_fades(half, t_ns, ring, shift, differs)
@@ -394,15 +401,17 @@ class _Search:
         fixed = still & (self._fixed >= 2) & free & ~_same(half, self._first)
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
-        self.listed = self._list(regions, evidence, fixed, gone, half, t_ns, ring)
+        rests = ~self._faded | (self._picture - self._since_picture >= FADE_RESTS)
+        sure = regions if rests[evidence].all() else self._regions(evidence & rests, fixed, covered)
+        self._tracked = self._list(regions, [box for _, box in sure], evidence, fixed, gone, half, t_ns, ring)
 
         if not jump:
             wait_over = ~self._waiting | ((t_ns - self._lost_ns >= WAIT_NS) & (self._calm >= 2))
             settled = still & (t_ns - self._since >= SETTLED_NS)
-            for blocks, _ in regions:
+            for blocks, _ in sure:
                 settled &= ~blocks
             enters = (~self.known & still & wait_over) | moved | out | settled
-            enters &= free & ~covered & ~self._covered()
+            enters &= free & ~covered & ~self._covered(self.listed)
             np.copyto(self._memory, half, where=_px(enters).astype(bool))
             np.copyto(self._memory_grey, grey, where=_px(enters, 2 * BLOCK).astype(bool))
             self.known |= enters
@@ -521,8 +530,10 @@ class _Search:
     def _note_fades(self, half: np.ndarray, t_ns: int, ring: Sequence[_Kept], shift: tuple[int, int],
                     differs: np.ndarray) -> np.ndarray:
         """Rule 5: picture = memory + a x (window - memory) with a rising share a, in three pictures in a row. It has to
-        rise by `FADE_RISES`: a HUD whose memory a scroll carried away differs all the time, and drifting fog rises by
-        about 1 level per picture."""
+        rise by `FADE_RISES`: a HUD whose memory a scroll carried away differs all the time, and slow fog rises by about
+        1 level per picture. A cloud that drifts over a rock rises as fast as a window, but it never comes to rest: so an
+        overlay is `sure` only by blocks that have held their look for `FADE_RESTS`. Until then it is tracked, so that a
+        jump during the fade takes neither its memory nor its age."""
         if (len(ring) < 2 or t_ns - ring[-2].t_ns > FADE_NS or shift != (0, 0) or ring[-1].shift != (0, 0)
                 or not differs.any()):
             return np.zeros_like(differs)
@@ -539,9 +550,9 @@ class _Search:
 
     # --- from blocks to overlays --------------------------------------------------------------------------------------
 
-    def _covered(self) -> np.ndarray:
+    def _covered(self, overlays: Sequence[_Listed]) -> np.ndarray:
         blocks = np.zeros((GRID_H, GRID_W), bool)
-        for overlay in self.listed:
+        for overlay in overlays:
             blocks[_in(overlay.box)] = True
         return blocks
 
@@ -567,21 +578,22 @@ class _Search:
             regions.append((blocks, (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)))
         return regions
 
-    def _list(self, regions: list[tuple[np.ndarray, Box]], evidence: np.ndarray, fixed: np.ndarray, gone: np.ndarray,
-              half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> list[_Listed]:
+    def _list(self, regions: list[tuple[np.ndarray, Box]], sure: list[Box], evidence: np.ndarray, fixed: np.ndarray,
+              gone: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> list[_Listed]:
         listed = []
         for blocks, box in regions:
-            older = [o.first_seen_ns for o in self.listed if _overlap(o.box, box) >= SAME_WINDOW]
+            before = [o for o in self._tracked if _overlap(o.box, box) >= SAME_WINDOW]
+            is_sure = any(o.sure for o in before) or any(_overlap(one, box) >= SAME_WINDOW for one in sure)
             by_look, by_scroll = blocks & evidence, blocks & fixed
-            if older:
-                first_ns = min(older)
+            if before:
+                first_ns = min(o.first_seen_ns for o in before)
             elif by_scroll.sum() > by_look.sum():
                 first_ns = int(np.median(self._since[by_scroll]))
             else:
                 first_ns = self._first_shown(by_look, half, t_ns, ring)
             if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
-                listed.append(_Listed(box, first_ns, 0))
-        for old in self.listed:
+                listed.append(_Listed(box, first_ns, 0, is_sure))
+        for old in self._tracked:
             place = _in(old.box)
             if (old.missed < MISSES and not any(_overlap(old.box, box) >= SAME_WINDOW for _, box in regions)
                     and gone[place].sum() < 0.5 * max(1, self.free[place].sum())):
@@ -625,6 +637,7 @@ class OverlayFinder:
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
+        self._minimap_seen = False                                # in this picture or an older one
         self._ring: deque[_Kept] = deque()                        # the newest last
         self._grey: np.ndarray | None = None                      # full size, written over by every picture
         self._corner = (0, 0)                                     # screen px of the game picture's top left
@@ -639,7 +652,11 @@ class OverlayFinder:
         self._grey = game_grey(cut.bgr[cut.game_y:], self._grey)
         half = _half(self._grey, spare)
         self._title_seen = self._look_for_title(half, cut.t_ns)
-        self._search.step(self._grey, half, cut.t_ns, self._ring)
+        # What the search saw first is the HUD to it, so it starts when no window covers the minimap: else the minimap
+        # that such a window gives free would be a window for as long as it stands.
+        self._minimap_seen |= anchored
+        if self._minimap_seen:
+            self._search.step(self._grey, half, cut.t_ns, self._ring)
         self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
         self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
         overlays, seen = [], self._title_seen

@@ -590,6 +590,15 @@ def test_slow_fog():
 
 
 @pytest.mark.slow
+def test_thick_clouds_that_drift_are_no_window():
+    """Wild Pig Land, where she stands before a dark rock: each block gets brighter as fast as under a window that fades
+    in, but the cloud never comes to rest."""
+    empty = wp.made_game((400, 200)) // 2
+    games = [wp.fog(empty, n, share=0.5) for n in range(60)]
+    assert windows_seen(OverlayFinder(), games) == [[]] * 60
+
+
+@pytest.mark.slow
 def test_resting_monster():
     """It walks in, rests for 4 s and walks on. After 3 s it belongs to the world: the place is known again."""
     empty, monster = wp.made_game((400, 200)), wp.noise(120, 100, 1)
@@ -610,6 +619,23 @@ def test_start_window_is_not_listed():
     assert seen == [[]] * len(cameras)
 
 
+def test_finder_that_starts_under_a_window_over_the_minimap():
+    """The minimap that the closing window gives free stands still while the world moves, as a window does. A window that
+    opens later is still found."""
+    minimap, inventory, late = wp.noise(224, 160, 3), wp.solid_window(*MIDDLE, "dark"), wp.solid_window(*MIDDLE, "light")
+    finder, seen, opens = OverlayFinder(), [], 14
+    for n, camera in enumerate(wp.route(("stand", 8), ("right", 4), ("stand", 10))):
+        game = wp.paste(wp.made_game(camera), minimap, (0, 32))
+        if n < 4:
+            game = wp.paste(game, inventory, (0, 16))
+        if n >= opens:
+            game = wp.paste(game, late, AT[MIDDLE])
+        look = finder.look(wp.game_cut(game, n * wp.PERIOD_NS), anchored=n >= 4)
+        seen.append([o for o in look.overlays if not o.name])
+    assert seen[:opens] == [[]] * opens
+    assert cause_after(seen, box_of(MIDDLE), opens) <= 1.2
+
+
 def test_window_under_a_mask_does_not_count():
     """The gauges alone are too narrow for a window; masked blocks are left out of the evidence."""
     x1, y1, x2, y2 = wp.GAUGES
@@ -620,12 +646,13 @@ def test_window_under_a_mask_does_not_count():
 
 @pytest.mark.slow
 def test_same_answers_on_jpeg70():
-    cameras = wp.route(("stand", 3), ("right", 5), ("stand", 5), ("right", 3), ("stand", 4))
-    games = list(film(cameras, wp.solid_window(*MIDDLE, "dark"), opens=8, closes=12, fade_s=0.5))
+    """Full strength in picture 10, so its look has held for two pictures in 12: listed there, with its age."""
+    cameras = wp.route(("stand", 3), ("right", 5), ("stand", 7), ("right", 3), ("stand", 4))
+    games = list(film(cameras, wp.solid_window(*MIDDLE, "dark"), opens=8, closes=14, fade_s=0.5))
     live, saved = (ages(windows_seen(OverlayFinder(wp.LAYOUT_MASKS), pictures), box_of(MIDDLE))
                    for pictures in (games, [wp.jpeg70(game) for game in games]))
     assert live == saved
-    assert live[10:] == [2, 3] + [None] * 8
+    assert live[8:] == [None] * 4 + [4, 5] + [None] * 8
 
 
 def test_no_np_ints_in_a_found_window():
