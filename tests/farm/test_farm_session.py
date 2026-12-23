@@ -96,6 +96,7 @@ def test_a_whole_run_from_the_files(files: Files):
     assert files.records("cast")
     written = json.loads((files.out / "session.json").read_text(encoding="utf-8"))
     assert written["farm"]["class_key"] == "kanna" and isinstance(written["seed"], int)
+    assert written["farm"]["watched"] is True  # and so the start asked for no proofs: there are none here
 
 
 def _twice(files: Files) -> None:
@@ -246,8 +247,14 @@ def test_a_crash_is_7(files: Files, started, monkeypatch, capsys):
     assert command.main(_argv(files, "--looked-at", "1")) == 7 and "wiring" in capsys.readouterr().err
 
 
+def test_only_the_switch_makes_it_a_watched_run(files: Files, started):
+    assert command.main(_argv(files, "--watched")) == 24
+    [(settings, _)] = started
+    assert not settings.unattended and settings.looked_at is None
+
+
 @pytest.mark.parametrize("more", [
-    [], ["--looked-at", "nan"], ["--looked-at", "1", "--laps", "0"], ["--looked-at", "1", "--minutes", "0"],
+    [], ["--looked-at", "1", "--watched"], ["--looked-at", "nan"], ["--looked-at", "1", "--laps", "0"], ["--looked-at", "1", "--minutes", "0"],
     ["--looked-at", "1", "--minutes", "nan"], ["--looked-at", "1", "--seed", "-1"],
     ["--looked-at", "1", "--map", "."]])
 def test_wrong_arguments_are_refused_with_2(files: Files, started, more, capsys):

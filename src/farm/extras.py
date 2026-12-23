@@ -318,6 +318,7 @@ class FarmExtras:
             "solve_runes": cfg.rune is not None,
             "after_rune_wait_s": self._policy.after_rune_wait_s,
             "unattended": cfg.settings.unattended,
+            "watched": not cfg.settings.unattended,  # somebody said that a person sits there and looks on
             "measurement": cfg.measurement,
             "kit": kit,
         }

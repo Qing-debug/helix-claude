@@ -1,10 +1,16 @@
-"""One farm run from the command line, started by an agent with nobody at the PC (DES-B2b 2.7):
+"""One farm run from the command line (DES-B2b 2.7):
 
-    python -m src.farm.run --map maps/<map>.csv --profile <profile file> --looked-at <time.time()>
+    python -m src.farm.run --map maps/<map>.csv --profile <profile file> (--looked-at <time.time()> | --watched)
                            [--laps N] [--minutes M] [--seed S] [--out DIR]
 
-It presses keys in the game. The run is always an unattended one, so the start needs a fresh look at both monitors
-(`--looked-at`, the `time.time()` of that look), the proofs of `src.farm.start` and a PC nobody has touched for 10 minutes.
+It presses keys in the game. `--looked-at` is the start with nobody at the PC: it needs a fresh look at both monitors (the
+`time.time()` of that look), the proofs of `src.farm.start`, a PC nobody has touched for 10 minutes, measured movement
+numbers and a map on which the camera stands still.
+
+`--watched` is the start for a run that a person sits in front of and watches until it ends: none of these five is asked,
+nor a limit from a profile without an attack. Every other check and every watch is as always. An agent that looks at
+pictures is not such a person. An agent gives `--watched` only when Hong said in the same session that he is watching.
+
 The farm file is the one beside the map's CSV. It must run as administrator, or F12 cannot stop it with the game in front.
 
 Exit codes: 2 wrong arguments, 11 not an administrator, 5 a file or a setting is wrong (one `error:` line), 7 a
@@ -67,12 +73,17 @@ def _looked_at(text: str) -> float:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m src.farm.run", description="Farm on a map with nobody at the PC. "
-                                     "It presses keys in the game; F12 stops it.")
+    parser = argparse.ArgumentParser(prog="python -m src.farm.run", description="Farm on a map. It presses keys in the game; "
+                                     "F12 stops it, and so does any touch of the mouse or the keyboard.")
     parser.add_argument("--map", type=_map, required=True, help="the map's CSV; its farm file lies beside it")
     parser.add_argument("--profile", type=Path, required=True, help="the character's profile file")
-    parser.add_argument("--looked-at", type=_looked_at, required=True,
-                        help="time.time() of your look at both monitors just now")
+    who = parser.add_mutually_exclusive_group(required=True)
+    who.add_argument("--looked-at", type=_looked_at,
+                     help="nobody is at the PC: time.time() of your look at both monitors just now")
+    who.add_argument("--watched", action="store_true",
+                     help="a person sits at the PC and watches this run until it ends (an agent that looks at pictures does "
+                          "not count): the checks for a PC with nobody at it are left out, all others stay. With focus "
+                          "\"manual\" click the game during the countdown, then hands off: any touch ends the run")
     parser.add_argument("--laps", type=_laps, help="stop after so many laps")
     parser.add_argument("--minutes", type=_minutes, help="stop after so many minutes (default: the profile's)")
     parser.add_argument("--seed", type=_seed, help="for the random timing (default: drawn; in session.json)")
@@ -94,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     made = make_farm_session(
         FarmSettings(profile=args.profile, map_csv=args.map, farm_file=farm_path_for(args.map, profile.unwrap().class_key),
                      out=args.out or RUNS / datetime.now(UTC).strftime("%Y-%m-%dT%H%M%SZ"), laps=args.laps,
-                     minutes=args.minutes, countdown_s=_COUNTDOWN_S, seed=args.seed, unattended=True,
+                     minutes=args.minutes, countdown_s=_COUNTDOWN_S, seed=args.seed, unattended=not args.watched,
                      looked_at=args.looked_at),
         runtime.SharedFrame(), capture_running=False, on_event=lambda event: None, log=_print_line, sigint=True)
     if not is_successful(made):
