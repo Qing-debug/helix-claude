@@ -355,8 +355,9 @@ def test_jump_after_a_fade_keeps_the_window(pictures):
 
 
 def test_listed_window_keeps_its_size_when_the_place_loses_its_memory():
-    """Jumps and long scrolls take the memory of the places around it, and the scroll brings those under the window."""
-    cameras = wp.route(("stand", 4), ("jump", 1), ("right", 9))
+    """A jump takes the memory of the places around it and a scroll brings those under the window, here in steps of 10 px,
+    too short for rule 2 to see that it stands."""
+    cameras = wp.route(("stand", 4)) + [(400 + wp.ELSEWHERE + 10 * n, 200) for n in range(10)]
     seen = windows_seen(OverlayFinder(), film(cameras, wp.solid_window(*MIDDLE, "light"), opens=2))
     assert ages(seen, box_of(MIDDLE)) == [None] * 3 + list(range(1, 12))
 
