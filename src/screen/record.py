@@ -106,6 +106,7 @@ class PictureWriter:
         self._segment_ns = 0                     # the stamp of its first picture
         self._short = False
         self._short_segments: list[Path] = []    # of the short mode that is on: the only files that are ever deleted
+        self._held_said = False
         self._covered_ns: int | None = None      # the first picture of the stretch without an anchor
         self._pictures = self._left_out = self._expects = 0
         self._closed = False
@@ -208,6 +209,10 @@ class PictureWriter:
             except OSError:
                 continue                 # a reader holds it: tried again at the next segment, and the others go
             self._short_segments.remove(old)
+        if len(self._short_segments) > 2 * SHORT_SEGMENTS_KEPT and not self._held_said:
+            self._held_said = True
+            self._log(f"pictures: old segments in {self.out} cannot be deleted (another program holds them?), "
+                      "so the drive goes on filling up")
 
     def _close_file(self) -> None:
         file, self._file = self._file, None

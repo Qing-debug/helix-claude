@@ -416,6 +416,25 @@ def test_one_held_segment_does_not_keep_the_others(tmp_path, lines, space):
         for n in range(1, 300):
             writer.add(tiny(n * S))
         assert segments(tmp_path) == ["seg-000001.hxp", "seg-000008.hxp", "seg-000009.hxp", "seg-000010.hxp"]
+        assert len(lines) == 1                 # one held segment is not worth a line
+    writer.close()
+
+
+def test_segments_that_all_stay_are_said_once(tmp_path, lines, space):
+    """Else the only line says the newest 60 s are kept while every segment stays and the drive fills."""
+    space["free"] = 0
+    writer = opened(tmp_path, lines)
+    readers = []
+    for n in range(360):                       # short segments of 30 s, each held open as soon as it is there
+        writer.add(tiny(n * S))
+        if n % 30 == 0:
+            readers.append(open(tmp_path / segments(tmp_path)[-1], "rb"))
+        if n == 179:                           # six held: not said yet
+            assert len(lines) == 1
+    assert len(segments(tmp_path)) == 12
+    assert len(lines) == 2 and "cannot be deleted" in lines[1]
+    for reader in readers:
+        reader.close()
     writer.close()
 
 
