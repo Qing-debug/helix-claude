@@ -212,9 +212,16 @@ class FocusKeeper:
         return False
 
     def _wait_until_sure(self) -> None:
-        until = self._clock.now_ns() + _ns(SURE_S)
-        while (why := unsure(self._hud.latest(), self._clock.now_ns())) is not None:
-            if self._clock.now_ns() >= until:
+        """Until a picture taken after this call leaves no doubt. `latest` alone may be `STATE_MAX_AGE_S` old, and another
+        window may have taken the keyboard since then."""
+        asked = self._clock.now_ns()
+        until = asked + _ns(SURE_S)
+        while True:
+            state, now = self._hud.latest(), self._clock.now_ns()
+            why = unsure(state, now)
+            if why is None and state is not None and state.t_ns > asked:
+                return
+            if now >= until:  # a picture from before the call is too old by now, so there is a reason
                 raise _End(f"Helix pressed no arrow key, because {why}.")
             self._pause()
 
@@ -240,6 +247,8 @@ class FocusKeeper:
         return self._at
 
     def _refused(self, what: str, error: InputError, sentence: str) -> NoReturn:
+        if error is InputError.ABORTED:
+            self._end_if_stopped()  # the stop itself cut the keys: nothing is wrong with the board
         self._log(f"bringing the game to the front: {what} failed: {error}", True)
         raise _End(sentence)
 

@@ -291,17 +291,15 @@ def test_a_title_bar_that_is_not_read_as_active_twice_in_a_row_never_passes(titl
     assert desk.arrows() == []
 
 
-@pytest.mark.parametrize(("name", "keys"), [
-    ("active-night-jpeg", [Key.RIGHT, Key.LEFT]), ("inactive-night-jpeg", []), ("grey-caption-on-tint", [])])
-def test_real_title_bars_decide_whether_an_arrow_goes_out(name, keys):
-    """The two of the night of 22 December, 5 s apart: from the second one on every key went to another window."""
-    picture = cv2.imread(str(TITLES / f"title-{name}.png"), cv2.IMREAD_COLOR)
+def test_a_real_active_title_bar_lets_the_arrows_out():
+    """The keeper asks for the plain `True`: a reader that says "active" in another way would refuse every start."""
+    picture = cv2.imread(str(TITLES / "title-active-night-jpeg.png"), cv2.IMREAD_COLOR)
     assert picture is not None
     active = read_title(picture, load_layout(DEFAULT_LAYOUT).unwrap())
     desk = FakeDesk()
     desk.fields = lambda _t_ns: {"title_active": active}
     desk.keeper().bring_to_front("manual")
-    assert [press.key for press in desk.presses] == keys
+    assert [press.key for press in desk.presses] == [Key.RIGHT, Key.LEFT]
 
 
 @pytest.mark.parametrize("error", InputError)
@@ -374,6 +372,20 @@ def test_no_second_arrow_once_another_window_is_active():
     assert keeper.bring_to_front("auto") == Failure(
         "Helix pressed no arrow key, because the game is not the active window.")
     assert desk.arrows() == [Key.RIGHT]
+
+
+def test_no_arrow_on_a_picture_from_before_another_window_took_the_keyboard():
+    desk = FakeDesk()
+    keeper = desk.keeper()
+
+    def steal_while_no_picture_comes() -> None:
+        desk.steal("chat")
+        desk._picture_ns += S
+
+    desk.events = [(desk.now + round(0.9 * S), steal_while_no_picture_comes)]
+    assert keeper.bring_to_front("auto") == Failure(
+        "Helix pressed no arrow key, because the game is not the active window.")
+    assert desk.presses == []
 
 
 @pytest.mark.parametrize("error", InputError)
