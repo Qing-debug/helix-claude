@@ -106,6 +106,7 @@ _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever 
     "no_route": ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a node "
                  "near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and need "
                  f"measuring. Details: {_CONSOLE_BOX}."),  # H157: a rune trip's NO_ROUTE (the rune run only)
+    session.NO_WAY: "Could not start: this class cannot walk every leg of the map. The console box names the two stops.",
     session.OTHER_PLAYER: _OTHER_PLAYER_TEXT.format(when=""),  # endedText adds the time when the folder has it
 }
 _STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
@@ -218,12 +219,12 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`, `capture_broken`, `no_route`, `other_player`; BADPIC240-U3, H156, H157, H164) are read first, whatever
-    the code. `capture_broken`'s sentence also carries the break's error, read from the run folder's stop.json (the
-    `ended` event has no room for it, CAPRST241 ADJ), `bad_minimap`'s becomes the size-change sentence naming both sizes
-    when stop.json's `error` has them (H162), and `other_player`'s carries the time the player was seen, read from the run
-    folder's players.jsonl. With no code `text` is the exception text. `folder` is the
-    run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
+    `unreached`, `capture_broken`, `no_route`, `no_way`, `other_player`; BADPIC240-U3, H156, H157, DES-B10, H164) are
+    read first, whatever the code. `capture_broken`'s sentence also carries the break's error, read from the run
+    folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ), `bad_minimap`'s becomes the size-change
+    sentence naming both sizes when stop.json's `error` has them (H162), and `other_player`'s carries the time the
+    player was seen, read from the run folder's players.jsonl. With no code `text` is the exception text. `folder` is
+    the run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
         if folder is not None and folder.exists():

@@ -91,6 +91,14 @@ Where the plan is silent:
   no step log; the files that did write stay (RV3-D2 A, A1).
 - In the step log's `end` line, `code` is null when an exception leaves `run()`.
 
+The class and its moves (DES-B10): `RunSettings.character` is a key of `CLASS_TABLE`, and `RunSession(..., moves=)` takes
+what this character can do (None: the first row of its class); `_load_route` gets the moves only when they are given,
+because the tests replace it by two-argument functions. Right after the route has loaded, `leg_check.check_legs` asks
+the planner for every leg of the rotation, the one from the last stop back to the first included. A leg without a way
+refuses the run before the position source, the extras, the capture, the link and any key: one `error: ...` line per
+such leg (it names the class and both stops), `stop.json` reason `no_way` with the first line's text under `error`,
+exit 5. A route that does not load is exit 5 with no stop.json, as before.
+
 Every line the session prints goes through its `log` keyword (route tab H71, RDO110-D3 A): the default,
 `_print_line`, prints it as walk always has (an error line on stderr, the rest on stdout), so the CLI is unchanged; the
 Route tab passes its own, which queues the line for the app's console box. The components below the session (runtime's
@@ -151,6 +159,7 @@ from src.input.timing import TimingModel
 from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
+from src.route.leg_check import check_legs
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -194,6 +203,7 @@ _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 # only this file is not a run's.
 PLAYERS_FILE = "players.jsonl"
 OTHER_PLAYER = "other_player"  # H164: the stop a "joined" asks for; its trigger source and stop.json's reason
+NO_WAY = "no_way"  # stop.json's reason for a map with a leg that the class has no way for (DES-B10); exit 5
 # the console line after "joined"'s own; it states the rule, so it is also true when the walk had already ended (H208)
 OTHER_PLAYER_STOP_LINE = "Helix ends the walk when another player is on this map, and lets go of the keys."
 _LINK_LOG = logging.getLogger("src.input.link")  # link.py's logger, by its name (the harness tools use it too)
@@ -487,9 +497,11 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
 
 def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None) -> Result[_Route, str]:
     """The route of a run: `character` with `moves` (None = the first row of its class)."""
+    data = class_data_of(character)
+    if moves is None and data is None:  # `params_of` would give Kanna's reach without a word
+        return Failure(f"{type(character).__name__} has no entry in the class table")
     numbers = params_of(character) if moves is None else params_for(moves)
     if not is_successful(numbers):
-        data = class_data_of(character)
         return Failure(f"{type(character).__name__ if data is None else data.name}: {numbers.failure()}")
     params = numbers.unwrap()
     agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
@@ -616,7 +628,7 @@ class RunSession:
                  may_walk: Callable[[], bool] | None = None,
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
                  log: Callable[[str, bool], None] = _print_line, extras: RunExtras | None = None,
-                 make_watcher: MakeWatcher | None = None) -> None:
+                 make_watcher: MakeWatcher | None = None, moves: MoveSet | None = None) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -632,6 +644,7 @@ class RunSession:
         self._log = log  # every line the run prints, with its error flag (route tab H71, RDO110-D3 A)
         self._extras = extras  # Feature C's seam (R11); None: run() is exactly the walk's
         self._make_watcher = make_watcher
+        self._moves = moves  # what the character can do (DES-B10); None: the first row of its class
         self._players_unwritable = False  # a players.jsonl write failed; only the watcher's thread reads or sets it
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
@@ -862,12 +875,21 @@ class RunSession:
             # Keep this route load before the first event (the "status" below): its redirect_stdout must end before
             # the Tk thread can react to an event and start its own (the live view's RunModel.open), or the two
             # swaps overlap and stdout is left on a dead buffer (DBG115).
-            route = _load_route(s.map_csv, character)
+            if self._moves is None:
+                route = _load_route(s.map_csv, character)
+            else:
+                route = _load_route(s.map_csv, character, self._moves)
             if not is_successful(route):
                 self._log(f"error: {route.failure()}", True)
                 return 5
             loaded = route.unwrap()
             rg, rotation, ropes = loaded
+            no_way = check_legs(rg, rotation, data.name)
+            if no_way:  # refused before capture, link and key: she would stand still on such a leg (DES-B10 2.6)
+                for leg in no_way:
+                    self._log(f"error: {leg.text}", True)
+                stop_payload = {"reason": NO_WAY, "error": no_way[0].text}
+                return 5
             seed = s.seed if s.seed is not None else secrets.randbits(64)
             rng_timing, rng_planner = (np.random.default_rng(x) for x in np.random.SeedSequence(seed).spawn(2))
             positions = self._make_positions(shared)
