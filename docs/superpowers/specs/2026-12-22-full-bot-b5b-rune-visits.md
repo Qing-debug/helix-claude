@@ -150,8 +150,8 @@ while True:
 ### 2.4 `idle`: potions while the trip waits
 The engine's `idle(False)` drinks or holds (rows 1 and 2), sends no movement, and returns early when the run ends. B5a calls `idle(True)` before the interact key. Here:
 ```python
-def _idle(self) -> None:                        # RuneTrip; handed to Approach as idle: Callable[[], None] (default: does nothing)
-    if self._hooks is not None: self._hooks.idle(False)
+def _idle_in_wait(self) -> None:                # RuneTrip; handed to Approach as idle: Callable[[], None] (default: does nothing)
+    if self._hooks is not None and not self._stop.is_set(): self._hooks.idle(False)        # `_idle` is B5a's pause before the interact key
 ```
 | Place | Rule |
 |---|---|

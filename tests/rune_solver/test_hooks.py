@@ -188,8 +188,11 @@ def test_panel_seen_comes_before_the_burst():
 # ---- The round: the farm's pause, then a fresh read, then the guard ----
 
 def trip_rig(rg, monkeypatch, farm: FakeFarm, *args, **kwargs):
+    """The trip with the farm's hooks, but the farm hears only the pause before the interact key, `idle(True)`: those of
+    the trip's waits, `idle(False)`, are in test_trip_idle.py."""
     rig = make(rg, monkeypatch, *args, **kwargs)
-    rig.trip.set_hooks(farm.hooks)
+    idle = farm.hooks.idle
+    rig.trip.set_hooks(dataclasses.replace(farm.hooks, idle=lambda before: idle(before) if before else None))
     return rig
 
 
