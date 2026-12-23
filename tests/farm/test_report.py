@@ -7,6 +7,7 @@ from pathlib import Path
 from run_folder import END_S, at, good_run, release, write_run
 
 from src.farm import records
+from src.farm.measure import report
 from src.farm.measure.report import main
 
 
@@ -22,6 +23,18 @@ def test_a_crashed_run_is_rebuilt_and_bad(tmp_path, capsys):
     assert lines[0].startswith("no farm_summary.json") and lines[2] == "keys: stopped by timer: all keys up after 63 ms"
     checks = [line.split()[0] for line in lines if line.split()[0] in ("BAD", "UNKNOWN", "OK")]
     assert checks[0] == "BAD" and checks == sorted(checks, key=["BAD", "UNKNOWN", "OK"].index)
+
+
+def test_a_spoiled_summary_is_rebuilt_and_a_full_disk_does_not_hide_it(tmp_path, capsys, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    out = write_run(tmp_path, good_run())
+    (out / "farm_summary.json").write_bytes(b"\0" * 40)   # what a power cut can leave
+    monkeypatch.setattr(report, "write_summary", full)
+    code, lines = _report(out, capsys)
+    assert code == 1 and lines[0].startswith("unreadable farm_summary.json") and "No space left" in lines[0]
+    assert any(line.startswith("UNKNOWN log_whole") for line in lines)   # nobody counted the lost lines
 
 
 def test_a_closed_run_without_a_bad_check_is_exit_0(tmp_path, capsys, monkeypatch):

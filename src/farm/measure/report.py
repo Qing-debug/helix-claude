@@ -58,13 +58,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     path = args.folder / SUMMARY
     note = ""
     try:
-        if path.is_file():
+        try:
             summary = json.loads(path.read_text(encoding="utf-8"))
-        else:
+            lines = report_lines(summary, note, args.all)
+        except (FileNotFoundError, ValueError, KeyError, TypeError) as error:  # none, or one that a power cut spoiled
             summary = summarize_run(args.folder, None, None)
-            note = f"no {SUMMARY}: built from the run's files, without an end report"
-            write_summary(args.folder, summary)
-        lines = report_lines(summary, note, args.all)
+            note = (f"{'no' if isinstance(error, FileNotFoundError) else 'unreadable'} {SUMMARY}: "
+                    "built from the run's files, without an end report")
+            try:
+                write_summary(args.folder, summary)
+            except OSError as problem:  # a full disk must not hide the judgement
+                note += f"; it could not be saved: {problem}"
+            lines = report_lines(summary, note, args.all)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"cannot read {args.folder}: {error}", file=sys.stderr)
         return 2

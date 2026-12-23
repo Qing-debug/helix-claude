@@ -566,7 +566,7 @@ def checks_for(run: RunFiles) -> list[Check]:
                f"{len(silent)} silences, the first at {_clock(run, silent[0][0])}" if silent else "none"),
         _judge("potions", "no three of a kind in 5 s", logged, bool(bursts) or supplies,
                "supplies ran out" if supplies else f"{bursts} bursts of three" if bursts else f"{len(drinks)} drinks"),
-        Check("log_whole", "bad" if spoiled else "ok",
+        Check("log_whole", "bad" if spoiled else "unknown" if run.lost_lines is None else "ok",
               f"{'not counted' if run.lost_lines is None else run.lost_lines} lost, {run.bad_lines} unreadable, head line {'there' if run.head else 'missing'}",
               "nothing lost"),
         _pictures_check(run),

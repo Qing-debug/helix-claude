@@ -1,6 +1,6 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, its writer, a run's summary and report, a map's draft, a plan's score, and the monitor that ends a run (`safety.py`; the rules that watch the screen and the final look are still to come).
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, its writer, a run's summary and report, a map's draft, a plan's score, and the monitor that ends a run (`safety.py`; the rules that watch the screen are still to come).
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
 - `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
@@ -9,10 +9,10 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 - `measure/record_game.py` (`python -m src.farm.measure.record_game --minutes M --label L [--out DIR]`, or `list`): records the game picture with a `HudWatch` and a `PictureRecorder` into `<main checkout>/data/farm/pictures/<UTC>-<label>/pictures/`; no link, hook or `StopControl`. Exit 0 saved, 1 none saved or failed or 10 s without a picture, 2 refused (`--out` must be new or empty inside that `data/`), 3 no minimap. `HudRecording` is the load that `tools/screen_cost.py` and `tools/key_timing_check.py --screen` reuse. `PictureRecorder` has no failed flag: a failure is known by its log line "pictures: the recording ended".
 - `safety.py` (DES-B6a 2.1, 2.2, 2.6): `StopCause` (exit code, reason; `cause.report(detail)` makes the `StopReport`), `SafetyMonitor`, `restart_rule`. Only here may a number from 20 to 29 be written.
-- `run_end.py`: so far `FinalLook` and `HOLD_AFTER_S`; `safety.py` imports it, so it must not import `safety`.
+- `run_end.py` (DES-B6a 2.7): `FinalLook`, `HOLD_AFTER_S`, `take_final_look` (2 to 3 s on route-run, `HudWatch` must still run; saves `end.png`), `judge_look` and `look_open` (pure, picture stamps; also for the false-alarm budget), `play_end_sound` (at most 3 s). `safety.py` imports it, so it must not import `safety`. `needs_look` reads the words `not clear: window`, `not clear: covered` and `something lay over the game` in `FinalLook.text`: change them only together.
 - `farm_log.py` (DES-B9 2.1): `FarmLog.open/write/close`, `lost_lines`. `open` creates `farm.jsonl` and refuses a folder that has one; `write` never raises; `close` fsyncs once and writes `farm_summary.json` (never for a log it did not open).
 - `summary.py` (DES-B9 2.2 to 2.5): `read_run`, `summarize_run`, `checks_for`, `exp_curve`, `gained`. Pure reading of a run folder; `write_summary` is its one file.
-- `measure/report.py`: `python -m src.farm.measure.report <run folder> [--all]` (exit 0 no bad check, 1 a bad one, 2 unreadable; at most 60 lines). It builds and writes a missing summary with no end report, so such a run always has `ended_as_planned` bad.
+- `measure/report.py`: `python -m src.farm.measure.report <run folder> [--all]` (exit 0 no bad check, 1 a bad one, 2 unreadable; at most 60 lines). It builds and writes a missing or unreadable summary with no end report, so such a run always has `ended_as_planned` bad.
 
 ## Seams
 
@@ -58,7 +58,8 @@ Doubt blocks. `read_needs_look` gives `None` only when there is no file; one tha
 - `Path("")` is the current folder: a note with an empty `run_folder` counts as damaged.
 - `SafetyMonitor` never calls `stop`, `FarmLog.write` or a tick while it holds `_lock`: `RunSession` asks `first()` under the lock that `stop` needs, and the two would wait for each other with the keys down. And stop comes before the log line.
 - A tick that raises is caught (it runs inside another watch's beat) and held as `WATCH_DEAD`, because nobody checks the age of the pictures any more.
+- `take_final_look` ends by its clock: a simulated `now_ns` must move in `hud.wait_newer` also after the watch was stopped, or the look never ends (B2b F5, `SimHud`).
 
 ## Tests
 
-`python -m pytest tests/farm -q`. `tests/farm/conftest.py` fails a test that opens, writes, lists or removes anything in the real `STATE_DIR` (an audit hook, so in any module and on any thread; a bare `exists()` is not seen).
+`python -m pytest tests/farm -q`. `tests/farm/conftest.py` fails a test that opens, writes, lists or removes anything in the real `STATE_DIR` (an audit hook, so in any module and on any thread; a bare `exists()` is not seen). Never call `play_end_sound` in a test without replacing `winsound.PlaySound`.
