@@ -7,6 +7,7 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `plan_score.py` (§2.6 B): `score_plan` ranks plans for one map and class. Move attacks cost time and count no kill. `moves_to` = mean moves on the way to each stop; None = one each.
 - `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. Also a plan's checks before a run (§2.2): `validate_farm(plan, rg, ropes, kit)` = every `Problem` that blocks a start; `farm_notes(plan, rg, kit)` = the log lines that block nothing (the engine adds none). `rg` and `ropes` are the map's, built for the plan's class.
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
+- `measure/record_game.py` (`python -m src.farm.measure.record_game --minutes M --label L [--out DIR]`, or `list`): records the game picture with a `HudWatch` and a `PictureRecorder` into `<main checkout>/data/farm/pictures/<UTC>-<label>/pictures/`; no link, hook or `StopControl`. Exit 0 saved, 1 none saved or failed or 10 s without a picture, 2 refused (`--out` must be new or empty inside that `data/`), 3 no minimap. `HudRecording` is the load that `tools/screen_cost.py` and `tools/key_timing_check.py --screen` reuse. `PictureRecorder` has no failed flag: a failure is known by its log line "pictures: the recording ended".
 
 ## Seams
 

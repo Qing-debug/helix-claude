@@ -58,7 +58,7 @@ second). The result is "pass" (the middle arm is not later), "fail" (it is; the 
 arm could tell) or "inconclusive". After a "fail" at 0.2 s, run it again with `--period 0.5` (spec 2.10). An arm with
 the picture on carried its load only when it had at least LOAD_PART of the pictures its period gives (in the HUD arm:
 read as anchored, and saved), the recording did not fail, and the capture made at least LOAD_PART of arm 1's minimap
-pictures a second. A HUD arm without its load ends the check at once, "inconclusive", exit 1. Run folders are
+pictures a second and still ran flat out. A HUD arm without its load ends the check at once, "inconclusive", exit 1. Run folders are
 `<k>-screen-<off|hud|picture>/`, and `result.json` also has `"mode": "screen"` and `"period_s"`.
 
 `keys.jsonl` of each arm is a keylog and stays under `data/` (gitignored); this tool never opens it, the analysis code
@@ -551,6 +551,9 @@ def load_missing(arm: Arm, b1: Arm, period: float) -> str | None:
     elif arm.screen_pictures < least:
         return (f"lost its load: only {arm.screen_pictures} whole-monitor pictures were published, under {least:.0f}, "
                 f"{gives}")
+    if arm.pictures_per_s <= FLAT_OUT_PER_S:
+        return (f"lost its load: the capture made {arm.pictures_per_s:.1f} pictures a second, and the {BASELINE_PAUSE_MS} ms "
+                f"pause alone allows {FLAT_OUT_PER_S:g}: the test window stopped redrawing, or something held the capture up")
     if arm.pictures_per_s < LOAD_PART * b1.pictures_per_s:
         return (f"lost its load: the capture made {arm.pictures_per_s:.1f} pictures a second, under half the {b1.pictures_per_s:.1f} "
                 "of arm 1: the test window stopped redrawing, or something held the capture up")
@@ -800,7 +803,8 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(positions, Failure):
         print(f"error: {positions.failure()}", file=sys.stderr, flush=True)
         return soak.EXIT_ABORT
-    print(f"key-timing check: {args.commands} commands per arm, seed {args.seed}, up to {MAX_ARMS} arms -> {out}\n"
+    print(f"key-timing check: {args.commands} commands per arm, seed {args.seed}, "
+          f"up to {MAX_SCREEN_ARMS if args.screen else MAX_ARMS} arms -> {out}\n"
           "starting the test window; it must be on the second screen, uncovered", flush=True)
     stand_in = WalkerStandIn(positions)
     window = _start_window(args.at)

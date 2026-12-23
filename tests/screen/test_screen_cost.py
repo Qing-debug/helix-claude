@@ -16,7 +16,7 @@ from test_minimap_follow import build_screen  # noqa: E402
 from test_record_game import Capture  # noqa: E402
 
 ARMS = ["off", "0.2", "0.2 with HudWatch and recorder", "0.5"]
-RUN = re.compile(r"run (\d)/8, (.+?): ([\d.]+) minimap pictures/s, longest gap (\S+) ms, CPU [\d.]+ s \(\d+ % of one core\), "
+RUN = re.compile(r"run (\d)/\d, (.+?): ([\d.]+) minimap pictures/s, longest gap (\S+) ms, CPU [\d.]+ s \(\d+ % of one core\), "
                  r"(\d+) searches, longest (\S+) ms, longest screen gap while searching (\S+) ms")
 
 
@@ -39,6 +39,12 @@ def capture(monkeypatch):
         one.stop.set()
 
 
+def only(monkeypatch, *arms: str) -> None:
+    """Runs just these arms, in this order: a whole run is eight, and takes 6.5 s here."""
+    named = {arm[0]: arm for arm in screen_cost.ARMS}
+    monkeypatch.setattr(screen_cost, "ORDER", tuple(named[name] for name in arms))
+
+
 def run(tmp_path: Path, seconds: str = "0.5") -> int:
     return screen_cost.main(["--seconds", seconds], state_dir=tmp_path / "data" / "farm")
 
@@ -59,9 +65,19 @@ def test_no_minimap_is_exit_3(tmp_path, capture, monkeypatch, capsys):
 
 
 @pytest.mark.slow
-def test_every_arm_in_order_and_then_reversed(tmp_path, capture, quick, capsys):
+def test_every_arm_in_order_and_then_reversed(tmp_path, capture, quick, monkeypatch, capsys):
     capture()
+    holders, periods = [], []
+    make = screen_cost.StampedFrame
+
+    def holder():
+        holders.append(make())
+        return holders[-1]
+
+    monkeypatch.setattr(screen_cost, "StampedFrame", holder)
+    monkeypatch.setattr(screen_cost, "_pause", lambda s: (periods.append(holders[0].screen_period_s), time.sleep(s)))
     assert run(tmp_path) == 0
+    assert periods[1::2] == [None, 0.2, 0.2, 0.5, 0.5, 0.2, 0.2, None]       # [settle, counted] per run
     said = capsys.readouterr().out
     runs = RUN.findall(said)
     assert [(int(r[0]), r[1]) for r in runs] == list(enumerate(ARMS + ARMS[::-1], start=1)), said
@@ -74,35 +90,29 @@ def test_every_arm_in_order_and_then_reversed(tmp_path, capture, quick, capsys):
 
 
 @pytest.mark.slow
-def test_each_arm_sets_its_period_before_it_is_counted(tmp_path, capture, quick, monkeypatch):
+@pytest.mark.parametrize("counted, code", [(4, 1), (5, 0)])             # half of the 10 that 2 s at 0.2 s give is 5
+def test_a_hud_arm_needs_half_of_its_pictures(tmp_path, capture, quick, monkeypatch, capsys, counted, code):
+    class Counted(screen_cost.HudRecording):
+        def stop(self) -> None:
+            super().stop()
+            self.anchor_ok = counted
+
     capture()
-    holders, periods = [], []
-    make = screen_cost.StampedFrame
-
-    def holder():
-        holders.append(make())
-        return holders[-1]
-
-    monkeypatch.setattr(screen_cost, "StampedFrame", holder)
-    monkeypatch.setattr(screen_cost, "_pause", lambda s: (periods.append(holders[0].screen_period_s), time.sleep(s)))
-    run(tmp_path)
-    assert periods[1::2] == [None, 0.2, 0.2, 0.5, 0.5, 0.2, 0.2, None]       # [settle, counted] per run
-
-
-@pytest.mark.slow
-def test_a_hud_arm_that_read_nothing_is_exit_1(tmp_path, capture, quick, capsys):
-    capture(game_visible=False)
-    assert run(tmp_path) == 1
+    only(monkeypatch, "0.2 with HudWatch and recorder")
+    monkeypatch.setattr(screen_cost, "HudRecording", Counted)
+    monkeypatch.setattr(screen_cost, "saved_pictures", lambda out: counted)
+    monkeypatch.setattr(screen_cost, "_pause", lambda s: time.sleep(0.1))
+    assert run(tmp_path, "2") == code
     said = capsys.readouterr().out
-    assert "not measured: run 3 (the HUD was never read), run 3 (no picture was saved), run 6" in said
-    assert "every arm was measured" not in said
+    assert ("run 1 (the HUD was read in 4 pictures, under 5), run 1 (4 pictures were saved, under 5)" in said) == bool(code)
 
 
 @pytest.mark.slow
-def test_an_arm_without_a_minimap_picture_is_exit_1(tmp_path, capture, quick, capsys):
+def test_an_arm_without_a_minimap_picture_is_exit_1(tmp_path, capture, quick, monkeypatch, capsys):
     capture(pictures=5)
+    only(monkeypatch, "off")
     assert run(tmp_path) == 1
-    assert "run 8 (no minimap picture)" in capsys.readouterr().out
+    assert "run 1 (no minimap picture)" in capsys.readouterr().out
 
 
 class Stopped:
@@ -137,14 +147,15 @@ def test_the_real_capture_loop_is_timed(tmp_path, quick, monkeypatch, capsys):
     start = screen_cost.runtime.start_capture
     monkeypatch.setattr(screen_cost.runtime, "start_capture", lambda shared: start(shared, camera))
     monkeypatch.setattr(vision, "MINIMAP_POSITION_RECALC_S", 0.3)
+    only(monkeypatch, "off", "0.2")
     match = cv2.matchTemplate
     try:
-        assert run(tmp_path, "1") == 1                       # the made monitor shows no HUD
+        assert run(tmp_path, "1") == 0
     finally:
         camera.stop.set()
     assert cv2.matchTemplate is match                        # the wrapper is taken off again
     runs = RUN.findall(capsys.readouterr().out)
-    assert len(runs) == 8
+    assert len(runs) == 2
     assert all(int(r[4]) >= 2 and r[5] != "-" for r in runs), runs
     assert [r[6] == "-" for r in runs] == [r[1] == "off" for r in runs]
     assert all(float(r[6]) >= 150 for r in runs if r[1] != "off"), runs      # about the period
@@ -154,6 +165,7 @@ def test_the_real_capture_loop_is_timed(tmp_path, quick, monkeypatch, capsys):
 def test_a_capture_that_broke_marks_that_run_and_every_later_one(tmp_path, capture, quick, monkeypatch, capsys):
     """After a break the template matches may no longer come in fours, so the search times are not to be trusted."""
     capture()
+    only(monkeypatch, "off", "off", "off")
     holders, pauses = [], []
     make = screen_cost.StampedFrame
 
@@ -172,4 +184,4 @@ def test_a_capture_that_broke_marks_that_run_and_every_later_one(tmp_path, captu
     assert run(tmp_path) == 1
     said = capsys.readouterr().out
     assert "run 1 (the capture broke)" not in said
-    assert all(f"run {number} (the capture broke)" in said for number in range(2, 9)), said
+    assert all(f"run {number} (the capture broke)" in said for number in (2, 3)), said

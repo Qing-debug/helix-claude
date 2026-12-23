@@ -138,15 +138,6 @@ def test_out_outside_data_or_holding_something_is_refused(tmp_path, state_dir, m
 
 
 @pytest.mark.slow
-def test_an_empty_folder_in_data_is_taken(state_dir, capture):
-    capture()
-    out = state_dir.parent / "empty"
-    out.mkdir(parents=True)
-    assert run(state_dir, "--minutes", SHORT, "--label", "a", "--out", str(out)) == 0
-    assert session(out)["pictures"] > 0
-
-
-@pytest.mark.slow
 def test_out_from_a_worktree_lands_in_the_main_checkout(tmp_path, capture):
     main = tmp_path / "main"
     worktree = main / ".worktrees" / "w1"
@@ -174,6 +165,7 @@ def test_out_from_a_worktree_lands_in_the_main_checkout(tmp_path, capture):
 def test_a_recording_saves_pictures_and_prints_what_was_read(state_dir, capture, capsys):
     stand_in = capture()
     out = state_dir.parent / "rec"
+    out.mkdir(parents=True)                      # an empty folder in data/ is taken
     assert run(state_dir, "--minutes", SHORT, "--label", "a", "--out", str(out)) == 0
     assert stand_in.periods == [0.2]             # switched on before the capture starts
     saved = session(out)["pictures"]

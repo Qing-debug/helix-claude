@@ -8,8 +8,8 @@ searches for the minimap (the capture makes one at least every 22 s) with the lo
 between two screen pictures around a search. The two recording runs save what they see into
 `data/farm/screen_cost/<UTC time>/` of the main checkout (about 160 MB at the default; it shows names).
 
-Exit codes: 0 every run was measured; 1 a run had no minimap picture, the capture broke, or a recording run never
-read the HUD, saved nothing or failed, so it did not carry its load; 2 refused; 3 no minimap."""
+Exit codes: 0 every run was measured; 1 a run had no minimap picture, the capture broke, or a recording run failed or
+read the HUD in, or saved, under half of the pictures its period gives, so it did not carry its load; 2 refused; 3 no minimap."""
 import argparse
 import math
 import sys
@@ -37,6 +37,7 @@ ARMS: tuple[tuple[str, float | None, bool], ...] = (       # name, seconds betwe
     ("off", None, False), ("0.2", 0.2, False), ("0.2 with HudWatch and recorder", 0.2, True), ("0.5", 0.5, False))
 ORDER = ARMS + ARMS[::-1]
 SECONDS = 60.0
+LOAD_PART = 0.5              # a recording run had its load with at least this part of the pictures its period gives
 SETTLE_S = 2.0               # after the period is switched and before a run is counted
 FIRST_FRAME_S = 10
 SEARCH_THREAD = "minimap-capture"
@@ -132,10 +133,11 @@ def _run(shared: Any, searches: list[tuple[int, int]], number: int, seconds: flo
               f"{100 * recording.anchor_ok / max(recording.states, 1):.1f} %, saved {saved}", flush=True)
         if recording.failed is not None:
             wrong.append(recording.failed)
-        if not recording.anchor_ok:
-            wrong.append("the HUD was never read")
-        if not saved:
-            wrong.append("no picture was saved")
+        least = LOAD_PART * seconds / (period or seconds)
+        if recording.anchor_ok < least:
+            wrong.append(f"the HUD was read in {recording.anchor_ok} pictures, under {least:.0f}")
+        if saved is None or saved < least:
+            wrong.append(f"{saved} pictures were saved, under {least:.0f}")
     return [f"run {number} ({what})" for what in wrong]
 
 

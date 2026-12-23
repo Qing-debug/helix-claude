@@ -918,6 +918,7 @@ def screen_script(b1=None, hud=None, b2=None, picture=None):
 def test_screen_arms_are_off_hud_off_with_one_question(make_rig, ktc, extra, period):
     rig = make_rig(screen_script())
     assert rig.run("--screen", *extra) == 0
+    assert "seed 1, up to 4 arms ->" in rig.calls[0].printed
     assert rig.pauses == [0, 0, 0, 0.0]                        # the capture's own pause, then the value put back
     assert [call.period for call in rig.calls] == [None, period, None]
     assert [call.recording for call in rig.calls] == [False, True, False]  # stopped before the second baseline
@@ -953,9 +954,11 @@ def test_a_later_hud_arm_asks_which_part(make_rig, picture, words):
     (dict(saved=None), "saved None pictures"),
     (dict(hud_failed="pictures: the recording ended: OSError"), "the recording ended"),
     (dict(rate=69.0), "69.0 pictures a second"),                 # under half of arm 1's 140
+    (dict(b1_rate=90.0, rate=50.0), "50.0 pictures a second"),   # over half of arm 1's 90, but no faster than a 20 ms pause
 ])
 def test_a_hud_arm_without_its_load_ends_the_check(make_rig, capsys, hud, words):
-    rig = make_rig(screen_script(hud=Entry(**{**FLAT, **hud})))
+    b1 = Entry(rate=hud.get("b1_rate", 140.0))
+    rig = make_rig(screen_script(b1=b1, hud=Entry(**{**FLAT, **{k: v for k, v in hud.items() if k != "b1_rate"}})))
     assert rig.run("--screen") == 1
     assert len(rig.calls) == 2                                    # no third arm for Hong to sit through
     result = rig.result()
