@@ -522,7 +522,8 @@ def age_run(run: Path, seconds: float = 60) -> None:
 
 
 @pytest.mark.parametrize("changed", [
-    {}, {"state": "running", "written_at": ago(200)}, {"look": "not clear: the character is dead"}], ids=str)
+    {}, {"state": "running", "written_at": ago(200)}, {"look": "not clear: the character is dead"}],
+    ids=["ended", "running", "not_clear"])
 def test_agent_clear_without_a_second_look(state, run, changed):
     (run / "farm.jsonl").write_text("{}")
     age_run(run)
