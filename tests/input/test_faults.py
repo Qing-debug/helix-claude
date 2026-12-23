@@ -101,6 +101,15 @@ def test_reset_board_passes_a_board_list_failure_through(monkeypatch):
     assert calls == []
 
 
+def test_reset_board_with_a_port_makes_no_lookup(monkeypatch):
+    calls = _fake_reset(monkeypatch, "", script=_p(faults.RESET_LINE))
+    monkeypatch.setattr(faults, "_board_list_json", lambda: pytest.fail("a given port is not looked up"))
+    stamps = FaultStamps()
+    assert reset_board(stamps, port="COM9") == Success(None)
+    assert calls == ["COM9"]
+    assert stamps.launch_ns is not None and stamps.injected_ns is not None
+
+
 def test_reset_cmd_is_the_recorded_esptool_reset(monkeypatch):
     monkeypatch.setattr(faults, "_esptool_path", lambda: "C:/x/esptool.exe")
     assert faults._reset_cmd("COM4") == ["C:/x/esptool.exe", "--port", "COM4", "--no-stub", "read-mac"]

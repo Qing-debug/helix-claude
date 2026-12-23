@@ -2,7 +2,8 @@
 
 ``reset_board()`` resets the ESP32-S3 with the esptool command firmware/README.md records ("Reset" row:
 ``esptool --port PORT --no-stub read-mac``, last line ``Hard resetting via RTS pin...``). The port is looked up on
-every call by USB identity (VID 0x303A / PID 1001, plan hard rule 3), never cached.
+every call by USB identity (VID 0x303A / PID 1001, plan hard rule 3), never cached here; a caller that resets
+several times within a minute or two may look it up once itself (`find_board_port`, 2 to 3.4 s) and pass ``port``.
 
 ``bluetooth_off_on(seconds)`` switches the PC's Bluetooth radio off, waits, and switches it on again through
 ``winrt.windows.devices.radios`` (3.2.1, read from the installed ``_winrt_windows_devices_radios.pyi``:
@@ -151,15 +152,18 @@ def _reset_cmd(port: str) -> list[str]:
 
 # ---- reset_board ------------------------------------------------------------------------
 
-def reset_board(stamps: FaultStamps | None = None, *,
+def reset_board(stamps: FaultStamps | None = None, *, port: str | None = None,
                 on_line: Callable[[int, str], None] | None = None) -> Result[None, str]:
     """Reset the board with esptool; ``injected_ns`` is stamped when its reset line is read. Returns after exit.
-    ``on_line(read_ns, line)``, if given, sees every esptool output line as it is read (G4 check)."""
+    With ``port`` no lookup is made. ``on_line(read_ns, line)``, if given, sees every esptool output line as it is
+    read (G4 check)."""
     stamps = stamps if stamps is not None else FaultStamps()
-    port = find_board_port()
-    if not is_successful(port):
-        return port
-    streamed = _stream(_reset_cmd(port.unwrap()), [RESET_LINE], on_line)
+    if port is None:
+        found = find_board_port()
+        if not is_successful(found):
+            return Failure(found.failure())
+        port = found.unwrap()
+    streamed = _stream(_reset_cmd(port), [RESET_LINE], on_line)
     if not is_successful(streamed):
         return streamed
     run = streamed.unwrap()
