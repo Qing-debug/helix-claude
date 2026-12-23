@@ -9,8 +9,9 @@ event queue with the dead-worker watchdog, Stop, the close handler that waits fo
 hosted route view: the run's live view (RT-8b), kept in place and frozen at the end with a "Back to live minimap" button
 (no replay opens, H68, H69, RT-8c), and the idle live minimap shown when no view is (`src/gui/live_minimap.py`, RT-8c,
 H70). Every line a run in the app prints (the worker's traceback, the session's lines, the live view's and the idle
-minimap's errors) goes to the Setup tab's console box, not the terminal, through `_toConsole` (H71; RDO110-D3 A). The
-app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`, `formatSize`),
+minimap's errors) goes to the message list (`MapleGUI.note`), not the terminal, through `_toConsole` (H71; RDO110-D3 A),
+and so do the capture's minimap-search lines (H196). A refused Start, a warning and every end are in the list too
+(DES-B7 2.2). The app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`, `formatSize`),
 filled by `startPolling`, Refresh and the end of every run (H83), with each folder's size summed off the Tk thread (`folderSize`, the
 `saved-run-sizes` thread) and drained like the run's events, and Open, which hosts the selected run's replay in place of
 the idle minimap or a kept run view.
@@ -36,7 +37,8 @@ from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
-from src.gui.run_texts import COUNT_PARTY_TEXT, UNEXPECTED_END_TEXT, endedText, stopText
+from src.gui.run_texts import COUNT_PARTY_TEXT, DETAILS_STEP, UNEXPECTED_END_TEXT, endedText
+from src.gui.run_texts import stopText as stopText  # the old names stay importable from here until DES-B7 A2b
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
 from src.route.session import FrameHolder, RunEvent, RunSession, RunSettings
@@ -102,6 +104,15 @@ def classKey(instance: object) -> str | None:
     return None
 
 
+def statusText(text: str) -> str:
+    """`text` as the status line shows it (DES-B7 2.2): a text of several lines, such as a map file's bad lines (H16),
+    is its first line and where the rest is."""
+    lines = text.rstrip("\n").split("\n")
+    if len(lines) == 1:
+        return lines[0]
+    return f"{lines[0]} ({DETAILS_STEP[0].lower()}{DETAILS_STEP[1:]} to see all {len(lines)} lines)"
+
+
 def countdownText(first: int, left: int) -> str:
     """The countdown status line when `left` steps remain of `first` (spec 5.2, choice 4): only the last five counts
     so far are shown, so a countdown of up to 60 still fits the line."""
@@ -114,7 +125,7 @@ def countdownText(first: int, left: int) -> str:
 SIZE_PENDING_TEXT = "size ..."  # a row's size until the size thread has summed its folder
 _UNREAD = "?"  # a field of a row that cannot be read
 _SESSION_FILE = "session.json"  # the run's settings, as `session.py` writes them (`_SESSION` there)
-# H72's console line ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
+# H72's line in the message list ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
 # words are RT-10's (RT-10-D1, provisional)
 NO_ROW_SELECTED_TEXT = "Replay not opened: no saved run is selected"
 
@@ -257,7 +268,7 @@ SessionFactory = Callable[[RunSettings, FrameHolder, Callable[[RunEvent], None],
 def defaultSession(settings: RunSettings, shared: FrameHolder, on_event: Callable[[RunEvent], None],
                    may_walk: Callable[[], bool], log: RunLog) -> RunSession:
     """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, its
-    lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A) and a `Watcher` that notices
+    lines to `log` (the tab's line queue, so they reach the message list; H71, RDO110-D3 A) and a `Watcher` that notices
     another player on the map (Feature D: its `players` events reach the status line, `_runningLine`)."""
     return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log,
                       make_watcher=Watcher)
@@ -326,7 +337,7 @@ class RouteTab:
         self._elevated = elevated  # RT-FIX-1: `runtime.is_elevated`; a fake in the tests
         self._head: str | None = None  # git's HEAD, read once by startPolling and handed to every live view and replay
         self._events: queue.Queue[RunEvent] = queue.Queue()  # the session's on_event (the worker's put), drained here
-        # Lines for the console box from other threads (the worker's traceback, the session's `log`), drained here
+        # Lines for the message list from other threads (the worker's traceback, the session's `log`), drained here
         # before the events (spec 5.5 "Where the details go", H71)
         self._lines: queue.SimpleQueue[tuple[str, bool]] = queue.SimpleQueue()
         self._out: Path | None = None  # the run folder of the run in progress or last ended
@@ -336,6 +347,7 @@ class RouteTab:
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
         self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
         self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
+        self._run_seq = 0  # the message log's `seq` at this run's Start: a warning it already logged is listed once
         self._written: tuple | None = None  # (inputs, text) of the readiness line's last write (plan choice 8)
         self._closing: tuple[Callable[[], None], float] | None = None  # (destroy, clock at the press) while it waits
         self._asking = False  # the "Close anyway?" box is open: the close poll must not destroy the window under it
@@ -449,8 +461,8 @@ class RouteTab:
             return bool(getattr(shared, "capture_gave_up", False))
 
     def _minimapFound(self) -> bool:
-        """Check 3 without the console line `MapleGUI._minimapReady()` prints (plan choice 8)."""
-        return self._gui.minimap_canvas is not None
+        """Check 3 without the message `MapleGUI._minimapReady()` adds (plan choice 8)."""
+        return self._gui.minimap_seen
 
     def _firstMissing(self, minimap_found: Callable[[], bool]) -> str | None:
         """Checks 1-3 of spec 5.4 (map and class, editor closed, minimap found): the text of the first that fails, or
@@ -489,11 +501,22 @@ class RouteTab:
             self.state = "not_ready" if problem else "ready"
 
     def _readinessInputs(self) -> tuple:
-        """What the readiness line is computed from (the three fields, the map, the class, whether the minimap area
-        exists): `_refreshReadiness` and `startRun` both record it in `_written`, so the two cannot drift."""
+        """What the readiness line is computed from (the three fields, the map, the class, whether a minimap frame
+        came): `_refreshReadiness` and `startRun` both record it in `_written`, so the two cannot drift."""
         csv, character = self._mapAndClass()
         fields = (self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
-        return fields, csv, character, self._gui.minimap_canvas is not None
+        return fields, csv, character, self._gui.minimap_seen
+
+    def showMessage(self, text: str) -> None:
+        """The status line of `MapleGUI.tell` (DES-B7 2.2). While a run is live, and while the window waits to close,
+        only the run writes that line, so nothing changes. With no worker the readiness line is brought up to date
+        first, so the next drain keeps `text` until a readiness input changes (a map load changes them just before it
+        tells)."""
+        if self.isRunLive() or self._closing is not None:
+            return
+        if self.worker is None:
+            self._refreshReadiness()
+        self.status_var.set(statusText(text))
 
     def startPolling(self) -> None:
         """Read git's HEAD once, fill the saved-run list (RT-10) and start the 100 ms drain. Only `MapleGUI.start`
@@ -503,7 +526,8 @@ class RouteTab:
         self._gui.gui.after(POLL_MS, self.drainEvents)
 
     def drainEvents(self) -> None:
-        """One 100 ms step on the Tk thread (spec 5.5, 5.7): the run's queued console lines (`_drainLines`), its queued
+        """One 100 ms step on the Tk thread (spec 5.5, 5.7): the run's queued lines (`_drainLines`), the capture's
+        minimap-search lines (`_drainMinimapLines`), the run's queued
         events, the saved-run sizes queued so far (`_drainSizes`, RT-10), then the watchdog, then the
         readiness refresh (only with no worker, no close waiting and an idle state), then one redraw of the idle live
         minimap while it is shown and the Route tab is in front (spec 5.2). It reschedules itself in a `finally`, so a
@@ -517,6 +541,7 @@ class RouteTab:
         worker lives, every `GC_EVERY_POLLS`-th step collects garbage here, on the Tk thread (RT-8a I1)."""
         try:
             self._drainLines()
+            self._drainMinimapLines()
             self._drainQueue()
             self._drainSizes()
             worker = self.worker
@@ -564,10 +589,11 @@ class RouteTab:
 
     def _endWithoutEnded(self) -> None:
         """The run's end on the tab when no `ended` came (the watchdog, or a worker that could not start): Ended,
-        `_onEnded(None, "")`, then spec 5.5's "stopped unexpectedly" text."""
+        `_onEnded(None, "")`, then spec 5.5's "stopped unexpectedly" text, in the message list too."""
         self.state = "ended"
         self._onEnded(None, "")
         self._say(UNEXPECTED_END_TEXT)
+        self._toConsole(UNEXPECTED_END_TEXT, True)
 
     def _clearWorker(self) -> None:
         """The worker has ended or never started: forget it and, if Start turned automatic garbage collection off,
@@ -589,14 +615,12 @@ class RouteTab:
             self.status_var.set(text)
 
     def _toConsole(self, text: str, error: bool) -> None:
-        """The tab's one writer of the app's console box (spec 5.5 "Where the details go", H71), on the Tk thread:
-        `text` without its trailing newlines, as one entry of the Setup tab's console. `error` marks an error line,
-        where a colour goes later (Hong's note to H71); there are no colours yet, so it changes nothing now."""
-        del error  # no colours yet (H71)
-        self._gui._printToGUIConsole(text.rstrip("\n"))
+        """The tab's one writer of the app's message list (spec 5.5 "Where the details go", H71; DES-B7 2.2), on the Tk
+        thread. `error` marks an error line, where a colour goes later (Hong's note to H71)."""
+        self._gui.note(text, error)
 
     def _errorToConsole(self, text: str) -> None:
-        """An error line from the Tk thread (the live view's `report`, the idle minimap's) into the console box."""
+        """An error line from the Tk thread (the live view's `report`, the idle minimap's) into the message list."""
         self._toConsole(text, True)
 
     def _postLine(self, text: str, error: bool) -> None:
@@ -604,8 +628,21 @@ class RouteTab:
         touches Tk)."""
         self._lines.put((text, error))
 
+    def _drainMinimapLines(self) -> None:
+        """The capture thread's minimap-search lines (`SharedInfo.minimap_lines`) into the message list, never onto the
+        status line, idle or running (H196). A holder without the queue has none."""
+        lines: queue.SimpleQueue[str] | None = getattr(self._gui.sharedInfo, "minimap_lines", None)
+        if lines is None:
+            return
+        while True:
+            try:
+                line = lines.get_nowait()
+            except queue.Empty:
+                return
+            self._toConsole(line, False)
+
     def _drainLines(self) -> None:
-        """Write every queued console line into the box, in order."""
+        """Write every queued line into the message list, in order."""
         while True:
             try:
                 text, error = self._lines.get_nowait()
@@ -617,15 +654,15 @@ class RouteTab:
             self._toConsole(text, error)
 
     def _drainQueue(self) -> None:
-        """Show every event queued so far, in order. Before an `ended` is shown the queued console lines are written
-        again: the run puts its last lines before `ended`, and one may have arrived after this step's line drain
-        (RDO110-R m2)."""
+        """Show every event queued so far, in order. Before an `ended` or a `warning` is shown the queued lines are
+        written again: the run puts its last lines before `ended`, and a watcher's failure as a line before its
+        `warning`, and one may have arrived after this step's line drain (RDO110-R m2)."""
         while True:
             try:
                 event = self._events.get_nowait()
             except queue.Empty:
                 return
-            if event.kind == "ended":
+            if event.kind in ("ended", "warning"):
                 self._drainLines()
             self._showEvent(event)
 
@@ -638,9 +675,10 @@ class RouteTab:
     def _showEvent(self, event: RunEvent) -> None:
         """One event to spec 5.2's state and status line. A `warning` is kept for the run and, in any state, appended
         after one space (choice 5); while Running the status line is rebuilt by `_runningLine` instead, so a warning
-        stays beside the players text. A `players` text is kept for the run and shown only while Running: after Stop or
-        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
-        for a stop or a stop before the walk (`stopText`) the same words also go to the console box (QB186, H83).
+        stays beside the players text; it goes to the message list too, unless the run already logged the same words.
+        A `players` text is kept for the run and shown only while Running: after Stop or
+        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`,
+        to the message list too (DES-B7 2.2).
         While Stopping its text stays until the end: an earlier `status` or `countdown` read late changes nothing,
         and a `running` still reaches `_onRunning` (the walk did start). While the window waits to close no event
         writes the status line (`_say`)."""
@@ -649,6 +687,8 @@ class RouteTab:
         if event.kind == "warning":
             self._warnings.append(event.text)
             self._say(self._runningLine() if self.state == "running" else f"{self.status_var.get()} {event.text}")
+            if all(message.text != event.text for message in self._gui.message_log.since(self._run_seq)):
+                self._toConsole(event.text, True)
         elif event.kind == "players":
             self._players_text = event.text
             if self.state == "running":
@@ -658,11 +698,11 @@ class RouteTab:
             self.state = "ended"
             self._onEnded(event.code, event.text)
             # `looks` waits for the needs-a-look panel, `auto` for the farm's start (DES-B7 A4, A3)
-            self._say(endedText(event.code, event.text, self._out, self._first_error, looks=False, ran=self._ran,
-                                auto=False))
-            stopped = stopText(event.code, event.text)
-            if stopped:
-                self._toConsole(stopped, False)  # Hong looks in the console first (QB186, H83)
+            said = endedText(event.code, event.text, self._out, self._first_error, looks=False, ran=self._ran,
+                             auto=False)
+            self._say(said)
+            if said:  # "" while the window closes
+                self._toConsole(said, event.code != 0)
         elif self.state == "stopping":
             if event.kind == "running":
                 self._onRunning()
@@ -685,7 +725,7 @@ class RouteTab:
         5.2 Hosting, 5.8). Any view shown so far goes first, its controller stopped, and the idle live minimap Start
         showed is hidden (H78: Hong's answer A to RDO110-D1); then a new view is built in `view_frame` on
         the run folder, with a `LiveController` whose first poll runs now and which then polls every 100 ms (its error
-        lines go to the console box). Built
+        lines go to the message list). Built
         here and not at the countdown: the steps start now, and a view built earlier would say it has had no step for
         10 s during a countdown of up to 60 s."""
         out = self._out
@@ -849,7 +889,7 @@ class RouteTab:
 
     def startRun(self) -> None:
         """The Start button: the field checks, then the seven checks of spec 5.4 in order, stopping at the first that
-        fails and writing its text to the status line (never a dialog). Check 4 is the minimap-lost refusal
+        fails and telling its text: the status line and the message list (never a dialog). Check 4 is the minimap-lost refusal
         (`MINIMAP_LOST_TEXT`, LOST181): while the capture has lost the minimap the shared frame is the last one before
         it, so check 5 would find the character on a picture that no longer comes. With all of them passed it builds the run's
         session from the settings, reads the app-focus flag once (spec 9), locks the controls, shows Connecting and
@@ -864,21 +904,19 @@ class RouteTab:
         the idle live minimap shows until `running` (spec 5.2, H69, H70).
 
         A walk that sends keys is refused first of all while Helix is not running as administrator (RT-FIX-1, H82): its
-        F12 stop would not hear F12 with MapleStory in front. The refusal goes to the status line and to the console
-        box, and changes nothing else (`sends_keys=False`, the sim tool, skips it)."""
+        F12 stop would not hear F12 with MapleStory in front. The refusal is told like every other and changes nothing
+        else (`sends_keys=False`, the sim tool, skips it)."""
         if self.worker is not None or self._closing is not None:
             return
         if self._sends_keys and not self._elevated():
-            self.status_var.set(NOT_ELEVATED_START_TEXT)
-            self._errorToConsole(NOT_ELEVATED_START_TEXT)
+            self._gui.tell(NOT_ELEVATED_START_TEXT, error=True)
             return
         if self._captureGaveUp():  # CAPRST241-D7: nothing in this window can start the capture again
-            self.status_var.set(CAPTURE_GAVE_UP_START_TEXT)
-            self._errorToConsole(CAPTURE_GAVE_UP_START_TEXT)
+            self._gui.tell(CAPTURE_GAVE_UP_START_TEXT, error=True)
             return
         settings, error = validateSettings(self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
         if settings is None:
-            self.status_var.set(error or "")
+            self._gui.tell(error or "", error=True)
             return
         refusal = self._firstMissing(self._gui._minimapReady)
         if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
@@ -888,11 +926,11 @@ class RouteTab:
         if refusal is None and self._disk_free(self._run_root) < session.START_FREE_BYTES:
             refusal = _free_space_text(self._run_root)
         if refusal is not None:
-            self.status_var.set(refusal)
+            self._gui.tell(refusal, error=True)
             return
         out = self._new_out()
         if not is_successful(session.check_out(out)):
-            self.status_var.set(RUN_FOLDER_EXISTS_TEXT)
+            self._gui.tell(RUN_FOLDER_EXISTS_TEXT, error=True)
             return
         laps, minutes, countdown = settings
         csv, character = self._mapAndClass()
@@ -912,6 +950,7 @@ class RouteTab:
         self._countdown_first = None
         self._players_text = ""
         self._warnings = []
+        self._run_seq = self._gui.message_log.seq
         self._polls_alive = 0
         self.rereadFocus()  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
         self._lockControls(True)
@@ -935,7 +974,7 @@ class RouteTab:
     def _work(self, run: RunSession) -> None:
         """The worker thread's body (spec 5.7): the walk and nothing that touches Tk; its events reach the tab through
         the queue. `run()` turns an exception into its own `ended` event (5.6); one that still escapes is caught here, so
-        it never reaches `threading.excepthook`: its traceback goes on the line queue for the console box, not to the
+        it never reaches `threading.excepthook`: its traceback goes on the line queue for the message list, not to the
         terminal (H71), and the drain's watchdog ends the run on the tab."""
         try:
             run.run()
@@ -1073,7 +1112,7 @@ class RouteTab:
         view goes (`_dropView`), the minimap is hidden, the replay is built in `view_frame` and "Back to live minimap"
         shows over it (`_showBack`, RDO110-D2 answer A). The status line keeps its text. A load that fails puts its
         error on the status line and leaves the view as it was (so no load is silent, H72); with no row selected
-        nothing loads and the console box gets H72's one line. While the run's worker exists it does nothing, even if
+        nothing loads and the message list gets H72's one line. While the run's worker exists it does nothing, even if
         called directly (the list and Open are greyed out then): `load_folder` redirects stdout process-wide, as the
         run's map load on the worker does, and two overlapping redirects leave stdout on a dead buffer (DBG115). Start
         drops a replay before its worker starts, so no run ends while one is shown (`_onEnded` never sees it)."""
