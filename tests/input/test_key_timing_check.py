@@ -1014,24 +1014,25 @@ def test_the_made_pictures_are_read_as_a_whole_game(ktc):
 
 
 def test_the_made_pictures_go_through_the_recorder(ktc, tmp_path):
-    """The HUD arm's load with nothing faked but the capture: the real HudWatch subclass and the real recorder."""
+    """The HUD arm's load with nothing faked but the capture's grabs: the tool's holder, the capture's own publisher,
+    the real HudWatch subclass and the real recorder."""
     import threading
 
+    import src.vision.minimap_follow as follow
     from src.screen.types import ScreenFrame
 
-    shared = runtime.SharedFrame()
-    shared.screen_period_s = 0.2
-    recording = ktc.HudRecording(shared, tmp_path, watch=ktc.MadeHudWatch)
+    holder = ktc.CountingFrame()
+    holder.screen_period_s = 0.2
+    publisher = follow.LostTracker(holder, lambda _line: None)
+    recording = ktc.HudRecording(holder, tmp_path, watch=ktc.MadeHudWatch)
     assert recording.start() == Success(None)
     captured = np.zeros((10, 10, 3), np.uint8)
     end = time.monotonic() + 10
     t_ns = 0
     while recording.states < 3 and time.monotonic() < end:
         t_ns += 1
-        with shared.screen_new:
-            shared.screen = ScreenFrame(captured, t_ns, None)
-            shared.screen_new.notify_all()
+        publisher.publish_screen(ScreenFrame(captured, t_ns, None))
         threading.Event().wait(0.02)
     recording.stop()
     assert recording.failed is None and recording.complete == recording.states >= 3
-    assert ktc.saved_pictures(tmp_path) >= 1
+    assert ktc.saved_pictures(tmp_path) >= 1 and holder.screens >= recording.states
