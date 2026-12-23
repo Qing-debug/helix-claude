@@ -121,7 +121,7 @@ def env(monkeypatch, tmp_path):
                         rotation=rotation, shared=runtime.SharedFrame(), map_csv=FIXTURE, laps=1, countdown_s=0.0,
                         first=Success(None), stop_start=Success(None), on_start=None, on_sleep=None, may_walk=None,
                         make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None,
-                        count_party=True)
+                        count_party=True, more={})  # more: other keywords for RunSession (test_session_farm.py)
     e.shared.minimap_frame = np.zeros((4, 6, 3), np.uint8)
     e.link = HookLink(SimLink(world, clock, params), e.log)
     e.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
@@ -172,7 +172,7 @@ def env(monkeypatch, tmp_path):
                                wait_first_frame=wait_first_frame, make_link=lambda: e.link, make_clock=e.make_clock,
                                make_stop=make_stop, start_capture=start_capture, may_walk=e.may_walk, sleep=sleep,
                                extras=getattr(e, "extras", None),  # C20 piece a: a test that sets `env.extras` (R11)
-                               make_watcher=e.make_watcher, **logged)  # test_session_watch.py sets `make_watcher`
+                               make_watcher=e.make_watcher, **logged, **e.more)  # test_session_watch.py sets `make_watcher`
         return e.session
 
     def run() -> int:
