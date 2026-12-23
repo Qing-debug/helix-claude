@@ -25,6 +25,7 @@ from src.route.params import MovementParams
 from src.route.route_graph import RouteGraph
 from src.route.walker import WalkerConfig
 from src.rune_solver.harness.eval_outcome import evaluate
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.saved_frames import load_outcome_cases
 from src.rune_solver.trip import _Trip
 from src.rune_solver.trip_graph import TripMap
@@ -407,8 +408,11 @@ class Walker(CharacterClass):
     max_vertical_traversal_dist = 0
 
 
-def test_class_without_teleport(rg, monkeypatch):
-    """A wrong answer, then a right one, with the trip's real walker and another interact key: she only ever walks."""
+@pytest.mark.parametrize("limit, outcomes", [(None, [O.FAILED, O.SOLVED]), (VisitLimit(1, 120.0), [O.FAILED])],
+                         ids=["trip", "visit"])
+def test_class_without_teleport(rg, monkeypatch, limit, outcomes):
+    """A wrong answer, then a right one unless the visit is over, with the trip's real walker and another interact key:
+    she only ever walks."""
     agent = MapleAgent(characterClass=Walker())
     assert is_successful(agent.loadMap(CSV)) and agent.pathGraph is not None
     walker_rg = RouteGraph.build(agent.pathGraph, MovementParams()).unwrap()
@@ -418,10 +422,10 @@ def test_class_without_teleport(rg, monkeypatch):
                                  WalkerConfig(use_stimulus=False), None)
     rig.trip.set_hooks(FakeFarm(interact_key=Key.Y).hooks)
     rig.sink.on_write = lambda rec: setattr(world, "right", True)  # pyright: ignore[reportAttributeAccessIssue]
-    result, records = run(rig, world.icon)
-    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and result.outcome is O.SOLVED
+    result, records = run(rig, world.icon, limit=limit)
+    assert [rec.outcome for rec in records] == outcomes and result.outcome is outcomes[-1]
     assert world.typed == [] and {name for name, _, _ in rig.layer.calls} == {"tap", "sequence", "walk"}
-    assert keys(rig, "tap") == [(Key.Y,)] * 2
+    assert keys(rig, "tap") == [(Key.Y,)] * len(outcomes)
 
 
 # ---- The outcome case (DES-B5a 2.8, U7a) ----

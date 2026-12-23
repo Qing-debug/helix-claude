@@ -16,6 +16,7 @@ from test_trip import (E2E_ARROWS, IN, KEYS_1, OUT, POLL_NS, READ_1, RUNE, S, O,
 from src.input.protocol import Key
 from src.route.route_graph import RouteGraph
 from src.rune_solver.arrows import ArrowBox
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.trip import TripResult, _Trip
 
 BOX = (100, 100, 300, 140)
@@ -206,16 +207,32 @@ def test_rune_gone_with_the_panel_open_waits_before_the_walk_back(rg, monkeypatc
     assert len(rig.walker.calls) == 1 and rig.walker.times[0] > panel.times[-1]
 
 
-def test_a_stop_in_the_wait_at_the_end_changes_no_result(rg, monkeypatch):
-    """The walkers see the stop at their first check, as after every trip."""
+ONE_ROUND = VisitLimit(1, 1.0)  # no second round: it would begin 2 s after the first
+
+
+@pytest.mark.parametrize("left_open", [BAD_READ, GUARDED, IGNORED], ids=["bad_read", "guarded", "arrows_ignored"])
+def test_visit_waits_for_an_open_panel_before_it_returns(rg, monkeypatch, left_open):
+    """The next thing after a visit is farming, whose arrow keys would be typed into the panel (DES-B5b 2.3)."""
+    rig, rune = ledge_trip(rg, monkeypatch, [left_open])
+    _, panel = watched(rig, [BOX, BOX, BOX, None])
+    result, _ = run(rig, rune, limit=ONE_ROUND)
+    assert (result.outcome, result.attempts) == (left_open.outcome, 1)
+    assert panel.calls == 5 and len(rig.walker.calls) == 1 and rig.walker.times[0] > panel.times[-1]
+
+
+@pytest.mark.parametrize("limit, records", [(None, 2), (ONE_ROUND, 1)], ids=["rune_gone", "visit_over"])
+def test_a_stop_in_the_wait_at_the_end_is_the_result(rg, monkeypatch, limit, records):
+    """`STOPPED`, whatever the last record says: nothing walks after it, and no line is said (DES-B5b 2.3)."""
     def on_write(rec):
         rig.watch.add(rec.end_ns + S, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
 
-    rig, rune = ledge_trip(rg, monkeypatch, [BAD_READ], on_write=on_write)
+    logged: list[str] = []
+    rig, rune = ledge_trip(rg, monkeypatch, [BAD_READ], on_write=on_write, log=logged.append)
     frames, _ = watched(rig, [BOX])
     frames.on_call = lambda k: rig.stop.set() if k == 2 else None
-    result, records = run(rig, rune)
-    assert (result.outcome, len(records), frames.calls) == (O.RUNE_GONE, 2, 2)
+    result = rig.trip.run(sighting(pos=rune), 1, 2, limit)
+    assert (result.outcome, result.attempts, len(rig.sink.attempts)) == (O.STOPPED, records, records)
+    assert (frames.calls, rig.walker.calls, logged) == (2, [], [])
 
 
 def test_a_trip_that_ends_the_run_waits_for_nothing(rg, monkeypatch):
