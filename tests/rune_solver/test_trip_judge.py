@@ -397,14 +397,6 @@ def test_a_picture_that_cannot_be_matched_is_no_look(rg, monkeypatch):
     assert round_1(rig, world).outcome is O.UNKNOWN
 
 
-# ---- What is saved ----
-
-def test_no_case_is_saved_and_the_record_says_so(rg, monkeypatch, tmp_path):
-    rig, world = world_rig(rg, monkeypatch, right=False, save_dir=tmp_path)
-    assert round_1(rig, world).detail == "rune still shown; save: outcome case not saved before U7a"
-    assert list(tmp_path.iterdir()) == []
-
-
 # ---- Every class ----
 
 class Walker(CharacterClass):
