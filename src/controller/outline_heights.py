@@ -53,7 +53,7 @@ class Action(Enum):
     NOTHING = "nothing"
     MOVE = "move"        # put the points at `new_ys` at once, with a notice and Put back
     ASK = "ask"          # offer `new_ys`: Q2 (source "picture") or Q2-dot (source "dot")
-    HINT = "hint"        # no height could be read: H-a
+    HINT = "hint"        # no height could be read: H-a, or H-s when `uneven`
 
 
 @dataclass(frozen=True)
@@ -62,8 +62,10 @@ class PlatformHeights:
     action: Action
     source: Source | None       # whose line `new_ys` is; None without MOVE or ASK
     new_ys: tuple[int, ...]     # one per point; where they stand now without MOVE or ASK
-    change: int                 # the largest change of a point from `placed_y`, + = lower; 0 without MOVE or ASK
+    change: int                 # the largest change of a point, + = lower; MOVE: from `placed_y`; ASK: from where it stands
+                                # now, because the question says "than your points here"; 0 without MOVE or ASK
     narrow: bool                # under 12 px wide: one stay anywhere is enough, and only for a question
+    uneven: bool                # she stood at both ends and at different heights; picks the text of a HINT: H-s, not H-a
 
 
 @dataclass(frozen=True)
@@ -97,16 +99,22 @@ def check_heights(platforms: Sequence[Sequence[HeightPoint]], picture: np.ndarra
     now = [_line(p, placed=False) for p in platforms]
     columns = [_columns(line, ropes) for line in placed]
     pictures = [_from_picture(rises, line, xs) for line, xs in zip(placed, columns)]
-    dots = [_from_dot(i, placed, now, stays, ropes) for i in range(len(platforms))]
+    stood = [_stays_on(i, placed, now, stays, ropes) for i in range(len(platforms))]
+    dots = [_from_dot(line, here) for line, here in zip(placed, stood)]
+    uneven = [dot is None and bool(_offsets(line, here)) for line, here, dot in zip(placed, stood, dots)]
     recognised = _is_this_map(columns, pictures, loaded)
+    # One line over two floors: a picture that shows a floor where she did not stand sees only one of them.
+    pictures = [None if two and new is not None and max(map(abs, _offsets((line[0], new), here))) >= DOT_DIFFERS_PX else new
+                for line, here, new, two in zip(placed, stood, pictures, uneven)]
 
     def judge(i: int, others: Sequence[_Line]) -> PlatformHeights:
         is_kept = any((point.x, point.y) in kept for point in platforms[i])
-        return _judge(placed[i], now[i], pictures[i], dots[i], is_kept, recognised is not False, others)
+        return _judge(placed[i], now[i], pictures[i], dots[i], uneven[i], is_kept, recognised is not False, others)
 
     alone = [judge(i, _without(now, i)) for i in range(len(platforms))]
-    # Where a neighbour is about to go counts like where it stands, so two lines never end on one floor.
-    going = [(now[i][0], list(r.new_ys)) if r.action is Action.MOVE else None for i, r in enumerate(alone)]
+    # Where a neighbour is about to go, or is asked to go, counts like where it stands: no line moves at once onto a floor
+    # that another one claims.
+    going = [(now[i][0], list(r.new_ys)) if r.action in (Action.MOVE, Action.ASK) else None for i, r in enumerate(alone)]
     results = tuple(judge(i, _without(now, i) + [line for line in _without(going, i) if line is not None])
                     for i in range(len(platforms)))
     return HeightCheck(recognised, results)
@@ -119,43 +127,48 @@ def _is_this_map(columns: Sequence[np.ndarray], pictures: Sequence[list[int] | N
     return 2 * sum(line is not None for line in pictures) > wide
 
 
-def _judge(placed: _Line, now: _Line, picture: list[int] | None, dot: list[int] | None, is_kept: bool,
+def _judge(placed: _Line, now: _Line, picture: list[int] | None, dot: list[int] | None, uneven: bool, is_kept: bool,
            recognised: bool, others: Sequence[_Line]) -> PlatformHeights:
     """The table H3, first row that applies."""
     xs, ys = placed
     narrow = _is_narrow(xs)
 
-    def change(new: list[int]) -> int:
-        return max((n - y for n, y in zip(new, ys)), key=abs)
+    def change(new: list[int], old: list[int] = ys) -> int:
+        return max((n - y for n, y in zip(new, old)), key=abs)
 
     def none(row: int, action: Action = Action.NOTHING) -> PlatformHeights:
-        return PlatformHeights(row, action, None, tuple(now[1]), 0, narrow)
+        return PlatformHeights(row, action, None, tuple(now[1]), 0, narrow, uneven)
 
     def to(row: int, action: Action, source: Source, new: list[int]) -> PlatformHeights:
-        return PlatformHeights(row, action, source, tuple(new), change(new), narrow)
+        counted_from = now[1] if action is Action.ASK else ys
+        return PlatformHeights(row, action, source, tuple(new), change(new, counted_from), narrow, uneven)
 
-    def is_none(new: list[int]) -> bool:       # no change from his place, or the points already stand there
-        return any(max(abs(n - y) for n, y in zip(new, old)) <= UNCERTAIN_PX for old in (ys, now[1]))
+    def is_none(new: list[int], source: Source) -> bool:
+        # The points already stand there, or the picture alone says his own place was right. When her dot says that after
+        # Helix has moved the points, with the picture or without, the correction was wrong: a question.
+        return abs(change(new, now[1])) <= UNCERTAIN_PX or (
+            source == "picture" and abs(change(new)) <= UNCERTAIN_PX
+            and (dot is None or abs(change(dot, now[1])) <= UNCERTAIN_PX))
 
     if is_kept:
         return none(1)
     if not recognised:
-        return none(2) if dot is None or is_none(dot) else to(2, Action.ASK, "dot", dot)
+        return none(2) if dot is None or is_none(dot, "dot") else to(2, Action.ASK, "dot", dot)
     if dot is not None and picture is not None and \
             abs(median(d - p for d, p in zip(dot, picture))) >= DOT_DIFFERS_PX:
-        return none(3) if is_none(dot) else to(3, Action.ASK, "dot", dot)
+        return none(3) if is_none(dot, "dot") else to(3, Action.ASK, "dot", dot)
     source, new = "picture", picture
     if dot is not None and (new is None or abs(change(new)) > MAX_CHANGE_PX):
         source, new = "dot", dot
     if new is None:
         return none(9, Action.HINT)
     size = abs(change(new))
-    if is_none(new):       # before row 4: a question about 0 or 1 px would say nothing
+    if is_none(new, source):       # before row 4: a question about 0 or 1 px would say nothing
         return none(6)
-    if any(_comes_near((xs, new), other) for other in others):
-        return to(4, Action.ASK, source, new)
-    if size > MAX_CHANGE_PX:
+    if size > MAX_CHANGE_PX:       # before row 4: 7 px off beside another platform is that platform's floor
         return none(9, Action.HINT)
+    if size <= UNCERTAIN_PX or any(_comes_near((xs, new), other) for other in others):
+        return to(4 if size > UNCERTAIN_PX else 6, Action.ASK, source, new)
     if narrow:
         return to(5, Action.ASK, source, new)
     return to(7, Action.MOVE, source, new) if size <= AT_ONCE_PX else to(8, Action.ASK, source, new)
@@ -222,25 +235,38 @@ def _fit(rises: np.ndarray, line: _Line, columns: np.ndarray) -> tuple[float, in
 
 # ---- her dot (H1) ----
 
-def _from_dot(i: int, placed: Sequence[_Line], now: Sequence[_Line], stays: Collection[Pos],
-              ropes: Sequence[RopeMark]) -> list[int] | None:
-    """The height of each point by where she stood on platform `i`: its line, moved by the median of the stays."""
-    xs, ys = placed[i]
-    here = [(x, y - _at(placed[i], x)) for x, y in stays
+def _stays_on(i: int, placed: Sequence[_Line], now: Sequence[_Line], stays: Collection[Pos],
+              ropes: Sequence[RopeMark]) -> list[Pos]:
+    """The stays that count for platform `i`: not on a rope, not between two platforms."""
+    return [(x, y) for x, y in stays
             if _is_on(placed[i], (x, y))
             and not any(abs(x - rope.x - ON_ROPE_DX) <= ROPE_COLUMN_PX for rope in ropes)
             and not any(_is_on(other, (x, y)) for other in _without(now, i))]
+
+
+def _from_dot(line: _Line, here: Collection[Pos]) -> list[int] | None:
+    """The height of each point by where she stood on the platform: its line, moved by the median of the stays."""
     if not here:
         return None
-    if not _is_narrow(xs):
-        third = (xs[-1] - xs[0]) / 3
-        first = [offset for x, offset in here if x <= xs[0] + third]
-        last = [offset for x, offset in here if x >= xs[-1] - third]
-        if not first or not last or abs(median(first) - median(last)) > STAYS_AGREE_PX:
+    if not _is_narrow(line[0]):
+        thirds = _offsets(line, here)
+        if not thirds or max(thirds) - min(thirds) > STAYS_AGREE_PX:
             return None
-    offset = median(offset for _, offset in here)
+    offset = median(y - _at(line, x) for x, y in here)
     whole = int(math.copysign(math.ceil(abs(offset) - 0.5), offset))    # a half goes to the smaller change
-    return [max(0, y + whole) for y in ys]
+    return [max(0, y + whole) for y in line[1]]
+
+
+def _offsets(line: _Line, here: Collection[Pos]) -> list[float]:
+    """How far below the line she stood in its first third, in the middle if she stood there, and in the last third.
+    Empty when she did not stand in both end thirds. The middle counts too: she may have stood on a step or a ledge."""
+    first, last = line[0][0], line[0][-1]
+    third = (last - first) / 3
+    offsets = [(x, y - _at(line, x)) for x, y in here]
+    west = [offset for x, offset in offsets if x <= first + third]
+    middle = [offset for x, offset in offsets if first + third < x < last - third]
+    east = [offset for x, offset in offsets if x >= last - third]
+    return [median(part) for part in (west, middle, east) if part] if west and east else []
 
 
 def _is_on(line: _Line, stay: Pos) -> bool:

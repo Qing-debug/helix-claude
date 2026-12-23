@@ -137,6 +137,10 @@ def test_half_of_the_platforms_is_not_enough_to_know_the_map():
     assert [r.action for r in more.platforms] == [Action.MOVE] * 3 + [Action.HINT]
 
 
+def test_a_floor_7_px_off_still_counts_for_knowing_the_map():
+    assert on_picture(FLOORS, 3, loaded=True, down=7).recognised is True
+
+
 def test_a_map_being_drawn_is_judged_from_its_third_wide_platform_on():
     assert on_picture(FLOORS[:2], 1, loaded=False).recognised is None
     assert on_picture(FLOORS[:2], 1, loaded=False).platforms[0].action is Action.MOVE
@@ -264,10 +268,19 @@ def test_a_right_line_near_another_platform_is_no_question():
         assert (check.platforms[0].row, check.platforms[0].action) == (6, Action.NOTHING)
 
 
-def test_a_floor_7_px_off_is_asked_about_only_near_another_platform():
-    near = check_heights([points([(10, 30), (40, 30)]), points([(35, 40), (45, 40)])], drawn((10, 40, 37)), (), (),
+def test_a_floor_7_px_off_is_not_asked_about_near_another_platform_either():
+    near = check_heights([points([(10, 30), (40, 30)]), points([(10, 37), (40, 37)])], drawn((10, 40, 37)), (), (),
                          loaded=False)
-    assert (near.platforms[0].row, near.platforms[0].action, near.platforms[0].change) == (4, Action.ASK, 7)
+    assert [(r.row, r.action) for r in near.platforms] == [(9, Action.HINT), (6, Action.NOTHING)]
+
+
+@pytest.mark.parametrize("other_y, floor", [(39, 34), (38, 32), (40, 36)])
+def test_a_floor_that_two_platforms_claim_is_a_question_for_both(other_y, floor):
+    """One of them is 4 px or less away, the other one 5 or 6: neither may take the floor at once."""
+    check = check_heights([points([(10, 30), (40, 30)]), points([(10, other_y), (40, other_y)])], drawn((10, 40, floor)),
+                          (), (), loaded=False)
+    assert Action.MOVE not in [r.action for r in check.platforms]
+    assert Action.ASK in [r.action for r in check.platforms]
 
 
 def test_two_platforms_never_move_onto_one_floor():
@@ -280,7 +293,8 @@ def test_two_platforms_never_move_onto_one_floor():
 def test_a_change_is_counted_from_where_he_put_the_point():
     line = [(10, 30), (40, 30)]
     result = check_one(line, drawn((10, 40, 36)), moved=4)      # stands at 34, 2 px from the floor, 6 from his place
-    assert (result.row, result.action, result.change) == (8, Action.ASK, 6)
+    assert (result.row, result.action, result.new_ys) == (8, Action.ASK, (36, 36))
+    assert result.change == 2                                   # the question speaks of the points where they stand
     back = check_one(line, drawn((10, 40, 30)), moved=3)        # his own place was right after all
     assert (back.row, back.new_ys) == (6, (33, 33))
 
@@ -291,6 +305,32 @@ def test_a_corrected_platform_is_not_corrected_or_asked_about_again():
         for floor in (30 + moved, 31 + moved):
             result = check_one(line, drawn((10, 40, floor)), moved=moved)
             assert (result.row, result.action, result.new_ys) == (6, Action.NOTHING, (30 + moved,) * 2)
+
+
+@pytest.mark.parametrize("picture", [BLANK, drawn((10, 50, 34))])
+@pytest.mark.parametrize("y, change", [(29, -5), (30, -4), (31, -3), (32, -2)])
+def test_her_dot_speaks_up_against_a_wrong_correction(picture, y, change):
+    """Placed at 30, moved by Helix to 34; then she stands at both ends, where his own place was or near it."""
+    if picture is BLANK and y == 32:
+        return                                                  # 2 px from his place: row 7 moves it back by itself
+    result = check_one([(10, 30), (50, 30)], picture, [(12, y), (48, y)], moved=4)
+    assert (result.action, result.source, result.new_ys, result.change) == (Action.ASK, "dot", (y, y), change)
+
+
+@pytest.mark.parametrize("floor", [30, 31])
+@pytest.mark.parametrize("y", [30, 31])
+def test_her_dot_and_the_picture_together_speak_up_against_a_wrong_correction(floor, y):
+    """Moved by Helix to 34, and now both say that his own place was right; the picture alone says nothing (row 6)."""
+    line, picture = [(10, 30), (50, 30)], drawn((10, 50, floor))
+    result = check_one(line, picture, [(12, y), (48, y)], moved=4)
+    assert (result.action, result.source, result.new_ys) == (Action.ASK, "picture", (floor, floor))
+    assert result.change == floor - 34
+    assert check_one(line, picture, moved=4).action is Action.NOTHING
+
+
+def test_1_px_is_no_question_when_her_dot_says_2():
+    result = check_one([(10, 30), (50, 30)], drawn((10, 50, 31)), [(12, 32), (48, 32)])
+    assert (result.row, result.action) == (6, Action.NOTHING)
 
 
 # ---- T11: her dot ----
@@ -329,6 +369,35 @@ def test_one_stay_on_a_narrow_platform_is_only_a_question(y, row, action):
     single = check_one([(10, 30)], stays=[(13, y)])
     assert (single.row, single.action) == (row, action)
     assert not check_one([(10, 30), (21, 30)], stays=[(14, y)]).narrow      # 12 px: one stay says nothing
+
+
+@pytest.mark.parametrize("middle, action", [(29, Action.NOTHING), (31, Action.NOTHING), (26, Action.HINT),
+                                            (33, Action.HINT)])
+def test_stays_in_the_middle_must_agree_with_both_ends(middle, action):
+    """Three stays on a step in the middle outnumber the two at the ends, which say that his line is right."""
+    result = check_one([(10, 30), (70, 30)], stays=[(12, 30), (68, 30), (35, middle), (40, middle), (45, middle)])
+    assert (result.action, result.new_ys) == (action, (30, 30))
+
+
+@pytest.mark.parametrize("floor", [27, 30, 33, 37])
+def test_when_she_stood_on_two_floors_the_picture_of_one_moves_nothing(floor):
+    """One line over two floors, 33 on the left and 28 on the right: whichever the picture shows, or none."""
+    both = [(12, 33), (48, 28)]
+    for picture in (drawn((10, 50, floor)), BLANK):
+        result = check_one(WIDE, picture, both)
+        assert (result.row, result.action, result.new_ys, result.uneven) == (9, Action.HINT, (30, 30), True)
+    for stays in ([], both[:1], both[1:]):                      # one end is not enough: it may have been a ledge
+        result = check_one(WIDE, drawn((10, 50, 33)), stays)
+        assert (result.action, result.new_ys, result.uneven) == (Action.MOVE, (33, 33), False)
+    assert not check_one(WIDE, BLANK, both[:1]).uneven
+
+
+def test_uneven_points_on_a_flat_floor_she_stood_on_become_flat():
+    """Her stays are 4 and 1 px under his line, so they give no height, but the picture's line is where she stood."""
+    result = check_one([(10, 28), (50, 31)], drawn((10, 50, 32)), [(10, 32), (50, 32)])
+    assert (result.action, result.source, result.new_ys, result.uneven) == (Action.MOVE, "picture", (32, 32), True)
+    beside = check_one([(10, 28), (50, 31)], drawn((10, 50, 32)), [(10, 33), (50, 31)])     # each 1 px beside it
+    assert (beside.action, beside.new_ys) == (Action.MOVE, (32, 32))
 
 
 def test_a_stay_on_a_rope_does_not_count():
