@@ -1,0 +1,24 @@
+{
+ "stem": "wild_boar_land",
+ "minimap_size": [162, 61],
+ "surfaces": [
+  {"name": "top", "droppable": true, "points": [[19, 5], [75, 5]], "spawns": null, "seen": "picture", "node_xs": null},
+  {"name": "left plateau", "droppable": true, "points": [[1, 19], [75, 19]], "spawns": null, "seen": "both", "node_xs": [3, 16, 34, 48, 73]},
+  {"name": "middle left", "droppable": true, "points": [[36, 31], [75, 31]], "spawns": null, "seen": "both", "node_xs": [38, 63, 73]},
+  {"name": "floor", "droppable": false, "points": [[1, 50], [135, 50]], "spawns": null, "seen": "both", "node_xs": null},
+  {"name": "middle right", "droppable": true, "points": [[86, 35], [130, 35]], "spawns": null, "seen": "both", "node_xs": [89, 124, 128]},
+  {"name": "right plateau", "droppable": true, "points": [[99, 18], [104, 19], [117, 19]], "spawns": null, "seen": "both", "node_xs": [102, 115]},
+  {"name": "step y16", "droppable": true, "points": [[86, 16], [92, 16]], "spawns": null, "seen": "both", "node_xs": null},
+  {"name": "step y13", "droppable": true, "points": [[80, 13], [87, 13]], "spawns": null, "seen": "both", "node_xs": [82, 86]},
+  {"name": "step y9", "droppable": true, "points": [[75, 9], [81, 9]], "spawns": null, "seen": "picture", "node_xs": [77, 80]},
+  {"name": "rock", "droppable": true, "points": [[118, 15], [133, 15]], "spawns": null, "seen": "both", "node_xs": [119, 124, 132]},
+  {"name": "step y24", "droppable": true, "points": [[87, 24], [92, 24]], "spawns": null, "seen": "picture", "node_xs": [88, 89]},
+  {"name": "step y28", "droppable": true, "points": [[81, 28], [88, 28]], "spawns": null, "seen": "picture", "node_xs": [87, 88]},
+  {"name": "step y20", "droppable": true, "points": [[92, 20], [98, 20]], "spawns": null, "seen": "both", "node_xs": null},
+  {"name": "right floor", "droppable": false, "points": [[137, 46], [160, 46]], "spawns": null, "seen": "both", "node_xs": []},
+  {"name": "ledge", "droppable": true, "points": [[8, 31], [19, 31]], "spawns": null, "seen": "both", "node_xs": []}
+ ],
+ "ropes": [[55, 5, 19], [23, 19, 50], [56, 31, 50], [82, 28, 50], [96, 20, 35], [106, 35, 50], [153, 27, 46]],
+ "portals": [[5, 19], [157, 46]],
+ "stops": [[45, 5], [45, 31], [64, 50], [114, 50], [114, 35], [110, 19], [64, 19]]
+}

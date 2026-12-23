@@ -1,0 +1,45 @@
+{
+  "format": "helix-ropes",
+  "version": 1,
+  "minimap_size": [
+    162,
+    61
+  ],
+  "ropes": [
+    {
+      "x": 55,
+      "top_y": 5,
+      "bottom_y": 19
+    },
+    {
+      "x": 23,
+      "top_y": 19,
+      "bottom_y": 50
+    },
+    {
+      "x": 56,
+      "top_y": 31,
+      "bottom_y": 50
+    },
+    {
+      "x": 82,
+      "top_y": 28,
+      "bottom_y": 50
+    },
+    {
+      "x": 96,
+      "top_y": 20,
+      "bottom_y": 35
+    },
+    {
+      "x": 106,
+      "top_y": 35,
+      "bottom_y": 50
+    },
+    {
+      "x": 153,
+      "top_y": 27,
+      "bottom_y": 46
+    }
+  ]
+}
