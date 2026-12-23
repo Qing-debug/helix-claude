@@ -52,7 +52,7 @@ about the board, the question and the sink holds. Every arm runs with no pause (
 every `--period` seconds with `HudWatch` and the recorder at work, then off again; only if the middle arm is "later", a
 fourth with the picture and neither of the two, to tell which part costs the time. The test window shows no game, so the
 watch reads made game pictures in place of each captured one (`MadeHudWatch`, `made_pictures`), and the recorder saves
-those into the arm's `pictures/` (about 1.6 GB in a default arm at 0.2 s; they show nothing of this PC). "Later" and the
+those into the arm's `pictures/` (about 2 GB in a default arm at 0.2 s; they show nothing of this PC). "Later" and the
 two off arms' agreement are the rule above; each off arm must also run flat out (more than FLAT_OUT_PER_S pictures a
 second). The result is "pass" (the middle arm is not later), "fail" (it is; the reason says which part, when the fourth
 arm could tell) or "inconclusive". After a "fail" at 0.2 s, run it again with `--period 0.5` (spec 2.10). An arm with
@@ -279,10 +279,10 @@ def _text_width(text: str, font: Font) -> int:
 def made_pictures(layout: HudLayout) -> list[ScreenFrame]:
     """Two pictures of a monitor that is just the game under its title rows, as `HudWatch` reads it: the landmark, the
     bars and numbers of MADE_HUDS and the level over a textured background (so that the recorder's record of one is about
-    as big as of a real picture, some 200 kB). Their stamp is 0: the watch gives each the captured picture's."""
+    as big as of a real picture, some 240 kB). Their stamp is 0: the watch gives each the captured picture's."""
     width, height = layout.size
     rng = np.random.default_rng(1)
-    coarse = rng.integers(20, 150, (height // 16, width // 16, 3), np.uint8)
+    coarse = rng.integers(20, 150, (height // 8, width // 8, 3), np.uint8)
     smooth = cv2.resize(coarse, (width, height), interpolation=cv2.INTER_CUBIC).astype(np.int16)
     background = np.clip(smooth + rng.integers(-5, 6, smooth.shape), 0, 160).astype(np.uint8)  # nothing near white
     x1, y1, x2, y2 = layout.landmark_box

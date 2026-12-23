@@ -47,7 +47,7 @@ Run from the root of a checkout that has this code, with the venv's `python`. A 
 | PNGs of that recording, to look at | `python -m src.screen.record export <that folder> --last-s 180 --every-s 9 --out <new folder under data/>` | seconds | about 20 PNG files |
 | All recordings, hours and size | `python -m src.farm.measure.record_game list` | seconds | nothing |
 | M4 part a: what the picture costs the capture of the minimap | `python tools/screen_cost.py --seconds 60` | about 8 min 20 s, PC otherwise idle | `<main>/data/farm/screen_cost/<UTC time>/run-3` and `run-6`, about 0.16 GB; 8 result lines on the console only, so keep them |
-| M4 part b: does the picture make the keys late | `python tools/key_timing_check.py --screen`, after a "fail" again with `--period 0.5` | 3 arms of about 27 min each, a 4th if the keys are later | `data/keytiming/<time>/` of the checkout it runs in: each arm's soak files (`keys.jsonl` is a keylog) and `arm.json`, about 1.6 GB of made pictures in the HUD arm, and `result.json` |
+| M4 part b: does the picture make the keys late | `python tools/key_timing_check.py --screen`, after a "fail" again with `--period 0.5` | 3 arms of about 27 min each, a 4th if the keys are later | `data/keytiming/<time>/` of the checkout it runs in: each arm's soak files (`keys.jsonl` is a keylog) and `arm.json`, about 2 GB of made pictures in the HUD arm, and `result.json` |
 
 M4 part b sends keys: it is HONG-GATED, with MapleStory closed (root CLAUDE.md, Safety rules; the tool's docstring). M4's rule (spec 2.10): a "pass" makes `SCREEN_PERIOD_S = 0.2`, with the run's id beside it; a "fail" is tried again at 0.5 s; a second "fail" goes to Hong.
 
