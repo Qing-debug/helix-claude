@@ -35,6 +35,12 @@ The PNGs go through `cv2.imencode` / `cv2.imdecode` on bytes that `pathlib` and 
 named after the map, which may be in another language (`burst.py` and `harness/rune_icon.py` do the same). The files
 are the same PNGs `cv2.imwrite` makes.
 
+`panel.png` and `panel.json` lie in a round's trip folder, beside `burst/` and the case's `outcome/`, for every round whose
+read found a panel, also one that typed nothing (`save_panel`, DES-B5a 2.8). `panel.png` is the picture the read used, cut to
+the panel's box plus `PANEL_MARGIN_PX` (BGR). `panel.json` holds `panel_xyxy` (full-frame px), `t_ns` (the picture's stamp),
+`read` (the Arrow names of the read) and `pressed` (the Key names typed, or null): `blind_labels score` has the solver's
+arrows from there. Neither file is part of the case.
+
 An outcome case is a folder holding what one judging of an answer (`RuneTrip._judge`, a `solve.Judged`) went by, so it
 can be replayed (`harness/eval_outcome.py`). Its form is B5a U7a's (DES-B5a 2.8); no case was saved in an older one:
 
@@ -54,8 +60,9 @@ can be replayed (`harness/eval_outcome.py`). Its form is B5a U7a's (DES-B5a 2.8)
 - `panel_frame.png`: the full frame taken when the window was over, cut to the panel's box plus `PANEL_MARGIN_PX` on
   each side (`cut_to_panel`; the rest of the monitor is not the game's picture and is never written), from BGR; only when
   there is one.
-- `expected.txt`: only a person writes it (C22): one line, `solved` or `failed`, with or without a line end (`\\n` or
-  `\\r\\n`). No file means the case is not labelled yet.
+- `expected.txt`: only a person or `blind_labels score` (H191) writes it: one line, `solved` or `failed`, with or without a
+  line end (`\\n` or `\\r\\n`). No file means the case is not labelled yet. `arrows.txt` beside it, also `score`'s, holds
+  the four arrow names of the label; nothing here reads it.
 
 `save_outcome_case` checks its values, refuses a folder that exists and is not empty (so no case is overwritten), and
 writes `minimap/`, then `panel_frame.png`, then `case.json` last (to `case.json.tmp`, renamed when complete). A folder is a
@@ -99,6 +106,8 @@ EXPECTED_FILE = "expected.txt"
 EXPECTED_LABELS = ("solved", "failed")
 MINIMAP_DIR = "minimap"
 PANEL_FILE = "panel_frame.png"
+PANEL_PICTURE_FILE = "panel.png"  # these two lie beside the case, in the round's folder
+PANEL_INFO_FILE = "panel.json"
 PANEL_MARGIN_PX = 40  # DES-B5a 2.8: how much of a full frame around the panel's box may be kept
 _OUTCOMES = frozenset(outcome.value for outcome in AttemptOutcome)
 _READ_PARAM_KINDS = {name: type(getattr(RuneParams(), name)) for name in OUTCOME_READ_FIELDS}  # float or int
@@ -108,7 +117,7 @@ def _png_name(index: int) -> str:
     return f"{index:05d}.png"
 
 
-def _write_png(path: Path, frame: np.ndarray, rgb: bool) -> Result[None, str]:
+def write_png(path: Path, frame: np.ndarray, rgb: bool) -> Result[None, str]:
     """Write `frame` to `path` through its `.tmp` name, so no half-written file ever has the name `path`."""
     if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3
             or frame.size == 0):
@@ -170,7 +179,7 @@ class FrameAppender:
             return Failure(f"cannot write {path}: the appender for {self._directory} is closed")
         if isinstance(t_ns, bool) or not isinstance(t_ns, Integral):
             return Failure(f"cannot write {path}: the stamp must be an integer, got {t_ns!r}")
-        png = _write_png(path, frame, self._rgb)
+        png = write_png(path, frame, self._rgb)
         if not is_successful(png):
             return Failure(png.failure())
         stamps_path = self._directory / STAMPS_FILE
@@ -279,6 +288,26 @@ def cut_to_panel(full_frame: np.ndarray, panel_xyxy: tuple[int, int, int, int]) 
     x1, y1, x2, y2 = panel_xyxy
     margin = PANEL_MARGIN_PX
     return full_frame[max(0, y1 - margin):max(0, y2 + margin), max(0, x1 - margin):max(0, x2 + margin)]
+
+
+def save_panel(folder: Path, picture: np.ndarray, panel_xyxy: tuple[int, int, int, int], t_ns: int,
+               read: tuple[str, ...], pressed: tuple[str, ...] | None) -> Result[None, str]:
+    """Write `panel.png` and then `panel.json` into a round's `folder`, which is made (layout in the module docstring).
+    `picture` is already cut (`cut_to_panel`). A `Failure` names the file."""
+    info = folder / PANEL_INFO_FILE
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return Failure(f"cannot create {folder}: {error}")
+    written = write_png(folder / PANEL_PICTURE_FILE, picture, rgb=False)
+    if not is_successful(written):
+        return written
+    try:
+        info.write_text(json.dumps({"panel_xyxy": [int(v) for v in panel_xyxy], "t_ns": int(t_ns), "read": list(read),
+                                    "pressed": None if pressed is None else list(pressed)}) + "\n", encoding="utf-8")
+    except OSError as error:
+        return Failure(f"cannot write {info}: {error}")
+    return Success(None)
 
 
 def _is_int(value: object) -> bool:
@@ -403,7 +432,7 @@ def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tu
     if not is_successful(minimaps):
         return Failure(minimaps.failure())
     if judged.panel_frame is not None:
-        panel = _write_png(directory / PANEL_FILE, cut_to_panel(judged.panel_frame[0], panel_xyxy), rgb=False)
+        panel = write_png(directory / PANEL_FILE, cut_to_panel(judged.panel_frame[0], panel_xyxy), rgb=False)
         if not is_successful(panel):
             return Failure(panel.failure())
     written = {"rune_pos": [int(v) for v in rune_pos], "panel_xyxy": [int(v) for v in panel_xyxy],

@@ -52,6 +52,7 @@ from src.rune_solver.burst import ArrowSeries, burst_region, crop_arrow_series, 
 from src.rune_solver.detector import ArrowDetector, PanelDetector, ReadError, read_panel
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
+from src.rune_solver.saved_frames import cut_to_panel
 from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.spinning import SpinSolver
 
@@ -88,6 +89,9 @@ class AttemptResult:
     #   was never fully typed and C18 rules it out for no later attempt (H154)
     t_panel_first_ns: int | None = None  # the stamp of this attempt's first picture with a panel box, whatever the
     #   arrow model then said of it; None: no box. The game closes the panel about 10 s after it (DES-B5a 2.5)
+    panel_picture: np.ndarray | None = None  # the full frame `read` came from, already cut to the panel (`cut_to_panel`,
+    #   BGR), also after a wrong count; the trip saves it (DES-B5a 2.8). None: no read
+    t_picture_ns: int | None = None  # and its stamp (`t_panel_ns` is None after a wrong count)
 
 
 @dataclass
@@ -108,6 +112,13 @@ class _Progress:
     space_failed: bool = False
     arrows_cut: bool = False
     t_panel_first_ns: int | None = None
+    panel_picture: np.ndarray | None = None
+    t_picture_ns: int | None = None
+
+    def found(self, frame: np.ndarray, t_ns: int, box: tuple[int, int, int, int], arrows: tuple[ArrowBox, ...]) -> None:
+        """A read of the panel in `frame`. The cut is a copy, so the full frame is not kept."""
+        self.read, self.panel_xyxy = _names(arrows), box
+        self.panel_picture, self.t_picture_ns = cut_to_panel(frame, box).copy(), t_ns
 
     def end(self, outcome: AttemptOutcome | None, detail: str = "") -> AttemptResult:
         spun = self.read is not None and Arrow.SPINNING.name in self.read
@@ -119,7 +130,8 @@ class _Progress:
             spinning_method=self.spin_name if spun else None, accuracy_unverified=spun and not verified,
             panel_xyxy=self.panel_xyxy, burst=self.burst, burst_region=self.burst_region, t_space_ns=self.t_space_ns,
             t_panel_ns=self.t_panel_ns, t_read_ns=self.t_read_ns, t_keys_done_ns=self.t_keys_done_ns,
-            space_failed=self.space_failed, arrows_cut=self.arrows_cut, t_panel_first_ns=self.t_panel_first_ns)
+            space_failed=self.space_failed, arrows_cut=self.arrows_cut, t_panel_first_ns=self.t_panel_first_ns,
+            panel_picture=self.panel_picture, t_picture_ns=self.t_picture_ns)
 
 
 def _names(boxes: tuple[ArrowBox, ...]) -> tuple[str, ...]:
@@ -334,14 +346,16 @@ def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, 
         read = read_panel(frame, t_ns, a, b, partial(report.box, t_ns))
         if is_successful(read):
             panel = read.unwrap()
-            progress.read, progress.panel_xyxy, progress.t_panel_ns = _names(panel.arrows), panel.panel_xyxy, t_ns
+            progress.found(frame, t_ns, panel.panel_xyxy, panel.arrows)
+            progress.t_panel_ns = t_ns
             return panel, (frame.shape[1], frame.shape[0])
         failure = read.failure()
         if failure.error is ReadError.MODEL:
             return progress.end(AttemptOutcome.BAD_READ, failure.detail)  # a model error does not mend itself
         if failure.error is ReadError.WRONG_COUNT:  # caught mid-animation (Review Focus 2): read again
             wrong_count = len(failure.boxes)
-            progress.read, progress.panel_xyxy = _names(failure.boxes), failure.panel_xyxy
+            assert failure.panel_xyxy is not None  # arrows are counted only on a panel
+            progress.found(frame, t_ns, failure.panel_xyxy, failure.boxes)
         clock.sleep(params.panel_poll_s)
     if wrong_count is not None:
         return progress.end(AttemptOutcome.BAD_READ, f"wrong count: {wrong_count} arrows")

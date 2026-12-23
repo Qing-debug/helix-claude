@@ -141,6 +141,19 @@ def test_only_three_arrow_reads_end_bad_read_within_the_wait_and_press_nothing()
     assert rig.clock.now - res.t_space_ns <= (PARAMS.panel_wait_s + PARAMS.panel_poll_s) * 1e9
 
 
+@pytest.mark.parametrize("reads, picture", [((_boxes(*STATIC)[:3], _boxes(*STATIC)), 1), ((_boxes(*STATIC)[:3],), -1)],
+                         ids=["read", "wrong_count"])
+def test_the_picture_the_read_used_is_kept_cut_to_the_panel(reads, picture):
+    """Every frame is another grey; the frame itself, the whole monitor, is not kept alive by the cut."""
+    frames = [np.full((300, 400, 3), 10 + k, np.uint8) for k in range(100)]
+    rig = _rig(frames=frames, panels=((100, 120, 200, 160),), boxes=reads)
+    res = rig.run()
+    index = picture if picture >= 0 else rig.frames.calls - 1
+    assert res.panel_picture is not None and res.panel_picture.shape == (120, 180, 3) and res.panel_picture.base is None
+    assert (res.panel_picture == 10 + index).all()
+    assert res.t_picture_ns == rig.frames.stamps[index]
+
+
 # ---- Test 3: no panel ----
 
 

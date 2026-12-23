@@ -66,7 +66,8 @@ key): `rune_params` (the run's `RuneParams`), `rune_param_overrides` (the `--par
 `accuracy_unverified`, `rune_min_score` (the rune icon's match bar) and `trips_dir`. `stop.json` is the session's
 `reason` (and `error`), `trigger_ns` and `trigger_source` plus six rune keys (`stop_keys`, read when the file is
 written, none a key of the session's): `rune_trips` (`TripLog`'s entries, one per trip, in order), `rune_sightings`
-(every rune number the watch gave, tripped or not: `rune`, `pos`, `first_seen_ns`, `prev_look_ns`), `rune_ended_by`
+(every rune number the watch gave, tripped or not: `rune`, `pos`, `first_seen_ns`, `prev_look_ns`, `last_seen_ns`, the
+look that last found it, from which `blind_labels signoff` knows whether a solved rune was seen again), `rune_ended_by`
 (the outcome of the trip that ended the run, or null), `watch_started_ns` (null if the watch never started),
 `watch_period_s` and `run_end_ns` (when `walker.run()` returned or raised; null if it never ran). Every stamp is on the
 run's one clock. A run's end, for the sign-off's end-of-run rule (C22 step G, H128), is `trigger_ns` when it is not null
@@ -416,7 +417,8 @@ class RuneRunExtras:
         return {
             "rune_trips": [] if trip_log is None else list(trip_log.entries),
             "rune_sightings": [] if watch is None or not started else [
-                {"rune": s.rune, "pos": list(s.pos), "first_seen_ns": s.first_seen_ns, "prev_look_ns": s.prev_look_ns}
+                {"rune": s.rune, "pos": list(s.pos), "first_seen_ns": s.first_seen_ns, "prev_look_ns": s.prev_look_ns,
+                 "last_seen_ns": s.last_seen_ns}
                 for s in watch.sightings()],
             "rune_ended_by": None if ended_by is None else ended_by.value,
             "watch_started_ns": self._watch_started_ns if started else None,

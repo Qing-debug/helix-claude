@@ -382,7 +382,7 @@ def test_14_sightings_keep_each_rune_as_first_seen(watches):
         stamps.append(rig.t)
         if index == 3:
             rig.look(new_frame=False)  # frozen: adds nothing
-    expected = (RuneSighting(1, (50, 40), stamps[0], stamps[0], True, 0, None),
+    expected = (RuneSighting(1, (50, 40), stamps[0], stamps[3], True, 0, None),
                 RuneSighting(2, (50, 40), stamps[7], stamps[7], True, 0, stamps[6]))
     assert rig.watch.sightings() == expected
     assert rig.watch.latest() == expected[1]
@@ -457,7 +457,7 @@ def test_hidden_under_the_dot_keeps_number_and_present():
     for _ in range(30):  # without the dot the third of these loses the rune, and it comes back as rune 2
         assert rig.look() == first
     assert rig.look() == replace(first, last_seen_ns=rig.t)
-    assert rig.watch.sightings() == (first,)
+    assert rig.watch.sightings() == (replace(first, last_seen_ns=rig.t),)
 
 
 @pytest.mark.parametrize(("at", "absent"), [

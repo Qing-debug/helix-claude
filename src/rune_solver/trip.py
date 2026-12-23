@@ -102,7 +102,7 @@ from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rune_book import RuneBook, RuneEntry
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
-from src.rune_solver.saved_frames import save_frames, save_outcome_case
+from src.rune_solver.saved_frames import save_frames, save_outcome_case, save_panel
 from src.rune_solver.solve import AttemptResult, Judged, Look, attempt, judge_look, rune_here, wait_outcome
 from src.rune_solver.spawn import RuneLocator
 from src.rune_solver.spinning import SpinSolver
@@ -1333,8 +1333,9 @@ class RuneTrip:
     def _save(self, trip: _Trip, res: AttemptResult, judged: Judged | None) -> tuple[str | None, tuple[str, ...]]:
         """C18 step 5, only with a `save_dir`: into `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the
         trip number keeps a second trip of the rune, whose attempts count from 1 again, out of the first one's folders:
-        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and
-        its outcome case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
+        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s picture of the panel, as `panel.png` and `panel.json`, when the attempt
+        read one (`save_panel`), its burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and its outcome
+        case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
         `burst_dir` (None when no burst was saved) and a "save: ..." text for each save that failed; the record is still
         written and the trip goes on."""
         if self._save_dir is None:
@@ -1342,6 +1343,10 @@ class RuneTrip:
         folder = self._save_dir / f"rune{trip.rune:03d}_trip{trip.trip_no:02d}_attempt{trip.n:03d}"
         burst_dir: str | None = None
         texts: list[str] = []
+        if res.panel_picture is not None and res.panel_xyxy is not None and res.t_picture_ns is not None:
+            panel = save_panel(folder, res.panel_picture, res.panel_xyxy, res.t_picture_ns, res.read or (), res.pressed)
+            if not is_successful(panel):
+                texts.append(f"save: {panel.failure()}")
         if res.burst:
             saved = save_frames(folder / "burst", res.burst, rgb=False)
             if is_successful(saved):

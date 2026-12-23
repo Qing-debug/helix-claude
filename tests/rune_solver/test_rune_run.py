@@ -50,6 +50,7 @@ from src.rune_solver import attempt_log, run, spawn, spinning
 from src.rune_solver import trip as trip_module
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.harness import blind_labels
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import PrintingRuneSink
@@ -1127,8 +1128,8 @@ def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeyp
     assert (trip["rune"], trip["lap"], trip["leg"], trip["outcome"], trip["attempts"], trip["lost"]) == (
         1, 1, last, "rune_gone", 2, None)
     assert stop_json["rune_sightings"] == [
-        {"rune": 1, "pos": list(pos), "first_seen_ns": t1, "prev_look_ns": None},
-        {"rune": 2, "pos": list(other), "first_seen_ns": t2, "prev_look_ns": t2 - 1_000_000_000}]
+        {"rune": 1, "pos": list(pos), "first_seen_ns": t1, "prev_look_ns": None, "last_seen_ns": t1},
+        {"rune": 2, "pos": list(other), "first_seen_ns": t2, "prev_look_ns": t2 - 1_000_000_000, "last_seen_ns": t2}]
     assert t1 < t2 <= stop_json["run_end_ns"]
     assert (stop_json["reason"], stop_json["rune_ended_by"], stop_json["trigger_ns"]) == ("max_laps", None, None)
 
@@ -1139,8 +1140,13 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     `stop.json` `rune_trips` holds the one trip (rune 1, its first_seen_ns, lap 1, leg 2, `solved`, 1 attempt, not
     lost, ended after the attempt's 2 s) and `rune_sightings` that one rune."""
     shown = _show_rune(monkeypatch, sim, (1, 2))
-    ScriptedAttempts([AttemptOutcome.SOLVED], on_attempt=lambda k: sim.clock.sleep(2.0)).install(  # it takes 2 s
-        monkeypatch, trip_module)
+
+    def takes_2_s(k: int) -> None:
+        sim.clock.sleep(2.0)
+        result, judged = scripted._current
+        scripted._current = dataclasses.replace(result, t_keys_done_ns=sim.clock.now_ns()), judged
+
+    scripted = ScriptedAttempts([AttemptOutcome.SOLVED], on_attempt=takes_2_s).install(monkeypatch, trip_module)
     real_run = RuneTrip.run
 
     def trip_run(self, sighting, lap, leg):
@@ -1162,8 +1168,13 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     assert trip == {"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None, "lap": 1, "leg": 2,
                     "outcome": "solved", "attempts": 1, "lost": None, "end_ns": end}
     assert first + 2_000_000_000 <= end <= stop_json["run_end_ns"]
-    assert stop_json["rune_sightings"] == [{"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None}]
+    assert stop_json["rune_sightings"] == [
+        {"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None, "last_seen_ns": first}]
     assert (stop_json["reason"], stop_json["rune_ended_by"]) == ("max_laps", None)
+    # The sign-off can read what a run writes, and finds the round of its case; one rune is not ten.
+    assert blind_labels.main(["signoff", "--runs", str(sim.out)]) == 1
+    text = capsys.readouterr().out
+    assert "; solved; 1 try\n" in text and "without one: 1\n" in text
 
 
 def test_a_stop_at_the_countdown_writes_the_watch_start_and_no_run_end(sim, monkeypatch, capsys):
@@ -1575,14 +1586,15 @@ def test_stop_keys_read_the_watchs_sightings_only_once_it_started():
     started, every rune number it gave (`sightings()`, read when `stop.json` is written), `pos` as a list."""
     extras = _bare_extras()
     watch = FakeWatch(SimpleNamespace(now=10), [(5, RuneSighting(1, (3, 4), 5, 5, True, 0, None)),
+                                                (7, RuneSighting(1, (4, 4), 5, 7, True, 0, None)),
                                                 (8, RuneSighting(2, (60, 7), 8, 8, True, 0, 6))])
     extras._watch = watch  # pyright: ignore[reportAttributeAccessIssue]
     extras._watch_started_ns = 4  # before_countdown sets it just before watch.start(), which may raise
     assert (extras.stop_keys()["rune_sightings"], extras.stop_keys()["watch_started_ns"]) == ([], None)
     extras._watch_started = True
     assert extras.stop_keys()["rune_sightings"] == [
-        {"rune": 1, "pos": [3, 4], "first_seen_ns": 5, "prev_look_ns": None},
-        {"rune": 2, "pos": [60, 7], "first_seen_ns": 8, "prev_look_ns": 6}]
+        {"rune": 1, "pos": [3, 4], "first_seen_ns": 5, "prev_look_ns": None, "last_seen_ns": 7},
+        {"rune": 2, "pos": [60, 7], "first_seen_ns": 8, "prev_look_ns": 6, "last_seen_ns": 8}]
     assert extras.stop_keys()["watch_started_ns"] == 4
 
 

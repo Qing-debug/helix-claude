@@ -138,8 +138,8 @@ class RuneWatch:
             return self._current
 
     def sightings(self) -> tuple[RuneSighting, ...]:
-        """Each rune number's sighting as it was at its first present look, oldest first. Thread-safe; still readable
-        after `stop`."""
+        """Each rune number's sighting as it was at its first present look, but with the `last_seen_ns` of its latest
+        one, oldest first. Thread-safe; still readable after `stop`."""
         with self._lock:
             return tuple(self._sightings)
 
@@ -179,6 +179,7 @@ class RuneWatch:
                     self._sightings.append(self._current)
                 else:
                     self._current = replace(current, pos=pos, last_seen_ns=t_ns, present=True, looks_absent=0)
+                    self._sightings[-1] = replace(self._sightings[-1], last_seen_ns=t_ns)  # the current rune's entry
             self._prev_look_ns = t_ns
             return self._current
 
