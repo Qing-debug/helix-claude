@@ -13,12 +13,13 @@ Rune 3 sits at (90, 59) on Fossil Foundry 2's floor: its ground point is (90, 63
 the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own trip graph
 from the real FF2 map (`ff2_trip_map`) and its own `Approach` on it, over rune_fakes' `FakeWalker` (which `make` puts in
 place of the trip's `TripWalker`), `ScriptedPositions` and `SpyLayer`; `ScriptedAttempts` stands
-in for `attempt` and `read_outcome` (test 12 runs the real ones over C16's and C17's fakes; test 13 runs the trip on
+in for `attempt` and `RuneTrip._judge` (test 12 runs the real ones on `RuneWorld`; test 13 runs the trip on
 the simulator rig of C15's sim tests, on a `SimClock`); the clock is a `FakeClock`, so no test sleeps. No test sends a
 key to the board.
 """
 
 import functools
+import json
 import subprocess
 import sys
 import threading
@@ -26,10 +27,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from returns.pipeline import is_successful
-from returns.result import Failure, Success
+from returns.result import Failure
 from rune_fakes import (
     S,
     SENT_KEYS,
@@ -41,13 +43,13 @@ from rune_fakes import (
     FakeSpin,
     FakeWalker,
     FakeWatch,
+    RuneWorld,
     ScriptedAttempts,
     ScriptedPositions,
     SpyLayer,
-    TimedShared,
     attempt_result,
     ff2_trip_map,
-    outcome_read,
+    judged_as,
 )
 
 import src.rune_solver.trip as trip_module
@@ -70,9 +72,9 @@ from src.route.sim.world import MoveEffect, NoiseConfig, SimParams, SimTerrain, 
 from src.route.walker import WalkerConfig
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.saved_frames import load_frames, load_outcome_cases, save_outcome_case
-from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, ground_point, in_reach
 from src.rune_solver.trip_graph import TripMap, TripWalker, back_node
 from src.rune_solver.watch import RuneSighting
@@ -213,7 +215,7 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     built as its `tg`. The watch shows `rune_pos` from the start unless `watch_script` is given. `ropes`, `save_dir`
     and `params` go to the trip; `log` too when given (else the trip's default). `parts(clock)`, when given, builds
     the trip's frames, shared, locator, a, b and spin, and `ScriptedAttempts` is not installed, so the real `attempt`
-    and `read_outcome` run on them (test 12)."""
+    and `RuneTrip._judge` run on them (test 12)."""
     stop = threading.Event()
     clock = AlarmClock(stop)
     positions = ScriptedPositions(reads, clock=clock)
@@ -242,9 +244,10 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
 
 
-def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = None) -> tuple[TripResult, list]:
+def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = None,
+        limit: VisitLimit | None = None) -> tuple[TripResult, list]:
     """Runs the trip and checks what every trip keeps (`kept`) and that no path called `release_all`."""
-    result = rig.trip.run(sighting(pos=rune_pos), 1, 2)
+    result = rig.trip.run(sighting(pos=rune_pos), 1, 2, limit)
     records = list(rig.sink.attempts)
     kept(result, records, lost)
     assert rig.layer.released == 0
@@ -281,7 +284,7 @@ def assert_attempts_follow_in_reach_reads(rig: Rig) -> None:
 
 def test_solved_at_once_after_one_approach(rg, monkeypatch):
     solved = (attempt_result(detail="arrow 2: spun", spinning_method="fake-spin", accuracy_unverified=True),
-              outcome_read(O.SOLVED, "rune absent on 5 frames"))
+              judged_as(O.SOLVED, "rune absent on 5 frames"))
     rig = make(rg, monkeypatch, [OUT, IN], [solved])
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.SOLVED, IN)
@@ -516,8 +519,8 @@ def test_attempt_stopped_reads_no_outcome(rg, monkeypatch):
     assert rig.attempts.outcomes == []
 
 
-def test_outcome_read_stopped(rg, monkeypatch):
-    rig = make(rg, monkeypatch, [IN], [(attempt_result(), outcome_read(O.STOPPED, "stopped"))])
+def test_judging_stopped(rg, monkeypatch):
+    rig = make(rg, monkeypatch, [IN], [(attempt_result(), judged_as(O.STOPPED, "stopped"))])
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.STOPPED, IN)
     assert records[0].pressed == SENT_KEYS and records[0].detail == "stopped"
@@ -858,6 +861,21 @@ def test_a_second_trip_after_a_walk_with_no_attempt_drops_the_no_key_claim(rg, m
     assert rig.walker.route_checks == [OUT, OUT] and len(rig.walker.calls) == 1 and rig.attempts.attempts == []
 
 
+def test_a_new_watch_number_of_the_rune_drops_the_no_key_claim(rg, monkeypatch):
+    """The watch gave one rune the numbers 3, 4 and 5, and only number 4's trip pressed keys. The claim is about the rune,
+    so number 5's no-route line must not make it."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [IN, OUT], [O.SOLVED], no_route=["no path"], log=logged.append)
+    rig.trip.see(sighting())
+    ends = []
+    for number in (4, 5):
+        seen = replace(sighting(number), last_seen_ns=rig.clock.now + S)
+        rig.watch.add(rig.clock.now, seen)
+        ends.append(rig.trip.run(seen, 1, 3).outcome)
+    assert ends == [O.SOLVED, O.NO_ROUTE]
+    assert "the run stops here" in logged[-1] and "no key was pressed" not in logged[-1]
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
@@ -1162,18 +1180,18 @@ def picture(seed: int, shape: tuple[int, int, int] = (6, 8, 3)) -> np.ndarray:
 
 BURST = ((picture(1), 11 * S), (picture(2), 12 * S), (picture(3), 13 * S))  # BGR full frames, as C16 takes them
 MINIMAPS = ((picture(4, (5, 7, 3)), 21 * S), (picture(5, (5, 7, 3)), 22 * S))  # RGB, as C17 copies them
-PANEL = (picture(6), 31 * S)  # the BGR full frame of the panel check
+PANEL = (picture(6, (200, 400, 3)), 31 * S)  # the BGR full frame at the window's end
 PANEL_XYXY = (100, 100, 300, 140)
 
 
 def saving(outcome: AttemptOutcome = O.FAILED, **fields) -> tuple:
-    """A `ScriptedAttempts` entry: an attempt that took a burst and sent its keys, and its outcome read with minimaps
-    and a panel frame. `fields` replace any field of the attempt."""
+    """A `ScriptedAttempts` entry: an attempt that took a burst and sent its keys, and its judging with two minimaps,
+    the second a look, and a panel frame. `fields` replace any field of the attempt."""
     values: dict = dict(detail="arrow 1: spun", burst=BURST, panel_xyxy=PANEL_XYXY, t_space_ns=5 * S,
                         t_panel_ns=6 * S, t_keys_done_ns=7 * S)
     values.update(fields)
     return (attempt_result(**values),
-            outcome_read(outcome, "panel still shown", minimaps=MINIMAPS, panel_frame=PANEL))
+            judged_as(outcome, "panel still shown", minimaps=MINIMAPS, first_clear=1, dots=((9, 4),), panel_frame=PANEL))
 
 
 def same_frames(got, want) -> bool:
@@ -1216,9 +1234,11 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
             RUNE_POS, PANEL_XYXY, 7 * S, 5 * S, 6 * S)
         assert (case.read_as, case.detail, case.expected) == (read_as, "panel still shown", None)
         assert case.read_params == {"outcome_window_s": 3.0, "gone_frames": 5, "outcome_poll_s": 0.02,
-                                    "outcome_spot_px": 4}  # the defaults: this trip ran with them
+                                    "outcome_spot_px": 4, "clear_px": 9, "clear_look_s": 1.5,
+                                    "look_limit_s": 4.0}  # the defaults: this trip ran with them
         assert same_frames(case.minimaps, MINIMAPS)
-        assert case.panel_frame is not None and same_frames((case.panel_frame,), (PANEL,))
+        assert (case.first_clear, case.dots) == (1, ((9, 4),))
+        assert np.array_equal(case.panel_frame, PANEL[0][60:180, 60:340])  # PANEL_XYXY and 40 px around it
     # Nothing written anywhere but the two attempt folders under save_dir (hard rule 8: C20's save_dir is in data/).
     written = files_under(tmp_path)
     assert written and all(path.startswith(("data/runes/rune003_trip01_attempt001/",
@@ -1229,18 +1249,42 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
                for name in ("rune003_trip01_attempt001", "rune003_trip01_attempt002"))
 
 
+def test_panel_picture_is_cut_and_saved_without_a_burst(rg, monkeypatch, tmp_path):
+    """Without it a round with four still arrows, or one that typed nothing, leaves no picture of its arrows. A folder that
+    cannot be written costs the picture, not the trip."""
+    cut = np.full((120, 280, 3), 7, np.uint8)
+    read = attempt_result(O.BAD_READ, read=("UP", "LEFT", "DOWN"), panel_xyxy=PANEL_XYXY, panel_picture=cut, t_picture_ns=6 * S)
+    save_dir, a_file = tmp_path / "runes", tmp_path / "a file"
+    a_file.write_text("")
+    for place in (save_dir, a_file):
+        rig = make(rg, monkeypatch, [IN], [read, saving(O.SOLVED, panel_picture=cut, t_picture_ns=8 * S, burst=())],
+                   save_dir=place)
+        _, records = run(rig)
+        assert [rec.outcome for rec in records] == [O.BAD_READ, O.SOLVED]
+        assert [rec.detail.count("save: ") for rec in records] == ([0, 0] if place == save_dir else [1, 2])
+    folders = [save_dir / f"rune003_trip01_attempt00{n}" for n in (1, 2)]
+    assert [sorted(p.name for p in folder.iterdir()) for folder in folders] == [
+        ["panel.json", "panel.png"], ["outcome", "panel.json", "panel.png"]]
+    assert np.array_equal(cv2.imread(str(folders[0] / "panel.png")), cut)
+    assert [json.loads((folder / "panel.json").read_text(encoding="utf-8")) for folder in folders] == [
+        {"panel_xyxy": list(PANEL_XYXY), "t_ns": 6 * S, "read": ["UP", "LEFT", "DOWN"], "pressed": None},
+        {"panel_xyxy": list(PANEL_XYXY), "t_ns": 8 * S, "read": list(SENT_KEYS), "pressed": list(SENT_KEYS)}]
+
+
 def test_the_outcome_case_records_the_outcome_settings_the_trip_ran_with(rg, monkeypatch, tmp_path):
-    """M1254A (ADJ254-M1-D1 = A1): `case.json` holds the four settings `read_outcome` reads, taken from the trip's own
+    """M1254A (ADJ254-M1-D1 = A1): `case.json` holds the settings an answer is judged with, taken from the trip's own
     params as a `--param` run gives them (run.py builds them with `dataclasses.replace(RuneParams(), **overrides)`)."""
     monkeypatch.chdir(tmp_path)
     save_dir = tmp_path / "runes"
-    params = replace(RuneParams(), outcome_window_s=4.5, gone_frames=3, outcome_poll_s=0.04, outcome_spot_px=6)
+    params = replace(RuneParams(), outcome_window_s=4.5, gone_frames=3, outcome_poll_s=0.04, outcome_spot_px=6,
+                     clear_px=10, clear_look_s=2.0, look_limit_s=5.5)
     rig = make(rg, monkeypatch, [IN], [saving(O.FAILED), saving(O.SOLVED)], save_dir=save_dir, params=params)
     result, _ = run(rig)
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
     cases = load_outcome_cases(save_dir).unwrap()
     assert [case.read_params for case in cases] == [
-        {"outcome_window_s": 4.5, "gone_frames": 3, "outcome_poll_s": 0.04, "outcome_spot_px": 6}] * 2
+        {"outcome_window_s": 4.5, "gone_frames": 3, "outcome_poll_s": 0.04, "outcome_spot_px": 6,
+         "clear_px": 10, "clear_look_s": 2.0, "look_limit_s": 5.5}] * 2
 
 
 def test_saves_only_what_the_attempt_made(rg, monkeypatch, tmp_path):
@@ -1294,9 +1338,9 @@ def test_a_save_dir_that_is_a_file_is_told_and_the_trip_goes_on(rg, monkeypatch,
         folder = save_dir / f"rune003_trip01_attempt{n:03d}"
         assert rec.burst_dir is None
         assert rec.detail.startswith("arrow 1: spun; panel still shown; save: ")
-        texts = rec.detail.split("; ")[2:]  # one save text for the burst, one for the outcome case
-        assert [text.startswith("save: ") for text in texts] == [True, True]
-        assert str(folder / "burst") in texts[0] and str(folder / "outcome") in texts[1]
+        burst_text, case_text = rec.detail.split("; ")[2:]
+        assert burst_text.startswith("save: ") and str(folder / "burst") in burst_text
+        assert case_text.startswith("save: ") and str(folder / "outcome") in case_text
     assert files_under(tmp_path) == ["runes"] and save_dir.read_text(encoding="utf-8") == "not a folder"
 
 
@@ -1383,7 +1427,7 @@ KEYS_3 = ("RIGHT", "UP", "DOWN", "UP")
 
 def tried(read: tuple[str, ...], pressed: tuple[str, ...], outcome: AttemptOutcome) -> tuple:
     """A `ScriptedAttempts` entry: an attempt that sent `pressed` for `read`, and its outcome read of `outcome`."""
-    return attempt_result(read=read, pressed=pressed), outcome_read(outcome)
+    return attempt_result(read=read, pressed=pressed), judged_as(outcome)
 
 
 def test_a_failed_answer_reaches_every_later_attempt_as_avoid(rg, monkeypatch):
@@ -1401,37 +1445,39 @@ def test_a_failed_answer_reaches_every_later_attempt_as_avoid(rg, monkeypatch):
     assert avoid == [frozenset(), one, one, one, one | {(READ_1, KEYS_2)}]
 
 
-def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
-    """A new trip starts empty (C18's bullet): a second trip of the same rune, as C19's test 9 makes, gets an empty
-    `avoid` at its first attempt and then only its own failed answers."""
+@pytest.mark.parametrize("number, pos, seen_after, known, lines", [
+    (RUNE, RUNE_POS, False, {(READ_1, KEYS_1)}, []),
+    (RUNE, RUNE_POS, True, {(READ_1, KEYS_1), (READ_1, KEYS_2)}, []),  # so the answer judged SOLVED was wrong too
+    (4, (91, 59), True, {(READ_1, KEYS_1), (READ_1, KEYS_2)}, ["rune 4 is rune 3 again (same place)"]),
+    (4, (100, 59), True, set(), []),
+], ids=["same_rune", "same_rune_seen_after_solved", "same_place_new_number", "other_place"])
+def test_failed_answers_stay_with_the_rune(rg, monkeypatch, number, pos, seen_after, known, lines):
+    """DES-B5b 2.2: the answers that failed in one trip are avoided in every later trip of the same rune, also when the
+    watch gave it a new number, which is told once; a rune at another place starts with none."""
+    logged: list[str] = []
     rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), tried(READ_1, KEYS_2, O.SOLVED),
-                                       tried(READ_3, KEYS_3, O.FAILED), tried(READ_1, KEYS_1, O.SOLVED)])
-    first, records = run(rig)
+                                       tried(READ_3, KEYS_3, O.FAILED)], log=logged.append)
+    first, _ = run(rig)
     assert first == TripResult(RUNE, 2, O.SOLVED, IN)
-    second = rig.trip.run(sighting(), 1, 3)
-    kept(second, list(rig.sink.attempts)[len(records):])
-    assert second == TripResult(RUNE, 2, O.SOLVED, IN)
+    seen = replace(sighting(number, pos), last_seen_ns=rig.clock.now + S if seen_after else S)
+    rig.watch.add(rig.clock.now, seen)
+    rig.positions.set([(pos[0], pos[1] + 1)])
+    for _ in range(2):
+        assert rig.trip.run(seen, 1, 3, VisitLimit(1, 60.0)).outcome is O.FAILED
     assert [call["avoid"] for call in rig.attempts.attempts] == [
-        frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
+        frozenset(), {(READ_1, KEYS_1)}, known, known | {(READ_3, KEYS_3)}]
+    assert [line for line in logged if "again" in line] == lines
 
 
 # ---- H154: arrows the board refused, or played in part, rule out no answer (DES-B5a 2.2) ----
-
-
-def refused_parts(clock):
-    """As `real_parts`, but the rune stays on the minimap for 3 s, then new frames without it every 30 ms: the first
-    attempt's keys are refused, so the second attempt (after the retry wait) is the one whose outcome is read."""
-    frames, _, locator, a, b, spin = real_parts(clock)
-    timeline = [(0, np.ones((8, 8, 3), np.uint8))]
-    timeline += [(4 * S + k * 30_000_000, np.zeros((8, 8, 3), np.uint8)) for k in range(400)]
-    return frames, TimedShared(clock, timeline), locator, a, b, spin
 
 
 @pytest.mark.parametrize("error", [InputError.REJECTED, InputError.TOO_LONG])
 def test_refused_arrows_rule_out_no_answer_and_save_no_case(rg, monkeypatch, tmp_path, error):
     monkeypatch.chdir(tmp_path)
     save_dir = tmp_path / "runes"
-    rig = make(rg, monkeypatch, [IN], parts=refused_parts, save_dir=save_dir)
+    rig = make(rg, monkeypatch, [IN], rune_pos=FLOOR_RUNE, parts=real_parts, save_dir=save_dir)
+    RuneWorld(rig.clock, FLOOR_RUNE, IN).enter(rig)
     real = trip_module.attempt
     avoids: list[frozenset] = []
 
@@ -1441,7 +1487,7 @@ def test_refused_arrows_rule_out_no_answer_and_save_no_case(rg, monkeypatch, tmp
 
     monkeypatch.setattr(trip_module, "attempt", spy)
     rig.layer.fail_next["sequence"] = [error]
-    result, records = run(rig)
+    result, records = run(rig, FLOOR_RUNE)
     assert result.outcome is O.SOLVED
     assert [rec.outcome for rec in records] == [O.ARROWS_IGNORED, O.SOLVED]
     assert records[0].pressed is None and records[0].detail.startswith(f"arrow keys: {error}; chose ")
@@ -1453,7 +1499,7 @@ def test_arrows_played_in_part_rule_out_no_answer(rg, monkeypatch):
     """NOTIFY_FAILED: the board played part of the list, so it is a try (the outcome is read) but the whole answer was
     never typed and stays allowed."""
     cut = attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True)
-    rig = make(rg, monkeypatch, [IN], [(cut, outcome_read(O.FAILED)), tried(READ_1, KEYS_2, O.SOLVED)])
+    rig = make(rg, monkeypatch, [IN], [(cut, judged_as(O.FAILED)), tried(READ_1, KEYS_2, O.SOLVED)])
     result, records = run(rig)
     assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and result.outcome is O.SOLVED
     assert records[0].pressed == KEYS_1
@@ -1589,7 +1635,7 @@ def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
     first = {"failed": attempt_result(detail="arrow 2: spun"),
              "space_failed": attempt_result(O.NO_PANEL, detail="no panel", t_space_ns=0, space_failed=True)}.get(case, NO_PANEL)
     if case == "failed":
-        first = (first, outcome_read(O.FAILED, "panel gone, rune still there"))
+        first = (first, judged_as(O.FAILED, "panel gone, rune still there"))
     rune, read = ((90, 56), (90, 60)) if case == "floor" else (ROPE_RUNE, HANGING)
     rig = make(rg, monkeypatch, [read], [first, O.SOLVED], rune_pos=rune,
                ropes=RopeZones.EMPTY if case == "no_zones" else zones)
@@ -1789,48 +1835,36 @@ def test_rope_branch_aims_at_the_rune_node(rg, monkeypatch, zones):
     assert logged == ["the character is on the rope at x 107, at (106, 46), and could not get off it; ending the run"]
 
 
-# ---- Test 12: end to end with the real attempt and outcome read (C16's and C17's fakes) ----
+# ---- Test 12: end to end with the real attempt and the real judging ----
 
 E2E_PANEL = (40, 20, 160, 60)  # full-frame px on a 200 x 100 frame, as C16's tests
 E2E_ARROWS = (Arrow.UP, Arrow.LEFT, Arrow.DOWN, Arrow.RIGHT)
-GONE_NS = S + S // 2  # the minimap shows the rune until here, after the keys (asserted), then no more
-
-
-class MinimapLocator:
-    """A `RuneLocator` stand-in for the outcome read: the rune at RUNE_POS on a minimap that is not all zeros, nothing
-    on one that is (the read hands the locator a copy, so it goes by content)."""
-
-    def locate_all(self, minimap_rgb):
-        return Success((RuneMatch(RUNE_POS, 1.0),) if minimap_rgb.any() else ())
 
 
 def real_parts(clock):
-    """C16's static panel on the second frame (FakeFrames, FakePanelDetector, four arrows from FakeArrowDetector,
-    FakeSpin unused) and C17's TimedShared: the rune on the minimap from the start, then from GONE_NS a new minimap
-    without it every 30 ms."""
+    """Parts for the real attempt: C16's static panel on the second frame (FakeFrames, FakePanelDetector), four arrows from
+    FakeArrowDetector, FakeSpin unused; no minimap."""
     boxes = tuple(ArrowBox(cls=c, conf=0.9, xyxy=(10.0 + 25 * i, 10.0, 30.0 + 25 * i, 30.0))
                   for i, c in enumerate(E2E_ARROWS))
-    timeline = [(0, np.ones((8, 8, 3), np.uint8))]
-    timeline += [(GONE_NS + k * 30_000_000, np.zeros((8, 8, 3), np.uint8)) for k in range(10)]
-    return (FakeFrames([np.zeros((100, 200, 3), np.uint8)], clock=clock), TimedShared(clock, timeline),
-            MinimapLocator(), FakePanelDetector([None, E2E_PANEL]), FakeArrowDetector([boxes]), FakeSpin())
+    return (FakeFrames([np.zeros((100, 200, 3), np.uint8)], clock=clock), None, None,
+            FakePanelDetector([None, E2E_PANEL]), FakeArrowDetector([boxes]), FakeSpin())
 
 
-def test_end_to_end_with_the_real_attempt_and_outcome_read(rg, monkeypatch):
-    rig = make(rg, monkeypatch, [IN], parts=real_parts)
-    result, records = run(rig)
-    frames, shared = rig.parts[0], rig.parts[1]
-    assert result == TripResult(RUNE, 1, O.SOLVED, IN)
-    space_from = rig.positions.times[0] + TICK_NS  # the fresh read, in reach: no approach
-    assert rig.layer.calls == [("tap", (Key.SPACE,), space_from),
-                               ("sequence", ((Key.UP, Key.LEFT, Key.DOWN, Key.RIGHT),), frames.stamps[1])]
-    assert rig.layer.times[1] < GONE_NS  # the keys came before the rune left the minimap
+def test_end_to_end_with_the_real_attempt_and_judging(rg, monkeypatch):
+    rig = make(rg, monkeypatch, [IN], rune_pos=FLOOR_RUNE, parts=real_parts)
+    world = RuneWorld(rig.clock, FLOOR_RUNE, IN).enter(rig)
+    result, records = run(rig, FLOOR_RUNE)
+    assert result == TripResult(RUNE, 1, O.SOLVED, (104, 60))  # she looked from 14 px beside the rune
+    assert [(name, args) for name, args, _ in rig.layer.calls] == [
+        ("tap", (Key.SPACE,)), ("sequence", ((Key.UP, Key.LEFT, Key.DOWN, Key.RIGHT),)), ("walk", (Key.RIGHT, 1120.0))]
+    assert all(stimulus is not None and stimulus <= sent
+               for (_, _, stimulus), sent in zip(rig.layer.calls, rig.layer.times))
     (rec,) = records
     names = ("UP", "LEFT", "DOWN", "RIGHT")
-    assert (rec.outcome, rec.read, rec.pressed, rec.detail) == (O.SOLVED, names, names, "rune absent on 5 frames")
+    assert (rec.outcome, rec.read, rec.pressed) == (O.SOLVED, names, names)
+    assert rec.detail.startswith("rune absent on ") and rec.detail.endswith(" pictures in 1.5 s")
     assert (rec.char_pos, rec.spinning_method, rec.accuracy_unverified) == (IN, None, False)
-    assert rec.end_ns > GONE_NS + 4 * 30_000_000  # the fifth minimap without the rune was read
-    assert rig.walker.calls == [] and frames.burst_calls == [] and shared.reads > 0
+    assert world.typed == [] and rig.walker.calls == []
     assert rig.attempts.attempts == []  # ScriptedAttempts was not installed: the real ones ran
 
 

@@ -376,7 +376,7 @@ class SharedFrame:
         self.screen_lock = threading.Lock()  # guards `screen` alone; never held together with minimap_frame_lock (DES-B1a 2.1)
         self.screen = None  # the newest `ScreenFrame` (no type here: src.route may not import src.screen); LostTracker.publish_screen
         self.screen_new = threading.Condition(self.screen_lock)  # notified after every new `screen`
-        self.screen_period_s = None  # seconds between two of them; None = off. Set before `start_capture` by whoever needs them
+        self.screen_period_s: float | None = None  # seconds between two of them; None = off. Set before `start_capture` by whoever needs them
         self.capture_down = None  # None while the capture works, else its break's error text (CAPRST241; LostTracker)
         self.capture_gave_up = False  # True once the capture's restarts ran out; never cleared
         self.capture_restarts = 0  # restarts of the capture that delivered a picture

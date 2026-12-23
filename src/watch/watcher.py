@@ -22,6 +22,10 @@ goes on, so the caller can tell the user the truth (PD195-RR RR-m2):
 - `on_event` raising: "<ExceptionName>: <text>", False, for the first failure only; watching goes on.
 `on_error` itself must not raise.
 
+`beat` (a farm run's, DES-B6a 2.8) is called on the watcher's thread once per poll, also when the poll found no new frame,
+and never after watching has ended, so whoever listens knows that somebody is still looking. One that raises ends watching
+as the finder does. `step` does not call it.
+
 Where the plan is silent:
 - Anything else that raises in a poll, from reading the frame to the tracker, or in the clock reads that schedule the
   polls, ends watching as the finder does.
@@ -58,7 +62,7 @@ class Watcher:
     def __init__(self, shared: object, *, on_event: Callable[[PresenceEvent], None],
                  on_error: Callable[[str, bool], None], find: Callable[[np.ndarray], list[Dot]] = find_dots,
                  presence: Presence | None = None, clock: Callable[[], int] = time.perf_counter_ns,
-                 fps: float = WATCH_FPS, count_party: bool = True) -> None:
+                 fps: float = WATCH_FPS, count_party: bool = True, beat: Callable[[], None] | None = None) -> None:
         self._shared = shared
         self._on_event = on_event
         self._on_error = on_error
@@ -66,6 +70,7 @@ class Watcher:
         self._presence = presence if presence is not None else Presence()
         self._clock = clock
         self._count_party = count_party
+        self._beat = beat
         self._interval_ns = round(1e9 / fps)
         self._ended = threading.Event()  # watching has ended: closed, or stopped on an error
         self._end_lock = threading.Lock()  # one of `close` and an error ends watching; only an error then reports
@@ -128,6 +133,7 @@ class Watcher:
         due = self._schedule_clock()
         while due is not None and not self._ended.is_set():
             self.step()
+            self._say_alive()
             now = self._schedule_clock()
             if now is None:
                 break
@@ -147,6 +153,14 @@ class Watcher:
         except Exception as e:
             self._stop_watching(_describe(e))
             return None
+
+    def _say_alive(self) -> None:
+        if self._beat is None or self._ended.is_set():
+            return
+        try:
+            self._beat()
+        except Exception as e:
+            self._stop_watching(_describe(e))
 
     def _deliver(self, event: PresenceEvent) -> None:
         try:

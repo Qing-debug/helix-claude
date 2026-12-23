@@ -4,20 +4,19 @@ import tkinter.font as tkfont
 import tkinter.filedialog as filedialog
 import tkinter.messagebox as messagebox
 from PIL import Image, ImageTk
-import networkx as nx
-import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
+from returns.result import Failure
 import tkinter.ttk as ttk
+from src.gui.messages import MessageList, MessageLog
 from src.gui.minimap_lost import (CAPTURE_GAVE_UP_TEXT, REFUSAL_TEXTS, capture_gave_up_line, clear_lost, read_minimap,
                                   show_lost)
-from src.controller.node import  CharacterNode
 from src.controller.controller import BuildOutcome
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.gui.map_editor import MapEditor
 from src.gui.route_tab import RouteTab
 from src.route.character import CharacterLocator
 
-# Shown where the minimap will appear, and in the console by the buttons that need it, until the first frame arrives.
+# Shown where the minimap will appear, and in the messages by the buttons that need it, until the first frame arrives.
 MINIMAP_NOT_FOUND_LABEL = ("Minimap not found yet. Waiting for the game's minimap to be visible on the captured "
                            "monitor; it appears here as soon as it is found.")
 MINIMAP_NOT_FOUND_MESSAGE = "Minimap not found yet: make the game's minimap visible on the captured monitor, then try again."
@@ -53,9 +52,11 @@ class MapleGUI:
         self.minimap_canvas = None
         self.minimap_canvas_bg_img_id = None #new
         self.minimap_status_label = None #placeholder shown until the first minimap frame creates minimap_canvas
-        self._capture_gave_up_said = False  # the console box has said once, outside a run, that the capture gave up (H156)
+        self.minimap_seen = False  # a first frame came: what "the minimap was found" means (DES-B7 3)
+        self._capture_gave_up_said = False  # the messages have said once, outside a run, that the capture gave up (H156)
         self.gui = tk.Tk()
-        self.gui_console = None #created in _setupGUI so it can be parented to the scrollable inner frame
+        self.message_log = MessageLog()  # what `tell` and `note` write (DES-B7 2.2)
+        self.message_list = None  # shows the log in the Setup tab; created in _setupGUI
         self.scrollable_frame = None #inner frame inside the scrolling canvas; parent for all content widgets
         self._route_tab_factory = route_tab_factory  # called as factory(route_tab_frame, self) at the end of _setupGUI;
         # None builds no Route tab (the tests of the window alone)
@@ -72,11 +73,11 @@ class MapleGUI:
         self._base_font_sizes = {}
 
     def start(self, startup_notice = None):
-        """Build the window and run it. `startup_notice`, when given, is the first line of the Setup tab's console box
+        """Build the window and run it. `startup_notice`, when given, is the first message, on the status line too
         (`src/main.py` passes the not-elevated warning, H82)."""
         self._setupGUI()
         if startup_notice:
-            self._printToGUIConsole(startup_notice)
+            self.tell(startup_notice, error=True)
         if self.route_tab is not None:
             self.route_tab.startPolling()  # the tab's 100 ms drain; nothing else starts it (contract C5)
         self._updateCanvas()
@@ -172,15 +173,31 @@ class MapleGUI:
     def isSetupTabShown(self):
         return self.notebook.select() == str(self.setup_tab)
 
+    def tell(self, text, error=False):
+        """A text the user caused or must know (DES-B7 2.2): into the messages, and on the status line while no run is
+        live (during a run only the Route tab writes that line). Tk thread only."""
+        self.note(text, error)
+        if self.route_tab is not None:
+            self.route_tab.showMessage(text, error)
+
+    def note(self, text, error=False):
+        """A detail: into the messages only. The list is filled while its tab shows, so a hidden list costs nothing in a
+        run; `_fillShownList` brings it up to date when the tab is opened. Tk thread only."""
+        self.message_log.add(text, error)
+        self._fillShownList()
+
+    def _fillShownList(self, event=None):
+        if self.message_list is not None and self.isSetupTabShown():
+            self.message_list.refresh()
+
     def setRunLocked(self, locked):
-        """Grey out the Setup tab for a run, or bring it back (spec 5.1): the eleven buttons and the class picker. The
-        console Text stays editable on purpose: a disabled Text drops _printToGUIConsole's inserts. The tab's header
-        is left alone: it stays selectable (H74, Hong's answer A to RTF98-1-D1)."""
+        """Grey out the Setup tab for a run, or bring it back (spec 5.1): the five buttons, the message list's Clear and
+        the class picker (H64: only Stop stays usable). The list itself keeps taking messages. The tab's header is left alone: it stays
+        selectable (H74, Hong's answer A to RTF98-1-D1)."""
         state = "disabled" if locked else "normal"
-        for button in (self.draw_blue_node_button, self.draw_orange_node_button, self.clear_gui_console_button,
-                       self.clear_gui_minimap_button, self.load_map_button, self.open_editor_button,
-                       self.setup_agent_button, self.display_graph_button, self.connect_character_node_button,
-                       self.delete_node_button, self.get_path_button):
+        assert self.message_list is not None  # built with the buttons
+        for button in (self.draw_blue_node_button, self.draw_orange_node_button, self.clear_gui_minimap_button,
+                       self.load_map_button, self.open_editor_button, self.message_list.clear_button):
             button.configure(state=state)
         self.character_picker.configure(state="disabled" if locked else "readonly")
 
@@ -215,17 +232,15 @@ class MapleGUI:
         self.scrollable_frame = self._setupScrollableContainer()
         parent = self.scrollable_frame
 
-        self.gui_console = tk.Text(parent)
-        self.gui_console.pack()
+        self.message_list = MessageList(parent, self.message_log)
+        self.message_list.pack()
+        self.notebook.bind("<<NotebookTabChanged>>", self._fillShownList)
 
         self.draw_blue_node_button = tk.Button(parent, text="draw blue node on character", command=self.drawBlueNodeOnCharacter)
         self.draw_blue_node_button.pack(side=tk.TOP, pady=5)
 
         self.draw_orange_node_button = tk.Button(parent, text="draw orange node on character", command=self.drawOrangeNodeOnCharacter)
         self.draw_orange_node_button.pack(side=tk.TOP, pady=5)
-
-        self.clear_gui_console_button = tk.Button(parent, text = "clear console", command = self.clearGUIConsole)
-        self.clear_gui_console_button.pack(side=tk.TOP, pady=5)
 
         self.clear_gui_minimap_button = tk.Button(parent, text = "clear drawn nodes on minimap", command = self._clearDrawnNodesOnGUIMinimap)
         self.clear_gui_minimap_button.pack(side=tk.TOP, pady=5)
@@ -261,29 +276,6 @@ class MapleGUI:
         # build_graph_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) create edges", command = self.controller.buildGraph)
         # build_graph_button.pack(side=tk.TOP, pady=5)
 
-        self.setup_agent_button = tk.Button(parent, text = "(delete or move to a separate tab on the GUI) setup agent", command = self.mockSetupAgentEnvironment)
-        self.setup_agent_button.pack(side = tk.TOP, pady=5)
-
-        #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        self.display_graph_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to visualise the graph", command=self._drawGraph)
-        self.display_graph_button.pack(side=tk.TOP, pady=5)
-
-        #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        self.connect_character_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to add character node to graph (node is d in just for testing purposes only)", command=self.controller.connectCharacterNode)
-        self.connect_character_node_button.pack(side=tk.TOP, pady=5)
-        #
-        #delete once we have no need for direct testing or move to a separate part of GUI for testing purposes only
-        self.delete_node_button = tk.Button(parent, text="(delete or move to a separate tab on the GUI) used to delete character node from graph (node is hardcoded in just for testing purposes only)", command=self.controller.deleteNode)
-        self.delete_node_button.pack(side=tk.TOP, pady=5)
-
-        # delete once we have no need for direct testing
-        self.get_path_button = tk.Button(parent, text="(delete after done testing) used get the path to goal node", command=self.showPathToGoalNode)
-        self.get_path_button.pack(side=tk.TOP, pady=5)
-
-        #delete once we have no need for direct testing of the setup_agent function
-        # setup_agent = tk.Button(parent, text="(delete after done testing) setup agent", command=self.controller.setupAgent)
-        # setup_agent.pack(side=tk.TOP, pady=5)
-
         #include these once we finish main logic for agent + controller
         # tk.Button(parent, text="start controller", command=self.controller.start).pack(side = "right")
         # tk.Button(parent, text="set main node", command=self.infiniteLoop).pack(side = "right")
@@ -291,7 +283,7 @@ class MapleGUI:
         # tk.Button(parent, text="draw path and nodes", command=self.controller.drawPathAndNodes).pack(side = "right")
 
         # The window must not wait for the game. The minimap area is built by _updateCanvas when the first frame
-        # arrives; until then this label stands where it will go, and the buttons that need it say so in the console.
+        # arrives; until then this label stands where it will go, and the buttons that need it say so.
         self.minimap_status_label = tk.Label(parent, text=MINIMAP_NOT_FOUND_LABEL, bg='lightblue')
         self.minimap_status_label.pack(side=tk.TOP, pady=10)
 
@@ -306,35 +298,35 @@ class MapleGUI:
                 self.gui.bind(sequence, lambda _event: self.gui.after_idle(tab.rereadFocus), add="+")
 
     def _minimapReady(self):
-        """True once the minimap area exists. Before that, say so in the console and return False: the buttons that
-        draw on the minimap start with `if not self._minimapReady(): return` (the ones that read the character's position
-        use `_minimapLive()`, below)."""
-        if self.minimap_canvas is not None:
+        """True once a first minimap frame came. Before that, say so and return False: the buttons that draw on the
+        minimap start with `if not self._minimapReady(): return` (the ones that read the character's position use
+        `_minimapLive()`, below)."""
+        if self.minimap_seen:
             return True
-        self._printToGUIConsole(MINIMAP_NOT_FOUND_MESSAGE)
+        self.tell(MINIMAP_NOT_FOUND_MESSAGE, error=True)
         return False
 
     def _minimapLive(self):
         """`_minimapReady()` and a live picture: the buttons that read the character's position from the minimap start with
         `if not self._minimapLive(): return`. While the capture has lost the minimap, restarts or gave up (`read_minimap`
-        gives a message) the shared frame is the last one before it, so they say so in the console, in the window's own
+        gives a message) the shared frame is the last one before it, so they say so, in the window's own
         words (`REFUSAL_TEXTS`), and read nothing (LOST171, Hong's sweep165-1 = B; INT2R m2, m3). The Route tab's Start
         does not go through this: it asks `_minimapReady()`, `is_lost` and `_findCharacter()` itself."""
         if not self._minimapReady():
             return False
         message = read_minimap(self.sharedInfo)[1]
         if message is not None:
-            self._printToGUIConsole(REFUSAL_TEXTS[message])
+            self.tell(REFUSAL_TEXTS[message], error=True)
             return False
         return True
 
     def _findCharacter(self):
-        """The character's centre on the minimap as (x, y), or None after saying in the console why not (the finder
+        """The character's centre on the minimap as (x, y), or None after saying why not (the finder
         says "not found" or "not sure" instead of guessing, decision H20). Call after `_minimapReady()`."""
         if self._character_locator is None:
             built = CharacterLocator.from_files(CHARACTER_ICON_PATH, CHARACTER_MASK_PATH)
             if not is_successful(built):
-                self._printToGUIConsole(f"Cannot look for the character: {built.failure()}")
+                self.tell(f"Cannot look for the character: {built.failure()}", error=True)
                 return None
             self._character_locator = built.unwrap()
         # Read the frame under the lock and match outside it, as _updateCanvas does: the vision thread stores a new
@@ -344,10 +336,15 @@ class MapleGUI:
         with shared.minimap_frame_lock:
             frame = shared.minimap_frame
         found = self._character_locator.locate(frame)
+        if is_successful(found):
+            x, y = found.unwrap()
+            height, width = frame.shape[:2]
+            if not (0 <= x < width and 0 <= y < height):  # an icon the edge cuts: a node there would be off the picture
+                found = Failure("miss")
         if not is_successful(found):
             reason = found.failure()
-            self._printToGUIConsole(CHARACTER_NOT_FOUND_MESSAGE.format(
-                reason=CHARACTER_NOT_FOUND_REASONS.get(reason, reason)))
+            self.tell(CHARACTER_NOT_FOUND_MESSAGE.format(reason=CHARACTER_NOT_FOUND_REASONS.get(reason, reason)),
+                      error=True)
             return None
         return found.unwrap()
 
@@ -360,7 +357,7 @@ class MapleGUI:
         x, y = coords
         node_type = "Blue Node"
         self.node_count += 1
-        self._printToGUIConsole(f"Identifier: {self.node_count}, Type of Node: {node_type} | Character Position: ({x},{y})")
+        self.tell(f"Identifier: {self.node_count}, Type of Node: {node_type} | Character Position: ({x},{y})")
         self.minimap_canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill="lightblue", outline="lightblue", width=3, tags="node")
         self._drawNodeCount(x, y, text= self.node_count)
 
@@ -373,34 +370,9 @@ class MapleGUI:
         x, y = coords
         node_type = "Orange Node"
         self.node_count += 1
-        self._printToGUIConsole(f"Identifier: {self.node_count}, Type of Node: {node_type} | Character Position: ({x},{y})")
+        self.tell(f"Identifier: {self.node_count}, Type of Node: {node_type} | Character Position: ({x},{y})")
         self.minimap_canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill="orange", outline="darkorange", width=3, tags = "node")
         self._drawNodeCount(x, y, text = self.node_count)
-
-    #delete once you don't need a direct way to test this. This should only exist inside the PathGraph class
-    def showPathToGoalNode(self):
-        if not self._minimapLive():
-            return
-        character_coords = self._findCharacter()
-        if character_coords is None:
-            return
-        print("-----------------------------------------------")
-        char_node = CharacterNode(character_coords)
-        goal_node = self.controller.agent.map_rotation_order[0]
-        self._drawGraph()
-        self.controller.connectCharacterNode(char_node)
-        self._drawGraph()
-        path = self.controller.agent.pathGraph.getPathToGoalNode(char=char_node, goal=goal_node)
-        if not path:
-            print(f"no path found to goal node {goal_node}")
-        else:
-            print(f"computed path: {path} to goal node: {goal_node}")
-        self.controller.deleteNode(char_node)
-        # self._drawGraph()
-        print("-----------------------------------------------")
-
-    def clearGUIConsole(self):
-        self.gui_console.delete(1.0, tk.END)
 
     def _loadMapBrowse(self):
         """Open a file dialog, then ask the controller to swap to the picked CSV."""
@@ -416,15 +388,15 @@ class MapleGUI:
         if is_successful(result):
             outcome = result.unwrap()
             if outcome is BuildOutcome.BUILT:
-                self._printToGUIConsole(f"Loaded map: {path}; graph built.")
+                self.tell(f"Loaded map: {path}; graph built.")
             elif outcome is BuildOutcome.PENDING_CHARACTER:
-                self._printToGUIConsole(
+                self.tell(
                     f"Map CSV loaded ({path}). No character selected yet — "
                     "pick one from the Character dropdown to build the graph."
                 )
         else:
-            # A message box, not only the console: a bad map file must be obvious to the user (decision H16).
-            self._printToGUIConsole(f"Failed to load map {path}: {result.failure()}")
+            # A message box, not only the messages: a bad map file must be obvious to the user (decision H16).
+            self.tell(f"Failed to load map {path}: {result.failure()}", error=True)
             messagebox.showerror("Could not load map", result.failure(), parent=self.gui)
 
     def _onCharacterPickerChange(self, event=None):
@@ -448,11 +420,11 @@ class MapleGUI:
         if is_successful(result):
             outcome = result.unwrap()
             if outcome is BuildOutcome.BUILT:
-                self._printToGUIConsole(f"Character class {label}; graph built.")
+                self.tell(f"Character class {label}; graph built.")
             elif outcome is BuildOutcome.PENDING_CSV:
-                self._printToGUIConsole(f"Character class {label}. No map loaded yet — use Load Map to load a CSV.")
+                self.tell(f"Character class {label}. No map loaded yet — use Load Map to load a CSV.")
         else:
-            self._printToGUIConsole(f"Character class {label}, but graph build failed: {result.failure()}")
+            self.tell(f"Character class {label}, but graph build failed: {result.failure()}", error=True)
         if self.map_editor is not None and self.map_editor.window.winfo_exists():
             self.map_editor.onCharacterClassChanged()
 
@@ -474,14 +446,6 @@ class MapleGUI:
                 self.map_editor = None
         self.map_editor.window.protocol("WM_DELETE_WINDOW", _on_editor_close)
 
-    #Without mocking the environment, we don't get to take advantage of setupAgent telling us it failed. We're only using this for testing purposes
-    def mockSetupAgentEnvironment(self):
-        setup_agent_res = self.controller.agent.setupAgent()
-        if is_successful(setup_agent_res):
-            print("setup agent successful")
-        else:
-            print(setup_agent_res)
-
     def _drawNodeCount(self, x, y, text, font=("Arial", 8, "bold")):
         # Draw outline (black border around text)
         # self.minimap_canvas.create_rectangle(x - 2, y - 5, x + 2, y - 3, fill='lightblue', outline='black')
@@ -489,29 +453,11 @@ class MapleGUI:
         self.minimap_canvas.create_text(x, y - 4, text=text, font=font, fill="yellow", tags="node_tag")
 
 
-    #Incredibly limited custom implementation of the built-in print function. Only suitable for displaying strings and variables that have a valid string form, nothing else.
-    def _printToGUIConsole(self, *args):
-        seperator, end = ' ', '\n'
-        # Join multiple arguments with a separator and handle non-string arguments
-        strings = map(str, args)
-        text = seperator.join(strings) + end
-        self.gui_console.insert(tk.INSERT, text)
-        self.gui_console.yview("end")
-        # Also print to the IDE console for debugging
-
     def _clearDrawnNodesOnGUIMinimap(self):
         if not self._minimapReady():
             return
         self.minimap_canvas.delete("node")
         self.minimap_canvas.delete("node_tag")
-
-    def _drawGraph(self):
-        graph = self.controller.getGraph()
-        node_map = self.controller.getNodeMap()
-        node_positions = {node: node.minimap_position for node in node_map.values()}
-        nx.draw(graph, pos = node_positions, with_labels=True, node_color='blue', node_size=10, font_size=10)
-        plt.gca().invert_yaxis() #invert y-axis so origin is top-left
-        plt.show()
 
     def _createMinimapCanvas(self, frame):
         """Build the minimap area at the frame's size, where the placeholder label stands, and return it. Called by
@@ -530,7 +476,7 @@ class MapleGUI:
         return self.minimap_canvas
 
     def _sayCaptureGaveUp(self, message):
-        """Outside a run, write once in the console box that the capture gave up (CAPRST241 C3, H156): the minimap area
+        """Outside a run, write once in the messages that the capture gave up (CAPRST241 C3, H156): the minimap area
         shows the short text, this one says what to do and why. During a run its own lines say it (`RunSession`), so a
         give-up first seen then waits until the run is not live."""
         if message != CAPTURE_GAVE_UP_TEXT or self._capture_gave_up_said:
@@ -538,7 +484,7 @@ class MapleGUI:
         if self.route_tab is not None and self.route_tab.isRunLive():
             return
         self._capture_gave_up_said = True
-        self._printToGUIConsole(capture_gave_up_line(self.sharedInfo))
+        self.note(capture_gave_up_line(self.sharedInfo), error=True)
 
     def _showNoFrameText(self, message):
         """Before the first frame the minimap area is the placeholder label (there is no picture to cover): it says the
@@ -560,6 +506,8 @@ class MapleGUI:
             # Read the reference under the lock and draw outside it: the lock is never held across a Tk call.
             # The vision thread stores a new array for every frame (`LostTracker.publish`, src/vision/minimap_follow.py), so the array read here is not mutated.
             frame, message = read_minimap(self.sharedInfo)
+            if frame is not None:
+                self.minimap_seen = True
             self._sayCaptureGaveUp(message)
             if frame is None:
                 self._showNoFrameText(message)

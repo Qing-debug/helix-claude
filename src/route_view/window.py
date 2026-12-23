@@ -47,12 +47,14 @@ from src.route_view.model import DEFAULT_SCALE, FRAMES_DIR, SCALES, RunModel, St
 # Copied, not imported (src.gui is forbidden, spec 5.8): map_editor.py:28, :40, :1029-1030, :1050-1056
 NODE_R = 3
 ORANGE_R = 2
+ADDED_R = 2  # a point Helix added to an outlined map: hollow, grey, no label
 RING_R = 5
 LABEL_FG = "white"
 BLUE_FILL, BLUE_LINE = "lightblue", "blue"
 ORANGE_FILL, ORANGE_LINE = "orange", "darkorange"
 RING = "yellow"
 ROUTE, CHARACTER, AIM, RECENT, DARK = "cyan", "red", "magenta", "gray60", "#202020"
+ADDED_LINE = "gray70"
 
 UNITS = ("event", "move", "leg")
 PANEL_WIDTH_PX = 450  # the side panel's fixed width: long lines wrap, the window does not jump from step to step
@@ -613,6 +615,10 @@ class RouteViewWindow:
         s = self.scale
         for mark in self.model.nodes:
             x, y = mark.pos[0] * s, mark.pos[1] * s
+            if mark.added:
+                r = ADDED_R * s
+                self.canvas.create_oval(x - r, y - r, x + r, y + r, fill="", outline=ADDED_LINE, width=1, tags="node")
+                continue
             r = (NODE_R if mark.blue else ORANGE_R) * s
             self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=BLUE_FILL if mark.blue else ORANGE_FILL,
                                     outline=BLUE_LINE if mark.blue else ORANGE_LINE, width=1, tags="node")

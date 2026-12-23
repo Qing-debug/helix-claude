@@ -8,6 +8,7 @@ from src.controller import map_csv
 from src.controller.csv_parser import CSVParser
 from src.controller.map_csv import EditorNode, write_editor_nodes
 from src.controller.map_format import (
+    read_outline_gaps,
     BOOL_FIELDS,
     HEADER,
     bool_from_cell,
@@ -68,3 +69,16 @@ def test_cell_encodings():
     assert pos_from_cell(pos_to_cell((12, 3))) == (12, 3)
     assert is_pos((1, 2)) and is_pos((True, 2))
     assert not any(is_pos(v) for v in ([1, 2], (1, 2, 3), (1.5, 2), (1,), "(1, 2)", None))
+
+
+@pytest.mark.parametrize("line,gaps,still_open", [
+    ("# minimap_size=130,100", set(), set()),
+    ("# outline_gaps=(86, 12)-(60, 16); (55, 50)-(100, 50)?", {((60, 16), (86, 12))}, {((55, 50), (100, 50))}),
+    ("# outline_gaps=(60, 16)-(86, 12);(55, 50)", None, set()),  # not a pair
+    ("# outline_gaps=(60, 16)-(87, 12)", None, set()),  # no point there
+])
+def test_the_outline_gaps_line(line, gaps, still_open):
+    read = read_outline_gaps(["nodetype", line], {(60, 16), (86, 12), (55, 50), (100, 50)})
+    assert (read.gaps, read.still_open) == (gaps if gaps is None else frozenset(gaps), frozenset(still_open))
+    assert (read.problem is None) == (gaps is not None)
+    assert gaps is not None or read.problem.startswith("line 2: ")

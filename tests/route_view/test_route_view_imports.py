@@ -17,8 +17,12 @@ BOUNDARIES = [
     "src.gui", "src.main", "src.vision", "src.rune_solver", "src.input.input_layer", "src.input.link",
     "src.input.actions", "src.input.timing", "src.input.harness", "src.route.walker", "src.route.walk",
     "src.route.session", "src.route.moves", "src.route.runtime", "src.route.sim",
+    "src.screen", "src.watch", "src.profile", "src.farm",  # the farm's packages (DES-B2b 2.9)
 ]
-LEAF_SOURCES = ["src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver"]
+LEAF_SOURCES = [
+    "src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver", "src.profile",
+    "src.screen", "src.watch", "src.farm",
+]
 # src.gui and src.main are not leaf sources since the Route tab hosts the view (spec 5.9)
 
 

@@ -15,7 +15,8 @@ Pure: it builds no `Node` or `EditorNode`, so importing or calling it never touc
 
 import ast
 import csv
-from collections.abc import Callable, Iterable, Mapping
+import re
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard
@@ -43,6 +44,11 @@ WALK_LINK_PX = 19
 # can make a link is decided where it is priced (`route_graph._edge_cost`, `down_options`).
 VERTICAL_LINK_PX = 23
 
+# The run folder's copy of every node the run's graph was built from, the points Helix added included (OUTLINE spec 1).
+# Its first line says how many of the last rows are added.
+MAP_USED = "map_used.csv"
+ADDED_COMMENT = "# helix_added="
+
 TRUE = "TRUE"
 FALSE = "FALSE"
 BOOL_CELLS = (TRUE, FALSE)
@@ -69,6 +75,36 @@ def is_pos(value: object) -> TypeGuard[tuple[int, int]]:
 
 def pos_to_cell(pos: tuple[int, int]) -> str:
     return f"({pos[0]}, {pos[1]})"
+
+
+class _RunNode(Protocol):
+    """A runtime `Node`, as far as `write_used_map` reads it."""
+    nodetype: str
+    minimap_position: tuple[int, int]
+    can_fall: bool
+    fall_dist_exceeds_vertical_tp: bool
+    is_left_platform_edge: bool
+    is_right_platform_edge: bool
+    added: bool
+
+
+def write_used_map(path: Path, nodes: Iterable[_RunNode]) -> None:
+    """Write `map_used.csv`: the rows in the order of `nodes`, added ones last. Raises `OSError`."""
+    ordered = sorted(nodes, key=lambda node: node.added)  # stable: the order holds, and the last N rows are the added
+    with open(path, "w", newline="") as file:
+        file.write(f"{ADDED_COMMENT}{sum(node.added for node in ordered)}\r\n")
+        writer = csv.writer(file)
+        writer.writerow(HEADER)
+        for node in ordered:
+            flags = (node.can_fall, node.fall_dist_exceeds_vertical_tp, node.is_left_platform_edge,
+                     node.is_right_platform_edge)
+            writer.writerow((node.nodetype, pos_to_cell(node.minimap_position), *map(bool_to_cell, flags)))
+
+
+def read_helix_added(lines: Iterable[str]) -> int | None:
+    """N of the `# helix_added=N` first line of a `map_used.csv`; None: the first line is not that."""
+    found = re.fullmatch(re.escape(ADDED_COMMENT) + r"(\d+)", next(iter(lines), "").strip())
+    return None if found is None else int(found[1])
 
 
 class _HasNodetype(Protocol):
@@ -104,6 +140,56 @@ class MapRow:
     fall_dist_exceeds_vertical_tp: bool
     is_left_platform_edge: bool
     is_right_platform_edge: bool
+
+
+_GAPS_KEY = "outline_gaps="
+_GAP_ENTRY = re.compile(r"\((\d+),\s*(\d+)\)\s*-\s*\((\d+),\s*(\d+)\)\s*(\??)")
+
+
+@dataclass(frozen=True)
+class OutlineGaps:
+    """The `# outline_gaps=` line of a map (OUTLINE spec 4): the pairs the person answered "gap" and the pairs still open
+    (entries with `?`), each pair left point first. `gaps` None: the line cannot be read, or it names a point the map
+    does not have; `problem` then says which line and how to fix it."""
+    gaps: frozenset[tuple[tuple[int, int], tuple[int, int]]] | None
+    still_open: frozenset[tuple[tuple[int, int], tuple[int, int]]]
+    problem: str | None = None
+
+
+def read_outline_gaps(lines: Iterable[str], positions: Collection[tuple[int, int]]) -> OutlineGaps:
+    """`positions`: the places of the map's nodes. No line reads as no answer."""
+    gaps: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    still_open: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    end = ("Fix it, or delete the line; then Helix asks about these places again (not between a left-end and a "
+           "right-end mark: it takes that as floor).")
+    for number, raw in enumerate(lines, start=1):
+        text = raw.strip()
+        if not is_comment(text) or not text[1:].strip().startswith(_GAPS_KEY):
+            continue
+        for entry in text[1:].strip()[len(_GAPS_KEY):].split(";"):
+            found = _GAP_ENTRY.fullmatch(entry.strip())
+            if found is None:
+                return OutlineGaps(None, frozenset(), f"line {number}: the \"# {_GAPS_KEY}\" line is '{text}'; it must "
+                                   f"be pairs of points like \"# {_GAPS_KEY}(60, 16)-(86, 12)\". {end}")
+            x1, y1, x2, y2 = (int(cell) for cell in found.groups()[:4])
+            left, right = sorted(((x1, y1), (x2, y2)))
+            for point in (left, right):
+                if point not in positions:
+                    return OutlineGaps(None, frozenset(), f"line {number}: the \"# {_GAPS_KEY}\" line names {point}, "
+                                       f"but this map has no point there. {end}")
+            (still_open if found.group(5) else gaps).add((left, right))
+    return OutlineGaps(frozenset(gaps), frozenset(still_open))
+
+
+def outline_gaps_line(
+    gaps: Iterable[tuple[tuple[int, int], tuple[int, int]]], still_open: Iterable[tuple[tuple[int, int], tuple[int, int]]],
+) -> str | None:
+    """The line `read_outline_gaps` reads, without its line end; None when there is no entry. The caller writes it by hand
+    like `# minimap_size=`: csv.writer would quote it."""
+    entries = sorted([(pair, "") for pair in gaps] + [(pair, "?") for pair in still_open])
+    if not entries:
+        return None
+    return f"# {_GAPS_KEY}" + ";".join(f"{left}-{right}{mark}" for (left, right), mark in entries)
 
 
 def is_comment(line: str) -> bool:

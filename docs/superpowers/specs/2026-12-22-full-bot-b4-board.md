@@ -252,7 +252,7 @@ The calls are those of the README's pairing section, which worked on 2026-10-22;
 
 ### 2.9 `SimLink`: which move is it
 
-`play` turns the steps into **presses**: `(key, down at tick, step index, up tick)`, in the order of the downs; a key never lifted counts as lifted at the end (as today). J, T, U = `keys.jump`, `keys.teleport`, `keys.up`; an entry that is `None` matches nothing.
+`play` turns the steps into **presses**: `(key, down at tick, step index, up tick)`, in the order of the downs; a schedule that `BleLink` does not send (too long, or against the shape rules of 2.2) gets the same Failure (`TOO_LONG` or `REJECTED`), and no time passes. J, T, U = `keys.jump`, `keys.teleport`, `keys.up`; an entry that is `None` matches nothing.
 
 | Presses, exactly these and in this order | Move |
 |---|---|

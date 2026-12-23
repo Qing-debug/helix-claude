@@ -1,14 +1,14 @@
 """Tests for one round of the rune trip, `RuneTrip._round` and its `RoundResult`, and for `TripResult.tries` in
 src/rune_solver/trip.py (full-bot spec DES-B5a 1.3, build unit U4a). The trip's own behaviour is test_trip.py's, whose
-rig these tests use: `make` puts scripted attempts in place of `solve.attempt` and `solve.read_outcome`, or runs the
+rig these tests use: `make` puts scripted attempts in place of `solve.attempt` and `RuneTrip._judge`, or runs the
 real two on `parts`. A `RoundResult` is what the loop around `_round` goes by, so each test also holds it against the
 round's record.
 """
 
 import pytest
-from rune_fakes import attempt_result, outcome_read
-from test_trip import (HANGING, IN, KEYS_1, OUT, POLL_NS, READ_1, ROPE_RUNE, ROPES, RUNE, RUNE_POS, UP_THERE, WAIT_NS, O,
-                       Rig, _ff2, make, real_parts, refused_parts, run, sighting, tried)
+from rune_fakes import RuneWorld, attempt_result, judged_as
+from test_trip import (FLOOR_RUNE, HANGING, IN, KEYS_1, OUT, POLL_NS, READ_1, ROPE_RUNE, ROPES, RUNE, RUNE_POS, UP_THERE,
+                       WAIT_NS, O, Rig, _ff2, make, real_parts, run, sighting, tried)
 
 from src.controller.rope_file import read_ropes
 from src.input.link import InputError
@@ -48,7 +48,7 @@ FAIL = tried(READ_1, KEYS_1, O.FAILED)
 NO_PANEL = attempt_result(O.NO_PANEL, t_space_ns=0)
 WRONG_COUNT = attempt_result(O.BAD_READ, t_space_ns=0, read=READ_1[:3], panel_xyxy=BOX)
 IGNORED = attempt_result(O.ARROWS_IGNORED, detail="arrow keys: rejected", t_space_ns=0, read=READ_1, panel_xyxy=BOX)
-CUT = (attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True), outcome_read(O.FAILED))
+CUT = (attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True), judged_as(O.FAILED))
 
 
 @pytest.mark.parametrize("entry, outcome, is_try, interact_sent, panel_opened, answer", [
@@ -97,7 +97,8 @@ def test_round_result_fields_with_nothing_read(rg, monkeypatch):
 ])
 def test_round_result_of_the_real_attempt(rg, monkeypatch, call, error, outcome, is_try, interact_sent, panel_opened):
     """The fields come from what the real `attempt` leaves in its `AttemptResult`, not only from scripted ones."""
-    rig = make(rg, monkeypatch, [IN], parts=refused_parts if call == "sequence" else real_parts)
+    rig = make(rg, monkeypatch, [IN], rune_pos=FLOOR_RUNE, parts=real_parts)
+    RuneWorld(rig.clock, FLOOR_RUNE, IN).enter(rig)
     rig.layer.fail_next[call] = [error]
     got, _ = one_round(rig)
     assert (got.outcome, got.is_try, got.interact_sent, got.panel_opened) == (outcome, is_try, interact_sent,

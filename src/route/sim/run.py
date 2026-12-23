@@ -13,7 +13,8 @@ report into six pass/fail checks, and `main` is the CLI:
 above the foot, the live teleport length, mob knockback and rope grabs (`REAL_GROUND_SIM`, `REAL_GROUND_NOISE`). It is
 for the FF2 map only: `--terrain` or another `--map` with it is a usage error (exit 2).
 
-With `out_dir` (`--out`) the run writes `legs.jsonl` and `laps.jsonl` (the leg log), `map.csv` and `steps.jsonl` (the
+With `out_dir` (`--out`) the run writes `legs.jsonl` and `laps.jsonl` (the leg log), `map.csv`, `map_used.csv` (the
+nodes of the run's graph) and `steps.jsonl` (the
 step log of the route view, plan task RV-3): `steps.jsonl` is the run header, the walker's events and a last `end`
 event. `observer` gives the same events to a caller that wants them without a folder.
 
@@ -54,7 +55,7 @@ import hashlib
 import io
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -65,20 +66,29 @@ from returns.result import Failure, Result, Success
 from src.classes.classes import CharacterClass, Kanna
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.controller.controller import BuildOutcome, MapleAgent
-from src.controller.map_format import HEADER, is_comment, pos_from_cell
+from src.controller.map_format import HEADER, MAP_USED, is_comment, pos_from_cell, write_used_map
 from src.controller.node import Node
 from src.controller.rope_file import read_ropes, rope_file_for
 from src.input.input_layer import InputLayer
 from src.input.protocol import Key
 from src.input.timing import TimingModel
+from src.route.leg_check import check_legs
 from src.route.leg_log import JsonlLegLog, LegOutcome, MemorySink
+from src.route.outline_notes import drawn_platforms, fill_numbers, leg_notes, platform_notes
 from src.route.params import MovementParams, params_of, validate, vertical_reach_px
 from src.route.planner import MoveKind
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.recovery import _LEG_TIMEOUT_S, _MarkingSink, _recovery, _rngs
-from src.route.sim.report import SimReport, _drop_only_edges_used, _known_cases, judge
+from src.route.sim.report import (
+    SimReport,
+    _drop_only_edges_used,
+    _known_cases,
+    _moves_missing,
+    _teleport_down_needed,
+    judge,
+)
 from src.route.sim.world import InjectedError, NoiseConfig, SimParams, SimWorld, load_terrain
 from src.route.step_log import MAP_COPY, STEPS_FILE, RunHeader, StepLog
 from src.route.walker import RouteWalker, RunSummary, StepObserver, WalkerConfig
@@ -100,8 +110,11 @@ REAL_GROUND_SIM = SimParams(dot_above_foot_px=3, side_teleport_extra_px=0.0)
 REAL_GROUND_NOISE = NoiseConfig(knockback_p=0.02, rope_grab_p=0.2)
 
 
-def _load_agent(csv_path: Path, character: CharacterClass, params: MovementParams) -> Result[MapleAgent, str]:
-    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
+def _load_agent(csv_path: Path, character: CharacterClass, params: MovementParams,
+                complete_outline: bool = True) -> Result[MapleAgent, str]:
+    reach, row_rule = fill_numbers(params, character)
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params), reach=reach,
+                       row_rule=row_rule, complete_outline=complete_outline)
     with contextlib.redirect_stdout(io.StringIO()):
         loaded = agent.loadMap(csv_path)
     if not is_successful(loaded):
@@ -141,7 +154,8 @@ def _load_shifted_agent(map_csv: Path, character: CharacterClass, params: Moveme
         with tempfile.TemporaryDirectory() as tmp:
             shifted = Path(tmp) / map_csv.name
             _write_offset_csv(map_csv, shifted, k, rng)
-            loaded = _load_agent(shifted, character, params)
+            # not filled: each node has its own offset and the copy has no rope file (OUTLINE spec 1)
+            loaded = _load_agent(shifted, character, params, complete_outline=False)
             csv_bytes = shifted.read_bytes()
     except OSError as err:
         return Failure(f"cannot read or write the node-offset copy of {map_csv}: {err}")
@@ -164,9 +178,10 @@ def _run_header(character: CharacterClass, params: MovementParams, rotation: Seq
 
 
 def _open_out_dir(out_dir: Path, map_csv: Path, shifted_bytes: bytes | None, character: CharacterClass,
-                  params: MovementParams, rotation: Sequence[Node]) -> Result[tuple[JsonlLegLog, StepLog], str]:
+                  params: MovementParams, rotation: Sequence[Node],
+                  nodes: Iterable[Node]) -> Result[tuple[JsonlLegLog, StepLog], str]:
     """Open the `--out` folder: a folder that already has `steps.jsonl` is refused before any file in it is touched,
-    then the leg log is opened, `map.csv` is written and the step log is started (its exclusive open of `steps.jsonl`
+    then the leg log is opened, `map.csv` and `map_used.csv` (`nodes`) are written and the step log is started (its exclusive open of `steps.jsonl`
     is the backstop of the check). On a `Failure` nothing stays open."""
     try:
         map_bytes = map_csv.read_bytes() if shifted_bytes is None else shifted_bytes
@@ -187,6 +202,11 @@ def _open_out_dir(out_dir: Path, map_csv: Path, shifted_bytes: bytes | None, cha
     except OSError as err:
         log.close()
         return Failure(f"cannot write {out_dir / MAP_COPY}: {err}")
+    try:
+        write_used_map(out_dir / MAP_USED, nodes)
+    except OSError as err:
+        log.close()
+        return Failure(f"cannot write {out_dir / MAP_USED}: {err}")
     step_log = StepLog()
     started = step_log.start(out_dir, header.unwrap())
     if not is_successful(started):
@@ -250,6 +270,12 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         return Failure(built.failure())
     rg = built.unwrap()
     rotation = tuple(agent.map_rotation_order)
+    legs_without_way = [(leg.from_stop, leg.to_stop) for leg in check_legs(rg, rotation, type(character).__name__)]
+    platforms = drawn_platforms(agent.completion, list(agent.outlined_nodes.values()))
+    name = type(character).__name__
+    for note in (*leg_notes(rg, rotation, legs_without_way, platforms, name),
+                 *platform_notes(rg, rotation, platforms, name)):
+        print(f"note: {note.text}", file=sys.stderr)  # spec 2 F5; a map the class can walk all of has none
 
     x0, y0 = csv_rotation[0]
     surface = sim_terrain.surface_below(x0, y0 - _START_RISE_PX)
@@ -265,7 +291,8 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
     log: JsonlLegLog | None = None
     step_log: StepLog | None = None
     if out_dir is not None:
-        opened = _open_out_dir(Path(out_dir), Path(map_csv), shifted_bytes, character, params, rotation)
+        opened = _open_out_dir(Path(out_dir), Path(map_csv), shifted_bytes, character, params, rotation,
+                               agent.node_map.values())
         if not is_successful(opened):
             return Failure(opened.failure())
         log, step_log = opened.unwrap()
@@ -319,6 +346,8 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         drop_only_edges=_drop_only_edges_used(rg, rotation),
         rope_grabs=world.rope_grabs,
         jump_offs=sum(m.kind == MoveKind.JUMP_OFF for m in entries),
+        teleport_down_needed=_teleport_down_needed(rg, rotation),
+        moves_missing=_moves_missing(rg, rotation, entries),
     ))
 
 
@@ -346,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Fossil Foundry 2 on its real ground, with the dot offset, the live teleport length "
                              "and mob knockback (FF2 only: not with --terrain or another --map)")
     parser.add_argument("--out", type=Path, default=None,
-                        help="write legs.jsonl, laps.jsonl, steps.jsonl and map.csv here "
+                        help="write legs.jsonl, laps.jsonl, steps.jsonl, map.csv and map_used.csv here "
                              "(a folder that has steps.jsonl is refused)")
     parser.add_argument("--known-case", type=_known_case, action="append", metavar="X1,Y1:X2,Y2",
                         help="a rotation leg that must be reached in every lap (repeatable)")
@@ -371,7 +400,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     report = result.unwrap()
     for f in fields(report):
-        print(f"{f.name}: {getattr(report, f.name)}")
+        if f.repr:  # the two that only the `abilities` line shows stay out, as out of the repr
+            print(f"{f.name}: {getattr(report, f.name)}")
     checks = judge(report, args.min_single_error_legs)
     for check in checks:
         print(f"{'PASS' if check.ok else 'FAIL'} {check.name}: {check.detail}")

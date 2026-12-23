@@ -77,7 +77,8 @@ def make_gui(monkeypatch):
 
 
 def _console(gui) -> str:
-    return gui.gui_console.get("1.0", "end")
+    """Every message the window's list holds, one per line and without the times (`MessageLog`)."""
+    return "".join(f"{message.text}\n" for message in gui.message_log.since(0)) + "\n"
 
 
 def test_setup_returns_at_once_without_a_minimap(make_gui):
@@ -159,7 +160,7 @@ def test_drawing_happens_outside_the_frame_lock(make_gui, monkeypatch):
     assert all(checked)
 
 
-@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter", "showPathToGoalNode",
+@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter",
                                     "_clearDrawnNodesOnGUIMinimap", "_openMapEditor"])
 def test_buttons_that_need_the_minimap_say_so_before_it_exists(make_gui, monkeypatch, button):
     gui, _, _ = make_gui()

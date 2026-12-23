@@ -22,6 +22,22 @@ camelCase package (root CLAUDE.md, "Naming"). Results, not exceptions (root, "Er
 
 `Node.node_id_counter` (node.py:8) is one global class counter, and every `Node(...)` and `CharacterNode(...)` takes the next value as its `uuid` (node.py:23, :62, :85): `uuid` is an int, not a UUID. The map editor's preview creates `Node`s too (`src/gui/CLAUDE.md`).
 
+## Outlined maps (outline.py, H213)
+
+- `complete(nodes, ropes, reach, ...)` works out in memory what an outlined map lacks for one class: floor points (F2), ways up and down (F0, F3), the open questions and notes. `mark_gap` says what a "No, a gap" writes. The rules are in `docs/superpowers/specs/2026-12-22-full-bot-outline.md`, section 2. Nothing calls it yet (unit O2). Pure; what the class can do comes in as arguments, because this package may not import `src.route`.
+- `WAY_NEAR_X_PX`, `END_MARGIN_PX` and `RowRule`'s defaults copy the walker's numbers; `test_the_numbers_are_the_walkers` compares them.
+- A pair over 19 px is not asked when the floor goes on flat (`level_px`) from one of its two points towards the other, unless it is in `still_open` (ADJ282); `mark_gap` puts every pair that was no floor before and that the marks of its "No" would make floor into `still_open`.
+- `PORTAL_PX` (10, H234) copies `farm/plan.py`'s `PORTAL_KEEP_X_PX`; the same test compares them.
+- `_way_from` repeats `route/terrain.py`'s `_vertical_links` for one node (nearest node above or below within 5 px, then the platform, the edge rule and floors between), and `_level_beside` repeats `_walk_links`. A change there must be made here too; `test_t7_random_maps` (slow) checks the filled map with the real `infer_terrain`.
+- An added point has to pass `_free`: no rope keep-out, no up move beside a portal (`_lifts_at_a_portal`, O1-D2, H236), it joins no two platforms (F4), and it does not become the nearest node in front of a way that stands. F2 plans the points of a floor between the ways already on it, so ways are placed first.
+- Of two nodes at one place the first counts; both are members of the platform.
+- The seam is `MapleAgent` (O2): `loadMap` keeps the file's nodes as `outlined_nodes` and reads the rope file (a bad one refuses the map) and the `# outline_gaps` line (`map_format.read_outline_gaps`); `setupAgent` (`_fillOutline`) rebuilds `node_map` as those nodes, then the added ones (`Node.added`, orange, no marks, never a stop), so his nodes win every tie and a change of class replaces only the added ones. `complete_outline=False` leaves the file's nodes alone (replay, the simulator's node-offset copy). `vertical_reach_px` shapes the path graph; `reach`, `row_rule` and `portals` shape the fill.
+- The editor's preview fills the same way (`filledOutline` in `src/gui/outline_panel.py`), and its panel is where an open pair is answered. `map_csv.write_editor_nodes(gaps=, still_open=)` writes the `# outline_gaps` line (`map_format.outline_gaps_line`), `read_editor_nodes` gives it as `metadata['outline_gaps']`. A line that can't be read, or that names a point the map lacks, refuses the file in the editor only; a run loads it with row 3 open.
+
+## Heights of the outline (outline_heights.py)
+
+`check_heights` says for each platform of the outline whether its points are on the floor line, from the minimap picture (`_from_picture`, H2) and from where the character stood (`_from_dot`, H1); `_judge` is the spec's table H3, row by row (`PlatformHeights.row`). Pure: it changes nothing and remembers nothing; the map editor acts on it. Traps: pass every platform even when one is due (`recognised` and row 4 need the others); the limits count from `HeightPoint.placed_y`, the person's place, never from where Helix moved the point, but `change` of an ASK counts from where the points stand now, because its text says `than your points here`; `uneven` picks the text of a HINT (H-s, not H-a); `AT_ONCE_PX = 0` turns every correction into a question. The limits of the picture were fixed before T8 ran: a wrong correction on a new map is reported, never tuned away. T8 (`tests/controller/test_outline_heights.py`) shifts the platforms of two real maps and wants 0 corrections that end more than 3 px off; every map with reads of the character adds a row to its `MAPS`.
+
 ## Other traps
 
 - `class Path(list)` (path_graph.py:10) shadows the name of `pathlib.Path`; don't import both unqualified into one module.

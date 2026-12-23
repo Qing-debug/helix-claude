@@ -7,6 +7,12 @@ down, records the minimap, then runs the walker. One `finally` does the cleanup 
 release_all, recorder, watcher, stop.json, step log, leg log, link.close, stop control close); a failing step prints
 `cleanup failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
 
+What a run says about its map (OUTLINE spec 3 and 5), as ordinary lines, never beside "Running." (H160): before the
+countdown, how many points were added to an outlined map and which places without an answer it takes as gaps
+(`start_lines`; no line for a map with neither); as the very last cleanup step, after the link is closed, one line per
+floor on which `legs.jsonl` shows her mostly 3 px or more above or below the map's line (`standing_hints`; only a run
+that had a leg log, and no line when the file cannot be read).
+
 Watching for other players (Feature D plan Task 6; PD194-D2 and PD194-D3 made provisionally): with a `make_watcher`
 (walk.py passes `src.watch.watcher.Watcher`; the simulator and `tools/route_tab_sim.py` pass none) the
 watcher is built and started right after the recorder thread, and closed by the cleanup step `watch` right after
@@ -38,8 +44,9 @@ Rulings this builds on top of the plan text:
 - H153 (failed legs; LEG237-D1 = A, LEG237-D2 = A): a leg that sent moves and then timed out is retried at the same
   stop (`WalkerConfig.failed_legs_stop=FAILED_LEGS_STOP`, the walker's rule); a leg that reaches its stop starts the
   count again, so a stop is tried at most 3 times. The third failed leg in a row ends the run with the walker's one end
-  line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `session.json`
-  records `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
+  line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `stop.json` then has
+  `stop`, the number of that stop counted from 1 (DES-B2b 2.1, every run), and `session.json` records
+  `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
   that lands after the walker's last stop-flag check on that third leg wins: `stop.json` reason `stopped`, exit 0
   (the end line has already printed).
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
@@ -85,11 +92,20 @@ Where the plan is silent:
 - `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62), the
   walker's leg timeout, the failed legs that stop the run (`failed_legs_stop`, H153), the bad-picture stop seconds
   (`bad_minimap_stop_s`) and `count_party` (the watcher's `count_party`, PD194-D1, H124: a party dot counts).
-- Every walk writes `map.csv` (a byte copy of the map), `minimap.png` (the first frame it waited for) and
+- Every walk writes `map.csv` (a byte copy of the map), `map_used.csv` (every node of the run's graph, the added
+  ones of an outlined map last), `minimap.png` (the first frame it waited for) and
   `steps.jsonl` (the step log, the walker's observer) once the stop control has started (spec 5.9 step 1).
 - A step-1 failure prints one line (`step log unavailable: ...; walking without the route view`) and walks on with
   no step log; the files that did write stay (RV3-D2 A, A1).
 - In the step log's `end` line, `code` is null when an exception leaves `run()`.
+
+The class and its moves (DES-B10): `RunSettings.character` is a key of `CLASS_TABLE`, and `RunSession(..., moves=)` takes
+what this character can do (None: the first row of its class); `_load_route` gets the moves only when they are given,
+because the tests replace it by two-argument functions. Right after the route has loaded, `leg_check.check_legs` asks
+the planner for every leg of the rotation, the one from the last stop back to the first included. A leg without a way
+refuses the run before the position source, the extras, the capture, the link and any key: one `error: ...` line per
+such leg (it names the class and both stops), `stop.json` reason `no_way` with the first line's text under `error`,
+exit 5. A route that does not load is exit 5 with no stop.json, as before.
 
 Every line the session prints goes through its `log` keyword (route tab H71, RDO110-D3 A): the default,
 `_print_line`, prints it as walk always has (an error line on stderr, the rest on stdout), so the CLI is unchanged; the
@@ -111,9 +127,29 @@ release_all and the `cleanup("after_logs")` steps right after the leg log, and `
 `_on_stop` calls `extras.on_stop()` first, every time it runs. A raise in `on_stop` or `cleanup` is one error line
 (`on_stop failed: extras: ...`, `cleanup failed: extras: ...`) and the run goes on, so the walker is still stopped
 and the cleanup still runs. `src/route` imports nothing from `src.rune_solver`: the seam's types are `src.route`'s.
+
+The farm run (DES-B2b 2.1; `src/route` imports nothing from `src.farm` either). The last seven members of `RunExtras`
+are for it, and two keywords of `RunSession`, both off by default. A rune run's seven change nothing; without extras
+`_NoFarm` has them, which changes nothing either.
+- `ready()` runs after the countdown and before `may_walk`, when nothing has asked for a stop: a `StopReport` as its
+  `Failure` ends the run with that code and reason. A stop that came meanwhile wins over the refusal: the check may
+  have failed because of it.
+- `stop_report(source)` is asked first wherever a stop becomes an exit code (the countdown's end, after `ready()`, after
+  the walk): its report wins over every other end, a crash included (whose text stays under `error`). The source is
+  read once, after `after_walk()`, so a cause that comes later cannot change the code. `stop.json` gets the report's
+  `detail`, the console the same sentence as an error line, and the `ended` event the report as `data`.
+- `body()` may give a callable that runs in place of `walker.run()` (reason `plan_done` when it returns with no stop).
+  The walker is not handed over then: `stop_now` would start a guard thread that ends only with `walker.run()`.
+- `ended(code, reason, source)` is called once when `prepare()` succeeded, after `link.close` (no key can reach the game
+  any more) and before `stop.close` (Ctrl+C is still caught), and before the `ended` event.
+- `gate_sends`: `InputLayer` asks `_ending()` before each send, so an action still in its reaction wait sends nothing
+  once a stop has been asked for, and `_FirstRelease` keeps the first release after the stop that the board confirmed
+  (`RunParts.trigger` and `.released`).
+- `use_stimulus=False` leaves out the reaction wait, which `InputLayer` waits on the real clock (the simulator).
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -142,15 +178,20 @@ from src.classes.classes import CharacterClass
 from src.classes.moves import MoveSet
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.controller.controller import BuildOutcome, MapleAgent
+from src.controller.map_format import MAP_USED, write_used_map
 from src.controller.node import Node
+from src.controller.outline import Completion
 from src.controller.path_graph import PathGraph
-from src.controller.rope_file import read_ropes, rope_file_for
-from src.input.input_layer import InputLayer, Link
-from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink
+from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
+from src.input.input_layer import InputError, InputLayer, Link
+from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink, SendReport
+from src.input.protocol import MoveKeys, Step
 from src.input.timing import TimingModel
 from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
+from src.route.leg_check import check_legs
+from src.route.outline_notes import drawn_platforms, fill_numbers, refusal_lines, standing_hints, start_lines
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -159,8 +200,11 @@ from src.route.route_graph import RouteGraph
 from src.route.step_log import MAP_COPY, SNAPSHOT, STEPS_FILE, RunHeader, StepLog
 from src.route.walker import (
     BetweenLegs,
+    BetweenMoves,
     Clock,
     FrameWaiter,
+    HookDid,
+    LapStep,
     PositionSource,
     RealClock,
     RouteWalker,
@@ -187,13 +231,15 @@ _SESSION = "session.json"
 _STOP = "stop.json"
 _FRAMES = "frames"
 # Every file a run writes into its folder, in the order the B19-D2 check reports the first one found (RV-9's step log,
-# map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
+# map copy and snapshot after the old ones, so the message for an old run folder is unchanged). `map_used.csv` is not
+# listed: no run leaves it in a folder without the files above.
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 # One line per "joined" or "left" (PD194-D3). Not in OUT_FILES: it is written only on a detection, and a folder holding
 # only this file is not a run's.
 PLAYERS_FILE = "players.jsonl"
 OTHER_PLAYER = "other_player"  # H164: the stop a "joined" asks for; its trigger source and stop.json's reason
+NO_WAY = "no_way"  # stop.json's reason for a map with a leg that the class has no way for (DES-B10); exit 5
 # the console line after "joined"'s own; it states the rule, so it is also true when the walk had already ended (H208)
 OTHER_PLAYER_STOP_LINE = "Helix ends the walk when another player is on this map, and lets go of the keys."
 _LINK_LOG = logging.getLogger("src.input.link")  # link.py's logger, by its name (the harness tools use it too)
@@ -214,7 +260,7 @@ _LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
 
 def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
     """The `error` text of stop.json for a run that ended because the minimap picture changed size (CAPRST241-D2). The
-    Route tab reads both sizes back out of it (`route_tab.endedText`, STATUS262-T1), so the two share this one wording."""
+    Route tab reads both sizes back out of it (`run_texts.endedText`, STATUS262-T1), so the two share this one wording."""
     return ("the minimap picture changed size during the run: "
             f"it was {was[0]}x{was[1]} pixels, it is now {now[0]}x{now[1]}")
 
@@ -293,6 +339,20 @@ class RunParts:
     clock: Clock
     shared: FrameHolder
     log: Callable[[str, bool], None]                            # the session's log: (text, error)
+    # the stop asked for, `(perf_counter_ns, source)`, as it is when called; any thread
+    trigger: Callable[[], tuple[int | None, str | None]] = lambda: (None, None)
+    # the first release after that stop that the board confirmed; None before it, and without `gate_sends`
+    released: Callable[[], SendReport | None] = lambda: None
+
+
+@dataclass(frozen=True)
+class StopReport:
+    """Why the extras ended the run: `code` is the exit code, `reason` goes into stop.json, `detail` is the sentence for
+    the user (H151)."""
+
+    code: int
+    reason: str
+    detail: str
 
 
 class RunExtras(Protocol):
@@ -338,13 +398,110 @@ class RunExtras(Protocol):
         ...
 
     def stop_keys(self) -> dict:
-        """Merged into `stop.json` by the cleanup's stop.json step."""
+        """Merged into `stop.json` by the cleanup's stop.json step. Also called on extras that were never prepared (a map
+        the class cannot walk ends the run before `prepare`); it must not raise, or `stop.json` is lost."""
         ...
 
     def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
         """Steps for `run_cleanup`: the `"after_keys"` ones go right after release_all, the `"after_logs"` ones right
-        after the leg log. A raise is logged and adds no steps."""
+        after the leg log. A raise is logged and adds no steps. Also called on extras that were never prepared."""
         ...
+
+    # The farm run's seven members (DES-B2b 2.1); a rune run's change nothing, and a plain walk has `_NoFarm`'s.
+
+    def move_keys(self) -> MoveKeys:
+        """The keys of this class's moves; asked when the `InputLayer` is built."""
+        ...
+
+    @property
+    def between_moves(self) -> Callable[[BetweenMoves], HookDid] | None:
+        """`WalkerConfig.between_moves`; read once, when the config is built."""
+        ...
+
+    @property
+    def next_rotation(self) -> Callable[[BetweenLegs], LapStep] | None:
+        """`WalkerConfig.next_rotation`; read once, when the config is built."""
+        ...
+
+    def ready(self) -> Result[None, StopReport]:
+        """After the countdown, before `may_walk`; not called once a stop has been asked for. It may send keys. A stop
+        meanwhile releases no key by itself (no walker has been handed over): from `on_stop()` until this returns the
+        extras repeat `layer.release_all()`, and this returns soon."""
+        ...
+
+    def body(self) -> Callable[[], None] | None:
+        """What runs in place of `walker.run()` (a measurement plan), or None for the walk. The callable also runs when a
+        stop came after the countdown's last check. As in `ready()`, the extras release the keys after a stop, until it
+        has returned."""
+        ...
+
+    def stop_report(self, trigger_source: str | None) -> StopReport | None:
+        """The report of the stop with this source, or None for a source that is not the extras' own."""
+        ...
+
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
+        """Once, when `prepare` had succeeded: after `link.close`, before `stop.close`. The reason and source are those
+        of stop.json; the reason is None when the run ended without one, and `(7, None, source)` means an exception
+        left `run()`."""
+        ...
+
+
+class _NoFarm:
+    """`RunExtras`' last seven members for a run without extras: each changes nothing."""
+
+    between_moves = None
+    next_rotation = None
+
+    def move_keys(self) -> MoveKeys:
+        return MoveKeys()
+
+    def ready(self) -> Result[None, StopReport]:
+        return Success(None)
+
+    def body(self) -> Callable[[], None] | None:
+        return None
+
+    def stop_report(self, trigger_source: str | None) -> StopReport | None:
+        return None
+
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
+        pass
+
+
+class _FirstRelease:
+    """The `Link` between a gated run's `InputLayer` and its link: it hands everything on and keeps the first release
+    sent after the stop that worked (DES-B2b 2.1). Nothing in it can hold up, change or lose a release: before the link's
+    call stands only `ending`, which waits for nothing; the lock is taken after the link has answered, for one
+    comparison. `play` runs on `run()`'s thread, `release_all` on any."""
+
+    def __init__(self, link: Link, ending: Callable[[], bool]) -> None:
+        self._link = link
+        self._ending = ending
+        self._lock = threading.Lock()
+        self._first: SendReport | None = None
+
+    def play(self, steps: Sequence[Step]) -> Result[SendReport, InputError]:
+        return self._link.play(steps)
+
+    def release_all(self) -> Result[SendReport, InputError]:
+        counts = self._ending()  # asked before the call: a release sent before the stop does not count
+        answer = self._link.release_all()
+        if counts:
+            with contextlib.suppress(Exception):
+                self._keep(answer)
+        return answer
+
+    def first(self) -> SendReport | None:
+        with self._lock:
+            return self._first
+
+    def _keep(self, answer: Result[SendReport, InputError]) -> None:
+        if not is_successful(answer):
+            return
+        report = answer.unwrap()
+        with self._lock:
+            if self._first is None or report.done_ns < self._first.done_ns:
+                self._first = report
 
 
 @dataclass(frozen=True)
@@ -361,10 +518,12 @@ class RunSettings:
 
 @dataclass(frozen=True)
 class RunEvent:
-    kind: Literal["status", "countdown", "running", "warning", "ended", "players"]
+    kind: Literal["status", "countdown", "running", "warning", "ended", "players", "farm", "rune"]
     text: str  # for "players": "" when nobody is there, else "Another player is on this map (since HH:MM:SS)."
     seconds_left: int | None = None
     code: int | None = None
+    # what a "farm" or "rune" event of the farm run's extras carries; for "ended" the `StopReport` that ended the run
+    data: object | None = None
 
 
 def new_out() -> Path:
@@ -410,7 +569,8 @@ class _LostLegSink:
     """Passes every record to `inner`. A leg that timed out with no move ends the run (B19-D1): after the record is
     written it triggers the stop control with `off_graph` or `no_position` and calls `walker.stop_now()` itself. A leg
     that timed out after it sent moves is a failed leg the walker tries again (H153): it asks `warn` for the `stuck`
-    warning (`RunSession._warn` keeps it to one per run and to the time after `running`)."""
+    warning (`RunSession._warn` keeps it to one per run and to the time after `running`). `last_leg` is the lap and leg
+    of the last record, whatever its outcome (for stop.json's `stop`)."""
 
     def __init__(self, inner: LegSink, log: Callable[[str, bool], None] = _print_line,
                  warn: Callable[[str, str], None] | None = None) -> None:
@@ -419,6 +579,7 @@ class _LostLegSink:
         self._warn = warn
         self._trigger: Callable[[str], None] | None = None
         self._stop_now: Callable[[], None] | None = None
+        self.last_leg: tuple[int, int] | None = None
 
     def arm(self, trigger: Callable[[str], None], stop_now: Callable[[], None]) -> None:
         """`trigger` is the stop control's `trigger`, `stop_now` the walker's; set once both exist."""
@@ -426,6 +587,7 @@ class _LostLegSink:
         self._stop_now = stop_now
 
     def write_leg(self, rec: LegRecord) -> Result[None, str]:
+        self.last_leg = (rec.lap, rec.leg)
         written = self._inner.write_leg(rec)
         if rec.outcome == LegOutcome.TIMED_OUT and not rec.moves:
             source = "off_graph" if rec.off_graph else "no_position"
@@ -476,23 +638,36 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
 
     node_map: Mapping[Hashable, Node]
     build_path_graph: Callable[[dict], Result[PathGraph, str]]
+    completion: Completion | None  # what the fill of an outlined map found
+    platforms: Sequence[Sequence[Node]]  # `completion.platforms` as nodes
+    gaps_read: bool  # False: the map's `# outline_gaps=` line could not be read
+    rope_marks: Sequence[RopeMark]  # the rope file's marks, for the hint at the end of the run
 
-    def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, node_map: Mapping[Hashable, Node],
-                build_path_graph: Callable[[dict], Result[PathGraph, str]]) -> "_Route":
+    def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, agent: MapleAgent) -> "_Route":
         route = super().__new__(cls, (rg, rotation, ropes))
-        route.node_map = node_map
-        route.build_path_graph = build_path_graph
+        route.node_map = agent.node_map
+        route.build_path_graph = agent.buildPathGraphFor
+        route.completion = agent.completion
+        route.platforms = drawn_platforms(agent.completion, list(agent.outlined_nodes.values()))
+        route.gaps_read = agent.outline_gaps is not None
+        route.rope_marks = agent.ropes
         return route
 
 
-def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None) -> Result[_Route, str]:
-    """The route of a run: `character` with `moves` (None = the first row of its class)."""
+def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None,
+                portals: Sequence[tuple[int, int]] = ()) -> Result[_Route, str]:
+    """The route of a run: `character` with `moves` (None = the first row of its class). An outlined map is filled in
+    for this run's numbers; `portals` (a farm run's) are places no added way may start beside."""
+    data = class_data_of(character)
+    if moves is None and data is None:  # `params_of` would give Kanna's reach without a word
+        return Failure(f"{type(character).__name__} has no entry in the class table")
     numbers = params_of(character) if moves is None else params_for(moves)
     if not is_successful(numbers):
-        data = class_data_of(character)
         return Failure(f"{type(character).__name__ if data is None else data.name}: {numbers.failure()}")
     params = numbers.unwrap()
-    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
+    reach, row_rule = fill_numbers(params, character)
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params), reach=reach,
+                       row_rule=row_rule, portals=portals)
     with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
         loaded = agent.loadMap(map_csv)
     if not is_successful(loaded):
@@ -509,8 +684,7 @@ def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None 
     roped = read_ropes(rope_file_for(map_csv))  # a bad rope file refuses the walk like a bad map (C11, H88)
     if not is_successful(roped):
         return Failure(roped.failure())
-    return Success(_Route(rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params), agent.node_map,
-                          agent.buildPathGraphFor))
+    return Success(_Route(rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params), agent))
 
 
 def _git_head() -> str | None:
@@ -526,13 +700,30 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _report_payload(report: StopReport, error: str | None = None) -> dict:
+    """The stop.json keys of a run that `report` ended; `error` is the text of a crash it won over."""
+    return {"reason": report.reason, "detail": report.detail, **({} if error is None else {"error": error})}
+
+
+def _failed_stop(last_leg: tuple[int, int] | None, stops: int) -> dict:
+    """stop.json's `stop` for a run that ended `unreached`: the number, from 1 and as the walker's end line counts, of
+    the stop the last leg led to. Lap 0 walks to stop 1; leg i of a later lap walks from stop i + 1 to the next one, the
+    last leg back to stop 1. No leg seen: no key."""
+    if last_leg is None:
+        return {}
+    lap, leg = last_leg
+    return {"stop": 1 if lap == 0 else (leg + 1) % stops + 1}
+
+
 def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _write_run_files(out: Path, map_path: Path, frame: np.ndarray | None, step_log: StepLog,
+def _write_run_files(out: Path, map_path: Path, node_map: Mapping[Hashable, Node], frame: np.ndarray | None,
+                     step_log: StepLog,
                      header: Callable[[str], RunHeader]) -> Result[None, str]:
-    """Spec 5.9 step 1 minus session.json (V7 step 4): `map.csv` (the bytes of `map_path`), then `minimap.png`
+    """Spec 5.9 step 1 minus session.json (V7 step 4): `map.csv` (the bytes of `map_path`), `map_used.csv` (the nodes of
+    `node_map`, the points added to an outlined map included), then `minimap.png`
     (`frame` is RGB, record_minimap.py:96; written to `minimap.png.tmp`, then `os.replace`), each tried even when the
     other failed, so one that writes stays (RV3-D2 A1); only when both wrote, `step_log.start(out, header(sha256 of
     the copied bytes))`. Every error joins the Failure with "; "; never raises."""
@@ -544,6 +735,10 @@ def _write_run_files(out: Path, map_path: Path, frame: np.ndarray | None, step_l
         sha = hashlib.sha256(data).hexdigest()
     except Exception as exc:
         errors.append(f"{MAP_COPY}: {type(exc).__name__}: {exc}")
+    try:
+        write_used_map(out / MAP_USED, node_map.values())
+    except Exception as exc:
+        errors.append(f"{MAP_USED}: {type(exc).__name__}: {exc}")
     try:
         if frame is None:  # only possible through the test seams
             errors.append("no first frame to save")
@@ -616,7 +811,9 @@ class RunSession:
                  may_walk: Callable[[], bool] | None = None,
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
                  log: Callable[[str, bool], None] = _print_line, extras: RunExtras | None = None,
-                 make_watcher: MakeWatcher | None = None) -> None:
+                 make_watcher: MakeWatcher | None = None, moves: MoveSet | None = None,
+                 gate_sends: bool = False, use_stimulus: bool = True,
+                 portals: Sequence[tuple[int, int]] = ()) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -631,7 +828,13 @@ class RunSession:
         self._sigint = sigint
         self._log = log  # every line the run prints, with its error flag (route tab H71, RDO110-D3 A)
         self._extras = extras  # Feature C's seam (R11); None: run() is exactly the walk's
+        self._farm = _NoFarm() if extras is None else extras  # who has the farm run's seven members
+        self._gate_sends = gate_sends      # no send once a stop has been asked for, and the first release after it kept
+        self._use_stimulus = use_stimulus  # WalkerConfig's: False where time is not the real clock's (the simulator)
+        self._report: StopReport | None = None  # the extras' report that ended the run
         self._make_watcher = make_watcher
+        self._moves = moves  # what the character can do (DES-B10); None: the first row of its class
+        self._portals = tuple(portals)  # a farm run's: no point added to an outlined map starts a way beside one
         self._players_unwritable = False  # a players.jsonl write failed; only the watcher's thread reads or sets it
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
@@ -671,6 +874,13 @@ class RunSession:
     def _flagged(self) -> bool:
         with self._stop_lock:
             return self._cancel is not None
+
+    def _ending(self) -> bool:
+        """A stop has been asked for: True from the moment of the trigger, so before the first `release_all`. Any thread;
+        plain reads without `_stop_lock`, because every release asks this too and must not wait for a lock. Not
+        `_stop_asked`: that is set only after `extras.on_stop()`, when the first release has already gone out."""
+        control = self._control
+        return self._cancel is not None or (control is not None and control.trigger_source is not None)
 
     def _error_line(self, text: str) -> None:
         """The `log` the walker, the step log, the stop control and `run_cleanup` get: the session's own, as an error."""
@@ -827,7 +1037,7 @@ class RunSession:
             text = f"the run stopped unexpectedly: {type(exc).__name__}: {exc}"
             raise
         finally:
-            self._on_event(RunEvent("ended", text, code=code))
+            self._on_event(RunEvent("ended", text, code=code, data=self._report))
 
     def _extras_steps(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
         """The extras' cleanup steps for `phase`, or none. Called while the cleanup builds its list, outside
@@ -846,13 +1056,17 @@ class RunSession:
         out = s.out
         shared = self._shared
         extras = self._extras
+        farm = self._farm
         code = 0
+        refused = 0  # what an early return without a stop.json returned, for `ended` (`code` is the step log's)
+        prepared = False  # `extras.prepare()` succeeded: only then is `ended` called
         link = layer = log = stop = walker = timer = rec_thread = rec_stop = None
         link_warnings: _LinkWarnings | None = None  # on the link's logger from before connect to the cleanup's end
         watcher: WatcherLike | None = None
         connected = stop_started = False
         stop_payload: dict | None = None
         run_log: tuple[StepLog, Clock] | None = None  # the step log and its clock, once step 1 started it
+        read_hints: Callable[[], list[str]] | None = None  # the end hint's lines, once the run has a leg log
         raised = False  # an exception is leaving run() (not one its caller is handling: sys.exc_info() would see that)
         try:
             # A stop() before StopControl.start() (the cancel flag) is checked after each step; it ends the run with
@@ -862,12 +1076,25 @@ class RunSession:
             # Keep this route load before the first event (the "status" below): its redirect_stdout must end before
             # the Tk thread can react to an event and start its own (the live view's RunModel.open), or the two
             # swaps overlap and stdout is left on a dead buffer (DBG115).
-            route = _load_route(s.map_csv, character)
+            if self._portals:
+                route = _load_route(s.map_csv, character, self._moves, self._portals)
+            elif self._moves is None:
+                route = _load_route(s.map_csv, character)
+            else:
+                route = _load_route(s.map_csv, character, self._moves)
             if not is_successful(route):
                 self._log(f"error: {route.failure()}", True)
                 return 5
             loaded = route.unwrap()
             rg, rotation, ropes = loaded
+            no_way = check_legs(rg, rotation, data.name)
+            if no_way:  # refused before capture, link and key: she would stand still on such a leg (DES-B10 2.6)
+                more = refusal_lines(rg, rotation, [(leg.from_stop, leg.to_stop) for leg in no_way], loaded.platforms,
+                                     loaded.completion, loaded.gaps_read, data.name)
+                for line in [leg.text for leg in no_way] + more:
+                    self._log(f"error: {line}", True)
+                stop_payload = {"reason": NO_WAY, "error": no_way[0].text}
+                return 5
             seed = s.seed if s.seed is not None else secrets.randbits(64)
             rng_timing, rng_planner = (np.random.default_rng(x) for x in np.random.SeedSequence(seed).spawn(2))
             positions = self._make_positions(shared)
@@ -875,10 +1102,11 @@ class RunSession:
                 self._log(f"error: {positions.failure()}", True)
                 return 5
             if extras is not None:  # C20a step 1: the rune models load here, before capture and the link
-                prepared = extras.prepare()
-                if not is_successful(prepared):
-                    self._log(f"error: {prepared.failure()}", True)
+                loaded_extras = extras.prepare()
+                if not is_successful(loaded_extras):
+                    self._log(f"error: {loaded_extras.failure()}", True)
                     return 5
+                prepared = True
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
@@ -888,10 +1116,12 @@ class RunSession:
             first = self._wait_first_frame(shared, FIRST_FRAME_S)
             if _capture_gave_up(shared):  # CAPRST241-D7: also when the wait ended early on it
                 self._log(f"error: {runtime.CAPTURE_GAVE_UP_TEXT}", True)
-                return 3
+                refused = 3
+                return refused
             if not is_successful(first):
                 self._log(f"error: no first frame: {first.failure()}", True)
-                return 3
+                refused = 3
+                return refused
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
@@ -900,7 +1130,8 @@ class RunSession:
             found = positions.read()
             if not is_successful(found):
                 self._log(f"error: character not found on the minimap: {found.failure()}", True)
-                return 3
+                refused = 3
+                return refused
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
@@ -912,29 +1143,37 @@ class RunSession:
             connect = link.connect()  # not interrupted: a stop() meanwhile takes effect when it returns
             if not is_successful(connect):
                 self._log(f"error: connect failed: {connect.failure()}", True)
-                return 4
+                refused = 4
+                return refused
             connected = True
-            layer = InputLayer(link, TimingModel(rng_timing))
+            kept = _FirstRelease(link, self._ending) if self._gate_sends else None
+            layer = InputLayer(link if kept is None else kept, TimingModel(rng_timing), farm.move_keys(),
+                               stopped=self._ending if self._gate_sends else None)
             if self._flagged():  # after `connected` and `layer`, so the cleanup releases the keys first
                 stop_payload = {"reason": "cancelled"}
                 return 0
             opened = JsonlLegLog.open(out)
             if not is_successful(opened):
                 self._log(f"error: {opened.failure()}", True)
-                return 2
+                refused = 2
+                return refused
             log = opened.unwrap()
+            read_hints = functools.partial(standing_hints, out / LEGS_FILE, rg.terrain.platforms, loaded.rope_marks,
+                                           rg.params.standing_band_px)
             if extras is not None:  # C20a step 2
-                ready = extras.open(out)
-                if not is_successful(ready):
-                    self._log(f"error: {ready.failure()}", True)
-                    return 2
+                opened_extras = extras.open(out)
+                if not is_successful(opened_extras):
+                    self._log(f"error: {opened_extras.failure()}", True)
+                    refused = 2
+                    return refused
             if self._flagged():
                 stop_payload = {"reason": "cancelled"}
                 return 0
             sink = _LostLegSink(log, self._log, self._warn)
-            config = WalkerConfig(use_stimulus=True, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
+            config = WalkerConfig(use_stimulus=self._use_stimulus, leg_timeout_s=LEG_TIMEOUT_S, max_laps=s.laps,
                                   between_legs=None if extras is None else extras.between_legs,
-                                  bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP)
+                                  bad_picture=BAD_PICTURE_STOP_S, failed_legs_stop=FAILED_LEGS_STOP,
+                                  between_moves=farm.between_moves, next_rotation=farm.next_rotation)
             clock = self._make_clock()
             if hasattr(positions, "on_capture"):  # a minimap source (H156); the simulator's has no capture
                 seen_down, seen_restarts = getattr(positions, "capture_seen", (None, 0))  # what the first read saw
@@ -954,7 +1193,9 @@ class RunSession:
                 extras.attach(RunParts(rg=rg, ropes=ropes, node_map=loaded.node_map,
                                        build_path_graph=loaded.build_path_graph, rng=rng_planner, config=config,
                                        wait_frame=wait_frame, walker=walker, layer=layer, positions=positions,
-                                       clock=clock, shared=shared, log=self._log))
+                                       clock=clock, shared=shared, log=self._log,
+                                       trigger=lambda: self._stop_stamp(self._control),
+                                       released=(lambda: None) if kept is None else kept.first))
             stop = self._make_stop(self._on_stop, log=self._error_line)
             sink.arm(stop.trigger, walker.stop_now)
             if self._flagged():
@@ -964,7 +1205,8 @@ class RunSession:
             started = stop.start(sigint=self._sigint)
             if not is_successful(started):
                 self._log(f"stop control failed: {started.failure()}", True)
-                return 9
+                refused = 9
+                return refused
             with self._stop_lock:  # the "started" bit; a stop() after the last flag check reaches the countdown
                 self._control = stop
                 if self._cancel is not None:
@@ -973,7 +1215,7 @@ class RunSession:
             # Spec 5.9 step 1 (V7 step 4); from here on the only returns are the cancel at the countdown's end and
             # `return code`.
             head = _git_head()
-            wrote = _write_run_files(out, s.map_csv, first_frame, step_log, lambda sha: RunHeader(
+            wrote = _write_run_files(out, s.map_csv, loaded.node_map, first_frame, step_log, lambda sha: RunHeader(
                 source="walk", clock="perf_counter_ns", map=MAP_COPY, map_sha256=sha, character=s.character,
                 params=asdict(rg.params), rotation=tuple(n.minimap_position for n in rotation), git_head=head,
                 wall_ns=time.time_ns(), perf_ns=clock.now_ns()))  # RV4-D2 A: read back to back, wall clock first
@@ -1003,7 +1245,12 @@ class RunSession:
             _write_json(out / _SESSION, walk_keys)
             if extras is not None:  # C20a step 7
                 extras.before_countdown()
-            self._log(f"Focus the game window. Starting in {s.countdown_s:g} s. F12 stops.", False)
+            for line in start_lines(loaded.completion, loaded.gaps_read, data.name):
+                self._log(line, False)
+            if self._gate_sends and s.countdown_s == 0:  # the farm run brings the game to the front itself, in ready()
+                self._log("Bringing the game to the front. F12 stops.", False)
+            else:
+                self._log(f"Focus the game window. Starting in {s.countdown_s:g} s. F12 stops.", False)
             remaining = s.countdown_s
             for left in range(math.ceil(s.countdown_s), 0, -1):
                 self._on_event(RunEvent("countdown", f"Starting in {left} s", seconds_left=left))
@@ -1012,11 +1259,24 @@ class RunSession:
                 remaining -= pause
                 if stop.trigger_source is not None:
                     break
+            if stop.trigger_source is None and not self._stop_asked_now():
+                answer = farm.ready()
+                # the source first, the answer second: a stop that came meanwhile wins over the refused check (B6a R6)
+                if stop.trigger_source is None and not self._stop_asked_now() and not is_successful(answer):
+                    self._report = answer.failure()
+                    stop_payload = _report_payload(self._report)
+                    code = self._report.code
+                    return code
             if stop.trigger_source is None and self._may_walk is not None and not self._may_walk():
                 stop.trigger("countdown_focus")  # section 9: the app still had the keyboard
             # The countdown's last check, also at 0 s (no step). `trigger_source` covers a trigger whose `on_stop` has
             # not run yet (the real stop control runs it later, on its worker); `_stop_asked_now` covers the reverse.
             if stop.trigger_source is not None or self._stop_asked_now():
+                self._report = farm.stop_report(self._stop_stamp(stop)[1])
+                if self._report is not None:
+                    stop_payload = _report_payload(self._report)
+                    code = self._report.code
+                    return code
                 stop_payload = {"reason": "cancelled"}  # stopped before the walk: no recorder, timer or walk
                 return 0
 
@@ -1041,15 +1301,23 @@ class RunSession:
 
             error: str | None = None
             summary: RunSummary | None = None
-            self._hand_over(walker)  # last, so an exception before walker.run() leaves no stop guard behind
+            body = farm.body()
+            if body is None:
+                self._hand_over(walker)  # last, so an exception before walker.run() leaves no stop guard behind
             try:
-                ran = walker.run()
+                if body is None:
+                    ran = walker.run()
+                else:  # not handed over: the guard that `stop_now` starts ends only with walker.run()
+                    body()
+                    ran = None
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 self._log(f"walk crashed: {error}", True)
                 code = 7
             else:
-                if is_successful(ran):
+                if ran is None:
+                    pass  # a body that returned; the mapping below asks for the source
+                elif is_successful(ran):
                     summary = ran.unwrap()
                 else:
                     error = str(ran.failure())
@@ -1061,9 +1329,15 @@ class RunSession:
             # C20a step 9: the extras' end (a rune trip's) is read only when the walk returned a summary
             end = extras.end_reason(summary) if extras is not None and summary is not None else None
             # Read once: a stop that lands on another thread while the end is worked out must not mix two ends (H164)
-            source = stop.trigger_source
-            if error is not None:
+            source = self._stop_stamp(stop)[1]
+            self._report = farm.stop_report(source)
+            if self._report is not None:  # the extras' own cause wins over every other end
+                stop_payload = _report_payload(self._report, error)
+                code = self._report.code
+            elif error is not None:
                 stop_payload = {"reason": "error", "error": error}
+            elif body is not None:
+                stop_payload = {"reason": "plan_done" if source is None else "stopped"}
             elif summary is not None and (summary.reason == "link_down" or end == "link_down"):
                 stop_payload = {"reason": "link_down"}
                 code = 1
@@ -1084,7 +1358,8 @@ class RunSession:
                 stop_payload = {"reason": OTHER_PLAYER}
                 code = 15
             elif summary is not None and summary.reason == "unreached" and not _user_stopped(source):
-                stop_payload = {"reason": "unreached"}  # H153: the third failed leg in a row (LEG237-D2 = A)
+                # H153: the third failed leg in a row (LEG237-D2 = A)
+                stop_payload = {"reason": "unreached", **_failed_stop(sink.last_leg, len(rotation))}
                 code = 13  # the walker's end line is the console line; this adds none
             elif summary is not None and source in _LOST_SOURCES:
                 stop_payload = {"reason": source}
@@ -1097,7 +1372,9 @@ class RunSession:
                 # `unreached` (LEG238-L1R f-4): the run ends as stopped, exit 0
                 stop_payload = {"reason": "stopped" if summary.reason == "unreached" else summary.reason}
                 code = 0
-            if stop_payload is not None and stop_payload["reason"] == "bad_minimap" and self._capture[0] is not None:
+            # A report's own words stay as they are; the two lines below are about the walker's `bad_minimap` end
+            walker_bad = self._report is None and stop_payload is not None and stop_payload["reason"] == "bad_minimap"
+            if walker_bad and self._capture[0] is not None:
                 # H156, CAPRST241-D1 = A: the 10 s rule fired while the capture was down, as the walker's source last
                 # saw it. Exit 12 stays; stop.json names the capture and its error.
                 self._log(f"screen capture: it stopped working ({self._capture[0]}) and was still not working when "
@@ -1106,7 +1383,7 @@ class RunSession:
                           "and start it again.", True)
                 stop_payload = {"reason": "capture_broken", "error": self._capture[0]}
             size_changed = getattr(positions, "size_changed", None)  # CAPRST241-D2: the source's, as its last read saw
-            if stop_payload is not None and stop_payload["reason"] == "bad_minimap" and size_changed is not None:
+            if walker_bad and self._capture[0] is None and size_changed is not None:
                 (was_w, was_h), (now_w, now_h) = size_changed
                 self._log(f"minimap problem: the minimap picture changed size during the run (it was {was_w}x{was_h} "
                           f"pixels, it is now {now_w}x{now_h}), and the map's positions are measured on the old size. "
@@ -1140,6 +1417,8 @@ class RunSession:
                     extra = {} if self._extras is None else self._extras.stop_keys()  # C20a step 10
                     _write_json(out / _STOP, {**payload, **extra, "trigger_ns": trigger_ns, "trigger_source": source})
                     self._log(f"stopped: {payload['reason']}" + (f" ({source})" if source is not None else ""), False)
+                    if payload.get("detail"):
+                        self._log(payload["detail"], True)
                 steps.append(("stop.json", write_stop))
             if run_log is not None:  # on the walker's thread, after run() returned (RV-2: calls racing close are dropped)
                 def end_step_log(sl: StepLog = run_log[0], clk: Clock = run_log[1], payload: dict | None = stop_payload,
@@ -1154,8 +1433,22 @@ class RunSession:
             steps += self._extras_steps("after_logs")  # C20a step 10; none without extras
             if link is not None:
                 steps.append(("link.close", link.close))
+            if prepared and extras is not None:  # after link.close: no key can reach the game while it looks
+                def end_farm(sc: runtime.StopControl | None = stop) -> None:
+                    if raised:
+                        farm.ended(7, None, self._stop_stamp(sc)[1])
+                    elif self._stopped is not None:
+                        farm.ended(code, *self._stopped)
+                    else:  # an early return without a stop.json
+                        farm.ended(refused, None, self._stop_stamp(sc)[1])
+                steps.append(("extras.ended", end_farm))
             if stop_started and stop is not None:
                 steps.append(("stop.close", stop.close))
+            if read_hints is not None:  # last: it reads the whole leg log, after no key can be sent any more
+                def say_hints(read: Callable[[], list[str]] = read_hints) -> None:
+                    for line in read():
+                        self._log(line, False)
+                steps.append(("standing_hints", say_hints))
             try:  # run_cleanup re-raises a held KeyboardInterrupt after every step ran (plan B19 cleanup)
                 runtime.run_cleanup(steps, log=self._error_line)
             finally:  # last, after link.close (its "disconnect failed" still gets a line), also when that re-raises

@@ -110,7 +110,7 @@ All on route-run. A receiver that raises there would stop the run, so `FarmExtra
 ```python
 class Phase(Enum): NEW; READY; WALK; BODY; OVER       # written on route-run only
 class FarmExtras:                                     # one per run; implements RunExtras
-    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, parts: FarmParts, on_event, say
+    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, measurement | None, parts: FarmParts, on_event, say, seed; as built it, FarmSettings, FarmParts and MeasureParts live in extras.py and there is no Phase
     def bind(self, stop: Callable[[str], None]) -> None    # RunSession.stop; make_farm_session calls it beside SafetyMonitor.bind
 ```
 
@@ -121,12 +121,12 @@ class FarmExtras:                                     # one per run; implements 
 | `open(out)` | `log.open(out)`, `rune.open(out)` | exit 2 |
 | `between_moves`, `next_rotation` (properties) | give `FarmExtras`' own bound methods: engine there → hand over; none → `NOTHING` / `GO_ON`. `between_moves` first looks at the rune watch (below) | |
 | `attach(parts)` | keep the parts; `safety.use_clock(parts.clock.now_ns)`; build `WatchRules`, `HudWatch`, `PictureRecorder(hud, out / "pictures", say)`, `HumanInputWatch(safety, log=parts.log)`, the player `Watcher`, `FocusKeeper(layer, hud, rules, positions, stop.is_set, board_events=human.board_events, clock=parts.clock, log=parts.log)` (so `human` is made before it), `ReleaseGuard(layer.release_all, lambda text: parts.log(text, True))`; `rune.attach(parts)`. Starts nothing | a raise is a wiring fault and leaves the run as a crash, before F12 is on and before any key |
-| `session_keys()` | the rune's keys and one key `farm` (B9 S2, accepted): `class_key`, `profile` (the file as read), `farm_file`, `farm_file_sha256`, `solve_runes` (as it counts in this run), `after_rune_wait_s`, `unattended`, `measurement` (S8; `null` without a plan), `kit`: per id `kind`, `key`, `lock_ms`, `lock_measured` (= `skill.skill.lock_ms is not None`), `cooldown_s`, `duration_s`, `needs`, with the final values of `ActiveSkill` | never raises |
+| `session_keys()` | the rune's keys and one key `farm` (B9 S2, accepted): `class_key`, `profile` (the file as read), `farm_file`, `farm_file_sha256`, `solve_runes` (as it counts in this run), `after_rune_wait_s`, `unattended`, `focus` (as it counts in this run), `watched` (the opposite of `unattended`), `measurement` (S8; `null` without a plan), `kit`: per id `kind`, `key`, `lock_ms`, `lock_measured` (= `skill.skill.lock_ms is not None`), `cooldown_s`, `duration_s`, `needs`, with the final values of `ActiveSkill` | never raises |
 | `before_countdown()` | `rune.before_countdown()`, then `hud.start()`, `recorder.start()`, `human.start()`, `players.start()`, each in its own `try`. A `Failure` of `human.start()` needs nothing from us (it holds `WATCH_DEAD` itself, B6b). A `Failure` or exception of hud or players, or an exception of human → `rules.on_watch_error(<watch>, text)`, so `arm()` refuses in step 11c with 29. A recorder that does not start is one log line. A `rune.before_countdown()` that raises is kept as the rune watch's fault (below) | none |
 | `ready()` | §2.4 | its `StopReport` |
 | `body()` | `None`, or with a plan a function that runs `plan(MeasureParts(parts, kit, hud, log, engine.before_key, self.link_failed))` inside the release guard. Last field of `MeasureParts`: `link_failed: Callable[[str], None]   # the board refused three keys in a row or the link is gone: ends the run with 1, link_down; then return at once` (B9 S10) | |
 | `between_legs(ev)` | the look at the rune watch (below), then `engine.between_legs(ev)` | |
-| `on_stop()` | `_stop.set()`; `rune.on_stop()`; `guard.stop()`. Nothing else: it must not stop `HudWatch`, which the final look needs | |
+| `on_stop()` | `_stop.set()`; `guard.stop()`; `rune.on_stop()` (last: when it raises, the keys are being let go already). Nothing else: it must not stop `HudWatch`, which the final look needs | |
 | `after_walk()` | `safety.disarm()`; the last look at the rune watch, without the event; `rune.after_walk()`; phase `OVER` | never raises |
 | `end_reason(summary)` | `rune.end_reason(summary)` or `None` without a rune object | |
 | `stop_report(source)` | `None` source → `None`. `"link_down"` with `_link_text` set → `StopReport(1, "link_down", text)`. `safety.first()` when its reason equals the source. Else `None`. Keeps the `detail` it gave for `ended` | never raises |
@@ -160,24 +160,31 @@ class ReleaseGuard:
         self._done: threading.Event | None = None; self._thread: threading.Thread | None = None    # _done is set = a phase is open
     def __enter__(self) -> None:                     # route-run
         with self._lock:
-            self._done = threading.Event()           # a new one per phase: a cleared old one could wake a thread of the phase before
-            if self._stopped: self._begin()
+            done = threading.Event()                 # a new one per phase: a cleared old one could wake a thread of the phase before
+            if self._stopped: self._begin(done)
+            self._done = done                        # last: a start that raised leaves no open phase behind
     def stop(self) -> None:                          # any thread, returns at once, may be called often
         with self._lock:
             self._stopped = True
-            if self._done is not None: self._begin()
+            if self._done is not None: self._begin(self._done)
     def __exit__(self, *exc: object) -> None:        # route-run
         with self._lock:
             done, thread = self._done, self._thread; self._done = self._thread = None
         if done is not None: done.set()
         if thread is not None: thread.join(1.0)      # 0.8 s is the longest release; the cleanup's release_all follows in any case
-    def _begin(self) -> None:                        # under the lock
-        if self._thread is None and self._done is not None:
-            self._thread = threading.Thread(target=self._loop, args=(self._done,), name="farm-release", daemon=True); self._thread.start()
+    def _begin(self, done: threading.Event) -> None: # under the lock
+        if self._thread is None:
+            thread = threading.Thread(target=self._loop, args=(done,), name="farm-release", daemon=True); thread.start()
+            self._thread = thread                    # only a thread that runs: a start that raised is tried again at the next stop
     def _loop(self, done: threading.Event) -> None:
+        said = ""
         while True:
             try: self._release()
-            except Exception as exc: self._log(f"releasing the keys failed: {type(exc).__name__}: {exc}")
+            except Exception as exc:
+                text = f"releasing the keys failed: {type(exc).__name__}: {exc}"
+                if text != said:                     # an equal text once, not 20 lines a second
+                    said = text
+                    with contextlib.suppress(Exception): self._log(text)    # a log that raises must not end the releases
             if done.wait(self._period_s): return
 ```
 
@@ -191,7 +198,7 @@ self._phase = READY
 with guard:
     checked = run_start_checks(StartParts(run=parts, farm_file, kit, hud, safety, focus, focus_mode=profile.focus, class_key, moves,
                                           measuring=plan is not None, unattended, stopped=_stop.is_set,
-                                          idle_seconds=FarmParts' or the real one, needs_mp=profile.mp_key is not None))      # steps a to e; the first key goes out in e
+                                          idle_seconds=FarmParts' or the real one, needs_mp=data.mp and profile.mp_key is not None))      # steps a to e; the first key goes out in e
     Failure -> remember its detail, return it
     for line in farm_notes(plan, rg, kit): say(line)
     engine = FarmEngine.make(EngineParts(..., measuring=plan is not None))      # measuring: forgotten, no potion is ever drunk in a plan
@@ -209,13 +216,13 @@ with guard:
 
 In this order; every step may answer `Failure[str]`, nothing is started and no file written:
 1. `load_profile(settings.profile)`; `data = CLASS_TABLE[profile.class_key]`; `moves_for(data, profile.level, profile.move_numbers)`; `kit_for(data.kit, profile)`.
-2. `settings.farm_file.resolve() == farm_path_for(settings.map_csv, profile.class_key).resolve()`, else "the farm file of this map and class is <path>". Reason: `load_farm_file` finds its CSV beside itself (B8), so another folder or stem would check another map than the one she walks.
+2. `settings.farm_file.resolve() == farm_path_for(settings.map_csv, profile.class_key).resolve()`, else "the farm file of this map and class is <path>". Reason: `load_farm_file` finds its CSV beside itself (B8), so another folder or stem would check another map than the one she walks. Then `read_farm_file` for the plan's portals, which go into `RunSession(portals=)` (outline spec, "Portals"); a farm file that is missing or unreadable is refused here already.
 3. `runtime.check_out(settings.out, session.OUT_FILES + (ATTEMPTS_FILE, "farm.jsonl", "farm_summary.json"))`.
 4. Layout. 5. `capture_running=False` → `shared.screen_period_s = SCREEN_PERIOD_S`. Then, in both cases, `shared.screen_period_s is None` → "the picture of the whole game is switched off, so a farm run cannot start" (C4). In the simulator the holder sets 0.2.
 6. `FarmLog()`, `SafetyMonitor(log, state_dir)`, the rune object: `None` without runes and with a plan; else `(parts.rune or farm_rune_extras)(trips)` with `trips = settings.out / "runes"`. `farm_rune_extras` is imported from `src.rune_solver.run` inside the function, and only when runes are on and `parts.rune` is `None`, because the import loads the solver (B5b W3). Until B5b's V4 it is F1's stub, which raises `NotImplementedError`; that becomes `Failure("this version cannot solve runes yet; set solve_runes to false in the profile")`, exit 5 before anything starts. So farming without runes can be built and tried first, and a run with runes switched on never farms on silently without them. V4 takes this catch out with the stub. The pictures of a run lie with the run, and step 3 has already refused a folder that holds an earlier one. A plan's `out` may lie anywhere `check_out` allows, so also in `data/farm/measure/`. `capture_running=True` → `rune.use_running_capture()`.
 7. `RunSettings(map_csv, character=class_key, laps, minutes = settings.minutes or profile.minutes, countdown_s = 0 when profile.focus == "auto" else settings.countdown_s, seed, out)`.
    `FarmSettings` gets the last field `count_party: bool = True` (B7, accepted; H124); it goes into `RunSettings.count_party` (so into `session.json`) and into the player `Watcher`.
-8. `RunSession(run_settings, shared, on_event=, log=, extras=extras, moves=moves, gate_sends=True, start_capture=<below>, **session_args)`; `make_watcher` stays `None`.
+8. `RunSession(run_settings, shared, on_event=, log=, extras=extras, moves=moves, gate_sends=True, start_capture=<below>, make_watcher=None, **session_args)`. An unattended run with neither a limit nor an attack is refused before this: the engine's `NO_EXP` is off without an attack, so nothing would end it. So are minutes that are not above 0 or above what a `Timer` can count (49 days), NaN too: with them there would be no time limit.
 9. `safety.bind(session.stop)`, `extras.bind(session.stop)`.
 
 `start_capture`: `None` when the capture runs; else `rune.start_capture`, or `runtime.start_capture` without a rune object. `session_args` is open for every other keyword of `RunSession`: the app passes `may_walk` and `sigint=False` (B7, accepted), the command line `sigint=True`, the simulator the seams of §2.8. One that names `start_capture`, `extras`, `moves`, `gate_sends` or `make_watcher` is a `TypeError` of Python's own (given twice): no check of ours.
@@ -260,7 +267,7 @@ No lock is held while calling `session.stop`: `ReleaseGuard._lock` is taken insi
 | `farm.jsonl` cannot be written | one line, the run goes on; `open` failing at the start is exit 2 |
 | `needs_look.json` cannot be written | `mark_running` fails: exit 5. At the end: the file stays "running" and blocks |
 
-**Command line.** `python -m src.farm.run --map <csv> --profile <file> [--laps N] [--minutes M] [--seed S] [--out DIR] --looked-at <time.time() value>`: `unattended=True` always, `SharedFrame()`, `capture_running=False`, `sigint=True`, `log` = the session's print. Usage 2, not elevated 11 (as `walk.py`), `Failure` of `make_farm_session` 5 with one `error:` line. Default `out`: `data/farm/runs/<UTC stamp>`.
+**Command line.** `python -m src.farm.run --map <csv> --profile <file> [--laps N] [--minutes M] [--seed S] [--out DIR] (--looked-at <time.time() value> | --watched)`: exactly one of the two. `--looked-at` → `unattended=True`; `--watched` (PATH293-D1: a person sits at the PC and watches the run until it ends) → `unattended=False`, `looked_at=None`, so exactly the start checks of an attended run (B6b 2.3, 2.4) and every watch as always, and `focus="manual"` whatever the profile says: the person clicks the game during the countdown, no Alt+Tab goes out, one printed line says so. The help text of `--watched` ends with (ADJ294, H249): "You watch this run from the PC. Helix knows the game's bot test (Lie Detector) only from two pictures of other players. If yours looks different, Helix may not notice it and goes on pressing keys. If you see such a window, press F12." `SharedFrame()`, `capture_running=False`, `sigint=True`, `log` = the session's print. Usage 2, not elevated 11 (as `walk.py`), `Failure` of `make_farm_session` 5 with one `error:` line, an exception that leaves the run 7. Default `out`: `data/farm/runs/<UTC stamp>` in the main checkout (`STATE_DIR / "runs"`).
 
 ### 2.8 The farm simulator (`src/farm/sim/`)
 
@@ -297,14 +304,16 @@ A whole `RunSession` from `make_farm_session` on virtual time, no board, no key,
 | e. ends | one script per cause and per other end of B2a §2.9: exit code, `stop.json`, needs-a-look file; 0 schedules that start after the stop; one `release` line with the right source and `after_ms` of 0 or more when a trigger ended the run after `ready()` began, else none |
 | f. order | potion before rune before cast at one decision point where all three are due; a rune at least one whole round after the last visit |
 
+As built (F5, F6): a picture's state reaches the farm 60 ms after the picture; `SimPlayers` says "joined" only after the player was seen for 2 s, so that stop comes 2 to 2.5 s after `other_player = True`. Check a leaves out the stops whose `face` is `None`; check e counts a schedule with `sent_ns >= trigger_ns`. `SimLink` cannot play Alt+Tab, so the script `no_focus` uses `focus="manual"`. The command has `--terrain` and `--out` too. Check 0 also fails when more than 60 s [first value] lie between two reached stops, before the first or after the last one (`LONGEST_LEG_S`; the longest in 72 runs of 30 minutes on three maps, knockbacks included, was 12.8 s [M, MERGE11]): a leg that never ends shows in nothing else when the class only walks. Check e also asks when the stop came, in seconds after the event at 60 s (`End.between_s`): `died` and `human_input` 0 to 1, `focus_lost` 0 to 1.5, `unknown_window` 0 to 2, `other_player` 0 to 3, `watch_dead` 0 to 4, `supplies` 0 to 10, `hud_unreadable` and `no_picture` 9 to 11 (at 12 the engine's own limit gives the same exit code), `no_exp` 100 to 125; the other scripts have no such window. Check a is "not asked" when no stop of the farm file has a `face`. `link_down` and `order` are judged rightly only with seed 1, which the tests use: with seeds 4, 5 and 8 the engine finds the dead board before the walker does, so a `release` line with the source `link_down` is there and check e fails it, and with 2, 4 and 8 no potion and rune come due at one stop [M, MERGE11].
+
 It cannot show: real locks, reaches, EXP, picture reading, Alt+Tab. Those are M1, M2, M6, M7, M9 to M12.
 
 ### 2.9 Import contracts
 
 The table of §2.5 is the text. How it is built:
-- `forbidden` contracts, one block each, names as in the table: `j screen is a leaf`, `k profile is low`, `l farm not gui/main/vision`, `m vision reaches only screen.types`, `n route not screen`, `o rune_solver not screen/watch`, `p gui reaches farm only through three modules`. `l`, `n`, `o`, `p` have `allow_indirect_imports = true`; `l` has `ignore_imports = ["src.farm.plan -> src.controller.node"]`. `l` also has `unmatched_ignore_imports_alerting = "warn"`, because the ignored import comes only with B8's `plan.py`; without it `lint-imports` ends with an error and checks nothing (run by DES-B2R with import-linter 2.15: with it 19 kept, 0 broken, 1 warning).
+- `forbidden` contracts, one block each, names as in the table: `j screen is a leaf`, `k profile is low`, `l farm not gui/main/vision`, `m vision reaches only screen.types`, `n route not screen`, `o rune_solver not screen/watch`, `p gui reaches farm only through four modules`. `l`, `n`, `o`, `p` have `allow_indirect_imports = true`; `l` has `ignore_imports = ["src.farm.plan -> src.controller.node"]`. `l` has no `unmatched_ignore_imports_alerting`: B8's `plan.py` with the ignored import is in, and if that import ever goes, `lint-imports` ends with an error.
 - `a`, `b`, `c` get the four new packages, `g` and `h` get `src.farm` and `src.profile`, "route_view boundaries" gets all four, and "route_view is a leaf" gets all four as sources. `i watch is low` exists on `p2-bot` and gets `src.classes`, `src.farm`, `src.screen`, `src.profile`.
-- `lint-imports` fails on a contract that names a module that does not exist. So each entry comes with its module: B1a adds `j` and `m`, B3 `k`, F2 the rest. Contracts `m` and `p` list modules one by one: a new module in `src/screen/` or `src/farm/` must be added there, and F2 writes a test that compares both lists with the folders.
+- `lint-imports` fails on a contract that names a module that does not exist. So each entry comes with its module: B1a adds `j` and `m`, B3 `k`, F2 the rest. Contracts `k` (`src.input`) and `p` list modules one by one: a new module in `src/input/` or `src/farm/` must be added there, and `tests/test_farm_import_lists.py` compares both lists with the folders. `m` forbids `src.screen` whole with two exceptions, so it needs no list.
 
 ### 2.10 Another class
 
@@ -523,7 +532,7 @@ Done: these and every old session, rune-run and walk test pass; both simulator c
 
 **F2. Contracts and `ReleaseGuard` (~50k). Subtle: threads.** `pyproject.toml`, `tests/test_farm_import_lists.py`, `src/farm/extras.py` with only `ReleaseGuard`. Fails before: an import of `src.gui` from `src/farm/` is not caught. Tests of the guard:
 - `test_first_release_within_20_ms_of_stop`; `test_repeats_until_the_phase_ends`; `test_stop_before_the_phase_releases_at_its_start`; `test_stop_returns_at_once_while_a_release_hangs`; `test_second_phase_does_not_wake_the_first_thread`; `test_release_that_raises_goes_on`.
-Done: `lint-imports` 0 broken (one warning until B8's `plan.py` is in); one planted wrong import per new contract breaks it.
+Done: `lint-imports` 0 broken; one planted wrong import per new contract breaks it.
 
 **F3. `FarmExtras` (~95k). Subtle: threads, stop, evidence of the end.** `extras.py`; `ReleaseRecord` and `RuneWatchRecord` in `records.py` when E1 has not put them there. Stand-ins: fakes with the §4.11 signatures in `tests/farm/fakes.py`. Tests first:
 - `test_prepare_marks_running_last`; `test_a_refused_prepare_leaves_no_file`; `test_unattended_without_all_five_proof_parts_is_refused`; `test_needs_mp_follows_the_mp_key`; `test_wrong_rune_number_is_refused` and `test_wrong_rune_name_is_refused` (exit 5 with the field's name, not a crash).

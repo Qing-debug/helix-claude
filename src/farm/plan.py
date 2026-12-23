@@ -10,7 +10,10 @@ Positions are minimap pixels. Stops are counted from 0 in the file and from 1 in
 
 Every refusal is one message that names the file and says how to fix it. `load_farm_file` is for a run: it also checks
 that the map CSV beside the file is the one the plan was made for and that the plan's stops are the map's blue nodes.
-`read_farm_file` checks the file alone and is for `restamp`'s callers only."""
+`read_farm_file` checks the file alone and is for `restamp`'s callers only.
+
+Before a run, `validate_farm` (DES-B8 §2.2) holds a loaded plan against the map's route graph, the rope zones and the
+kit of the profile: every `Problem` blocks the start. `farm_notes` gives the lines that block nothing."""
 import hashlib
 import json
 import os
@@ -25,7 +28,13 @@ from typing import Any, Literal, TypeGuard
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
+from src.classes.kit import SkillKind
+from src.classes.table import CLASS_TABLE, ClassData
 from src.controller.node import Node
+from src.profile.active_kit import ActiveKit
+from src.route.leg_check import check_legs
+from src.route.ropes import RopeZones
+from src.route.route_graph import EdgeKind, RouteGraph
 
 FORMAT = "helix-farm"
 VERSION = 1
@@ -35,6 +44,15 @@ MAX_LISTED_PROBLEMS = 20  # map_format.MAX_LISTED_PROBLEMS, for the same reason
 MAX_SHOWN_VALUE = 60      # characters of a bad value in a message
 MAX_ATTACKS = 20          # attacks at one stop [first value]
 DEFAULT_ATTACKS = 2       # of a default plan [first value]
+# no up move may start this near a portal: near_x_px 5 (how far from its node the move may start), arrive_px 2 (how far
+# from that place she may stand when she makes it) and 3 for half a portal
+PORTAL_KEEP_X_PX = 10     # [first value, O12]
+RESTAMP_RISE_PX = 6       # restamp: a node this far above or below is the same place, its height was corrected (OUTLINE)
+ROPE_FREE_DX = (-7, 5)    # rope_file.free_x of a rope at x 0: nearer to a rope the map editor lets no node be saved
+MAX_LISTED_NODES = 20     # cut-off nodes named in one note
+_FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
+# the end of every repair in the map editor: `load_farm_file` refuses the changed map and gives the command
+_SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
 
 
 @dataclass(frozen=True)
@@ -146,8 +164,9 @@ def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str
                         f"put the map file into the folder of the farm file, or make a new farm file with {remake}")
     if sha != plan.map_sha256:
         return _refused(path, [f"the map file {plan.map_csv} has changed since this farm file was made"],
-                        f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was moved, "
-                        f"added or removed, else make the file again with {remake}")
+                        f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was added, "
+                        f"removed, or moved sideways or more than {RESTAMP_RISE_PX} pixels up or down, else make the "
+                        f"file again with {remake}")
     differences = _stop_differences(plan.stops, node_map)
     if differences:
         return _refused(path, differences, f"make the farm file again with {remake}")
@@ -182,13 +201,16 @@ def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]:
 
 
 def restamp(plan: FarmPlan, node_map: Mapping[Hashable, Node], sha: str) -> Result[FarmPlan, str]:
-    """The plan with the hash of the changed map, when its stops are still the map's blue nodes; so a moved orange node
-    does not cost the farm points, and a moved stop does not silently keep them."""
-    differences = _stop_differences(plan.stops, node_map)
+    """The plan with the hash of the changed map, when each stop still has its blue node: the same x, and a y at most
+    RESTAMP_RISE_PX away, which the stop takes. So a moved orange node or a corrected height does not cost the farm
+    points, and a stop moved elsewhere does not silently keep them. The safe spot moves with the floor in the same way
+    when one node of the map's file can be meant; else it stays and `validate_farm` names it."""
+    differences = _stop_differences(plan.stops, node_map, RESTAMP_RISE_PX)
     if differences:
         remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
         return _refused(f"The farm points of {plan.map_csv}", differences, f"make the farm file again with {remake}")
-    return Success(replace(plan, map_sha256=sha))
+    stops = tuple(replace(stop, pos=pos) for stop, pos in zip(plan.stops, _blue_positions(node_map), strict=True))
+    return Success(replace(plan, map_sha256=sha, stops=stops, safe_spot=_safe_spot_now(plan.safe_spot, node_map)))
 
 
 def default_plan(map_csv: str, sha: str, size: tuple[int, int], class_key: str, stops: Sequence[tuple[int, int]],
@@ -394,10 +416,25 @@ def _read_stop(number: int, entry: object, problems: list[str]) -> StopPlan | No
 
 # --- the stops against the map, and the messages --------------------------------------------------------------------
 
-def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Node]) -> list[str]:
-    """What differs between the plan's stops and the map's blue nodes, which in the order of `node_map` (the order of
-    the CSV) are the rotation."""
-    blue = [node.minimap_position for node in node_map.values() if node.nodetype == BLUE_NODE]
+def _blue_positions(node_map: Mapping[Hashable, Node]) -> list[tuple[int, int]]:
+    """The rotation: the blue nodes in the order of `node_map`, which is the order of the CSV."""
+    return [node.minimap_position for node in node_map.values() if node.nodetype == BLUE_NODE]
+
+
+def _safe_spot_now(spot: tuple[int, int] | None, node_map: Mapping[Hashable, Node]) -> tuple[int, int] | None:
+    """`spot` on the changed map. When no node of the map's file stands there any more and exactly one stands at the
+    same x at most RESTAMP_RISE_PX above or below, that one; else `spot`. A node Helix added does not count."""
+    if spot is None:
+        return None
+    outlined = {node.minimap_position for node in node_map.values() if not node.added}
+    near = [(x, y) for x, y in outlined if x == spot[0] and abs(y - spot[1]) <= RESTAMP_RISE_PX]
+    return near[0] if spot not in outlined and len(near) == 1 else spot
+
+
+def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Node], rise_px: int = 0) -> list[str]:
+    """What differs between the plan's stops and the map's blue nodes. A blue node at a stop's x and at most `rise_px`
+    above or below it is no difference."""
+    blue = _blue_positions(node_map)
     differences: list[str] = []
     if len(stops) != len(blue):
         differences.append(f"the farm file has {len(stops)} stops, the map has {len(blue)}")
@@ -409,7 +446,7 @@ def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Nod
         else:
             if stop.index != index:
                 differences.append(f"stop {index + 1} has index {stop.index}; in the file it must be {index}")
-            if stop.pos != pos:
+            if stop.pos[0] != pos[0] or abs(stop.pos[1] - pos[1]) > rise_px:
                 differences.append(f"stop {index + 1} is {stop.pos} here and {pos} in the map")
     return differences
 
@@ -448,3 +485,152 @@ def _remove_quietly(path: Path) -> None:
         path.unlink()
     except OSError:
         pass
+
+
+def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]:
+    """Every reason not to start a run with this plan on this map (DES-B8 §2.2); empty = it may start. `rg` and `ropes`
+    are the map's, built for the plan's class; `kit` is what the profile can use."""
+    remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
+    if len(plan.stops) < 2:
+        return [Problem("the route", (
+            f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
+            "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
+            f"node) in the map editor and save the map. Then make the farm file again with {remake}."))]
+    blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
+    data = CLASS_TABLE[plan.class_key]
+    problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
+    problems += [Problem("the route", f"{leg.text}. Move one of the two stops, or add a node on the way, {_SAVE_MAP}")
+                 for leg in check_legs(rg, blue, data.name)]
+    problems += _stops_on_ropes(plan.stops, ropes)
+    problems += _up_moves_at_portals(plan.portals, rg)
+    problems += _points_off_the_map(plan, rg)
+    if kit.skills:   # with no skills nothing is cast, so what the plan says of them does not matter
+        problems += _places_that_cannot_be(plan.stops, data)
+        problems += _attacks_without_one(plan.stops, kit)
+    return problems
+
+
+def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
+    """What a run with a plan that `validate_farm` accepts leaves out or cannot check, one log line each. The engine
+    adds none of its own (DES-B2a §2.9)."""
+    data = CLASS_TABLE[plan.class_key]
+    notes: list[str] = []
+    cut_off = _cut_off(rg, data.name)
+    if cut_off:
+        named = ", ".join(str(node.minimap_position) for node in cut_off[:MAX_LISTED_NODES])
+        more = f" and {len(cut_off) - MAX_LISTED_NODES} more" if len(cut_off) > MAX_LISTED_NODES else ""
+        notes.append("A rune there cannot be solved, because she cannot get from stop 1 to these nodes and back: "
+                     f"{named}{more}.")
+    if not kit.skills:
+        notes.append("The profile has no skills: the attacks and casts of the farm file are left out.")
+    for skill in data.kit:
+        if skill.lives != "placed":
+            continue
+        stops = [number for number, stop in enumerate(plan.stops, 1) if skill.id in stop.place]
+        active = kit.by_id(skill.id) is not None
+        if active and not stops:
+            notes.append(f"{skill.name} stays where it is cast and no stop places it: it is never cast.")
+        elif stops and not active:
+            notes.append(f"{skill.name} is placed at stop {_joined(stops)} but is not active (level, switched off or "
+                         "no key): it is left out.")
+    reach_unknown = any(a.skill.kind is SkillKind.ATTACK and a.skill.reach is None for a in kit.skills)
+    if plan.game_px_per_minimap_px is None or reach_unknown:
+        notes.append("reach not measured, spawn points not checked")
+    return notes
+
+
+def _stop_place(index: int, pos: tuple[int, int]) -> str:
+    return f"stop {index + 1} at {pos}"
+
+
+def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]], remake: str) -> list[Problem]:
+    """One problem for each stop that is not the map's blue node of the same place in the rotation."""
+    text = f"This stop is not the same as in the map file. Make the farm file again with {remake}."
+    return [Problem(_stop_place(index, pos if stop is None else stop.pos), text)
+            for index, (stop, pos) in enumerate(zip_longest(stops, blue))
+            if stop is None or (stop.index, stop.pos) != (index, pos)]
+
+
+def _stops_on_ropes(stops: Sequence[StopPlan], ropes: RopeZones) -> list[Problem]:
+    """The walker's rope zone, not the editor's larger keep-out: in the zone its rope rule would start at every arrival.
+    The repair names the places outside the keep-out, because inside it the editor refuses to save the map."""
+    problems: list[Problem] = []
+    for index, stop in enumerate(stops):
+        rope = ropes.at(stop.pos)
+        if rope is not None:
+            x = ropes.mark(rope).x
+            problems.append(Problem(_stop_place(index, stop.pos), (
+                f"This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop to x "
+                f"{x + ROPE_FREE_DX[0]} or less, or to x {x + ROPE_FREE_DX[1]} or more, {_SAVE_MAP}")))
+    return problems
+
+
+def _up_moves_at_portals(portals: Sequence[tuple[int, int]], rg: RouteGraph) -> list[Problem]:
+    """One problem per node from which some link goes up with a portal beside it. All links count, not only those of the
+    rotation, because a rune visit or a knock-back may use any."""
+    sources = dict.fromkeys(u for u, _v, kind in rg.graph.edges(data="kind") if kind == EdgeKind.UP)
+    problems: list[Problem] = []
+    for node in sources:
+        x, y = node.minimap_position
+        portal = next((p for p in portals
+                       if abs(x - p[0]) <= PORTAL_KEEP_X_PX and abs(y - p[1]) <= rg.params.standing_band_px), None)
+        if portal is not None:
+            problems.append(Problem(_FARM_FILE, (
+                f"She would press Up at the node {node.minimap_position}, right next to the portal at {portal}, and "
+                f"could leave the map. Move this node more than {PORTAL_KEEP_X_PX} pixels away from the portal, or "
+                f"delete it, {_SAVE_MAP}")))
+    return problems
+
+
+def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
+    """The portals must be on the minimap and the safe spot, where there is one, on a node of the map's file: a node
+    Helix added can be gone with another class or version."""
+    width, height = plan.minimap_size
+    problems = [Problem(_FARM_FILE, f"The portal at {(x, y)} is outside the minimap ({width} x {height}). Correct it "
+                                    "in the farm file.")
+                for x, y in plan.portals if not (0 <= x < width and 0 <= y < height)]
+    if plan.safe_spot is not None and all(node.added or node.minimap_position != plan.safe_spot for node in rg.graph):
+        problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a point of the map file. Use the "
+                                            "position of a point that is in the file, or null."))
+    return problems
+
+
+def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData) -> list[Problem]:
+    """A `place` of a stop takes skills of the class that stay where they are cast. One that the profile cannot use is
+    no problem, so that one farm file serves a range of levels."""
+    by_id = {skill.id: skill for skill in data.kit}
+    problems: list[Problem] = []
+    for index, stop in enumerate(stops):
+        for skill_id in stop.place:
+            skill = by_id.get(skill_id)
+            if skill is None:
+                text = (f"The skill '{skill_id}' is not a skill of {data.name}. Correct the name in the farm file, or "
+                        "remove it.")
+            elif skill.lives != "placed":
+                text = (f"{skill.name} does not stay where it is cast, so it cannot belong to one stop. Remove it from "
+                        "this stop; Helix casts it by itself when it is due.")
+            else:
+                continue
+            problems.append(Problem(_stop_place(index, stop.pos), text))
+    return problems
+
+
+def _attacks_without_one(stops: Sequence[StopPlan], kit: ActiveKit) -> list[Problem]:
+    asked = any(stop.attacks > 0 or stop.move_attack > 0 for stop in stops)
+    if not asked or any(active.skill.kind is SkillKind.ATTACK for active in kit.skills):
+        return []
+    return [Problem(_FARM_FILE, "The farm file asks for attacks, but the profile has no attack with a key. Give an "
+                                "attack a key in the profile, or set attacks and move_attack of every stop to 0.")]
+
+
+def _cut_off(rg: RouteGraph, class_name: str) -> list[Node]:
+    """The nodes she cannot get to from stop 1, or not back from, by the planner's answer: `rg.path` also counts links
+    that the planner never takes."""
+    first = next(node for node in rg.graph if node.nodetype == BLUE_NODE)
+    return [node for node in rg.graph if check_legs(rg, (first, node), class_name)]
+
+
+def _joined(numbers: Sequence[int]) -> str:
+    """"2", "2 and 6", "2, 4 and 6"."""
+    words = [str(number) for number in numbers]
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"

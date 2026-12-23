@@ -2,14 +2,16 @@
 
 This module is `src.gui`'s one door to the run driver: it imports `src.route.session`, which reaches the input layer
 (import-linter contract "gui reaches input only through the run driver"). The pure helpers below hold the words and the
-rules the tab shows (settings checks, the class key, the end-of-run texts, the countdown line); none of them touches Tk.
+rules the tab shows (settings checks, the class key, the countdown line); none of them touches Tk. The sentences about the
+end of a run are in `run_texts.py`.
 `RouteTab` is the tab itself: the top area, the readiness line, Start, the run's worker thread, the 100 ms drain of its
 event queue with the dead-worker watchdog, Stop, the close handler that waits for a live run's cleanup (RT-8a), the
 hosted route view: the run's live view (RT-8b), kept in place and frozen at the end with a "Back to live minimap" button
 (no replay opens, H68, H69, RT-8c), and the idle live minimap shown when no view is (`src/gui/live_minimap.py`, RT-8c,
 H70). Every line a run in the app prints (the worker's traceback, the session's lines, the live view's and the idle
-minimap's errors) goes to the Setup tab's console box, not the terminal, through `_toConsole` (H71; RDO110-D3 A). The
-app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`, `formatSize`),
+minimap's errors) goes to the message list (`MapleGUI.note`), not the terminal, through `_toConsole` (H71; RDO110-D3 A),
+and so do the capture's minimap-search lines (H196). A refused Start, a warning and every end are in the list too
+(DES-B7 2.2). The app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`, `formatSize`),
 filled by `startPolling`, Refresh and the end of every run (H83), with each folder's size summed off the Tk thread (`folderSize`, the
 `saved-run-sizes` thread) and drained like the run's events, and Open, which hosts the selected run's replay in place of
 the idle minimap or a kept run view.
@@ -35,14 +37,16 @@ from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
+from src.gui.run_texts import COUNT_PARTY_TEXT, DETAILS_STEP, UNEXPECTED_END_TEXT, endedText
+from src.gui.run_texts import stopText as stopText  # the old names stay importable from here until DES-B7 A2b
 from src.route import runtime, session
-from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
 from src.route.session import FrameHolder, RunEvent, RunSession, RunSettings
 from src.route.step_log import STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import RunModel, load_folder
 from src.route_view.window import RouteViewWindow
+from src.vision.minimap_follow import FOUND_AGAIN_LINE, FOUND_LINE
 from src.watch.watcher import Watcher
 
 if TYPE_CHECKING:  # gui.py imports RouteTab, so a runtime import of MapleGUI here would be a cycle
@@ -56,73 +60,6 @@ COUNTDOWN_ERROR = "Countdown must be a whole number of seconds from 1 to 60"
 
 _WHOLE_NUMBER = re.compile(r"[0-9]+")  # ASCII digits only: int() would also take "+2", "1_0" and other Unicode digits
 _DECIMAL_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")  # Minutes: ASCII digits and at most one point (RT-7-S1 M2)
-
-# spec 5.5, "Stop, the end of a run, and its words". Texts that need no folder name.
-_CLICKED_THE_APP = "Stopped: you clicked the app. Press Start to run again."
-_STOPPED_TEXTS = {  # stop.json reason "stopped" by source (a walked run)
-    "timer": "Ended: the time limit was reached.",
-    "hotkey": "Ended: you pressed F12.",
-    "button": "Ended: you pressed Stop.",
-    "app_focus": _CLICKED_THE_APP,
-    "window_close": "",  # the app closes after the cleanup; nothing to show
-}
-_CANCELLED_TEXTS = {  # stop.json reason "cancelled" by source (a stop before the walk, choice 6)
-    "hotkey": "Ended: cancelled before the walk (you pressed F12).",
-    "button": "Ended: cancelled before the walk (you pressed Stop).",
-    "app_focus": _CLICKED_THE_APP,
-    "window_close": "",
-    "countdown_focus": "Not started: click the game first. Press Start, then click the game before the countdown ends.",
-}
-_ALL_LAPS_DONE = "Ended: all laps done."
-_CONSOLE_BOX = "the console box on the Setup tab"  # where the details are (H71: not the terminal)
-_BAD_MINIMAP_TEXT = (f"Ended: the minimap picture was bad for {BAD_PICTURE_STOP_S:g} s in a row, so the run stopped (it "
-                     f"stopped updating, or the character's dot could not be found on it). Details: {_CONSOLE_BOX}.")
-# The walker's end line, in the console box, names the stop and its place; the `ended` event carries only
-# `<reason>/<source>`, so this sentence cannot (BADPIC240-U3-D1).
-_UNREACHED_TEXT = (f"Ended: the character did not reach its next stop in {session.FAILED_LEGS_STOP} tries of "
-                   f"{session.LEG_TIMEOUT_S:g} s each, so the run stopped. Is the game window in front, and is the "
-                   f"character free to move? Details: {_CONSOLE_BOX}.")
-# H156: the 10 s rule fired while Helix's own screen capture was down (reason `capture_broken`, exit 12; CAPRST241-D1 = A).
-# `{error}` is " (<the break's error>)" when stop.json has it, else empty (`_captureError`).
-_CAPTURE_BROKEN_TEXT = ("Ended: Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
-                        "stopped. No key was sent while it was down. If the minimap here does not come back, close Helix "
-                        f"and start it again. Details: {_CONSOLE_BOX}.")
-# STATUS262-T1 (H162, orch244-1 = B): the 10 s rule fired while the picture was another size than at the start (reason
-# `bad_minimap`, exit 12). The sizes are read back out of stop.json's `error`, which `session.size_change_error` writes.
-_SIZE_CHANGED_TEXT = ("Ended: the minimap picture changed size during the run (it was {was_w}x{was_h} pixels, it is now "
-                      f"{{now_w}}x{{now_h}}), so the run stopped. Details: {_CONSOLE_BOX}.")
-_SIZE_ERROR_RE = re.compile(r"it was (\d+)x(\d+) pixels, it is now (\d+)x(\d+)")
-COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
-# H164: another player was seen and the walk ended (reason `other_player`, exit 15). `{when}` is " at HH:MM:SS" (local)
-# when the run folder's players.jsonl has the time, else empty (`_otherPlayerWhen`). The wording is H208's.
-_OTHER_PLAYER_TEXT = ("Ended: Helix saw another player on this map{when}, so it stopped the walk and let go of the keys. "
-                      "Press Start again when you are alone on the map, or change the channel first. If it was a member "
-                      f'of your party, untick "{COUNT_PARTY_TEXT}" before you press Start. '
-                      f"Details: {_CONSOLE_BOX}.")
-_REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
-    "bad_minimap": _BAD_MINIMAP_TEXT,
-    "unreached": _UNREACHED_TEXT,
-    "capture_broken": _CAPTURE_BROKEN_TEXT.format(error=""),  # endedText adds the error when the folder has it
-    "no_route": ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a node "
-                 "near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and need "
-                 f"measuring. Details: {_CONSOLE_BOX}."),  # H157: a rune trip's NO_ROUTE (the rune run only)
-    session.OTHER_PLAYER: _OTHER_PLAYER_TEXT.format(when=""),  # endedText adds the time when the folder has it
-}
-_STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
-_CODE_TEXTS = {  # the walk's exit codes (walk.py:6-9); 6 and 7 name the run folder, so they are built in endedText
-    1: "Ended: the board link was lost.",
-    2: "Could not start: the run folder could not be written.",
-    3: "Could not start: no minimap frame or character found.",
-    4: "Could not start: the board did not connect.",
-    5: "Could not start: the map, route or character icon did not load.",
-    9: "Could not start: the F12 stop key could not be installed.",
-    10: "Ended: the character was lost (exit 10).",
-    12: _BAD_MINIMAP_TEXT,  # a code with no reason to go by (walk.py's list); the reason's sentence is the same
-    13: _UNREACHED_TEXT,
-    14: _REASON_TEXTS["no_route"],  # H157: the rune run's exit for a trip with no route to the rune
-    15: _REASON_TEXTS[session.OTHER_PLAYER],  # H164
-}
-_WALKER_FAILED_CODES = (6, 7)
 
 
 def _wholeNumber(text: str) -> int | None:
@@ -168,112 +105,13 @@ def classKey(instance: object) -> str | None:
     return None
 
 
-def _stopError(folder: Path | None) -> str:
-    """The `error` text of the run folder's stop.json, or "" when there is no folder, no such file, or no text in it."""
-    if folder is None:
-        return ""
-    try:
-        error = json.loads((folder / _STOP_FILE).read_text(encoding="utf-8")).get("error")
-    except (OSError, ValueError, AttributeError):
-        return ""
-    return error if isinstance(error, str) else ""
-
-
-def _captureError(folder: Path | None) -> str:
-    """` (<error>)` from the run folder's stop.json (the error of the capture's break, written with reason
-    `capture_broken`), or "" when there is no folder, no such file, or no error in it: the sentence then stands without it."""
-    error = _stopError(folder)
-    return f" ({error})" if error else ""
-
-
-def _sizeChangedText(folder: Path | None) -> str | None:
-    """The size-change end sentence with both sizes, or None when the folder's stop.json does not carry them (no folder, no
-    file, no `error`, or an `error` of another kind): the general `bad_minimap` sentence then shows."""
-    found = _SIZE_ERROR_RE.search(_stopError(folder))
-    if found is None:
-        return None
-    was_w, was_h, now_w, now_h = found.groups()
-    return _SIZE_CHANGED_TEXT.format(was_w=was_w, was_h=was_h, now_w=now_w, now_h=now_h)
-
-
-def _otherPlayerWhen(folder: Path | None) -> str:
-    """` at HH:MM:SS`, local, of the first "joined" line of the run folder's players.jsonl (the one that asked for the
-    stop), or "" when there is no folder, no such file, or no time to read in it: the sentence then stands without it."""
-    if folder is None:
-        return ""
-    try:
-        with open(folder / session.PLAYERS_FILE, encoding="utf-8") as file:
-            for line in file:
-                record = json.loads(line)
-                if record.get("event") == "joined":
-                    seen = datetime.fromisoformat(record.get("wall_utc")).astimezone()
-                    return f" at {seen:%H:%M:%S}"
-    except (OSError, OverflowError, ValueError, TypeError, AttributeError):  # OSError also: a date outside local time
-        return ""
-    return ""
-
-
-def endedText(code: int | None, text: str, folder: Path | None) -> str:
-    """The status line for a run that has ended (spec 5.5 with plan choices 3 and 6; choice 7's folder name and
-    " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
-    `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
-    "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`, `capture_broken`, `no_route`, `other_player`; BADPIC240-U3, H156, H157, H164) are read first, whatever
-    the code. `capture_broken`'s sentence also carries the break's error, read from the run folder's stop.json (the
-    `ended` event has no room for it, CAPRST241 ADJ), `bad_minimap`'s becomes the size-change sentence naming both sizes
-    when stop.json's `error` has them (H162), and `other_player`'s carries the time the player was seen, read from the run
-    folder's players.jsonl. With no code `text` is the exception text. `folder` is the
-    run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
-    folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
-    if code is None:
-        if folder is not None and folder.exists():
-            return f"Ended: {text}. See {_CONSOLE_BOX} and {folder.name}."
-        return f"Ended: {text}. See {_CONSOLE_BOX}."
-    if code in _WALKER_FAILED_CODES:
-        if folder is None:
-            return f"Ended: the walker failed; see {_CONSOLE_BOX}."
-        return f"Ended: the walker failed; see {folder.name}."
-    reason = text.partition("/")[0]
-    if reason == "capture_broken":
-        return _CAPTURE_BROKEN_TEXT.format(error=_captureError(folder))  # H156; the error is the one text that needs the folder
-    if reason == "bad_minimap":
-        sized = _sizeChangedText(folder)  # STATUS262-T1: only a size-change stop writes an `error` under this reason
-        if sized is not None:
-            return sized
-    if reason == session.OTHER_PLAYER:
-        return _OTHER_PLAYER_TEXT.format(when=_otherPlayerWhen(folder))  # H164
-    if reason in _REASON_TEXTS:
-        return _REASON_TEXTS[reason]  # before the code table, as the sentence does not depend on the code
-    if code in _CODE_TEXTS:
-        return _CODE_TEXTS[code]
-    if code == 0:
-        if reason == "max_laps":
-            return _ALL_LAPS_DONE  # whatever the source: the laps were done
-        known = stopText(code, text)
-        if known is not None:
-            return known
-    if code != 0:
-        return f"Ended (exit {code}, {text})."  # a code no producer sends (walk.py:6-9); the code is the useful fact
-    return f"Ended ({text})."  # a pair no producer sends; nothing raises
-
-
-def stopText(code: int | None, text: str) -> str | None:
-    """The status line of a clean end by a stop or a stop before the walk (spec 5.5's `_STOPPED_TEXTS` and
-    `_CANCELLED_TEXTS` rows; "" when the app is closing), or None for any other end. `code` and `text` are the `ended`
-    event's, as for `endedText`. These are the texts the tab also writes to the console box (RT-FIX-2, H83)."""
-    if code != 0:
-        return None
-    reason, _, source = text.partition("/")
-    known = {"stopped": _STOPPED_TEXTS, "cancelled": _CANCELLED_TEXTS}.get(reason)
-    return None if known is None else known.get(source)
-
-
-def _unexpectedEndText(folder: Path | None) -> str:
-    """Spec 5.5's watchdog text, for a worker that ended with no `ended` event: "and <run folder>" only when the
-    folder exists."""
-    if folder is not None and folder.exists():
-        return f"Ended: the run stopped unexpectedly; see {_CONSOLE_BOX} and {folder.name}."
-    return f"Ended: the run stopped unexpectedly; see {_CONSOLE_BOX}."
+def statusText(text: str) -> str:
+    """`text` as the status line shows it (DES-B7 2.2): a text of several lines, such as a map file's bad lines (H16),
+    is its first line and where the rest is."""
+    lines = text.rstrip("\n").split("\n")
+    if len(lines) == 1:
+        return lines[0]
+    return f"{lines[0]} ({DETAILS_STEP[0].lower()}{DETAILS_STEP[1:]} to see all {len(lines)} lines)"
 
 
 def countdownText(first: int, left: int) -> str:
@@ -288,7 +126,7 @@ def countdownText(first: int, left: int) -> str:
 SIZE_PENDING_TEXT = "size ..."  # a row's size until the size thread has summed its folder
 _UNREAD = "?"  # a field of a row that cannot be read
 _SESSION_FILE = "session.json"  # the run's settings, as `session.py` writes them (`_SESSION` there)
-# H72's console line ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
+# H72's line in the message list ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
 # words are RT-10's (RT-10-D1, provisional)
 NO_ROW_SELECTED_TEXT = "Replay not opened: no saved run is selected"
 
@@ -409,6 +247,7 @@ CLOSING_TEXT = "Closing - waiting for the run to finish cleaning up..."
 CLOSING_CONNECT_TEXT = "Closing - waiting for the board connection attempt to end (up to 30 s)..."
 BACK_TEXT = "Back to live minimap"  # spec 5.2, H69: shown with a kept run view
 
+FOUND_SHOWN_S = 5  # [first value] how long the status line says that the minimap is found (H161)
 POLL_MS = 100  # the drain's period, and the close handler's (spec 5.5, 5.7)
 CLOSE_WAIT_S = 10  # a press on the close button this long after the first asks "Close anyway?" (5.5, H79)
 # Python's cycle collector runs on whichever thread allocates past its threshold. On the worker it could free a Tk
@@ -431,7 +270,7 @@ SessionFactory = Callable[[RunSettings, FrameHolder, Callable[[RunEvent], None],
 def defaultSession(settings: RunSettings, shared: FrameHolder, on_event: Callable[[RunEvent], None],
                    may_walk: Callable[[], bool], log: RunLog) -> RunSession:
     """The run's session as the app builds it (spec 5.6): its own defaults for everything else, no SIGINT handler, its
-    lines to `log` (the tab's line queue, so they reach the console box; H71, RDO110-D3 A) and a `Watcher` that notices
+    lines to `log` (the tab's line queue, so they reach the message list; H71, RDO110-D3 A) and a `Watcher` that notices
     another player on the map (Feature D: its `players` events reach the status line, `_runningLine`)."""
     return RunSession(settings, shared, on_event=on_event, may_walk=may_walk, sigint=False, log=log,
                       make_watcher=Watcher)
@@ -500,15 +339,21 @@ class RouteTab:
         self._elevated = elevated  # RT-FIX-1: `runtime.is_elevated`; a fake in the tests
         self._head: str | None = None  # git's HEAD, read once by startPolling and handed to every live view and replay
         self._events: queue.Queue[RunEvent] = queue.Queue()  # the session's on_event (the worker's put), drained here
-        # Lines for the console box from other threads (the worker's traceback, the session's `log`), drained here
+        # Lines for the message list from other threads (the worker's traceback, the session's `log`), drained here
         # before the events (spec 5.5 "Where the details go", H71)
         self._lines: queue.SimpleQueue[tuple[str, bool]] = queue.SimpleQueue()
         self._out: Path | None = None  # the run folder of the run in progress or last ended
         self._ended_seen = False  # this run's `ended` event has been drained (the watchdog's test)
+        self._ran = False  # this run's `running` event has been drained: an end is no failed start (`endedText`)
+        self._first_error = ""  # this run's first "error: ..." line, "" for none (`endedText`)
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
         self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
         self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
+        self._run_seq = 0  # the message log's `seq` at this run's Start: a warning it already logged is listed once
         self._written: tuple | None = None  # (inputs, text) of the readiness line's last write (plan choice 8)
+        self._status = ""  # the status line without the minimap-search line (`_showStatus`)
+        self._search = ""  # the capture's last minimap-search line while it is worth showing
+        self._search_until: float | None = None  # when a "found" line goes; None: a searching line stays until found
         self._closing: tuple[Callable[[], None], float] | None = None  # (destroy, clock at the press) while it waits
         self._asking = False  # the "Close anyway?" box is open: the close poll must not destroy the window under it
         self._collector_off = False  # Start turned automatic garbage collection off and nothing has turned it back on
@@ -524,7 +369,7 @@ class RouteTab:
         self.worker = None
         self.size_thread = None
         self.app_has_keyboard = threading.Event()  # spec 9: set and cleared by rereadFocus on the Tk thread only
-        self.status_var = tk.StringVar(master=parent)
+        self.status_var = tk.StringVar(master=parent)  # written by `_showStatus` alone
         self.map_class_var = tk.StringVar(master=parent)
         self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
@@ -621,8 +466,8 @@ class RouteTab:
             return bool(getattr(shared, "capture_gave_up", False))
 
     def _minimapFound(self) -> bool:
-        """Check 3 without the console line `MapleGUI._minimapReady()` prints (plan choice 8)."""
-        return self._gui.minimap_canvas is not None
+        """Check 3 without the message `MapleGUI._minimapReady()` adds (plan choice 8)."""
+        return self._gui.minimap_seen
 
     def _firstMissing(self, minimap_found: Callable[[], bool]) -> str | None:
         """Checks 1-3 of spec 5.4 (map and class, editor closed, minimap found): the text of the first that fails, or
@@ -657,15 +502,45 @@ class RouteTab:
         written = (self._readinessInputs(), text)
         if written != self._written:
             self._written = written
-            self.status_var.set(text)
+            self._setStatus(text)
             self.state = "not_ready" if problem else "ready"
 
     def _readinessInputs(self) -> tuple:
-        """What the readiness line is computed from (the three fields, the map, the class, whether the minimap area
-        exists): `_refreshReadiness` and `startRun` both record it in `_written`, so the two cannot drift."""
+        """What the readiness line is computed from (the three fields, the map, the class, whether a minimap frame
+        came): `_refreshReadiness` and `startRun` both record it in `_written`, so the two cannot drift."""
         csv, character = self._mapAndClass()
         fields = (self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
-        return fields, csv, character, self._gui.minimap_canvas is not None
+        return fields, csv, character, self._gui.minimap_seen
+
+    def _setStatus(self, text: str) -> None:
+        """The one way to the status line: its own text, which `_showStatus` shows."""
+        self._status = text
+        self._showStatus()
+
+    def _showStatus(self) -> None:
+        """The status line's text, and while no run is live and no close waits the capture's search line (H161, H196):
+        in place of `READY_TEXT`, also where that stands behind a message (`showMessage`), and behind any other text, so an
+        end, a refusal or what is missing stays."""
+        text = self._status
+        if self._search and not self.isRunLive() and self._closing is None:
+            text = f"{text.removesuffix(READY_TEXT).rstrip()} {self._search}".lstrip()
+        if text != self.status_var.get():
+            self.status_var.set(text)
+
+    def showMessage(self, text: str, error: bool = False) -> None:
+        """The status line of `MapleGUI.tell` (DES-B7 2.2). While a run is live, and while the window waits to close,
+        only the run writes that line, so nothing changes. With no worker the readiness line is brought up to date
+        first, so the next drain keeps `text` until a readiness input changes (a map load changes them just before it
+        tells). Behind a text that is no error stands the readiness text: "Loaded map" must not hide why Start is grey,
+        nor that all is ready."""
+        if self.isRunLive() or self._closing is not None:
+            return
+        text = statusText(text)
+        if self.worker is None:
+            self._refreshReadiness()
+            if not error and self._written is not None:
+                text = f"{text} {self._written[1]}"
+        self._setStatus(text)
 
     def startPolling(self) -> None:
         """Read git's HEAD once, fill the saved-run list (RT-10) and start the 100 ms drain. Only `MapleGUI.start`
@@ -675,7 +550,8 @@ class RouteTab:
         self._gui.gui.after(POLL_MS, self.drainEvents)
 
     def drainEvents(self) -> None:
-        """One 100 ms step on the Tk thread (spec 5.5, 5.7): the run's queued console lines (`_drainLines`), its queued
+        """One 100 ms step on the Tk thread (spec 5.5, 5.7): the run's queued lines (`_drainLines`), the capture's
+        minimap-search lines (`_drainMinimapLines`), the run's queued
         events, the saved-run sizes queued so far (`_drainSizes`, RT-10), then the watchdog, then the
         readiness refresh (only with no worker, no close waiting and an idle state), then one redraw of the idle live
         minimap while it is shown and the Route tab is in front (spec 5.2). It reschedules itself in a `finally`, so a
@@ -689,6 +565,8 @@ class RouteTab:
         worker lives, every `GC_EVERY_POLLS`-th step collects garbage here, on the Tk thread (RT-8a I1)."""
         try:
             self._drainLines()
+            self._drainMinimapLines()
+            self._dropSearchLine()
             self._drainQueue()
             self._drainSizes()
             worker = self.worker
@@ -736,10 +614,11 @@ class RouteTab:
 
     def _endWithoutEnded(self) -> None:
         """The run's end on the tab when no `ended` came (the watchdog, or a worker that could not start): Ended,
-        `_onEnded(None, "")`, then spec 5.5's "stopped unexpectedly" text."""
+        `_onEnded(None, "")`, then spec 5.5's "stopped unexpectedly" text, in the message list too."""
         self.state = "ended"
         self._onEnded(None, "")
-        self._say(_unexpectedEndText(self._out))
+        self._say(UNEXPECTED_END_TEXT)
+        self._toConsole(UNEXPECTED_END_TEXT, True)
 
     def _clearWorker(self) -> None:
         """The worker has ended or never started: forget it and, if Start turned automatic garbage collection off,
@@ -758,17 +637,15 @@ class RouteTab:
         """Write the status line for a drained event or the watchdog, except while the window waits to close: the
         close's Stopping text stays until the window goes (RT-8a m1)."""
         if self._closing is None:
-            self.status_var.set(text)
+            self._setStatus(text)
 
     def _toConsole(self, text: str, error: bool) -> None:
-        """The tab's one writer of the app's console box (spec 5.5 "Where the details go", H71), on the Tk thread:
-        `text` without its trailing newlines, as one entry of the Setup tab's console. `error` marks an error line,
-        where a colour goes later (Hong's note to H71); there are no colours yet, so it changes nothing now."""
-        del error  # no colours yet (H71)
-        self._gui._printToGUIConsole(text.rstrip("\n"))
+        """The tab's one writer of the app's message list (spec 5.5 "Where the details go", H71; DES-B7 2.2), on the Tk
+        thread. `error` marks an error line, where a colour goes later (Hong's note to H71)."""
+        self._gui.note(text, error)
 
     def _errorToConsole(self, text: str) -> None:
-        """An error line from the Tk thread (the live view's `report`, the idle minimap's) into the console box."""
+        """An error line from the Tk thread (the live view's `report`, the idle minimap's) into the message list."""
         self._toConsole(text, True)
 
     def _postLine(self, text: str, error: bool) -> None:
@@ -776,25 +653,52 @@ class RouteTab:
         touches Tk)."""
         self._lines.put((text, error))
 
+    def _drainMinimapLines(self) -> None:
+        """The capture thread's minimap-search lines (`SharedInfo.minimap_lines`) into the message list, and the last one
+        onto the status line while no run is live (`_showStatus`; H161, H196). A holder without the queue has none."""
+        lines: queue.SimpleQueue[str] | None = getattr(self._gui.sharedInfo, "minimap_lines", None)
+        if lines is None:
+            return
+        while True:
+            try:
+                line = lines.get_nowait()
+            except queue.Empty:
+                return
+            self._toConsole(line, False)
+            self._search = line
+            self._search_until = self._clock() + FOUND_SHOWN_S if line in (FOUND_LINE, FOUND_AGAIN_LINE) else None
+            self._showStatus()
+
+    def _dropSearchLine(self) -> None:
+        """Take the search line off the status line when a "found" was shown long enough, or when the capture gave up:
+        nothing searches any more."""
+        if self._search and ((self._search_until is not None and self._clock() >= self._search_until)
+                             or self._captureGaveUp()):
+            self._search = ""
+            self._showStatus()
+
     def _drainLines(self) -> None:
-        """Write every queued console line into the box, in order."""
+        """Write every queued line into the message list, in order."""
         while True:
             try:
                 text, error = self._lines.get_nowait()
             except queue.Empty:
                 return
+            # not the link's own "Bluetooth: ..." line, which comes before it (a board with other firmware)
+            if error and not self._first_error and text.startswith("error: "):
+                self._first_error = text
             self._toConsole(text, error)
 
     def _drainQueue(self) -> None:
-        """Show every event queued so far, in order. Before an `ended` is shown the queued console lines are written
-        again: the run puts its last lines before `ended`, and one may have arrived after this step's line drain
-        (RDO110-R m2)."""
+        """Show every event queued so far, in order. Before an `ended` or a `warning` is shown the queued lines are
+        written again: the run puts its last lines before `ended`, and a watcher's failure as a line before its
+        `warning`, and one may have arrived after this step's line drain (RDO110-R m2)."""
         while True:
             try:
                 event = self._events.get_nowait()
             except queue.Empty:
                 return
-            if event.kind == "ended":
+            if event.kind in ("ended", "warning"):
                 self._drainLines()
             self._showEvent(event)
 
@@ -807,15 +711,20 @@ class RouteTab:
     def _showEvent(self, event: RunEvent) -> None:
         """One event to spec 5.2's state and status line. A `warning` is kept for the run and, in any state, appended
         after one space (choice 5); while Running the status line is rebuilt by `_runningLine` instead, so a warning
-        stays beside the players text. A `players` text is kept for the run and shown only while Running: after Stop or
-        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`;
-        for a stop or a stop before the walk (`stopText`) the same words also go to the console box (QB186, H83).
+        stays beside the players text; it goes to the message list too, unless the run already logged the same words.
+        A `players` text is kept for the run and shown only while Running: after Stop or
+        the end a late one changes nothing. `ended` sets the state, calls `_onEnded` (the run's view is kept, frozen), then writes `endedText`,
+        to the message list too (DES-B7 2.2).
         While Stopping its text stays until the end: an earlier `status` or `countdown` read late changes nothing,
         and a `running` still reaches `_onRunning` (the walk did start). While the window waits to close no event
         writes the status line (`_say`)."""
+        if event.kind == "running":
+            self._ran = True
         if event.kind == "warning":
             self._warnings.append(event.text)
-            self._say(self._runningLine() if self.state == "running" else f"{self.status_var.get()} {event.text}")
+            self._say(self._runningLine() if self.state == "running" else f"{self._status} {event.text}")
+            if all(message.text != event.text for message in self._gui.message_log.since(self._run_seq)):
+                self._toConsole(event.text, True)
         elif event.kind == "players":
             self._players_text = event.text
             if self.state == "running":
@@ -824,10 +733,12 @@ class RouteTab:
             self._ended_seen = True
             self.state = "ended"
             self._onEnded(event.code, event.text)
-            self._say(endedText(event.code, event.text, self._out))
-            stopped = stopText(event.code, event.text)
-            if stopped:
-                self._toConsole(stopped, False)  # Hong looks in the console first (QB186, H83)
+            # `looks` waits for the needs-a-look panel, `auto` for the farm's start (DES-B7 A4, A3)
+            said = endedText(event.code, event.text, self._out, self._first_error, looks=False, ran=self._ran,
+                             auto=False)
+            self._say(said)
+            if said:  # "" while the window closes
+                self._toConsole(said, event.code != 0)
         elif self.state == "stopping":
             if event.kind == "running":
                 self._onRunning()
@@ -850,7 +761,7 @@ class RouteTab:
         5.2 Hosting, 5.8). Any view shown so far goes first, its controller stopped, and the idle live minimap Start
         showed is hidden (H78: Hong's answer A to RDO110-D1); then a new view is built in `view_frame` on
         the run folder, with a `LiveController` whose first poll runs now and which then polls every 100 ms (its error
-        lines go to the console box). Built
+        lines go to the message list). Built
         here and not at the countdown: the steps start now, and a view built earlier would say it has had no step for
         10 s during a countdown of up to 60 s."""
         out = self._out
@@ -959,7 +870,7 @@ class RouteTab:
             self.session.stop("window_close")  # first call wins: after Stop or an end it changes nothing
         text = CLOSING_CONNECT_TEXT if self.state == "connecting" else CLOSING_TEXT
         self.state = "stopping"
-        self.status_var.set(text)
+        self._setStatus(text)
         self.stop_button.configure(state="disabled")
         self._gui.gui.after(POLL_MS, self._pollClose)
 
@@ -1014,7 +925,7 @@ class RouteTab:
 
     def startRun(self) -> None:
         """The Start button: the field checks, then the seven checks of spec 5.4 in order, stopping at the first that
-        fails and writing its text to the status line (never a dialog). Check 4 is the minimap-lost refusal
+        fails and telling its text: the status line and the message list (never a dialog). Check 4 is the minimap-lost refusal
         (`MINIMAP_LOST_TEXT`, LOST181): while the capture has lost the minimap the shared frame is the last one before
         it, so check 5 would find the character on a picture that no longer comes. With all of them passed it builds the run's
         session from the settings, reads the app-focus flag once (spec 9), locks the controls, shows Connecting and
@@ -1029,21 +940,19 @@ class RouteTab:
         the idle live minimap shows until `running` (spec 5.2, H69, H70).
 
         A walk that sends keys is refused first of all while Helix is not running as administrator (RT-FIX-1, H82): its
-        F12 stop would not hear F12 with MapleStory in front. The refusal goes to the status line and to the console
-        box, and changes nothing else (`sends_keys=False`, the sim tool, skips it)."""
+        F12 stop would not hear F12 with MapleStory in front. The refusal is told like every other and changes nothing
+        else (`sends_keys=False`, the sim tool, skips it)."""
         if self.worker is not None or self._closing is not None:
             return
         if self._sends_keys and not self._elevated():
-            self.status_var.set(NOT_ELEVATED_START_TEXT)
-            self._errorToConsole(NOT_ELEVATED_START_TEXT)
+            self._gui.tell(NOT_ELEVATED_START_TEXT, error=True)
             return
         if self._captureGaveUp():  # CAPRST241-D7: nothing in this window can start the capture again
-            self.status_var.set(CAPTURE_GAVE_UP_START_TEXT)
-            self._errorToConsole(CAPTURE_GAVE_UP_START_TEXT)
+            self._gui.tell(CAPTURE_GAVE_UP_START_TEXT, error=True)
             return
         settings, error = validateSettings(self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
         if settings is None:
-            self.status_var.set(error or "")
+            self._gui.tell(error or "", error=True)
             return
         refusal = self._firstMissing(self._gui._minimapReady)
         if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
@@ -1053,11 +962,11 @@ class RouteTab:
         if refusal is None and self._disk_free(self._run_root) < session.START_FREE_BYTES:
             refusal = _free_space_text(self._run_root)
         if refusal is not None:
-            self.status_var.set(refusal)
+            self._gui.tell(refusal, error=True)
             return
         out = self._new_out()
         if not is_successful(session.check_out(out)):
-            self.status_var.set(RUN_FOLDER_EXISTS_TEXT)
+            self._gui.tell(RUN_FOLDER_EXISTS_TEXT, error=True)
             return
         laps, minutes, countdown = settings
         csv, character = self._mapAndClass()
@@ -1072,15 +981,18 @@ class RouteTab:
         self._written = (self._readinessInputs(), READY_TEXT)  # the inputs this Start used
         self._out = out
         self._ended_seen = False
+        self._ran = False
+        self._first_error = ""
         self._countdown_first = None
         self._players_text = ""
         self._warnings = []
+        self._run_seq = self._gui.message_log.seq
         self._polls_alive = 0
         self.rereadFocus()  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
         self._lockControls(True)
         self._showMinimap()  # before the collection below, so the dropped view is collected on this thread
         self.state = "connecting"
-        self.status_var.set(CONNECTING_TEXT)
+        self._setStatus(CONNECTING_TEXT)
         try:
             worker = self._make_thread(target=self._work, args=(run,), name="route-run", daemon=True)
             gc.collect()
@@ -1098,7 +1010,7 @@ class RouteTab:
     def _work(self, run: RunSession) -> None:
         """The worker thread's body (spec 5.7): the walk and nothing that touches Tk; its events reach the tab through
         the queue. `run()` turns an exception into its own `ended` event (5.6); one that still escapes is caught here, so
-        it never reaches `threading.excepthook`: its traceback goes on the line queue for the console box, not to the
+        it never reaches `threading.excepthook`: its traceback goes on the line queue for the message list, not to the
         terminal (H71), and the drain's watchdog ends the run on the tab."""
         try:
             run.run()
@@ -1114,7 +1026,7 @@ class RouteTab:
         run.stop("button")
         text = STOPPING_CONNECT_TEXT if self.state == "connecting" else STOPPING_TEXT
         self.state = "stopping"
-        self.status_var.set(text)
+        self._setStatus(text)
         self.stop_button.configure(state="disabled")
 
     def _lockControls(self, locked: bool) -> None:
@@ -1236,7 +1148,7 @@ class RouteTab:
         view goes (`_dropView`), the minimap is hidden, the replay is built in `view_frame` and "Back to live minimap"
         shows over it (`_showBack`, RDO110-D2 answer A). The status line keeps its text. A load that fails puts its
         error on the status line and leaves the view as it was (so no load is silent, H72); with no row selected
-        nothing loads and the console box gets H72's one line. While the run's worker exists it does nothing, even if
+        nothing loads and the message list gets H72's one line. While the run's worker exists it does nothing, even if
         called directly (the list and Open are greyed out then): `load_folder` redirects stdout process-wide, as the
         run's map load on the worker does, and two overlapping redirects leave stdout on a dead buffer (DBG115). Start
         drops a replay before its worker starts, so no run ends while one is shown (`_onEnded` never sees it)."""
@@ -1249,7 +1161,7 @@ class RouteTab:
         folder = self._saved[selected[0]].folder
         loaded = self._load_run(folder, repo_root=_REPO, current_git_head=self._head)
         if not is_successful(loaded):
-            self.status_var.set(loaded.failure())
+            self._setStatus(loaded.failure())
             return
         self._dropView()
         self._hideMinimap()

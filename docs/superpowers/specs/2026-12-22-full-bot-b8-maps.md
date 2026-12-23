@@ -58,7 +58,7 @@ Blue nodes in the order of `node_map` are the rotation: `CSVParser.parseCSV` add
 
 `read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]`: steps 1 to 3b only. `load_farm_file` is this plus steps 4 and 5. Only `restamp`'s callers (the tool, and in P2 the main tab, B7 E2) use it directly; a run never does.
 
-`restamp(plan, node_map, sha)`: a new plan with the new hash when step 5 still holds; else a `Failure` naming the stops that differ. So moving an orange node does not cost the farm points, and moving a stop does not silently keep them.
+`restamp(plan, node_map, sha)` (as replaced by OUTLINE, H213): a new plan with the new hash. A stop fits when the blue node at its place in the order has the same x and a y at most 6 px away; it takes that y. When no outlined node (`not node.added`) stands at the safe spot any more and exactly one outlined node with the same x lies at most 6 px above or below, the safe spot goes there; else it stays and `validate_farm` names it. The rest of the plan is unchanged. A stop that does not fit: a `Failure` naming the stops that differ. So moving an orange node or correcting a height does not cost the farm points, and moving a stop elsewhere does not silently keep them. Step 5 of `load_farm_file` stays exact.
 
 The tool's `restamp` command also compares the CSV's `# minimap_size` with the farm file's `minimap_size` and refuses when they differ: `restamp(plan, node_map, sha)` cannot see it and keeps the plan's size, so the run would then be refused at step a for the size (B8-U1).
 
@@ -72,32 +72,33 @@ A refusal as built reads `<path> cannot be used:`, then one line `  - <problem>`
 |---|---|
 | stops are the map's blue nodes | again against `rg` (a caller may hand another graph) |
 | at least two stops | `len(plan.stops) < 2`. `where` = "the route" |
-| every leg has a path | `check_legs(rg, stops, CLASS_TABLE[plan.class_key].name)`; its `text` becomes the `Problem` |
+| every leg has a path | `check_legs(rg, stops, CLASS_TABLE[plan.class_key].name)`; its `text` with a repair behind it becomes the `Problem` |
 | no stop on a rope | `ropes.at(pos) is not None`. This is the walker's zone (`rope_zone_half_px`), not the editor's larger keep-out: a stop in the zone would start the rope rule at every arrival. The keep-out stays the editor's and the tool's rule |
 | no upward start on a portal | below |
-| portals and `safe_spot` on the map | inside `minimap_size`; `safe_spot` is the position of a node of `rg` |
+| portals and `safe_spot` on the map | inside `minimap_size`; `safe_spot` is the position of a node of `rg` that is not `added` (an added one can vanish with another class or version; H213) |
 | `place` | id unknown in `CLASS_TABLE[plan.class_key].kit`, or a skill whose `lives` is not "placed": a problem |
 | attacks without an attack | some stop has `attacks` > 0 or `move_attack` > 0, `kit.skills` is not empty, and no `ActiveSkill` has kind `ATTACK` |
 
-Texts of the `Problem`s. `where` is "stop 3 at (81, 40)" for a rule about one stop, "the route" for the number of stops and for a leg without a path, else "the farm file". `check_legs` brings its own text.
+Texts of the `Problem`s. `where` is "stop 3 at (81, 40)" for a rule about one stop, "the route" for the number of stops and for a leg without a path, else "the farm file". `{farm command}` = `python tools/map_setup.py farm --map maps/<map_csv> --class <class_key>`. `{save}` = "in the map editor and save the map. If the farm file has to change too, the next start says how." (`load_farm_file` then refuses the changed map and gives the command, and `restamp` keeps the farm points when no stop moved sideways or more than 6 px up or down).
 
 | Rule | Text |
 |---|---|
-| fewer than two stops | "The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor and save the map, then make the farm file again with python tools/map_setup.py farm." |
-| stops are not the map's | "This stop is not the same as in the map file. Run python tools/map_setup.py farm to make the farm file again." |
-| stop on a rope | "This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop at least {n} pixels to the side in the map editor." ({x} = the drawn column; {n} = `rope_zone_half_px` + 1, counted from the read column) |
-| up move at a portal | "She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move this node more than 8 pixels away from the portal, or delete it." |
+| fewer than two stops | "The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor and save the map. Then make the farm file again with {farm command}." |
+| stops are not the map's | "This stop is not the same as in the map file. Make the farm file again with {farm command}." |
+| a leg without a path | "{text of `check_legs`}. Move one of the two stops, or add a node on the way, {save}" |
+| stop on a rope | "This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop to x {lo} or less, or to x {hi} or more, {save}" ({x} = the drawn column; {lo}, {hi} = `rope_file.free_x`: nearer to a rope's end the editor blocks Save) |
+| up move at a portal | "She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move this node more than 10 pixels away from the portal, or delete it, {save}" |
 | portal outside | "The portal at {pos} is outside the minimap ({w} x {h}). Correct it in the farm file." |
-| `safe_spot` is no node | "The safe spot {pos} is not a node of the map. Use the position of a node, or null." |
+| `safe_spot` is no node of the map file | "The safe spot {pos} is not a point of the map file. Use the position of a point that is in the file, or null." |
 | `place`: unknown | "The skill '{id}' is not a skill of {class name}. Correct the name in the farm file, or remove it." |
-| `place`: not a placed skill | "{skill name} does not stay where it is cast, so it cannot belong to one stop. Remove it from this stop; Helix casts it by itself when it runs out." |
-| attacks without an attack | "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, or set the attacks of every stop to 0." |
+| `place`: not a placed skill | "{skill name} does not stay where it is cast, so it cannot belong to one stop. Remove it from this stop; Helix casts it by itself when it is due." |
+| attacks without an attack | "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, or set attacks and move_attack of every stop to 0." |
 
 With fewer than two stops that one `Problem` is the whole answer: `check_legs` and the rules for single stops are skipped.
 
 A kit with no skills skips the last two rules (§4.6 point 3). A placed skill that is in the class's kit but not active (level, switched off, no key) is no problem but a note, so one farm file serves a level range.
 
-*Portal rule.* Constant `PORTAL_KEEP_X_PX` = 8 = `near_x_px` 5 (how far from the node an up move may start) + 3 for half a portal [first value, O12]. For every link of `rg` that goes up (typed `UP`, for a teleport and for an up jump alike): refuse when a portal lies on the source's platform line (|dy| <= `standing_band_px` 6) and |source.x - portal.x| <= 8. All links are checked, not only those of the rotation, because a rune trip or a knock-back may use any. One `Problem` per node, not per link: its text names the node, the portal and the repair.
+*Portal rule.* Constant `PORTAL_KEEP_X_PX` = 10 = `near_x_px` 5 (how far from the node an up move may start) + `arrive_px` 2 (how far from that place she may stand when she makes it) + 3 for half a portal [first value, O12]. For every link of `rg` that goes up (typed `UP`, for a teleport and for an up jump alike): refuse when a portal lies on the source's platform line (|dy| <= `standing_band_px` 6) and |source.x - portal.x| <= 10. All links are checked, not only those of the rotation, because a rune trip or a knock-back may use any. One `Problem` per node, not per link: its text names the node, the portal and the repair.
 
 `farm_notes(plan, rg, kit) -> list[str]`, one log line each, never blocking:
 - nodes whose platform cannot be reached from stop 1 or cannot be left towards it (`rg.path` both ways), one line for all: "a rune there cannot be solved";
@@ -149,10 +150,10 @@ No subcommand sends a key or opens a window, so none needs the idle rule. Each p
 |---|---|
 | `look --pictures <folder or file> [--trace <recording>] --out <draft folder>` | Median minimap from recorded pictures (`load_pictures`, a `record_minimap` folder or one PNG); writes `minimap.png`, an 8x picture with a pixel grid, `find_ropes`' result and, with a trace, `trace.json`: the rows on which the character stood, with x ranges and counts |
 | (the agent writes `draft.json`) | reads the 8x picture and the trace |
-| `check <draft>` | redraws surfaces, ropes, portals and nodes over the 8x picture; lists `coverage_gaps`, nodes near rope ends, and each surface row that the trace contradicts by 1 px or more, or the picture by more than 1 px. The trace contradicts a row when at least two separate stays (§2.5, "Reading them from a trace") lie 1 to 3 px above or below it on one and the same other row, at x within 3 px of each other. A stay does not count when it is at a rope's read column (1 px either side, between its ends), or when any surface of the draft has that row within 1 px sideways of it (another surface, or the step of a surface that changes its row). A single stay is printed as "seen once" and not judged. |
+| `check <draft>` | redraws surfaces, ropes, portals and nodes over the 8x picture; lists `coverage_gaps`, nodes near rope ends, and each surface row that the trace contradicts by 1 px or more, or the picture by more than 1 px. The trace contradicts a row when at least two separate stays (§2.5, "Reading them from a trace") lie 1 to 3 px above or below it on one and the same other row, at x within 3 px of each other. A stay does not count when it is at a rope's read column (1 px either side, between its ends), or when any surface of the draft has that row within 1 px sideways of it (another surface, or the step of a surface that changes its row). A single stay is printed as "seen once" and not judged. It also notes (exit code unchanged) each surface the picture shows at fewer than a third of its x, and each stay with no surface within 3 px; a picture of another size fails. |
 | `build <draft> --class <key> [--level N]` | writes CSV, rope file, ground file and farm file into the draft folder, then runs `prove` |
 | `prove <draft> [--seeds 8] [--laps 125] [--jobs 12]` | the three parts of §2.6 A, the time of each leg, and `score_plan` |
-| `install <draft>` | copies CSV, rope and farm file to `maps/` when `prove` passed for exactly these bytes; refuses to overwrite a file that differs unless `--replace` |
+| `install <draft>` | copies CSV, rope and farm file to `maps/` when `prove` passed for exactly these bytes; refuses when the draft changed since `prove`; refuses to overwrite a file that differs unless `--replace`, which keeps a copy of it |
 | `farm --map <csv> --class <key>` | `default_plan` for a map made in the editor |
 | `restamp --map <csv> --class <key>` | §2.1 |
 
@@ -226,33 +227,32 @@ Scale: 16.0 game px per minimap px both ways, from R1g's picture: the stairs are
 | step, y 24 | 87 to 92 | picture | 88, 89 |
 | step, y 28 | 81 to 88 | picture | 87, 88 |
 | step, y 20 | 92 to 98 | both | none possible: all of it is in a rope's keep-out |
-| right floor, y 46 | 137 to 160 | both | `()`: a coverage gap, U4b closes it |
-| ledge, y 31 | 8 to 19 | both | `()`: a coverage gap, U4b closes it |
-| right-hand steps, y 16, 20, 24, 28 | 131 to 155 | 24: both | not in the ground file yet: U4b |
+| right floor, y 46 | 137 to 160 | both | |
+| ledge, y 31 | 8 to 19 | both | |
+| right-hand steps, y 16, 20, 24, 28 | 132 to 137, 137 to 143, 143 to 149, 149 to 154 | 24: both, the others: picture | y 28 none possible: all of it is in a rope's keep-out |
 
-`src/route/sim` ground used: all rows above but the last. Rope columns from the picture, x 23, 56, 96 and 106 confirmed by reads on the rope (read x 22, 55, 95, 105).
+`src/route/sim` ground used for the first draft: all rows above but the last; U4b added that one. Rope columns from the picture, x 23, 56, 96 and 106 confirmed by reads on the rope (read x 22, 55, 95, 105).
 
-U4b corrects three rows from the recording: left plateau (1, 19) (30, 19) (32, 18) (41, 18) (46, 19) (75, 19); rock (118, 15) (124, 15) (125, 14) (133, 14); right plateau (99, 18) (104, 18) (105, 19) (117, 19). The nodes at x 34, 132 and 102 move with them. No stop moves (the runs with these rows: `notes/DES-B8R2.md`, part 3, question 3).
+U4b corrected three rows from the recording: left plateau (1, 19) (30, 19) (32, 18) (41, 18) (46, 19) (75, 19); rock (118, 15) (124, 15) (125, 14) (133, 14); right plateau (99, 18) (104, 18) (105, 19) (117, 19). The nodes at x 34, 132 and 102 move with them. No stop moves (the runs with these rows: `notes/DES-B8R2.md`, part 3, question 3).
 
-**`wild_boar_land.csv`** (46 nodes, 7 stops; draft, U4b adds the open surfaces and proves it again). The rules of `nodes_for`, tried in a script, give exactly these rows from the table above `[ran]`:
+**`wild_boar_land.csv`** (56 nodes, 6 stops; the measured draft of U4b with the stops of its review, `notes/B8-U4bR.md`; = the fixture and `maps/`):
 
 ```
 # minimap_size=162,61
 nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
-blue_node,"(45, 5)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 5)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(64, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 35)",TRUE,FALSE,FALSE,FALSE
-blue_node,"(110, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 50)",FALSE,FALSE,FALSE,FALSE
 blue_node,"(64, 50)",FALSE,FALSE,FALSE,FALSE
-blue_node,"(45, 31)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 31)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(21, 5)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(39, 5)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(63, 5)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(48, 5)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(73, 5)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(3, 19)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(16, 19)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(34, 19)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(34, 18)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(48, 19)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(69, 19)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(38, 31)",TRUE,FALSE,TRUE,FALSE
@@ -270,7 +270,7 @@ orange_node,"(133, 50)",FALSE,FALSE,FALSE,TRUE
 orange_node,"(88, 35)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(124, 35)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(128, 35)",TRUE,FALSE,FALSE,TRUE
-orange_node,"(102, 19)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(102, 18)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(115, 19)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(88, 16)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(89, 16)",TRUE,FALSE,FALSE,TRUE
@@ -280,12 +280,27 @@ orange_node,"(77, 9)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(80, 9)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(119, 15)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(124, 15)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(132, 15)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(132, 14)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(88, 24)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(89, 24)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(87, 28)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(139, 46)",FALSE,FALSE,TRUE,FALSE
+orange_node,"(146, 46)",FALSE,FALSE,FALSE,FALSE
+orange_node,"(158, 46)",FALSE,FALSE,FALSE,TRUE
+orange_node,"(10, 31)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(17, 31)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(134, 16)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(135, 16)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(139, 20)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(141, 20)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(145, 24)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(146, 24)",TRUE,FALSE,FALSE,TRUE
 ```
+
+*Why six stops.* With the spawns counted from the pictures (39 in all) two of the seven stops of the first plan, (110, 19) and (45, 31), held one spawn each and cost more time than they brought (§2.6). One column at x 64 (y 5, 19, 31, 50) and one at x 114 (y 35, 50) reaches the same 21 spawns in a lap of 17.9 s instead of 23.7 s.
+
+The next three paragraphs are about the first draft (46 nodes, 7 stops); its reasons for the order and the end nodes hold for the six stops too. `prove` made the same 1 px shifts for the final files, 3 seeds of 20 laps each: no run ended.
 
 *Why this order of the stops and these nodes.* The first draft went (45, 5), (45, 31), (64, 50), (114, 50), (114, 35), (110, 19), (64, 19), with nodes at (73, 19), (73, 31) and (89, 35). Its last leg crossed the stairs in the middle by a sideways teleport from y 35 to y 31, exactly the 4 px that `side_teleport_land_dy_px` allows. So one surface or one node 1 px off could end the run on the leg to stop 7. This draft reaches (64, 19) from the top surface instead, and the end nodes at x 69 and 88 leave the route graph no crossing between the middle surfaces and the stairs. Every node can still be reached from stop 1 and left towards it `[ran]`, so no node is cut off from a rune trip. It also avoids the one place where simulator and game are known to differ: the simulator lands the first teleport of that crossing on (92, 20), a player in the recording landed on (81, 13). The first draft is the **weak draft** of U4's tests.
 
@@ -309,7 +324,7 @@ orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
 | right floor, y 46 | none | - | 0 of 8 | 0 of 8 | 0, 0 |
 | ledge, y 31 | none | - | 0 of 8 | 0 of 8 | 0, 0 |
 
-*Time of the legs* (seeds 0 and 5, 125 laps each): to stop 2 1.1 s on average, to stop 3 4.4 s (longest 8.7 s), to stop 4 1.3 s, to stop 5 1.9 s, to stop 6 2.1 s, to stop 7 1.1 s, to stop 1 2.0 s. The leg to stop 3 is the slowest because it goes down to the floor and up again. U4b reports the times again.
+*Time of the legs* of the first draft (seeds 0 and 5, 125 laps each): to stop 2 1.1 s on average, to stop 3 4.4 s (longest 8.7 s), to stop 4 1.3 s, to stop 5 1.9 s, to stop 6 2.1 s, to stop 7 1.1 s, to stop 1 2.0 s. The leg to stop 3 is the slowest because it goes down to the floor and up again. Final files (8 seeds of 125 laps, 0 timed-out legs, 0 stalls), to stop 1 to 6 on average: 1.3, 0.6, 4.1, 0.6, 2.1, 0.6 s; the longest leg 7.4 s.
 
 **`wild_boar_land.ropes.json`**
 
@@ -321,18 +336,17 @@ orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
 
 | Stop (from 1) | pos | attacks | face | spawn_points | Why this face |
 |---|---|---|---|---|---|
-| 1 | (45, 5) | 2 | right | 3 | arrives by teleport up, no direction of its own |
+| 1 | (64, 5) | 2 | left | 3 | spawns at x 47 and 58 to the left, 69 to the right |
 | 2 | (64, 19) | 2 | left | 3 | the plateau goes on to x 1 |
-| 3 | (114, 35) | 2 | left | 3 | the longer side |
-| 4 | (110, 19) | 2 | right | 2 | the rock at 118 to 133 |
-| 5 | (114, 50) | 2 | left | 4 | the longer side, and the next leg goes left |
-| 6 | (64, 50) | 2 | null | 3 | arrives from the right, so she faces left already |
-| 7 | (45, 31) | 2 | right | 3 | the surface goes on to x 75 |
+| 3 | (114, 35) | 2 | left | 6 | the longer side |
+| 4 | (114, 50) | 2 | left | 4 | the longer side, and the next leg goes left |
+| 5 | (64, 50) | 2 | null | 3 | arrives from the right, so she faces left already |
+| 6 | (64, 31) | 2 | left | 2 | the surface goes on 28 px to the left, 11 to the right |
 
-`spawn_points` follow from the 11 px rule and the even spread of §2.4, until U4b has counted. `place` [], `move_attack` 0.0, `portals` [[5, 19], [157, 46]], `safe_spot` null, scale 16.0.
+`spawn_points` follow from the counted spawns (U4b: 39 in all) and the even spread of §2.4. `place` [], `move_attack` 0.0, `portals` [[5, 19], [157, 46]], `safe_spot` null, scale 16.0.
 - *Two attacks:* hits of about 600 to 800 can be read in the pictures of 2026-12-14, when she was level 51 (read by eye, rough), so one six-hit cast does about 4,000 of 8,000 HP. Oni's damage comes on top.
 - *`move_attack` 0.0 first,* so the first runs show the plain loop; the second plan to compare by M12 is 0.5.
-- *Score with guesses* (lock 0.7 s, 43 spawns by the 11 px rule over the 15 surfaces of the table, 6 targets, 2 casts to kill): lap 13.9 + 14 x 0.7 = 23.7 s, 21 kills a lap, about 3,200 an hour of a ceiling of 20,500, score 0.16, coverage 0.49. Arithmetic, not a forecast. It says that walking, not killing, is the larger half of the lap.
+- *Score with guesses* (lock 0.7 s, the 39 counted spawns, 6 targets, 2 casts to kill): lap 17.9 s, 21 kills a lap, 4,234 an hour of a ceiling of 18,571, score 0.23, coverage 0.54. Arithmetic, not a forecast. It says that walking (9.5 s) and killing (8.4 s) take about half of the lap each.
 
 She hangs on the rope at x 96 now. The rope rule (H88) takes her off it at the start of the first leg; nothing special is needed.
 
@@ -386,9 +400,9 @@ Order: U1; then U2 and U3, side by side; U4; U4b; U5. A unit starts when everyth
 | Unit | Files | Interfaces | Tests first (each fails before the code) | Done | Stand-ins | Subtle | ~tokens |
 |---|---|---|---|---|---|---|---|
 | **U1** farm file | `src/farm/plan.py`, `tests/farm/test_plan.py` | §4.11 names, `farm_path_for`, `csv_sha256`, `default_plan`, `read_farm_file`, `restamp` | `test_round_trip`; `test_hash_ignores_line_endings`; `test_changed_map_is_refused`; `test_other_class_is_refused`; `test_unknown_key_names_it`; `test_bad_entries_are_listed_together` (bool as int, attacks -1, move_attack 1.5, place twice); `test_stops_must_match_index_and_pos`; `test_stop_for_lap_0_and_wrap`; `test_restamp_keeps_or_refuses`; `test_a_file_with_an_old_hash_can_be_read_and_restamped` (write a plan, change a comment in the CSV: `load_farm_file` fails, `read_farm_file` succeeds, `restamp` and save, `load_farm_file` succeeds); `test_failed_write_keeps_the_old_file`; a test compares `plan.py`'s own `"blue_node"` constant with `map_format.BLUE_NODE` | tests green, `check.py --full` | none | yes: a write that must not lose data | 60k |
-| **U2** validator | `src/farm/plan.py`, `tests/farm/test_validate_farm.py` | `validate_farm`, `farm_notes` | one test per row of the table in §2.2, on Fossil Foundry 2, each of which checks that the text names the place and the repair; `test_fewer_than_two_stops_is_a_problem` (0 and 1 stop: exactly one `Problem`, its text contains "at least two"; 2 stops: none); `test_up_from_portal` with distance 8 refused and 9 allowed; `test_down_link_at_portal_is_fine`; `test_empty_kit_skips_attack_rules`; `test_placed_skill_not_active_is_a_note`; `test_island_is_a_note`; `test_made_up_class` | the same | none: the tests fill the real `ActiveKit` of B3 | no | 80k |
+| **U2** validator | `src/farm/plan.py`, `tests/farm/test_validate_farm.py` | `validate_farm`, `farm_notes` | one test per row of the table in §2.2, on Fossil Foundry 2, each of which checks that the text names the place and the repair; `test_fewer_than_two_stops_is_a_problem` (0 and 1 stop: exactly one `Problem`, its text contains "at least two"; 2 stops: none); `test_up_from_portal` with distance 10 refused and 11 allowed; `test_down_link_at_portal_is_fine`; `test_empty_kit_skips_attack_rules`; `test_placed_skill_not_active_is_a_note`; `test_island_is_a_note`; `test_made_up_class` | the same | none: the tests fill the real `ActiveKit` of B3 | no | 80k |
 | **U3** draft and score | `src/farm/map_draft.py`, `plan_score.py`, tests | §2.4, §2.6, `spawn_points_for` | `test_nodes_end_marks_and_spacing`; `test_blocked_node_moves_to_free_x`; `test_gap_without_free_x_is_reported`; `test_node_xs_are_used_as_given` (and `()` gives no node and a gap); `test_node_xs_off_the_surface_or_blocked_fails`; `test_stop_off_surface_fails`; `test_surface_without_node_is_a_gap`; `test_score_never_above_one_monster_per_point`; `test_extra_stop_that_costs_more_lowers_score`; `test_spacing_is_the_same_for_a_class_with_a_longer_move` (a made-up class with a usual jump of 30: nodes at most 18 px apart, one floor stays one platform); `test_no_class_names_in_these_files` (`plan.py`, `map_draft.py`, `plan_score.py`; U4 adds `tools/map_setup.py` to the list) | the same | none | no | 75k |
-| **U4** tool | `tools/map_setup.py`, `tests/tools/test_map_setup.py`, `tests/fixtures/wild_boar_land.{draft.json,csv,ropes.json,ground.json,kanna.farm.json}` (the present draft; U4b replaces these five) and `tests/fixtures/drafts/{two_gaps,weak}.draft.json` (test data, never changed: the draft of §2.8 as it stands, and the first draft) | §2.5, §2.6 A | `test_restamp_refuses_a_changed_minimap_size` (the CSV's `# minimap_size` differs from the farm file's: exit not 0, the farm file unchanged); `test_build_then_load_has_no_problem`; `test_build_gives_the_csv_of_the_fixture`; `test_check_lists_a_row_the_trace_contradicts_by_1_px`; `test_check_ignores_rope_reads_single_stays_and_the_step_of_a_surface`; `test_prove_fails_without_nodes_on_a_surface` (`node_xs` of the rock at y 15 set to `()`: the gap is named and the long run ends `off_map`, seed 3, after 1 lap; every seed from 0 to 7 ends within 43 laps); `test_prove_lists_a_surface_that_must_be_exact` (the weak draft of §2.8, middle left 1 px higher, seed 0: a line that names stop 7 and "middle left"; with `seen` "picture" instead `prove` fails); `test_prove_fails_when_a_node_shift_ends_the_run` (the weak draft, node (88, 24) 1 px up, seed 0); `test_prove_accepts_one_timed_out_leg_and_refuses_two` (made-up run results); `test_prove_names_open_gaps_and_still_walks` (the draft as it stands: right floor and ledge are named, `prove` fails, the walk passes); `test_prove_refuses_missing_rope_file`; `test_install_needs_a_pass_for_these_bytes`; `test_install_does_not_overwrite`; `test_wild_boar_land_walks_125_laps` (slow, seed 0). The data: `test_prove_fails_without_nodes_on_a_surface` and `test_prove_names_open_gaps_and_still_walks` use `two_gaps`; the two weak-draft tests use `weak`; only `test_build_then_load_has_no_problem`, `test_build_gives_the_csv_of_the_fixture` and `test_wild_boar_land_walks_125_laps` use `wild_boar_land`, and they hold no number of this map (no node count, no lap time) | tests green, `check.py --full` | none | no | 90k |
+| **U4** tool | `tools/map_setup.py`, `tests/tools/test_map_setup.py`, `tests/fixtures/wild_boar_land.{draft.json,csv,ropes.json,ground.json,kanna.farm.json}` (the present draft; U4b replaces these five) and `tests/fixtures/drafts/{two_gaps,weak}.draft.json` (test data, never changed: the draft of §2.8 as it stands, and the first draft) | §2.5, §2.6 A. With OUTLINE (H213): `check` runs `complete` and prints its open pairs as failures (an agent answers them in `node_xs`); `prove` part 3 moves only outlined nodes; `coverage_gaps` stays | `test_restamp_refuses_a_changed_minimap_size` (the CSV's `# minimap_size` differs from the farm file's: exit not 0, the farm file unchanged); `test_build_then_load_has_no_problem`; `test_build_gives_the_csv_of_the_fixture`; `test_check_lists_a_row_the_trace_contradicts_by_1_px`; `test_check_ignores_rope_reads_single_stays_and_the_step_of_a_surface`; `test_prove_fails_without_nodes_on_a_surface` (`node_xs` of the rock at y 15 set to `()`: the gap is named and the long run ends `off_map`, seed 3, after 1 lap; every seed from 0 to 7 ends within 43 laps); `test_prove_lists_a_surface_that_must_be_exact` (the weak draft of §2.8, middle left 1 px higher, seed 0: a line that names stop 7 and "middle left"; with `seen` "picture" instead `prove` fails); `test_prove_fails_when_a_node_shift_ends_the_run` (the weak draft, node (88, 24) 1 px up, seed 0); `test_prove_accepts_one_timed_out_leg_and_refuses_two` (made-up run results); `test_prove_names_open_gaps_and_still_walks` (the draft as it stands: right floor and ledge are named, `prove` fails, the walk passes); `test_prove_refuses_missing_rope_file`; `test_install_needs_a_pass_for_these_bytes`; `test_install_does_not_overwrite`; `test_wild_boar_land_walks_125_laps` (slow, seed 0). The data: `test_prove_fails_without_nodes_on_a_surface` and `test_prove_names_open_gaps_and_still_walks` use `two_gaps`; the two weak-draft tests use `weak`; only `test_build_then_load_has_no_problem`, `test_build_gives_the_csv_of_the_fixture` and `test_wild_boar_land_walks_125_laps` use `wild_boar_land`, and they hold no number of this map (no node count, no lap time) | tests green, `check.py --full` | none | no | 90k |
 | **U4b** first map | the draft in `data/farm/drafts/`, the five `wild_boar_land.*` fixtures, `maps/` through `install` | none | No new code. (1) Count the spawns first and by itself, from `data/runes/capture/wild_boar_land_2026-12-14/` of the main checkout (1,200 pictures, one a second): at least 20 pictures per surface that show all of it, spread over the folder. These pictures show the whole monitor: cut the game window out in your scratch folder, never copy one into a fixture, a note or a report. (2) Correct the three rows of §2.8 and add the open surfaces: right floor and ledge by the rule (`node_xs` null), the four right-hand steps from `look` on `data/recordings/wild_boar_land_rune_2026-12-14`. (3) `check` until it lists no row, `prove` until all three parts pass, `install`. Every `prove` takes the suite lock of `_build-rules.md`. | no open surface but the ones wholly in a rope's keep-out; `check` lists no row; `prove` passes; report with the time of each leg and the counted spawns; the five fixtures replaced, `tests/tools/test_map_setup.py` green without a change; the three files in `maps/` of the main checkout | none | no | 60k |
 | **U5** wiring | `run_start_checks` call site (B6), sentence texts | `farm_notes` into the log | `test_farm_file_problems_end_before_the_first_key` in the farm simulator | needs B2b and B6b; done by whichever lands last | `StartParts` by hand | no | 30k |
 
@@ -404,7 +418,7 @@ Order: U1; then U2 and U3, side by side; U4; U4b; U5. A unit starts when everyth
 | O-2 | Spawns per surface | 11 px rule | U4b, by counting |
 | O-3 | Map between level 66 and about 75 | none | later unit; not needed in P1 or P2 |
 | O-4 | Two maps with one minimap size | not noticed | P3, several maps: compare the live median with the draft's `minimap.png` |
-| O-5 | How near a portal Up acts | 8 px | O12, not tested on purpose |
+| O-5 | How near a portal Up acts | 10 px | O12, not tested on purpose |
 | O-6 | Attack reach and lock | 19 px, 0.7 s, in the score only | M6, M7 |
 | O-7 | Do other players come to this map often? | accept | `other_player` ends in the phase 1 log |
 

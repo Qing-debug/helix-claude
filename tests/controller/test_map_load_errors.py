@@ -76,7 +76,7 @@ def _gui(monkeypatch, path: Path, agent: MapleAgent):
     monkeypatch.setattr(gui_module.messagebox, "showerror",
                         lambda title, message, **kwargs: shown.append((title, message)))
     fake = SimpleNamespace(gui=None, controller=SimpleNamespace(loadMap=agent.loadMap),
-                           _printToGUIConsole=console.append)
+                           tell=lambda text, error=False: console.append(text))
     gui_module.MapleGUI._loadMapBrowse(fake)
     return shown, console
 

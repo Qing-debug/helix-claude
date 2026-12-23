@@ -270,7 +270,7 @@ and is touched on `route-run` only. Other threads get immutable snapshots.
 | `src/route/` | one hook in `walker.py` (§2.2), the changes to `session.py` (§4.10), other keys in `sim/link.py` | as today, and `src.watch` in `session.py` and `walk.py` (already so on `p1d-detect`, ruling orch 182) | `src.farm`, `src.rune_solver`, `src.screen`, `src.profile` |
 | `src/vision/` | publishes `ScreenFrame` | as today, and the module `src.screen.types` | `src.farm`, `src.profile`, the rest of `src.screen` |
 | `src/farm/` | the whole package: engine, farm plan, safety, start checks, focus, human input, records, log, `src/farm/sim/`, `src/farm/measure/`, `python -m src.farm.run` | `src.route`, `src.rune_solver`, `src.screen`, `src.watch`, `src.classes`, `src.input`, `src.profile`; and `src.controller.node` in `plan.py` only, for `Node` | `src.gui`, `src.main`, `src.vision`, `src.route_view`, the rest of `src.controller` |
-| `src/gui/` | main tab, editors | as today, and `src.profile`, `src.classes`, `src.farm.session`, `src.farm.plan`, `src.farm.needs_look` | `src.input` directly (exists), every other module of `src.farm` |
+| `src/gui/` | main tab, editors | as today, and `src.profile`, `src.classes`, `src.farm.session`, `src.farm.plan`, `src.farm.plan_score`, `src.farm.needs_look` | `src.input` directly (exists), every other module of `src.farm` |
 
 Three rules follow, and they settle where a type may live.
 1. **A leaf reports through a plain callback.** `HudWatch` and `Watcher` know neither `StopCause` nor `SafetyMonitor`. `WatchRules` in `src/farm/safety.py` receives what they saw and decides whether it is a cause (§4.6).
@@ -293,7 +293,7 @@ Import-linter contracts in `pyproject.toml` (owner DES-B2, in the first build un
 | m vision reaches only `src.screen.types` | `src.vision` | `src.farm`, `src.profile`, every other module of `src.screen` | forbidden too |
 | n route not screen | `src.route` | `src.screen` | allowed |
 | o rune_solver not screen/watch | `src.rune_solver` | `src.screen`, `src.watch` | allowed |
-| p gui reaches farm only through three modules | `src.gui` | every module of `src.farm` but `session`, `plan`, `needs_look` | allowed |
+| p gui reaches farm only through four modules | `src.gui` | every module of `src.farm` but `session`, `plan`, `plan_score`, `needs_look` | allowed |
 
 For contract p, DES-B7 imports `FarmStatus`, `FarmSettings` and `Mode` from `src.farm.session`, which re-exports them.
 
@@ -370,8 +370,8 @@ thing that applies; after acting, the next decision point starts again from the 
 | 1 | Unsure state | `unsure(state, now_ns)` (§4.11, the one test everybody uses) gives a reason: `HudState` older than 2 s, HP unreadable, `dead` not known to be false, `anchor_ok` false, `title_active` not known to be true, or an unknown overlay that has been there for 0.4 s. So she stops sending before the 0.6 s or 1.0 s of §4.6 have passed | Send nothing, wait for a good reading. The hook only waits; the run is ended by `WatchRules` after 10 s (`hud_unreadable`). Same 10 s as H152 | the hook waits and answers `HELD` |
 | 2 | HP potion, then MP potion | HP below 50 %, MP below 20 % [first values] and the last drink at least 1 s ago | Tap the potion key; without one in the profile (a pet drinks) the row is off. Three drinks without a rise end the run (`supplies`). Right before the interact key of a rune try the HP limit is 80 % [first value], because no potion can follow until the try is over | both hooks, and the `idle` callback in a rune visit (§4.5) |
 | 3 | Rune | A rune is present and the policy in §3.3 says "go" | One bounded rune visit | between legs only |
-| 4 | Keep-up skills due (buffs, summons, placed objects) | Off cooldown, `settled`, not in a rune visit; a placed one only at its stop | One cast: lowest `ActiveSkill.order` first, then the longest cooldown. In Kanna's kit Summon Oni has the lowest number | both hooks |
-| 5 | Attack | At a stop: while the stop's budget lasts. Between moves: `settled`, with the farm file's move-attack chance, and at most once per planned move (§2.2) | The ready attack with the lowest `order`, else the attack with the role `FILLER` | both hooks |
+| 4 | Keep-up skills due (buffs, summons, placed objects) | Off cooldown, `settled`, not in a rune visit; a placed one only at its stop | One cast: lowest `ActiveSkill.order` first, then the longest cooldown, then the kit's order. In Kanna's kit Summon Oni has the lowest number | both hooks |
+| 5 | Attack | At a stop: while the stop's budget lasts. Between moves: `settled`, with the farm file's move-attack chance, and at most once per planned move (§2.2) | The ready attack with the lowest `order` (a tie as in row 4), else the attack with the role `FILLER` | both hooks |
 | 6 | Pick up | Only when `loot = "key"` | Tap the pick-up key once per stop after the attacks | between legs |
 | 7 | Move | nothing above applied | Return `HookDid.NOTHING`; the walker sends its move | between moves |
 
@@ -642,7 +642,7 @@ The rune watch is not a safety watch: when it fails, the run goes on without run
 | Cause | Trigger [first values] | Exit code | `stop.json` reason |
 |---|---|---|---|
 | `DIED` | HP 0 or the death window, 2 readings in a row | 20 | `died` |
-| `UNKNOWN_WINDOW` (Lie Detector included) | On fresh pictures for 1.0 s: an unknown overlay, or the minimap or the HUD covered or gone (`anchor_ok == False`) | 21 | `unknown_window` |
+| `UNKNOWN_WINDOW` (Lie Detector included) | On fresh pictures for 1.0 s: an unknown overlay, or the minimap or the HUD covered or gone (`anchor_ok == False`). Nothing takes it back once it has stood for 1.0 s (ADJ293). | 21 | `unknown_window` |
 | `OTHER_PLAYER` | "joined" from the presence tracker, that is after its 2 s (pd192-2), with no extra time | 15 | `other_player` |
 | `HUMAN_INPUT` | any input from a device that is not the board, except the F12 key, which has its own path | 23 | `human_input` |
 | `FOCUS_LOST` | the HUD is uncovered but the title bar looks inactive for 0.6 s (§5) | 24 | `focus_lost` |
@@ -681,7 +681,7 @@ Everything else needs a look: today 1, 3, 6, 7, 10, 12, 13, 14, 20, 21, 24 to 29
 *How it works.*
 1. `prepare()` writes `data/farm/needs_look.json` with the state "running", the run folder and the time, before the capture starts and so before the first key. Of the run itself only `ended()` (§4.10) removes it, and only when `restart_rule` says `may_restart`. In every other case `ended()` completes it with the
    exit code, the reason, what the final look showed and the path of the last game picture. A crash, a killed process or a power cut leaves the file as it was, so an agent ends its test runs by the time limit or the stop file (above) and never by killing the process. So "needs a look" is what happens when nothing else happens.
-2. While the file exists, `prepare()` refuses every unattended start (exit 5; the text names the earlier reason and the picture) and leaves the file as it is. A start from the command line always counts as unattended. A start in the app shows the reason and the picture and goes on only after the person has clicked
+2. While the file exists, `prepare()` refuses every unattended start (exit 5; the text names the earlier reason and the picture) and leaves the file as it is. A start from the command line counts as unattended, unless it was given `--watched` (PATH293-D1: a person sits at the PC and watches; an agent gives it only when Hong said so in the same session); the file refuses such a start too. A start in the app shows the reason and the picture and goes on only after the person has clicked
    "I have looked at the game", which removes the file. The app's plain walk ("Only walk the route") is held back by the file in the same way (H200, B7 2.5).
 3. **Who clears the file (H186).** A person may always clear it. An agent may clear it only when all of these hold. (a) It has looked at the recorded pictures of the last 10 s [first value] before the end and at a live picture of both monitors, and the live one shows the game uncovered and the character alive on the farm map. (b) It can name what ended the run, and it is one of: a rule that misread a free game picture, a game notice named from its text, another program's window, a fault of the bot or the board, a death. (c) If anything lay over the game, a second agent that got only the pictures and this rule, not the first one's answer, names the same thing. (d) The cause is repaired or written down (§7).
    **Only Hong clears it** when the pictures show, or cannot rule out, a Lie Detector or any other test, task, countdown or question; a message to her from a player or a GM; the login screen, a disconnect or the Truth Booth; when no picture of the end exists; or when the two agents disagree. The exit code does not decide this, because a covered window can end under several codes.
@@ -880,7 +880,7 @@ class HudWatch:
     def stop(self) -> None                                              # may be called twice; wakes everybody who waits
     def step(self, frame: ScreenFrame) -> HudState                      # one picture, without the thread; tests and recorded pictures use the same path
     def latest(self) -> HudState | None                                 # any thread
-    def wait_newer(self, after_ns: int, timeout_s: float) -> HudState | None    # the first state with t_ns > after_ns; None = none in time, or stopped. Any thread but hud-watch
+    def wait_newer(self, after_ns: int, timeout_s: float) -> HudState | None    # the newest state, once there is one with t_ns > after_ns (a state in between can be skipped); None = none in time, or stopped. Any thread but hud-watch
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None   # any thread; box = the model's panel box, screen px; matched as §4.1 says; holds from the next state on, for an overlay already listed too; replaces the call before
     def picture(self) -> np.ndarray | None                              # copy of the newest game picture with its title bar, the only cut that may go to disk; None = game_box unknown
 def load_layout(path: Path) -> Result[HudLayout, str]
@@ -1185,7 +1185,8 @@ class FarmSettings:
     laps: int | None; minutes: float | None; countdown_s: float; seed: int | None
     unattended: bool                                            # which start counts as unattended: §4.6, point 2
     looked_at: float | None                                     # time.time() of the agent's look at both monitors; needed when unattended
-    count_party: bool = True                                    # last field; handed to Watcher like RunSettings.count_party (H124, B7 2)
+    count_party: bool = True                                    # handed to Watcher like RunSettings.count_party (H124, B7 2)
+    focus: Literal["auto", "manual"] | None = None              # last field; None = the profile's; `--watched` gives "manual"
 @dataclass(frozen=True)
 class MeasureParts:                                             # what a measurement tool gets instead of the rotation
     run: RunParts                                               # layer, positions, clock, map, log (src/route/session.py)
@@ -1396,7 +1397,7 @@ The wording of the request is in ADJ267 ("The one request to Hong"). Until he an
 | M5 | The numbers of the class's `MoveSet` (§4.12), in this run Kanna's: walking speed; teleport left, right, **up and down each for itself**; landing spread; what happens with no platform in reach, and on a rope. Up and down need it most: the published 400 units are about 25 minimap px at 16 units each (R3a §4, inference), Helix uses 23, two players report shorter vertical teleports since the February 2026 rebuild (R2b §4), and Hong's own figure has no recorded method (H3, H37). The sideways length was recorded in November 2026 (H103). A result other than 23 is a change of its own with new pinned results, not part of DES-B10 | `src/route/harness/measure_moves.py` with the phases of §4.9: as it is with a person at the PC, or its plan of moves run through `FarmExtras` when unattended (§4.6) | open | P1 |
 | M6 | Lock time per skill | Cast, then the class's side move (a short walk if it has none) after a growing delay; the shortest delay at which the dot moves is the lock. Read from the live minimap positions, with the recorded pictures as the check (B9 S5); 10 repeats per skill | open | P1 filler, Oni, Evil's End; P2 rest |
 | M7 | Reach of each attack in game px, and game px per minimap px | From pictures: where the effect and the damage numbers appear relative to her; the scale from one measured walk seen in both pictures | open | P1 rough, P2 exact |
-| M8 | The interact key opens the rune panel; time to panel; time from the panel's first picture to the `panel_seen` call, which must stay below 0.7 s [first value] because the run ends at 1.0 s; the model's panel box against the drawn window (§4.1); panel place; look of success and failure; `rune_dy_px`, `reach_px` | The first real runes, everything saved (the attempt log exists). Known before: four arrows in one row, 10 s, a block of about 3 s after a wrong answer (R2a §1, §2) | open | P1 |
+| M8 | The interact key opens the rune panel; time to panel; time from the panel's first picture to the `panel_seen` call, which must stay below 0.7 s [first value] because the run ends at 1.0 s; the model's panel box against the drawn window (§4.1); panel place; look of success and failure; `rune_dy_px`, `reach_px` | M8a: the supervised rune run after B5a U7a; M8b: runes in the farm run after B5b V5 (B5a, M8). The first real runes, everything saved (the attempt log exists). Known before: four arrows in one row, 10 s, a block of about 3 s after a wrong answer (R2a §1, §2) | open | P1 |
 | M9 | A potion's effect and its shortest repeat; does a pet drink or loot already | Pictures during M3 | open | P1 |
 | M13 | Do Oni (and from level 60 Tengu) show as icons on the minimap, and does the dot finder still find her? On the Taiwanese version they do show (R2b §3) | One picture with Oni out, fed to `CharacterLocator` (`src/route/character.py`) | open, **first of all** | P1 |
 | M14 | Colours of party, guild and friend dots; colour of a whisper line (O20); look of a chest and its jewel and whether a pet collects it; the channel menu | Pictures when they happen to appear in recordings; nothing is staged | open | P2, P3 |

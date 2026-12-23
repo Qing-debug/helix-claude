@@ -132,15 +132,16 @@ while True:
 
 **`_finish(trip, outcome, lost)`**, in this order:
 1. `outcome in ENDS_THE_RUN` or `lost` → result at once, no more key.
-2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait, before the next round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
+2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait, before the next round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. Also when the last round pressed the interact key and saw no panel (`NO_PANEL`, or `BAD_READ` because the panel model failed): one can open late, or the camera gave no picture. Two pictures without a panel are then enough, about 0.2 s and two looks of the model. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
 3. `_back_onto_the_map`, now for every outcome that comes this far, in place of `_WALK_BACK = {SOLVED, RUNE_GONE}`. **Reason: a visit can now end `FAILED`, `NO_PANEL`, `UNREACHED` and so on, and farming goes on. When the rune lies on ground that only the trip graph has, the rotation walker cannot place her and would end the run `off_map` after a plain failed visit.** The conditions inside (own node added, map does not place the last read, `back_node` exists) stay.
 4. With a limit and not `SOLVED`: one line through `log`:
 
 | Counted | Line |
 |---|---|
 | `panels > 0` | `rune 2: not solved in this visit (4 tries in 5 rounds, 64 s)` |
-| `panels == 0`, `sent > 0` | `rune 2: the rune window never opened in this visit (9 rounds, 121 s): wrong place or wrong interact key; the reader was never asked` |
-| `sent == 0` | `rune 2: not reached in this visit (3 rounds, 121 s)` |
+| `panels == 0`, `sent > 0` | `rune 2: no rune window was seen in this visit (9 rounds, 121 s): wrong place, wrong interact key, or no usable picture of the game; the reader was never asked` |
+| `sent == 0`, in a round she stood at the rune (`GUARDED`, or the key refused) | `rune 2: the character stood at the rune, but the interact key was not pressed in this visit (9 rounds, 121 s): the safety check before the key said no, or the board refused the key; the attempt lines of this rune say which` |
+| `sent == 0`, all other | `rune 2: not reached in this visit (3 rounds, 121 s)` |
 
 `RUNE_GONE`: `rune 2 is gone`.
 
@@ -149,8 +150,8 @@ while True:
 ### 2.4 `idle`: potions while the trip waits
 The engine's `idle(False)` drinks or holds (rows 1 and 2), sends no movement, and returns early when the run ends. B5a calls `idle(True)` before the interact key. Here:
 ```python
-def _idle(self) -> None:                        # RuneTrip; handed to Approach as idle: Callable[[], None] (default: does nothing)
-    if self._hooks is not None: self._hooks.idle(False)
+def _idle_in_wait(self) -> None:                # RuneTrip; handed to Approach as idle: Callable[[], None] (default: does nothing)
+    if self._hooks is not None and not self._stop.is_set(): self._hooks.idle(False)        # `_idle` is B5a's pause before the interact key
 ```
 | Place | Rule |
 |---|---|
@@ -159,9 +160,9 @@ def _idle(self) -> None:                        # RuneTrip; handed to Approach a
 | `Approach._read`, after a bad read, before its `sleep` | no `restart_wait`, or the 10 s of H152 would never be reached |
 | inside `walk_leg` | nothing to do: `TripWalker` keeps `between_moves`, so the engine acts there |
 
-Never called: from the interact key to the end of the look, in `_wait_panel_closed`, in `_settle`, `_hold`, `_rope_hold` (2 s at most each).
+Never called: while `trip.panel` is set (so not in `_wait_panel_closed`), in the step away and the look after an answer, in `leave_rope`, in `_settle`, `_rope_hold` and the polls of `_hold` (2 s at most each while the minimap is good; the read that ends a hold after a missed dot is `_read`, with its pause). After an interact key that showed no panel it is called at once, in the retry wait: that panel is not known to be open (part 5; ruling B5b-V3-D1, H244).
 The read that follows is always newer than the call, so nothing is planned from a position before it. A drink takes about 0.3 s, a hold up to 10 s, then the run ends; both use the visit's 120 s.
-Longest time from the end of `idle(True)` to the step away or the end of the round, with no look at HP, in a visit: guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5 = **about 14 s** when the panel could not be read. A usual failed try takes about 8.5 to 9 s until she has looked; one in which every part takes its limit (the look its 4.0 s; the panel closes after the arrows as usual) about 16 s; if the wait for the closed panel also runs to its 10.5 s, about 19 s. The 80 % HP that `idle(True)` waits for before the interact key carries this. A potion key into an open panel is not sent, because nobody knows what the game does with it.
+Longest time from the end of `idle(True)` to the step away or the end of the round, with no look at HP, in a visit: guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5 = **about 14 s** when the panel could not be read. A usual failed try takes about 8.5 to 9 s until she has looked; one in which every part takes its limit (the look its 4.0 s; the panel closes after the arrows as usual) about 16 s; if the wait for the closed panel also runs to its 10.5 s, about 19 s. The 80 % HP that `idle(True)` waits for before the interact key carries this. A potion key is not sent while the trip knows of an open panel, because nobody knows what the game does with it; into a panel the model never saw it can go, as the next round's interact key can.
 
 ### 2.5 `RuneRunExtras`
 New state: `_book`, `_trip` (`attach` keeps the `RuneTrip`), `_stop_walker` (= `parts.walker.stop_now`), `_visit_ended_by: AttemptOutcome | None`.
@@ -187,7 +188,7 @@ def _note_end(self, outcome):                           # RuneRotation's rule, f
 - `farm_rune_extras(trips, params=RuneParams())`: `main` and it share one private function that fills in the module's seams, read when called so a test's `setattr` works; `overrides={}`. It loads and starts nothing (`prepare` does).
 
 **`walk_to_stop(ev, pos)`** → `self._trip.walk_to(pos, ev.lap, ev.leg)`, then `_note_end`.
-`walk_to`: `_build(pos)` (a map node lies exactly at a stop, so the trip graph is the map's own graph); `restart_wait`; one read through `_read`; `walker.no_route(read)` gives a text → log `cannot walk to stop 1 from here: <text>; farming on` and `UNREACHED`. Then up to `approach_legs` = 2 times `walk_leg(lap, leg, None, node)`:
+`walk_to`: `_build(pos)` (a map node lies exactly at a stop, so the trip graph is the map's own graph). Then up to `approach_legs` = 2 times: `restart_wait`; one read through `_read`; `walker.no_route(read)` gives a text → log `cannot walk to stop 1 from here: <text>; farming on` and `UNREACHED` (also before the second walk: she may have been knocked to where there is no route, and a walk without one stands still for its 20 s without a potion); `walk_leg(lap, leg, None, node)`:
 
 | Leg ends | Result |
 |---|---|
@@ -262,9 +263,9 @@ Tests first, in `test_rune_visits.py`: `test_view_before_attach_is_empty`; `test
 
 **V5. Joined run in the farm simulator. ~80k. Subtle: threads, run end.** After V4, B2a E4, B2b F6, B5a U7b. A test helper replaces `SimRune` by the real `RuneRunExtras` with a simulated watch, a made-up panel source and scripted readers (`test_rotation.Sim12` shows a trip on the simulated walker).
 Runs: solved in the first visit → stop 1, 7 s, a new lap; four wrong answers → one whole round of stops → second visit with four pairs in `avoid`; never solved, EXP falling by the penalty table → exit 26 between minute 20 and 31; HP falls below the limit in the retry wait → a drink there; F12 in every part of a visit → no key after it; a panel left open → no arrow before it is closed; no route → 14.
-Done: these pass, then M8 (B5a) may start. Sizes together ~380k over 5 units.
+Done: these pass, then M8b (B5a) may start. Sizes together ~380k over 5 units.
 
-### In the game (with M8, H169 rules)
+### In the game (with M8b, H169 rules)
 | Fact | Read from | Good when | If not |
 |---|---|---|---|
 | length of a visit | `RuneVisitRecord` `t_ns` to `end_ns` | first try finished 30 s after the sighting, a visit under 70 s | the step that is too long |
@@ -279,7 +280,7 @@ Before each: the simulated check of V5.
 |---|---|---|---|
 | a false sighting costs up to half of the first hour (2.1) | none was found in 322 minimap crops of other maps (B5a §2.3) | a look at `rune_sightings` in the first run on each new map: any sighting without an icon in the picture | nothing |
 | a purple dot that moves gives a new rune at each place | settled: each new place needs two looks (2.2), and the dot's shape scores under the bar (B5a §2.3) | M8 on a map with other players | nothing |
-| a potion key while the rune panel is open | not sent (2.4) | not needed unless HP falls under 30 % in such a time | nothing |
+| a potion key while the rune panel is known to be open | not sent (2.4) | not needed unless HP falls under 30 % in such a time | nothing |
 | next rune sooner than 10 minutes at the same place, for example after another player used one | it takes over the age and the failed answers of the old one; the visits go on | `rune_sightings` over the long runs | nothing |
 | whether 120 s are enough on large maps | `visit_s` is a profile number | `RuneVisitRecord` with 0 tries | nothing |
 

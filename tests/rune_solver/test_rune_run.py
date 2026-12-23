@@ -19,6 +19,7 @@ no test starts a camera, a link, a model load of real weights or a key.
 import contextlib
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -49,6 +50,8 @@ from src.rune_solver import attempt_log, run, spawn, spinning
 from src.rune_solver import trip as trip_module
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
+from src.rune_solver.harness import blind_labels
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import PrintingRuneSink
@@ -177,6 +180,12 @@ REFUSED = [  # (id, extra arguments, --supervised given, text the error line mus
     ("param_retry_wait_s_any_value", ["--param", "retry_wait_s=9"], True, "retry_wait_s"),
     ("param_exact_px_zero", ["--param", "exact_px=0"], True, "exact_px"),
     ("param_clear_px_zero", ["--param", "clear_px=0"], True, "clear_px"),
+    ("param_step_px_zero", ["--param", "step_px=0"], True, "step_px"),
+    ("param_step_px_not_clear", ["--param", "step_px=8"], True, "step_px must be at least clear_px, got 8 and 9"),
+    ("param_clear_px_past_the_step", ["--param", "clear_px=15"], True, "got 14 and 15"),
+    ("param_clear_px_under_the_watchs", ["--param", "clear_px=8"], True, "clear_px must be at least 9"),
+    ("param_clear_and_step_px_under_it", ["--param", "clear_px=7", "--param", "step_px=7"], True,
+     "clear_px must be at least 9"),
     ("param_clear_look_s_zero", ["--param", "clear_look_s=0"], True, "clear_look_s"),
     ("param_look_limit_s_zero", ["--param", "look_limit_s=0"], True, "look_limit_s"),
     ("param_panel_life_s_zero", ["--param", "panel_life_s=0"], True, "panel_life_s"),
@@ -287,7 +296,8 @@ ACCEPTED = [  # every one of these passes the usage checks, so a run that is not
                   "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3", "--param", "exact_px=1"],
                  id="int_and_float_fields"),
     pytest.param(["--param", "reach_px=6.5"], id="reach_px_takes_a_decimal"),
-    pytest.param(["--param", "clear_px=10", "--param", "clear_look_s=2", "--param", "look_limit_s=5.5",
+    pytest.param(["--param", "clear_px=9"], id="clear_px_takes_the_watchs_own"),
+    pytest.param(["--param", "clear_px=15", "--param", "step_px=15", "--param", "clear_look_s=2", "--param", "look_limit_s=5.5",
                   "--param", "panel_life_s=11"], id="the_judgings_numbers"),
     pytest.param(["--param", f"gone_frames={10 ** 400}"], id="a_huge_whole_number_is_not_a_float_overflow"),
     pytest.param(["--laps", "1", "--minutes", "0.5", "--seed", "7", "--class", "kanna", "--record"],
@@ -892,6 +902,7 @@ def test_9b_and_15_the_runs_one_trip_is_built_from_the_sessions_objects(sim, mon
         return real(*args, **kwargs)
 
     monkeypatch.setattr(run, "RuneTrip", recording)
+    sim.character = SimpleNamespace(locate=lambda frame: Success((frame, 1)) if frame else Failure("miss"))
     assert sim.main("--laps", "1", "--param", "reach_px=5") == 0
     [(args, kwargs)] = built
     [parts] = sim.parts
@@ -912,11 +923,24 @@ def test_9b_and_15_the_runs_one_trip_is_built_from_the_sessions_objects(sim, mon
     assert session_json["rune_params"] == dataclasses.asdict(RuneParams(reach_px=5))
     assert kwargs["ropes"] is parts.ropes and parts.ropes is not RopeZones.EMPTY
     assert kwargs["save_dir"] == sim.trips and kwargs["use_stimulus"] is True
+    assert (kwargs["dot"](7), kwargs["dot"](0)) == ((7, 1), None)  # her dot for the judging: the character locator's
     assert extras._rotation._stop_walker == parts.walker.stop_now
     assert extras._rotation._watch is watch and extras._trip_log._trip is not None
     capsys.readouterr()
     kwargs["log"]("a rope notice")  # the trip's console line is the session's, with the error flag (RUNE235-U22R1-D1)
     assert capsys.readouterr() == ("", "a rope notice\n")
+
+
+@pytest.mark.slow  # a subprocess (tests/CLAUDE.md, Speed)
+def test_the_command_reaches_main():
+    """`python -m src.rune_solver.run` ends with `main`'s own code and text (here its first refusal, before anything
+    starts); it was switched off from B5a U6b to U7a."""
+    done = subprocess.run([sys.executable, "-m", "src.rune_solver.run", "--map", str(FIXTURE)], cwd=REPO,
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "HELIX_NO_ELEVATE": "1"})
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == ("error: the rune run sends keys to the game; run it only while you watch, with "
+                           "--supervised\n")
 
 
 def _timed_out(lap: int, leg: int, off_graph: int) -> LegRecord:
@@ -1105,8 +1129,8 @@ def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeyp
     assert (trip["rune"], trip["lap"], trip["leg"], trip["outcome"], trip["attempts"], trip["lost"]) == (
         1, 1, last, "rune_gone", 2, None)
     assert stop_json["rune_sightings"] == [
-        {"rune": 1, "pos": list(pos), "first_seen_ns": t1, "prev_look_ns": None},
-        {"rune": 2, "pos": list(other), "first_seen_ns": t2, "prev_look_ns": t2 - 1_000_000_000}]
+        {"rune": 1, "pos": list(pos), "first_seen_ns": t1, "prev_look_ns": None, "last_seen_ns": t1},
+        {"rune": 2, "pos": list(other), "first_seen_ns": t2, "prev_look_ns": t2 - 1_000_000_000, "last_seen_ns": t2}]
     assert t1 < t2 <= stop_json["run_end_ns"]
     assert (stop_json["reason"], stop_json["rune_ended_by"], stop_json["trigger_ns"]) == ("max_laps", None, None)
 
@@ -1117,8 +1141,13 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     `stop.json` `rune_trips` holds the one trip (rune 1, its first_seen_ns, lap 1, leg 2, `solved`, 1 attempt, not
     lost, ended after the attempt's 2 s) and `rune_sightings` that one rune."""
     shown = _show_rune(monkeypatch, sim, (1, 2))
-    ScriptedAttempts([AttemptOutcome.SOLVED], on_attempt=lambda k: sim.clock.sleep(2.0)).install(  # it takes 2 s
-        monkeypatch, trip_module)
+
+    def takes_2_s(k: int) -> None:
+        sim.clock.sleep(2.0)
+        result, judged = scripted._current
+        scripted._current = dataclasses.replace(result, t_keys_done_ns=sim.clock.now_ns()), judged
+
+    scripted = ScriptedAttempts([AttemptOutcome.SOLVED], on_attempt=takes_2_s).install(monkeypatch, trip_module)
     real_run = RuneTrip.run
 
     def trip_run(self, sighting, lap, leg):
@@ -1131,7 +1160,7 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     [(pos, read, plays)] = shown
     [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
     assert rec["outcome"] == "solved"
-    assert "rune 1 attempt 1: solved" in capsys.readouterr().out.splitlines()
+    assert "rune 1 attempt 1: solved" in capsys.readouterr().out.splitlines()  # no "save: ...": the case was saved
     pairs = [(leg["lap"], leg["leg"]) for leg in _lines(sim.out / "legs.jsonl")]
     assert pairs[pairs.index((1, 2)) + 1] == (1, 3)
     stop_json = _json(sim.out / "stop.json")
@@ -1140,8 +1169,13 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     assert trip == {"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None, "lap": 1, "leg": 2,
                     "outcome": "solved", "attempts": 1, "lost": None, "end_ns": end}
     assert first + 2_000_000_000 <= end <= stop_json["run_end_ns"]
-    assert stop_json["rune_sightings"] == [{"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None}]
+    assert stop_json["rune_sightings"] == [
+        {"rune": 1, "pos": list(pos), "first_seen_ns": first, "prev_look_ns": None, "last_seen_ns": first}]
     assert (stop_json["reason"], stop_json["rune_ended_by"]) == ("max_laps", None)
+    # The sign-off can read what a run writes, and finds the round of its case; one rune is not ten.
+    assert blind_labels.main(["signoff", "--runs", str(sim.out)]) == 1
+    text = capsys.readouterr().out
+    assert "; solved; 1 try\n" in text and "without one: 1\n" in text
 
 
 def test_a_stop_at_the_countdown_writes_the_watch_start_and_no_run_end(sim, monkeypatch, capsys):
@@ -1451,6 +1485,17 @@ def _bare_extras() -> run.RuneRunExtras:
                              watch_period_s=1.0)
 
 
+@pytest.mark.parametrize(("name", "args"), [
+    ("farm_hooks", (None,)), ("use_running_capture", ()), ("view", ()), ("visit", (None, VisitLimit())),
+    ("walk_to_stop", (None, (10, 20))), ("watch_fault", ()), ("farm_rune_extras", (Path("unused"),))])
+def test_rune_stubs_say_that_they_are_not_built(name, args):
+    """DES-B2b F1: what a farm run calls is there before B5b's V4 fills it in, and says so: an empty answer would make a
+    farm run that never visits a rune look like a good one. V4 deletes this test."""
+    owner = run if name == "farm_rune_extras" else _bare_extras()
+    with pytest.raises(NotImplementedError, match="rune visits are built in B5b V4"):
+        getattr(owner, name)(*args)
+
+
 @pytest.mark.parametrize(("ended_by", "reason", "last_lost", "expected"), [
     (AttemptOutcome.NO_ROUTE, "max_laps", None, "no_route"),  # 13d's mutant: max_laps asked first would end 0
     (AttemptOutcome.NO_ROUTE, "max_laps", "off_map", "no_route"),
@@ -1553,14 +1598,15 @@ def test_stop_keys_read_the_watchs_sightings_only_once_it_started():
     started, every rune number it gave (`sightings()`, read when `stop.json` is written), `pos` as a list."""
     extras = _bare_extras()
     watch = FakeWatch(SimpleNamespace(now=10), [(5, RuneSighting(1, (3, 4), 5, 5, True, 0, None)),
+                                                (7, RuneSighting(1, (4, 4), 5, 7, True, 0, None)),
                                                 (8, RuneSighting(2, (60, 7), 8, 8, True, 0, 6))])
     extras._watch = watch  # pyright: ignore[reportAttributeAccessIssue]
     extras._watch_started_ns = 4  # before_countdown sets it just before watch.start(), which may raise
     assert (extras.stop_keys()["rune_sightings"], extras.stop_keys()["watch_started_ns"]) == ([], None)
     extras._watch_started = True
     assert extras.stop_keys()["rune_sightings"] == [
-        {"rune": 1, "pos": [3, 4], "first_seen_ns": 5, "prev_look_ns": None},
-        {"rune": 2, "pos": [60, 7], "first_seen_ns": 8, "prev_look_ns": 6}]
+        {"rune": 1, "pos": [3, 4], "first_seen_ns": 5, "prev_look_ns": None, "last_seen_ns": 7},
+        {"rune": 2, "pos": [60, 7], "first_seen_ns": 8, "prev_look_ns": 6, "last_seen_ns": 8}]
     assert extras.stop_keys()["watch_started_ns"] == 4
 
 

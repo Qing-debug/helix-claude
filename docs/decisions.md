@@ -3687,6 +3687,8 @@ Affects: these lines are an exception to H83's "no other message moves to the co
 
 Amended by H196 (2026-12-22): nothing in the app shows these lines until the one-tab screen exists; see there.
 
+Built on 2026-12-23 (B7-A2a), still with the two tabs: see H248.
+
 ## H162 (2026-12-14): When a run stops because the minimap picture changed size, the status line names both sizes (Hong, on the Q&A page, set orch244, orch244-1)
 
 Question: should the status line on the Route tab name both sizes, as the console box does?
@@ -3712,6 +3714,8 @@ Decision (Hong), verbatim: "Later on, we'll implement the functionality that let
 It replaces his 17 November choice, to show the other player in the Route tab and keep walking. That choice is H109, which this entry amends. Party members count as other players by default (H124).
 
 State: built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121; plan `notes/OTHERSTOP264-plan.md` of the phase 1 run). The walk ends with `stop.json` reason `other_player` and exit code 15, and the Route tab's status line says that another player was seen. H195 says what happens when Helix cannot watch. Two limits, both of which F12 has too: one move that was already waiting to be sent can still start after the stop (the walker's guard releases the keys every 50 ms; read in the code, not run on a board), and a player seen after the walk has already ended for another reason can still print the stop line and put `other_player` into `stop.json` as the trigger source beside that reason. Undo: keep walking.
+
+Amended by H219 (2026-12-23): a pause of up to 1.5 s in the minimap pictures with the dot on both sides counts as the player being there; see there.
 
 ## H165 (2026-12-15): Space reaches a rune from up to 7.5 minimap pixels on both sides (Hong, in chat)
 
@@ -3816,6 +3820,8 @@ Question, in short: is Fable still needed now that Opus 5.6 is out, and which mo
 Decision (Hong), verbatim: "Opus 5.6 only (Recommended)"
 
 Affects: design, planning, research and reviews run on Opus 5.6, routine work on Sonnet, and Fable is not used. Undo: Hong names another choice.
+
+Amended by H214 and H215 (2026-12-22): Fable reviews critical units and features and larger chunks of finished work again; see there.
 
 ## H178 (2026-12-22): Hong's Kanna is on a Heroic world (Hong, in chat)
 
@@ -4124,3 +4130,349 @@ Decision (Hong), verbatim: "for spacing sideways and spacing up and down, you ca
 The orchestrator's reading (not Hong's words): the person outlines every platform with nodes; the program, not the person, handles the distances between the nodes, sideways and up and down. How it does that is being designed (OUTLINE277).
 
 Undo: Hong says so.
+
+## H214 (2026-12-22): Critical units and features get two independent reviews, one by Opus 5.6 and one by Fable (Hong, in chat)
+
+Decision (Hong), verbatim: "might be worth using opus 5.6 and fable to review criticaal pieces of work/ features just to cover all our bases and so we have multiple opinions from strong models"
+
+The orchestrator's reading (not Hong's words): a critical unit or feature gets two independent reviews, one Opus 5.6 and one Fable; neither sees the other's result; the findings are merged before the fix round. Critical means anything that sends keys or decides when they stop (`src/input`, firmware, the night guard, B6a, B6b, B4), the rune line's trip and judging (B5a U4 to U7), the farm engine and session (B2a E3 and E4, B2b F1 to F4), and the threads of the capture and the HUD.
+
+Reason: his words above. It amends H177 ("Fable is not used") for reviews. Cost if wrong: one more review per critical unit. Undo: Hong says so.
+
+## H215 (2026-12-22): Fable may review larger chunks of finished work (Hong, in chat)
+
+Decision (Hong), verbatim: "do not be afraid to use tokens ;d It could be worth using fable to review chunks of work since tis a diff "smarter" model"
+
+The orchestrator's reading (not Hong's words): Fable is allowed again for reviews of larger chunks of finished work, as a second opinion beside the per-unit Opus reviews. Building stays with Opus and Sonnet: Fable never builds.
+
+Reason: a different model may see other faults. It amends H177 for reviews. Cost if wrong: tokens spent. Undo: Hong says so.
+
+## H216 (2026-12-22): Gemini may give a third opinion, within limits (Hong, in chat)
+
+Decision (Hong), verbatim: "gemini neon is also available for you to use with the /debate skill or if you'd like a completely different model (from a diff company) to give theoir opinion"
+
+A second message, verbatim: "we have the antigravity CLI installed so you can access the model throu there if the /debate skill doesnt work for you"
+
+The orchestrator's reading and limits (not Hong's words): an optional third opinion, through the `debate` skill, or through the Antigravity CLI if the skill does not work. Only code, specs and design questions go out; never pictures of his screen, keylogs (`keys.jsonl`), his name, account or e-mail. Not used yet when this was written.
+
+Reason: a model from another company is a different opinion. Cost if wrong: code and design texts reach another company's model. Undo: Hong says stop.
+
+## H217 (2026-12-22): Key 1 heals (Hong, in chat)
+
+Decision (Hong), verbatim: "to heal, you click 1 on the keyboard, so if you notice the character hp is low, and we've wokredo ut how to send keys through the bluetooth keyboard, then you cna heal the character urself"
+
+The orchestrator's reading (not Hong's words): the heal key is 1, for the character profile (B3) and the farm's drinks (B2a). It is data (`hp_key` in a profile), with no default in code. His words also allowed one heal through the board that night; the firmware and code of that night could not send 1, so nothing was built for it (`notes/HEALKEY278.md`).
+
+Reason: a fact about his game. Cost if wrong: a profile with a wrong heal key drinks nothing. Undo: change `hp_key` in the profile.
+
+## H218 (2026-12-23): `firmware/pair_board.py` asks "Is MapleStory closed? y/n" before it pairs (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ278.md`, question 3. Pairing breaks the board's link. If a walk is running, a key may be down then. Without the question an agent could run it although Hong had not said the game is closed (H66).
+
+Ruling: before its first Bluetooth call the tool asks the question the other key tools ask (H60) and ends with exit 2 on anything but `y`, also with no console or closed input. It tightens a guard and changes nothing about the pairing. It does not answer whether a walk is running. Not built when this was written.
+
+Cost if wrong: one more question at the flash session. Undo: remove those lines. He may overturn it.
+
+## H219 (2026-12-23): A pause of up to 1.5 s in the minimap pictures does not restart the 2 seconds for another player (ruled by the orchestrator, as Hong, while he slept)
+
+CHUNK-SCREEN-D1, `notes/ADJ279.md`, under H176. The capture itself gives no minimap picture for 0.40 to 0.53 s every 22 s (it searches for the minimap again) and for about 1.2 s during a rune burst. The old limit of 0.5 s, an agent's value, threw the count away in about one search of three and in every burst, so a player could be reported up to about 2.5 s late after a search and 3.3 s after a burst, although a player counts as seen after 2 s (H109) and then ends the walk (H164).
+
+Ruling: when the dot is seen before and after a pause of up to 1.5 s (`PICTURE_GAP_S`), the player was there all along, so the walk ends at 2.0 s or at the first picture after the pause. A longer pause starts the 2 s again, as before. A pause never counts as "he has left". Built in 2bc27bb (branch `p2-presence`); the texts of the P1d and B6a specs changed with it. A later change of channel needs a new tracker (`src/watch/CLAUDE.md`, Traps).
+
+Cost if wrong: a run ends once with nobody there; it takes wrong dots on both sides of a pause. Undo: `PICTURE_GAP_S = GAP_S` in `src/watch/presence.py`. He may overturn it.
+
+## H220 (2026-12-23): Two skills of a profile may share one `order` number (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ279.md`, question 2 (a).
+
+Ruling: a profile that gives two skills the same `order` is not refused. The skill with the longer cooldown goes first, then the order of the skills in the class's kit, as the engine's design already chooses. Reason: two skills "equally important" is a sensible thing to say and has one sensible answer, and a refusal would often hit a default number that the person never wrote.
+
+Cost if wrong: two casts come in the other order than expected, some seconds apart; no run ends. Undo: a check of about 6 lines in `kit_for`. He may overturn it.
+
+## H221 (2026-12-23): A move number below 0, or a walk speed of 0, is refused when a profile is read or saved (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ279.md`, question 2 (b).
+
+Ruling: in a profile file `walk_px_per_s` must be above 0 and every other move number at least 0; the message names the file, the entry and the fix. Reason: the start of a run already refuses such values, but later and with a message that names neither the file nor what to do, so nothing that could run today is lost. Built on branch `p2-b3u2` (98f0e69).
+
+Cost if wrong: a class whose move number may be negative one day must change one line. Undo: remove the three lines in `_range_problem` (`src/profile/profile.py`). He may overturn it.
+
+## H222 (2026-12-23): "The rune answer could not be judged" ends only with a judged answer or when she sees the icon again (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ279B.md`. It builds on ADJ277 (also ruled as Hong): after an answer that nobody could judge and then an interact press that opens no panel, she steps away once and the rune watch decides whether the rune is gone.
+
+Ruling: that mark is set or cleared by an answer that was typed and judged, or cleared when the watch sees the icon after she stepped away. A panel reported without a typed and judged answer changes nothing. It replaces one sentence of ADJ277 ("an attempt with a panel box sets it"). Reason: the model can report a panel that is not there, and one such report would bring the endless pressing back (28 presses at a solved rune in 2 minutes). Written on branch `p2-b5a7`, not tested when this was written.
+
+Cost if wrong: one extra look of 3 to 4 s after a rare chain of events, on a platform without room up to two legs of 20 s. Undo: the condition back to `res.t_panel_first_ns is not None`, with its test. He may overturn it.
+
+## H223 (2026-12-23): The rune command refuses `--param clear_px` below 9 (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ279B.md`.
+
+Ruling: `python -m src.rune_solver.run` refuses `--param clear_px` below 9. Reason: 9 px is the rune watch's own distance; below it the watch counts no look (with 7: 14 presses at a solved rune in 2 minutes), and nearer her dot can hide the icon, so a wrong answer would read as solved. It tightens a guard. Written on branch `p2-b5a7`, not tested when this was written.
+
+Cost if wrong: none seen; values of 9 and more stay allowed. Undo: that check in `_parse_params`. He may overturn it.
+
+## H224 (2026-12-23): Outlined maps: a platform that the minimap shows 2 to 4 px off is moved at once, with a notice and `Put back` (ruled by the orchestrator, as Hong, while he slept)
+
+H213's design, question D1 (`notes/ADJ280.md`), with the changes of `notes/ADJ281.md`. Reason: a wrong height ends a walk, and he chose the same for ropes: marked at once, written only when he presses Save (H92, H96).
+
+Ruling, final state:
+- The editor moves a platform's points onto the floor line at once when they are 2 to 4 px off, shows one line per platform with `[Put back]`, and the Save box says how many points were moved. 5 or 6 px: it asks. Over 6 px: nothing moves, a hint. A point that ends too near a rope gets the red ring and the notice says so.
+- A map is not recognised when the picture recognises half or fewer of its platforms of 12 columns or more: then nothing moves at once and the picture asks nothing; her dot only asks. This holds for a loaded map, and for a map being drawn from its third such platform on.
+- Her dot: a platform 12 px or wider needs two stays that agree within 1 px, one in its first and one in its last third; a narrower one needs one stay, and the result is always a question. When dot and picture differ by 2 px or more, nothing moves and it asks.
+- The picture judges a platform only when the floor shows in its first and its last third too.
+- A platform is checked after a load, after a rope find, and when he has left it. A change is counted from where he last put the point; `Put back` goes there.
+- Up or Down on a point that Helix moved is a "no" to that correction.
+- Nothing is corrected during a run. A hint at the end of a run on where she stood lower or higher is worked out outside the walker from what the run saved, else there is none.
+
+Replaced from ADJ280: the check only for loaded maps with her dot still moving platforms; the check 1 s after the last change; and "the unit that moves at once (O4b) merges only after 6 more pictures give 0 wrong corrections" (no such pictures with a ground line exist). Now O4b merges with 2 to 4 px at once when the test on the two maps with reads of her dot gives no correction ending more than 3 px off; the first such correction on a new map turns every correction into a question until the cause is found.
+
+Rejected: asking before every correction. Not built when this was written. Cost if wrong: one platform stands up to 4 px beside the floor until he sees the notice. Undo: `Put back`; in code `AT_ONCE_PX` = 0, then every correction is a question. He may overturn it.
+
+## H225 (2026-12-23): Outlined maps: missing points are added in memory when the map is loaded, never written into his file (ruled by the orchestrator, as Hong, while he slept)
+
+H213's design, question D2 (`notes/ADJ280.md`, `notes/ADJ281.md`). Reason: how far she reaches is a value of the class, so a file with Kanna's ways up written into it would be a Kanna file (H198), and his outline stays readable as his own.
+
+Ruling:
+- The points are added per class at every load. A change of class changes only what is added. The editor and the route view draw them small, hollow and grey; they can't be edited.
+- No map that loads today is refused because of this; of two nodes at one place the first counts.
+- A run says once how many points were added and that the map file is unchanged.
+- Two platforms joined only by a sideways crossing get a way up or down as well.
+- A rope file that can't be read is refused when the map is chosen, not only at Start.
+
+Not built when this was written. Cost if wrong: after an update of Helix the same file may be walked by other points (a replay keeps what was walked). Undo: a button that writes the shown points into his map; no file has to be converted. He may overturn it.
+
+## H226 (2026-12-23): Outlined maps: where floor and gap can't be told apart the editor asks, Save works, and a run takes it as a gap (ruled by the orchestrator, as Hong, while he slept)
+
+H213's design, question D3 (`notes/ADJ280.md`, `notes/ADJ281.md`). Reason: only an answer is missing, a run can handle the place safely, and taking it as floor by guess was wrong in 6 of 100 cases.
+
+Ruling, final state, for two neighbouring points on one row:
+- A gap: they carry facing end marks, or he answered "gap" for them.
+- At most 19 px apart: floor, as the walker does today; a right click on the floor line opens the question (first "a click"; changed by the ruling on O4a-D1, `notes/ADJ292.md`, because a plain click there has to place a point).
+- Over 19 px, the left one marked as left end and the right one as right end: floor.
+- Anything else over 19 px: asked in the editor, a gap in a run (H233 says which pairs are not asked about).
+- Also asked: two unmarked outermost points facing each other whose heights differ by more than 6 px and by at most half their distance.
+- Save is not blocked; the Save box and one line at the start of a run name the open questions. A start refused for want of a way says: "Open the map in the map editor. It marks the place without a way, and every place where it needs an answer from you."
+- There is no separate question about a short break in the minimap's floor line.
+
+Replaced from ADJ280: after "No" both points are marked as platform ends. That now happens only at 19 px or less (H227).
+
+Not built when this was written. Cost if wrong: a detour, or a refused start until one click. Undo: one row of the rule in code; nothing in any file. He may overturn it.
+
+## H227 (2026-12-23): Outlined maps: the program never sets a platform-end mark by itself (ruled by the orchestrator, as Hong, while he slept)
+
+H213's design, `notes/ADJ281.md`, question 1. A mark says that the floor ends at this pixel (H129). Marking every outermost point of his Wild Pig Land file would mark 7 places that are no end and cut the joined platform pairs from 58 to 45.
+
+Ruling: a mark comes from his tick, or from his "No, a gap" on two points at most 19 px apart. Over 19 px no mark is written; the "No" is kept as a comment line in the map file (H228). His Wild Pig Land file then gets 1 question, Fossil Foundry 2 none. An unmarked gap of 19 px or less is still walked as floor, as today; only a new drawing tool (drag a platform from end to end) would end that, and it is not planned yet.
+
+Rejected: marks set by the editor; marks only by hand with every unmarked gap asked. Not built when this was written. Cost if wrong: one question more, or a gap he has to mark. Undo: delete the comment line, or set the marks by hand. He may overturn it.
+
+## H228 (2026-12-23): Outlined maps: two new comment lines in the map file, `map_used.csv` in the run folder, and farm points follow a small height change (ruled by the orchestrator, as Hong, while he slept)
+
+H213's design, question D4 (`notes/ADJ280.md`, `notes/ADJ281.md`). Reason: what he refuses once must not come back, and the map's own files remember it (as H99 does for deleted ropes).
+
+Ruling:
+- `# outline_kept=(62, 1);(70, 0)`: points he put back or refused to have moved; they are not moved again.
+- `# outline_gaps=(60, 16)-(86, 12)`: pairs over 19 px that he answered "gap"; with a `?` at the end a pair he has not answered yet, though both its points now carry end marks (H232).
+- Both stand right after `# minimap_size` and only when there is an entry. The editor refuses a file with a bad line and says how to fix it; a run never refuses a map for them.
+- A run writes `map_used.csv`, the map with the added points, beside `map.csv`; the replay's map check stays on `map.csv`.
+- A farm file's stop stays valid when its node has the same x and moved up or down by at most 6 px, and the safe spot follows the same way. The unit that moves points (O4b) waits for this (O5).
+
+Not built when this was written. Cost if wrong: farm points stay with a stop that moved to another floor at most 6 px away at the same x (the line names the stop); an older Helix drops the two comment lines at Save. Undo: delete the lines; the 6 px are one constant. He may overturn it.
+
+## H229 (2026-12-22): The first real runes come in two parts: a run Hong watches, then runes in the farm run (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`. The old single step M8 waited for the farm run, although a rune can be tried without it.
+
+Ruling: M8a is the supervised rune run (`python -m src.rune_solver.run`) with Hong at the PC, after unit B5a U7a; it is practice and never a sign-off run. M8b is runes in the farm run, after B5a U7b and B5b V5.
+
+Cost if wrong: ten minutes of his evening. Undo: the old heading in the B5a spec. He may overturn it.
+
+## H230 (2026-12-22): The rune command never runs with nobody at the PC (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`.
+
+Ruling: `python -m src.rune_solver.run` runs only with a person at the PC, also not behind the night guard. Runes with nobody there come only through the farm command, after B5b V5, with its window check and its stops for input and other players. Reason: the rune command looks for no window before its keys and notices no other player.
+
+Cost if wrong: rune tests with nobody there start later. Undo: a `rune` mode in the guard once the command has hooks and a watcher. He may overturn it.
+
+## H231 (2026-12-22): The party-dot reader keeps leaving out her own marker (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ277.md`.
+
+Ruling: the own-marker rule stays on. Reason: with two markers around her diamond, 80 of 15,000 pictures gave a false party dot without the rule and 34 with it.
+
+Cost if wrong: a party member standing on her is not noticed until they part. Undo: `OWN_MARKER_CLASSES = frozenset()` and its tests. He may overturn it.
+
+## H232 (2026-12-23): Outlined maps: an open floor question stays open after Save, and a platform drawn by its two marked ends is floor without a question (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ281B.md`, two rulings that complete H226 to H228.
+
+Ruling: (1) after "No, a gap" on a short pair, the open place beside it keeps its `?` until he answers it, also after Save, after a reload and in the start line of a run; the file remembers it with a `?` behind the pair in `# outline_gaps`. Reason: storing it as a gap at once loses real floor when he misses the sentence about it. (2) Over 19 px between a left-end mark and a right-end mark stays floor without a question. Reason: the most ordinary drawing, a platform by its two ends, looks the same as the rare wrong case (26 of 20,000 made-up rows), so the only cure would be to ask about every such platform.
+
+Not built when this was written. Cost if wrong: (1) a real floor stays a gap in runs while the `?` stands; (2) a floor line through the air, and a run that ends after three failed legs. Undo: (1) the words "or the pair is in `still_open`" in row 3 of the outline spec's table F1, in a file the `?`; (2) row 3 itself; one click on the line and "No, a gap" mends a map. He may overturn it.
+
+## H233 (2026-12-23): Outlined maps: a pair over 19 px apart is not asked about when the floor goes on flat from one of its points towards the other (ruled by the orchestrator, as Hong, while he slept)
+
+`notes/ADJ282.md` (O1-D1, answer B with two corrections).
+
+Ruling: no question when the floor goes on, at most 2 px higher or lower, from one of the two points towards the other; a pair with a `?` in the file is always asked. Reason: asking every time puts odd questions into the middle of a floor (2 of 3 on Wild Pig Land), and the first form of the rule hid 51 to 58 real floors in 900 hard made-up maps, this one 4 to 5.
+
+Not built on this branch when this was written. Cost if wrong: a few real floors are silently taken as gaps, and a run does not name them at its start. Undo: remove the one condition; no map file changes. He may overturn it.
+
+## H234 (2026-12-23): A place where she presses Up keeps 10 px from a portal, not 8 (ruled by the orchestrator, as Hong)
+
+`notes/B8-U2R.md` (B8-U2R-D1). The spec's 8 px left out that she may stand 2 px from the place where a move starts; on Fossil Foundry 2 with a portal at (122, 60) the check reported nothing and the planner pressed Up at x 120.
+
+Ruling: `PORTAL_KEEP_X_PX` = 10 (5 for the start of the move, 2 for where she stands, 3 for half a portal). Reason: the rule is there so that she never presses Up on a portal and leaves the map.
+
+Cost if wrong: a node 9 or 10 px from a portal has to be moved although it was safe. Undo: the constant in `src/farm/plan.py` and its test. He may overturn it.
+
+## H235 (2026-12-23): Outlined maps: six details of how heights are corrected (ruled by the orchestrator, as Hong)
+
+`notes/O3F-ADJ.md`; they complete H224. 1 to 3 are built in `src/controller/outline_heights.py`; 4 to 6 are for the editor (unit O4b, not built when this was written).
+
+Ruling, each with its cost if wrong and its undo:
+1. When Helix has moved a platform's points and they stand 2 px or more from where she then stood, it asks, even when her line is only 0 or 1 px from his own place. One needless question; the condition in `is_none`.
+2. Over 6 px off beside a neighbouring platform he gets a hint, not a question. A hint in place of a right question; swap the two `if`s back.
+3. A picture that shows a floor where she did not stand does not count, and a hint says why, because 107 of 142 such moves ended over 3 px off. A right correction becomes a hint; one line.
+4. "Yes" to the question asked from her dot is remembered in `# outline_kept`, so the picture can't move the platform away again. That platform is never checked again; delete the comment line.
+5. A platform is checked again after she stood on it anew. A question while he walks about; leave out the case.
+6. The hint that asks him to stand at both ends gets one more sentence: "If this text stays, your points are more than 6 px off: move them to where she stands." One line of text; take it out.
+
+He may overturn each.
+
+## H236 (2026-12-23): Outlined maps: Helix adds no point from which, or to which, she could press Up beside a portal (ruled by the orchestrator, as Hong)
+
+`notes/O1R.md` (O1-D2). It completes H225 and H234.
+
+Ruling: the points that Helix fills in never make an up move possible that starts within 10 px of a portal. So none stands beside a portal under another point, and none stands over a point that is beside a portal. Where no place is left, that floor gets no points and a note says so (`hole`: "a rope or a portal is too near"). Reason: the farm run's check refuses a map with such an up move and tells him to move the point, which he can't do with a point Helix added. Of 750 invented maps with portals the check refused 51 only because of the filled-in points, and none with this rule.
+
+Built in `src/controller/outline.py` (`_lifts_at_a_portal`). No program uses that file yet, and the editor does not know the portals: the rule works once the farm run passes them. Cost if wrong: she can't cross a floor beside a portal where his points above it stand 11 px or less apart, until he deletes one of them. Undo: take `and not self._lifts_at_a_portal(seat)` out of `_free`, with its tests; no map file changes. He may overturn it.
+
+## H237 (2026-12-23): `tools/map_setup.py install --replace` keeps a copy of every map file it replaces (ruled by the orchestrator)
+
+`notes/B8-U4R.md`, finding I4: the tool's `build` could write over his map CSV and rope file without asking.
+
+Ruling: `install` never writes over a different file in `maps/` without `--replace`, and with it the old file stays beside the new one as `<name>.old1`, `.old2` and so on; no copy is ever overwritten. `build` refuses a draft that lies in `maps/` itself, and `build` and `farm` keep a copy of a farm file they replace. Reason: it protects what he drew by hand; `maps/` is not in git.
+
+Built in `tools/map_setup.py` (`_keep_copy`). Cost if wrong: extra files beside his maps, which he can delete. Undo: the calls of `_keep_copy`, with their tests. He may overturn it.
+
+## H238 (2026-12-23): Outlined maps: a platform she can't get onto, or not back from, is named with the nearest places (ruled by the orchestrator)
+
+`notes/O2R.md` (O2-2-D1). The spec's sentence gives a height ("it is N px above the nearest floor she can reach"), which is false where the platform is not too high but, for example, too far to the side or below her.
+
+Ruling: the height is named only where it is the reason. Else the sentence is "Kanna can't get onto this platform." or "Kanna can't get from this platform back to a stop.", and then the two nearest places and how far apart they are. Reason: these are the spec's own words, and they are true in every case.
+
+Built in `src/route/outline_notes.py` (`platform_notes`); so far only the simulator prints it. Cost if wrong: a text. Undo: `platform_notes`, with its tests. He may overturn it.
+
+## H239 (2026-12-23): The run's last sentence when MP does not rise after three potions (ruled by the orchestrator)
+
+`notes/B2a-E2R.md`, finding m3: the spec had a sentence for HP only.
+
+Ruling: a farm run that ends because three MP potions did not raise MP says "MP did not rise after 3 potions: none left, the wrong key, or the attacks use more than a potion gives". Reason: it names the three possible causes, as the sentence for HP does.
+
+Built in `src/farm/engine.py` (`_SPENT`), spec b2a. Cost if wrong: a text. Undo: that line. He may overturn it.
+
+## H240 (2026-12-23): No farm run with nobody watching on a map whose camera scrolls, until the window finder is mended (ruled by the orchestrator)
+
+`notes/B1b-U2a-2R-fable.md` (B1b-U2a-2R-D1). While the camera moves, the finder can miss a window that opens in the middle of the picture, a Lie Detector window among them, and nothing else is sure to stop the keys then.
+
+Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, until the finder's fix unit (B1b-U2a-3) is built, reviewed and merged. Maps whose camera stands still are not affected. The start checks enforce it (`_may_scroll` in `src/farm/start.py`, ruling B6b-3-D1): a start with nobody at the PC, measuring runs and runs an agent watches included, is refused with exit 5 and the reason `camera_scrolls` when the map is larger than the game's picture. The map's size comes from the scale in the farm file (`game_px_per_minimap_px`), so a scale that is too small lets a scrolling map through: whoever writes that number must measure it. Reason: it only makes the bot more careful.
+
+Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.
+
+Amended by H249: `_may_scroll` stays also after the merge of the mended finder.
+
+## H241 (2026-12-23): "Nobody watching" in H240 means nobody at the PC; an agent that looks at pictures does not count (ruled by the orchestrator)
+
+`notes/B6b-3.md` (B6b-3-D1). H240 did not say whether a measuring run, or a run an agent watches, needs somebody too.
+
+Ruling: every start with nobody at the PC is refused on a map larger than the game's picture (1366x768), measuring runs and runs an agent watches included: exit 5, `stop.json` reason `camera_scrolls`. A farm file without `game_px_per_minimap_px` is refused the same way, because the map's size is then unknown. Reason: this is the strict reading of H240, and an agent that looks every few seconds can't stop a key in time. Both of his maps are larger than the picture, so until the window finder is mended there is no farm run without a person there.
+
+Built in `src/farm/start.py` (`_may_scroll`). It ends by itself: when the finder's fix unit (B1b-U2a-3) is reviewed and merged, H240 is lifted and `_may_scroll`, its call and its tests go out with that merge. Cost if wrong: farm runs started from the command line wait for that merge. Undo: remove `_may_scroll` with its call and tests. He may overturn it.
+
+Amended by H249: `_may_scroll` stays also after the merge of the mended finder.
+
+## H242 (2026-12-23): After a floor is corrected, a portal still belongs to the floor within 6 px of it (ruled by the orchestrator, as Hong)
+
+`notes/ADJ292.md` part 1, `notes/O5-B6a5aR.md`. When a floor of a map is corrected by a few pixels, the farm points move with it (`restamp`), but the portals written in the farm file stay. A review asked whether the check that keeps her from pressing Up beside a portal should then look 12 px up and down instead of 6.
+
+Ruling: it stays at 6 px. `tools/map_setup.py restamp` lists the portals and says: check that each lies on the row of its floor, about 4 px below the middle of its green rings. It does not say "correct the portal too", because that would make a portal marked on its icon worse. Reason: a mark on the icon lies 3.5 to 4.5 px above its floor (four portals, two maps) and keeps the check after a right correction; 12 px changes no start on his two maps, and it would refuse points that Helix itself adds.
+
+Built in `src/farm/plan.py` (`validate_farm`, unchanged) and `tools/map_setup.py` (`_moved`). Cost if wrong: with a portal marked 7 px or more off its floor she may press Up next to it, land on another map, and the rest of that run is lost. Undo: look 12 px up and down in `validate_farm` and in `outline._at_portal`. He may overturn it.
+
+## H243 (2026-12-23): In the map editor a plain click on a floor line places a point; a right click on the line asks about the floor (ruled by the orchestrator, as Hong)
+
+`notes/ADJ292.md` part 2, `notes/O4a.md` (O4a-D1). The outline spec let any click on a drawn floor line open the question "is there floor here?" (H226). With that, 9 of his 28 points on Fossil Foundry 2 could not have been placed by a click.
+
+Ruling: a plain click on a floor line or a grey dashed line places a point, as everywhere else on the map. A right click on the line opens the floor question, a click on `?` still asks, and the panel says so from the start. Reason: placing a point is an everyday edit, and the old rule was ours (H226), not his words.
+
+Built in `src/gui/map_editor.py` and `src/gui/outline_panel.py`. Cost if wrong: a short gap that he does not mark is walked as floor, as today. Undo: `lines=True` in `_onCanvasClick`, and the hint out. He may overturn it.
+
+## H244 (2026-12-23): After a press of the interact key that showed no rune panel she may drink a potion at once (ruled by the orchestrator)
+
+`notes/B5b-V3R-fable.md`, `notes/B5b-V3R-opus.md` (B5b-V3-D1). When she presses the interact key at a rune and Helix sees no rune panel, one may still be open that Helix missed. The two reviews disagreed on whether she must hold her potions back until the next look, about 6 s.
+
+Ruling: she may drink, in the 2 s wait before the next try. A potion key is held back only while Helix knows of an open panel, in the step away and the look after an answer, and while she gets off a rope. Reason: a potion goes out only when HP or MP is low; a missed one can cost her life and the run, while a potion key in an unseen panel costs at worst one failed try of about 9 s, and the next interact key goes into that panel anyway.
+
+Not known: what a potion key does in an open rune panel. That gets one look in the game, with Hong there (list M8a). Built in `src/rune_solver/trip.py` (`_retry_wait`). Cost if wrong: failed rune tries. Undo: m1 of `scripts/B5b-V3r-opus/fix.patch` (sets `trip.panel` after every such round). He may overturn it.
+
+## H245 (2026-12-23): A window Helix does not know ends the run at once; no second look and no alarm-only (ruled by the orchestrator)
+
+Question (ADJ293): the window finder lists false windows, and each ends a run. May an unknown window end the run at once, only after a second look of 1 to 2 s, or only sound an alarm?
+
+Ruling: at once, as before: she lets go of the keys after 0.4 s and the run ends after 1.0 s. A second look could take back a right stop when a Lie Detector with another title is lost by the finder or its warning closes just before the test, and Hong prefers false stops over misses (H5). An alarm only would leave the keys going into the test (H172, `docs/vision.md`). The false windows are mended in the finder.
+
+Cost if wrong: runs that end without need; with nobody at the PC, no farming until somebody has looked at the pictures (H186). Undo: Hong allows a second look; `notes/ADJ293.md` has its least loose form.
+
+## H246 (2026-12-23): No farm run in the game before the window finder is part of the run (ruled by the orchestrator)
+
+`notes/B2b-F3.md`. A whole farm run works in the simulator now, but until unit B1b-U2b is merged a run recognises no Lie Detector and no unknown window, and nothing in the code refused such a start.
+
+Ruling: no farm run in the game before B1b-U2b is merged, and the farm command refuses a start without a working window finder. Reason: stopping at a Lie Detector or an unknown window is one of the run's safety rules (H5, H172, H245), and a run without the finder could not keep it.
+
+To be built in B2b-F4 (the refusal). Cost if wrong: farm runs wait for that merge. Undo: take the refusal out. He may overturn it.
+
+## H247 (2026-12-23): The two lines about a map's outline appear at the start of a run on every map, also one nobody outlined (ruled by the orchestrator)
+
+`notes/O6.md` (O6-D1). Before the countdown a run says how many points Helix added to the map and which places between two floors have no answer yet. The question was whether a map that he never outlined should print them too.
+
+Ruling: yes, on every map; a map with no added point and no open place prints nothing. Reason: sections 3 and 5 of the outline spec say so, every map is filled in when it is loaded, and the walk itself is the same.
+
+Built in `src/route/outline_notes.py` (`start_lines`) and `src/route/session.py`. Cost if wrong: a line or two more on old maps. Undo: print them only when `loaded.completion.added` is not empty. He may overturn it.
+
+## H248 (2026-12-23): The minimap-search lines stand on the status line while no run is going, as he chose in H161 (ruled by the orchestrator)
+
+`notes/B7-A2a.md`, `notes/B7-A2aR.md` (B7-A2a-D1). The app spec (b7, 2.2) had sent the four lines ("Minimap not found yet: searching for it.", "Minimap found.", "Minimap lost: searching for it.", "Minimap found again.") only to the message list. Hong had chosen the status line and the list himself (H161); H196 takes them off the status line only during a run.
+
+Ruling: his choice stands. While no run is going the last of these lines stands on the status line and all go to the message list. It takes the place of "Ready. Press Start, then click the game." and stands behind any other text, so the reason a run ended stays readable. "Minimap found." and "Minimap found again." go after 5 s [first value], and "Ready" comes back by itself. During a run they are in the list only.
+
+Built in `src/gui/route_tab.py` (`_showStatus`). Cost if wrong: one line and one test. Undo: Hong says so.
+
+## H249 (2026-12-23): The mended window finder is enough for a run Hong watches; runs with nobody at the PC stay refused on scrolling maps (ruled by the orchestrator; amends H240 and H241)
+
+`notes/ADJ294.md`, `notes/B1b-U2a-3.md`.
+
+Question (B1b-U2a-3-4-D1, ADJ294): the finder looks for the game's bot test, the Lie Detector, by its title, which is known only from two screenshots of other players. If the title looks different on Hong's client, the search without it is left. After the mend against false windows from clouds that search finds the test late when it fades in slowly (2 of 6 within 1.5 s, 5 of 6 by 2.2 s, camera standing), and not within 1.5 s when the camera moves (0 of 24, as before the mend). Is that enough?
+
+Ruling: yes for a run Hong watches: he sees the window, and F12 or his mouse ends the run. No for a run with nobody at the PC: nothing else is sure to stop the keys then, which is the reason of H240. So `_may_scroll` in `src/farm/start.py` does not go out with the merge of B1b-U2a-3, as H241 said. It goes out when one picture from Hong's own client shows that the title is found there, or when Hong accepts the gap. Reason: he prefers false stops over misses (H5).
+
+Cost if wrong: no farming without him on his two maps until then. Undo: remove `_may_scroll`, its call and its tests. He may overturn it.
+
+## H250 (2026-12-23): The farm command has a switch `--watched` for a run that Hong watches (ruled by the orchestrator)
+
+`notes/B2b-F4b.md`, `notes/B2b-F4bR.md` (PATH293-D1). The farm command could start only runs with nobody at the PC, so until the app has its farm panel nothing could start a run that Hong sits in front of.
+
+Ruling: `python -m src.farm.run` takes exactly one of `--looked-at` (nobody at the PC) and `--watched` (a person sits there and watches until the run ends). A watched start leaves out only the checks for an empty PC: the five proofs, the 10 idle minutes, the look at both monitors, numbers not measured yet, a scrolling map, and the limit for a profile without an attack. Every other check and every watch is as always. An agent gives `--watched` only when Hong said in the same session that he is watching this run. Reason: with the 10 idle minutes he could not click the game, and Wild Boar Land would be refused for its scrolling camera.
+
+No code can check that somebody really watches: that is the rule in the root CLAUDE.md. Built in `src/farm/run.py`. Cost if wrong: one switch to take out. Undo: remove it. He may overturn it.
+
+## H251 (2026-12-23): In a watched run Hong clicks the game himself; Helix never sends Alt+Tab there (ruled by the orchestrator)
+
+`notes/B2b-F4bR.md` (PATH293-D1b). With `focus` "auto", which is a new profile's value, Helix would bring the game to the front with Alt+Tab when it is not there, and that has not been proved in the game yet (M2).
+
+Ruling: a run started with `--watched` counts as `focus` "manual", whatever the profile says, also after M2: a line in the terminal says so, and he clicks the game in the 5 s after "Focus the game window". If the game is not in front then, the run ends with 24 (`no_focus`) and no key goes out. Reason: refusing such a start would make him change the profile that the night runs share, and "manual" left in it would stop the next night run.
+
+Built in `src/farm/run.py`, `src/farm/session.py` and `FarmSettings.focus`; `session.json` has the value that counted (`farm.focus`). Cost if wrong: one click he makes himself. Undo: take `focus="manual"` out of `run.py`. He may overturn it.

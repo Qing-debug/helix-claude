@@ -9,7 +9,8 @@ Exit codes (R11; walk.py's list with the rune run's additions): 0 done · 1 run 
 · 2 usage (no --supervised, a --laps below 1, a bad --minutes or --seed, a bad --param), an --out that already holds a
 run or an attempt log, a trips folder that already exists, or a leg log or attempt log that cannot be opened · 3 no first
 frame or no character found · 4 connect failed · 5 map, route graph, character icon, rune icon or either model's
-weights failed to load, or a model could not run · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
+weights failed to load, or a model could not run, or the class has no way for a leg of the map (`stop.json` reason
+`no_way`) · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
 10 the character was lost: a leg timed out with no move, it stood more than 6 px from every platform, or a trip that ended
 lost was the last thing a --laps run did · 11 Helix is not running as administrator, so F12 could not stop the walk with
 MapleStory in front (H82; the CLI does not relaunch itself, RT-FIX-1b) · 12 the minimap picture was bad for 10 s in a row
@@ -40,8 +41,8 @@ the timer and a lost rotation leg all run `on_stop`, which sets the trip's stop 
 walker (a trip checks the event between its own steps; `stop_now` cuts the play in flight).
 
 Cleanup is the session's one list: timer, `release_all`, `watch.stop` (once the watch started), the record thread,
-`stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `stop.close`. Keys go first, and the
-watch stops before the link closes, so nothing reads a frame for a dead run.
+`stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `extras.ended` (does nothing in a rune
+run), `stop.close`. Keys go first, and the watch stops before the link closes, so nothing reads a frame for a dead run.
 
 What the console shows when a trip loses the character (plan C20; RUNE222-U03-D2 = A, `walker.py` is frozen). A trip
 `walk_leg` that ends `OFF_MAP` prints the walker's line, `the character is ...; ending the run` (or, on a marked rope
@@ -65,7 +66,8 @@ key): `rune_params` (the run's `RuneParams`), `rune_param_overrides` (the `--par
 `accuracy_unverified`, `rune_min_score` (the rune icon's match bar) and `trips_dir`. `stop.json` is the session's
 `reason` (and `error`), `trigger_ns` and `trigger_source` plus six rune keys (`stop_keys`, read when the file is
 written, none a key of the session's): `rune_trips` (`TripLog`'s entries, one per trip, in order), `rune_sightings`
-(every rune number the watch gave, tripped or not: `rune`, `pos`, `first_seen_ns`, `prev_look_ns`), `rune_ended_by`
+(every rune number the watch gave, tripped or not: `rune`, `pos`, `first_seen_ns`, `prev_look_ns`, `last_seen_ns`, the
+look that last found it, from which `blind_labels signoff` knows whether a solved rune was seen again), `rune_ended_by`
 (the outcome of the trip that ended the run, or null), `watch_started_ns` (null if the watch never started),
 `watch_period_s` and `run_end_ns` (when `walker.run()` returned or raised; null if it never ran). Every stamp is on the
 run's one clock. A run's end, for the sign-off's end-of-run rule (C22 step G, H128), is `trigger_ns` when it is not null
@@ -110,6 +112,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.input.link import BleLink
+from src.input.protocol import MoveKeys
 from src.route import runtime, session
 from src.route.character import CharacterLocator
 from src.route.walker import BetweenLegs, Clock, PositionSource, RealClock, RunSummary
@@ -117,12 +120,13 @@ from src.rune_solver import attempt_log, spawn, spinning
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.hooks import RuneHooks as RuneHooks  # re-exported: the farm takes it from here (DES-B5a S1)
+from src.rune_solver.policy import RuneView as RuneView, VisitLimit as VisitLimit  # re-exported for the farm too
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import CameraFrameSource, FrameSource, HookSlot, PrintingRuneSink, TripLog
 from src.rune_solver.spawn import RUNE_ICON, RUNE_MASK, RuneLocator
 from src.rune_solver.spinning import SpinSolver, shipped_solver
-from src.rune_solver.trip import RuneTrip
+from src.rune_solver.trip import RuneTrip, TripResult
 from src.rune_solver.trip_graph import TripMap
 from src.rune_solver.watch import RuneWatch
 
@@ -234,6 +238,9 @@ def _warm_up(panel: PanelDetector, arrow: ArrowDetector, now_s: Callable[[], flo
 
 # ---- the run's extras (R11) -------------------------------------------------------------------------------------------
 
+_NOT_BUILT = "rune visits are built in B5b V4"
+
+
 class RuneRunExtras:
     """`session.RunExtras` for this CLI (R11); the module docstring gives the order the session calls it in.
 
@@ -337,7 +344,8 @@ class RuneRunExtras:
         trip = RuneTrip(trip_map, parts.layer, parts.positions, frames, watch, parts.shared, locator, panel, arrow, spin,
                         parts.clock, PrintingRuneSink(rune_log, parts.log), trip_stop, self._params,
                         use_stimulus=True, save_dir=self._trips, ropes=parts.ropes,
-                        log=lambda text: parts.log(text, True))
+                        log=lambda text: parts.log(text, True),
+                        dot=lambda frame: character.locate(frame).value_or(None))
         trip_log = TripLog(trip, parts.clock, parts.log)
         rotation = RuneRotation(watch, trip_log, parts.walker.stop_now)
         self._watch, self._trip_stop, self._trip_log, self._rotation = watch, trip_stop, trip_log, rotation
@@ -414,7 +422,8 @@ class RuneRunExtras:
         return {
             "rune_trips": [] if trip_log is None else list(trip_log.entries),
             "rune_sightings": [] if watch is None or not started else [
-                {"rune": s.rune, "pos": list(s.pos), "first_seen_ns": s.first_seen_ns, "prev_look_ns": s.prev_look_ns}
+                {"rune": s.rune, "pos": list(s.pos), "first_seen_ns": s.first_seen_ns, "prev_look_ns": s.prev_look_ns,
+                 "last_seen_ns": s.last_seen_ns}
                 for s in watch.sightings()],
             "rune_ended_by": None if ended_by is None else ended_by.value,
             "watch_started_ns": self._watch_started_ns if started else None,
@@ -429,6 +438,49 @@ class RuneRunExtras:
             return [("watch.stop", watch.stop)] if watch is not None and self._watch_started else []
         rune_log = self._rune_log
         return [("rune_log", rune_log.close)] if rune_log is not None else []
+
+    # The farm run's seven members of `session.RunExtras` (DES-B2b 2.1). This run farms nothing: each changes nothing.
+    between_moves = None
+    next_rotation = None
+
+    def move_keys(self) -> MoveKeys:
+        return MoveKeys()
+
+    def ready(self) -> Result[None, session.StopReport]:
+        return Success(None)
+
+    def body(self) -> Callable[[], None] | None:
+        return None
+
+    def stop_report(self, trigger_source: str | None) -> session.StopReport | None:
+        return None
+
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
+        pass
+
+    # What a farm run calls (DES-B2b, F1). Stubs until B5b's V4 fills them in; the supervised rune run calls none of them.
+    def farm_hooks(self, hooks: RuneHooks) -> None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def use_running_capture(self) -> None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def view(self) -> RuneView:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def visit(self, ev: BetweenLegs, limit: VisitLimit) -> TripResult:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def watch_fault(self) -> str | None:
+        raise NotImplementedError(_NOT_BUILT)
+
+
+def farm_rune_extras(trips: Path, params: RuneParams = RuneParams()) -> RuneRunExtras:
+    """The rune part of a farm run, whose bursts go under `trips`. A stub until B5b's V4."""
+    raise NotImplementedError(_NOT_BUILT)
 
 
 # ---- main -------------------------------------------------------------------------------------------------------------
@@ -453,7 +505,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | None]:
     """The `--param` overrides, or (`{}`, the text of the first refusal). Each value is parsed as the type of the field's
-    default, and must be finite; `rune_dy_px` takes any value, `_ZERO_OK` fields at least 0, the others above 0."""
+    default, and must be finite; `rune_dy_px` takes any value, `_ZERO_OK` fields at least 0, the others above 0,
+    and she has to step at least as far from the rune (`step_px`) as counts as clear of it (`clear_px`), and that is at
+    least the watch's own distance."""
     defaults = RuneParams()
     names = [field.name for field in dataclasses.fields(RuneParams)]
     overrides: dict[str, int | float] = {}
@@ -481,6 +535,12 @@ def _parse_params(items: Sequence[str]) -> tuple[dict[str, int | float], str | N
             if name not in _ZERO_OK and value <= 0:
                 return {}, f"--param {name}={text}: must be above 0"
         overrides[name] = value
+    params = dataclasses.replace(defaults, **overrides)  # pyright: ignore[reportArgumentType]
+    if params.step_px < params.clear_px:
+        return {}, f"--param step_px must be at least clear_px, got {params.step_px} and {params.clear_px}"
+    if params.clear_px < defaults.clear_px:
+        return {}, (f"--param clear_px must be at least {defaults.clear_px}, the rune watch's own distance, "
+                    f"got {params.clear_px}")
     return overrides, None
 
 

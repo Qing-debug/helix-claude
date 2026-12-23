@@ -152,5 +152,30 @@
   [0, 757, 1366, 768],
   [325, 729, 579, 752]
  ],
- "gauges": {}
+ "gauges": {},
+ "masks": {
+  "all": [
+   [0, 632, 316, 724],
+   [806, 688, 1366, 756],
+   [1240, 0, 1366, 40]
+  ],
+  "kanna": [
+   [63, 310, 208, 535]
+  ]
+ },
+ "title_caption_box": [40, 1, 136, 18],
+ "title_caption": "title_caption.png",
+ "title_flat_box": [140, 4, 1180, 27],
+ "title_states": [
+  {
+   "bar": [230, 255],
+   "caption": [0, 40],
+   "active": true
+  },
+  {
+   "bar": [230, 255],
+   "caption": [110, 175],
+   "active": false
+  }
+ ]
 }
