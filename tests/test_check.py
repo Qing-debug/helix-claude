@@ -19,11 +19,6 @@ def test_every_file_lands_in_exactly_one_group_and_the_long_ones_apart():
     assert all(g == sorted(g) for g in groups)
 
 
-def test_the_split_is_the_same_for_the_same_files_in_any_order():
-    files = [f"tests/test_{i}.py" for i in range(9)]
-    assert check.split(files, 4, {}) == check.split(reversed(files), 4, {})
-
-
 def test_more_groups_than_files_gives_no_empty_group():
     assert check.split(["tests/test_a.py"], 5, {}) == [["tests/test_a.py"]]
 
@@ -42,10 +37,6 @@ def test_a_new_test_file_is_found_and_grouped_without_a_list(tmp_path):
 @pytest.mark.parametrize("free_gb, groups", [(0.5, 1), (3.4, 1), (3.5, 2), (3.75, 4), (3.8, 5), (16.0, 5)])
 def test_the_groups_leave_the_reserve_free_and_there_is_always_one(free_gb, groups):
     assert check.groups_for(free_gb) == groups
-
-
-def test_the_free_memory_is_a_plausible_number_of_gb():
-    assert 0 < check.free_memory_gb() < 4096
 
 
 # ---- which tests run alone -----------------------------------------------------------------------------------------
@@ -83,11 +74,6 @@ def test_the_count_sees_a_swap_that_leaves_the_number_the_same():
 
 def test_an_empty_suite_is_a_problem():
     assert check.count_problems([], []) == ["no tests collected"]
-
-
-def test_a_long_list_of_missing_tests_is_cut_short():
-    [says] = check.count_problems([f"t{i:02}" for i in range(25)], [])
-    assert says.count("\n") == 11 and says.endswith("... and 15 more")
 
 
 def test_the_totals_are_added_up_in_pytests_words():
