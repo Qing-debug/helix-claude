@@ -140,13 +140,16 @@ def test_how_the_walk_to_stop_1_ends(rg, monkeypatch, legs, moves, result, walks
     assert rig.walker.calls == [(5, 6, None, stop_1())] * walks and logged == [] and rig.layer.calls == []
 
 
-def test_no_route_to_stop_1_farms_on(rg, monkeypatch):
-    """A rune without a route ends the run (H157); here only the wait at stop 1 is lost."""
+@pytest.mark.parametrize("walks", [0, 1])
+def test_no_route_to_stop_1_farms_on(rg, monkeypatch, walks):
+    """A rune without a route ends the run (H157); here only the wait at stop 1 is lost. Also when she was knocked off her
+    way in the first walk: a second one would stand still for 20 s without a potion."""
     logged: list[str] = []
-    rig = make(rg, monkeypatch, [OUT], no_route=["no path from (70, 60) to (9, 9)"], log=logged.append)
+    rig = make(rg, monkeypatch, [OUT], legs=[L.TIMED_OUT], leg_moves=1, log=logged.append,
+               no_route=[None] * walks + ["no path from (70, 60) to (9, 9)"])
     assert rig.trip.walk_to(stop_1().minimap_position, 5, 6) is O.UNREACHED
     assert logged == ["cannot walk to stop 1 from here: no path from (70, 60) to (9, 9); farming on"]
-    assert rig.walker.calls == [] and rig.walker.route_checks == [OUT]
+    assert len(rig.walker.calls) == walks and rig.walker.route_checks == [OUT] * (walks + 1)
 
 
 @pytest.mark.parametrize("stop, result", [(True, O.STOPPED), (False, O.BAD_MINIMAP)])

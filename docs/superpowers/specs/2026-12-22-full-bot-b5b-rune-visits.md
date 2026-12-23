@@ -160,9 +160,9 @@ def _idle_in_wait(self) -> None:                # RuneTrip; handed to Approach a
 | `Approach._read`, after a bad read, before its `sleep` | no `restart_wait`, or the 10 s of H152 would never be reached |
 | inside `walk_leg` | nothing to do: `TripWalker` keeps `between_moves`, so the engine acts there |
 
-Never called: from the interact key to the end of the look, in `_wait_panel_closed`, in `_settle`, `_hold`, `_rope_hold` (2 s at most each).
+Never called: while `trip.panel` is set (so not in `_wait_panel_closed`), in the step away and the look after an answer, in `leave_rope`, in `_settle`, `_rope_hold` and the polls of `_hold` (2 s at most each while the minimap is good; the read that ends a hold after a missed dot is `_read`, with its pause). After an interact key that showed no panel it is called at once, in the retry wait: that panel is not known to be open (part 5; ruling B5b-V3-D1, H244).
 The read that follows is always newer than the call, so nothing is planned from a position before it. A drink takes about 0.3 s, a hold up to 10 s, then the run ends; both use the visit's 120 s.
-Longest time from the end of `idle(True)` to the step away or the end of the round, with no look at HP, in a visit: guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5 = **about 14 s** when the panel could not be read. A usual failed try takes about 8.5 to 9 s until she has looked; one in which every part takes its limit (the look its 4.0 s; the panel closes after the arrows as usual) about 16 s; if the wait for the closed panel also runs to its 10.5 s, about 19 s. The 80 % HP that `idle(True)` waits for before the interact key carries this. A potion key into an open panel is not sent, because nobody knows what the game does with it.
+Longest time from the end of `idle(True)` to the step away or the end of the round, with no look at HP, in a visit: guard 1.0 + reaction 0.4 + panel wait 2.0 + 10.5 = **about 14 s** when the panel could not be read. A usual failed try takes about 8.5 to 9 s until she has looked; one in which every part takes its limit (the look its 4.0 s; the panel closes after the arrows as usual) about 16 s; if the wait for the closed panel also runs to its 10.5 s, about 19 s. The 80 % HP that `idle(True)` waits for before the interact key carries this. A potion key is not sent while the trip knows of an open panel, because nobody knows what the game does with it; into a panel the model never saw it can go, as the next round's interact key can.
 
 ### 2.5 `RuneRunExtras`
 New state: `_book`, `_trip` (`attach` keeps the `RuneTrip`), `_stop_walker` (= `parts.walker.stop_now`), `_visit_ended_by: AttemptOutcome | None`.
@@ -188,7 +188,7 @@ def _note_end(self, outcome):                           # RuneRotation's rule, f
 - `farm_rune_extras(trips, params=RuneParams())`: `main` and it share one private function that fills in the module's seams, read when called so a test's `setattr` works; `overrides={}`. It loads and starts nothing (`prepare` does).
 
 **`walk_to_stop(ev, pos)`** → `self._trip.walk_to(pos, ev.lap, ev.leg)`, then `_note_end`.
-`walk_to`: `_build(pos)` (a map node lies exactly at a stop, so the trip graph is the map's own graph); `restart_wait`; one read through `_read`; `walker.no_route(read)` gives a text → log `cannot walk to stop 1 from here: <text>; farming on` and `UNREACHED`. Then up to `approach_legs` = 2 times `walk_leg(lap, leg, None, node)`:
+`walk_to`: `_build(pos)` (a map node lies exactly at a stop, so the trip graph is the map's own graph). Then up to `approach_legs` = 2 times: `restart_wait`; one read through `_read`; `walker.no_route(read)` gives a text → log `cannot walk to stop 1 from here: <text>; farming on` and `UNREACHED` (also before the second walk: she may have been knocked to where there is no route, and a walk without one stands still for its 20 s without a potion); `walk_leg(lap, leg, None, node)`:
 
 | Leg ends | Result |
 |---|---|
@@ -280,7 +280,7 @@ Before each: the simulated check of V5.
 |---|---|---|---|
 | a false sighting costs up to half of the first hour (2.1) | none was found in 322 minimap crops of other maps (B5a §2.3) | a look at `rune_sightings` in the first run on each new map: any sighting without an icon in the picture | nothing |
 | a purple dot that moves gives a new rune at each place | settled: each new place needs two looks (2.2), and the dot's shape scores under the bar (B5a §2.3) | M8 on a map with other players | nothing |
-| a potion key while the rune panel is open | not sent (2.4) | not needed unless HP falls under 30 % in such a time | nothing |
+| a potion key while the rune panel is known to be open | not sent (2.4) | not needed unless HP falls under 30 % in such a time | nothing |
 | next rune sooner than 10 minutes at the same place, for example after another player used one | it takes over the age and the failed answers of the old one; the visits go on | `rune_sightings` over the long runs | nothing |
 | whether 120 s are enough on large maps | `visit_s` is a profile number | `RuneVisitRecord` with 0 tries | nothing |
 

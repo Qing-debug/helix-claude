@@ -67,8 +67,11 @@ refused, an answer just typed), and Left and Right are walking keys and panel an
 `_finish` before the walk back and the rotation's next leg.
 DES-B5b 2.4 (V3): a farm drinks its potions also while a trip only waits (`_idle_in_wait`, the farm's `idle(False)`): in
 the retry wait while no panel is known to be open, before the approach's reads of step 3, and after every bad read of
-the approach's reader. Never from the interact key to the end of the look, and never in the wait for a closed panel: a
-potion key there would go into the panel. `RuneTrip.walk_to` (2.5) is the walk to stop 1 after a solved rune.
+the approach's reader. Never while a panel is known to be open (`trip.panel`), so not in the wait for a closed panel,
+and never in `leave_rope` and in the step away and the look after an answer (`_step_clear`, `_look`). After an interact
+key that showed no panel the pause comes in the retry wait, at once: a panel nobody saw is not known to be open (spec
+part 5), and the next round's interact key would go into it as well. `RuneTrip.walk_to` (2.5) is the walk to stop 1
+after a solved rune.
 DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
 the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
 its place (`_look`, `solve.judge_look`). With a `save_dir` the pictures it went by are saved as an outcome case (`_save`),
@@ -487,7 +490,7 @@ class Approach:
         tries = 0
         keys: tuple[str, ...] = ()
         while True:
-            read = self._read(_off_the_rope(sent_from))  # b: the stop event, then a read as step 3's
+            read = self._read(_off_the_rope(sent_from), idle=False)  # b: the stop event, then a read as step 3's
             if isinstance(read, _Stop):  # STOPPED (no detail, as before), or BAD_MINIMAP with its end line
                 return RopeExit(read.outcome, keys,
                                 read.detail if read.outcome is AttemptOutcome.BAD_MINIMAP else "")
@@ -930,14 +933,15 @@ class RuneTrip:
         if isinstance(made, str):
             return no_way(f"trip graph: {made}")
         walker, approach = made
-        approach.restart_wait()
-        read = approach._read(_walking_to_stop(pos))
-        if isinstance(read, _Stop):
-            return read.outcome
-        no_route = walker.no_route(read[0])
-        if no_route is not None:
-            return no_way(no_route)
         for _ in range(self._params.approach_legs):
+            approach.restart_wait()
+            read = approach._read(_walking_to_stop(pos))
+            if isinstance(read, _Stop):
+                return read.outcome
+            no_route = walker.no_route(read[0])  # also before the second walk: a monster may have knocked her down, and
+            #   a walk without a route stands still for its 20 s, in which the farm is not asked and drinks nothing
+            if no_route is not None:
+                return no_way(no_route)
             record = walker.walk_leg(lap, leg, None, walker.tg.node)
             ended = _leg_end(record, _Run(pos), approach._bad.stop_s)
             if ended is None:
