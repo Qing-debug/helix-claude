@@ -59,6 +59,7 @@ class Capture:
                 given += 1
                 with shared.minimap_frame_lock:
                     shared.minimap_frame = np.zeros((120, 190, 3), np.uint8)
+                    shared.minimap_frame_ns = time.perf_counter_ns()
                 with shared.screen_new:
                     shared.screen = ScreenFrame(picture, time.perf_counter_ns(), box)
                     shared.screen_new.notify_all()
@@ -136,6 +137,7 @@ def test_out_outside_data_or_holding_something_is_refused(tmp_path, state_dir, m
     assert sorted(p.name for p in (data / "full").iterdir()) == ["kept.txt"]
 
 
+@pytest.mark.slow
 def test_an_empty_folder_in_data_is_taken(state_dir, capture):
     capture()
     out = state_dir.parent / "empty"
@@ -144,6 +146,7 @@ def test_an_empty_folder_in_data_is_taken(state_dir, capture):
     assert session(out)["pictures"] > 0
 
 
+@pytest.mark.slow
 def test_out_from_a_worktree_lands_in_the_main_checkout(tmp_path, capture):
     main = tmp_path / "main"
     worktree = main / ".worktrees" / "w1"
@@ -167,6 +170,7 @@ def test_out_from_a_worktree_lands_in_the_main_checkout(tmp_path, capture):
 
 # --- a recording -------------------------------------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_a_recording_saves_pictures_and_prints_what_was_read(state_dir, capture, capsys):
     stand_in = capture()
     out = state_dir.parent / "rec"
@@ -205,6 +209,7 @@ def test_no_minimap_is_exit_3(state_dir, capture, monkeypatch, capsys):
     assert not state_dir.parent.exists()
 
 
+@pytest.mark.slow
 def test_nothing_saved_is_exit_1(state_dir, capture, capsys):
     capture(game_visible=False)                  # the game is never found, so there is nothing to save
     assert run(state_dir, "--minutes", SHORT, "--label", "a", "--out", str(state_dir.parent / "rec")) == 1
@@ -212,6 +217,7 @@ def test_nothing_saved_is_exit_1(state_dir, capture, capsys):
     assert "pictures saved: 0" in said and "no picture was saved" in said
 
 
+@pytest.mark.slow
 def test_no_new_picture_ends_the_recording_with_exit_1(state_dir, capture, monkeypatch, capsys):
     capture(pictures=5)
     monkeypatch.setattr(record_game, "NO_PICTURE_S", 0.5)
@@ -283,6 +289,7 @@ def test_ctrl_c_ends_the_recording_and_keeps_it(state_dir, capture, monkeypatch,
     assert "stopped by Ctrl+C" in capsys.readouterr().out and session(out)["pictures"] > 0
 
 
+@pytest.mark.slow
 def test_record_game_builds_no_link(tmp_path):
     """A whole run in a fresh interpreter: afterwards the module that talks to the board was never imported, and no key
     hook or stop control was made."""
@@ -309,6 +316,7 @@ assert "src.input.link" not in sys.modules, sorted(m for m in sys.modules if m.s
 
 # --- list --------------------------------------------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_list_prints_every_recording_with_hours_and_size(state_dir, capture, monkeypatch, capsys):
     monkeypatch.setattr(record_game.runtime, "start_capture", no_capture)
     assert run(state_dir, "list") == 0

@@ -114,7 +114,7 @@ def _wait(recording: HudRecording, seconds: float) -> str | None:
     return None
 
 
-def _saved(out: Path) -> int | None:
+def saved_pictures(out: Path) -> int | None:
     """The pictures the recorder says it saved; None when it could not complete its `session.json`."""
     try:
         return int(json.loads((out / "pictures" / "session.json").read_text(encoding="utf-8"))["pictures"])
@@ -126,7 +126,7 @@ def _report(recording: HudRecording, out: Path) -> int | None:
     def share(count: int) -> str:
         return f"{100 * count / max(recording.states, 1):.1f} %"
 
-    saved = _saved(out)
+    saved = saved_pictures(out)
     print(f"pictures saved: {'unknown (session.json was not completed)' if saved is None else saved}")
     print(f"of the {recording.states} pictures read: anchor_ok {share(recording.anchor_ok)}, HP {share(recording.hp)}, "
           f"MP {share(recording.mp)}, EXP {share(recording.exp)}, level {share(recording.level)}")
