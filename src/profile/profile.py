@@ -36,7 +36,7 @@ class SkillSetting:
     """What a profile says about one skill; None = the kit's value."""
 
     on: bool = True
-    order: int | None = None
+    order: int | None = None  # lowest first; with one number for two skills, the longer cooldown first, then the kit's order
     cooldown_s: float | None = None
     duration_s: float | None = None
 
@@ -311,6 +311,10 @@ def _range_problem(document: dict[str, Any]) -> str | None:
     for key, number in document["move_numbers"].items():
         if not number["source"].strip():
             return f"move_numbers.{key}.source: say how it was measured; an entry here means a measured number"
+        walk = key == "walk_px_per_s"  # the one number that is divided by; elsewhere 0 can mean "she has none"
+        if number["value"] < 0 or (walk and number["value"] == 0):
+            return (f"move_numbers.{key}.value: it must be {'above' if walk else 'at least'} 0, not {number['value']}; "
+                    f"correct it, or remove \"{key}\" from move_numbers to use the class's own number")
     for name, words in (("loot", ("pet", "key")), ("focus", ("auto", "manual"))):
         if document[name] not in words:
             return f"{name}: it must be {' or '.join(words)}, not {_shown(document[name])}"

@@ -106,6 +106,14 @@ def test_profile_values_win():
     assert (end.order, end.cooldown_s, end.duration_s) == (0, 0, None)  # 0 is a value, not "the kit's"
 
 
+def test_two_skills_may_share_an_order():
+    active = _active(_profile(skills={"peacocks_plumage": SkillSetting(order=10),
+                                      "evils_end": SkillSetting(order=34)}))
+    orders = {one.skill.id: one.order for one in active.skills}
+    assert [orders[id] for id in ("summon_oni", "peacocks_plumage")] == [10, 10]
+    assert [orders[id] for id in ("order_spinning_strike", "evils_end")] == [34, 34]
+
+
 @pytest.mark.parametrize("lock_ms", [600, 0])
 def test_measured_lock_wins(lock_ms):
     kit = tuple(dataclasses.replace(skill, lock_ms=lock_ms) if skill.id == "evils_end" else skill for skill in KANNA_KIT)
