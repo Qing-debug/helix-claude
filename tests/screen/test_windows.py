@@ -305,6 +305,18 @@ def test_window_opened_in_a_jump_is_found_at_next_scroll(size):
     assert ages(seen, box_of(size)) == [None] * 13 + [9, 10, 11, 12]
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("size", [SMALL, MIDDLE])
+def test_window_opened_in_a_jump_is_found_when_the_camera_moves_slowly(size):
+    """No step is as long as 16 px, as in most of Hong's farming, and the camera stops again before the window itself is
+    taken for the world: what counts is the way since it came."""
+    cameras = wp.route(("stand", 3), ("jump", 1))
+    x, y = cameras[-1]
+    cameras += [(x + way, y) for way in (10, 18, 28, 38, 38, 38, 38)]
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(*size, 1), opens=3))
+    assert cause_after(seen, box_of(size), 3) <= 1.5
+
+
 @pytest.mark.parametrize("look", ["light", "dark"])
 @pytest.mark.parametrize("size", [SMALL, MIDDLE, BIG])
 def test_window_listed_in_second_picture_with_first_pictures_time(size, look):
@@ -361,11 +373,12 @@ def test_jump_after_a_fade_keeps_the_window(pictures):
 
 @pytest.mark.slow
 def test_listed_window_keeps_its_size_when_the_place_loses_its_memory():
-    """A jump takes the memory of the places around it and a scroll brings those under the window, here in steps of 10 px,
-    too short for rule 2 to see that it stands."""
-    cameras = wp.route(("stand", 4)) + [(400 + wp.ELSEWHERE + 10 * n, 200) for n in range(10)]
+    """A jump takes the memory of the places around it and a scroll brings those under the window, here one of 30 px and
+    back, too short for rule 2 to see that it stands."""
+    cameras = wp.route(("stand", 4)) + [(400 + wp.ELSEWHERE + x, 200) for x in (0, 10, 20, 30, 20, 10, 0, 10, 20, 30)]
     seen = windows_seen(OverlayFinder(), film(cameras, wp.solid_window(*MIDDLE, "light"), opens=2))
     assert ages(seen, box_of(MIDDLE)) == [None] * 3 + list(range(1, 12))
+    assert all(abs(a - b) <= 16 for overlays in seen[5:] for a, b in zip(overlays[0].box, box_of(MIDDLE)))
 
 
 @pytest.mark.parametrize("size", [SMALL, MIDDLE])

@@ -43,6 +43,7 @@ BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how ful
 WAIT_NS = 1_000_000_000  # after a jump or a poor scroll a place gets no new memory for this long
 SETTLED_NS = 3_000_000_000                  # a small new thing that stands this long belongs to the world
 FIXED_PX = 16            # game px; a scroll this far tells a window from the world, twice this counts double
+WAY_BLOCKS = 15          # fewer blocks that came together are no window: half of the smallest frame's 31, it may take two pictures
 CORE_W, CORE_H, CORE_FULL = 11, 8, 0.80     # blocks; the smallest window, 200 x 150 px less one block
 FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.80, 0.60      # with 0.70 and 0.50 a notice that went was a frame
 FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way,
@@ -189,8 +190,11 @@ def _mean(values: np.ndarray) -> np.ndarray:
 
 def _moved(picture: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
     """The picture moved by whole px; what comes in from outside is 0."""
-    matrix = np.array([[1, 0, shift[0]], [0, 1, shift[1]]], np.float32)
-    return cv2.warpAffine(picture, matrix, (picture.shape[1], picture.shape[0]), flags=cv2.INTER_NEAREST)
+    (h, w), (dx, dy), out = picture.shape, shift, np.zeros_like(picture)
+    if abs(dx) < w and abs(dy) < h:
+        out[max(0, dy):h + min(0, dy), max(0, dx):w + min(0, dx)] = (
+            picture[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)])
+    return out
 
 
 def _px(blocks: np.ndarray, block: int = BLOCK) -> np.ndarray:
@@ -199,8 +203,16 @@ def _px(blocks: np.ndarray, block: int = BLOCK) -> np.ndarray:
 
 
 def _moved_blocks(blocks: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
-    """Blocks that lie wholly on moved blocks of the mask."""
-    return _mean(_moved(_px(blocks, 2 * BLOCK), shift)) == 255
+    """Blocks that lie wholly on moved blocks of the mask; the shift in game px."""
+    (right, x), (down, y) = divmod(shift[0], 2 * BLOCK), divmod(shift[1], 2 * BLOCK)
+    out = _moved(blocks, (right, down))
+    if x:                                     # each block lies on two of the moved ones
+        out &= _moved(blocks, (right + 1, down))
+    if y:
+        out &= _moved(blocks, (right, down + 1))
+        if x:
+            out &= _moved(blocks, (right + 1, down + 1))
+    return out
 
 
 class _Before:
@@ -328,6 +340,7 @@ class _Search:
         self._in_scroll = np.zeros(shape, bool)                       # it came while the world scrolled
         self._faded = np.zeros(shape, bool)                           # rule 5 has seen it fade in
         self._fixed = np.zeros(shape, np.int32)                       # rule 2: scrolls through which it stood
+        self._way = np.zeros((*shape, 2), np.int32)                   # how far the world has gone since then, game px
         self._waiting = np.zeros(shape, bool)                         # lost its memory in a jump or a poor scroll,
         self._lost_ns = np.zeros(shape, np.int64)                     # then,
         self._calm = np.zeros(shape, np.int32)                        # and has been still in so many pictures since
@@ -470,11 +483,21 @@ class _Search:
     # --- the values per block -----------------------------------------------------------------------------------------
 
     def _count_fixed(self, before: _Before, still: np.ndarray, shift: tuple[int, int]) -> None:
-        """Rule 2: it stood while the world moved, and would have changed if it belonged to the world."""
+        """Rule 2: it stood while the world moved, and would have changed if it belonged to the world. On Hong's farming
+        path the camera moves 10 to 25 px per picture, so the way since the block took its present look counts too. A
+        jump adds nothing to it: nobody knows how far that was."""
         px = max(abs(shift[0]), abs(shift[1]))
         if px >= FIXED_PX:
             textured = ~_same(before.moved((0, 0)), before.moved(shift))
             self._fixed[still & textured] += 2 if px >= 2 * FIXED_PX else 1
+        self._way += shift
+        if not 0 < px < 2 * FIXED_PX:         # a longer step has just given its answer; asked twice, a pale sky is a window
+            return
+        far = still & self.free & (self._fixed < 2) & (np.abs(self._way).max(2) >= 2 * FIXED_PX)
+        ways, counts = np.unique(self._way[far], axis=0, return_counts=True)
+        for x, y in ways[counts >= WAY_BLOCKS]:
+            would_change = ~_same(self._anchor, _moved(self._anchor, (int(x) // 2, int(y) // 2)))
+            self._fixed[far & would_change & (self._way == (x, y)).all(2)] = 2
 
     def _note_changes(self, half: np.ndarray, t_ns: int, still: np.ndarray, new: np.ndarray,
                       scroll: bool) -> None:
@@ -486,6 +509,7 @@ class _Search:
         self._came_new[changed] = (new | self._faded)[changed]
         self._in_scroll[changed] = scroll
         self._fixed[changed] = 0
+        self._way[changed] = 0
         np.copyto(self._anchor, half, where=_px(changed).astype(bool))
 
     def _forget(self, blocks: np.ndarray, t_ns: int) -> None:
