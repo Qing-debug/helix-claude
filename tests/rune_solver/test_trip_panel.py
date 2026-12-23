@@ -210,9 +210,14 @@ def test_rune_gone_with_the_panel_open_waits_before_the_walk_back(rg, monkeypatc
 ONE_ROUND = VisitLimit(1, 1.0)  # no second round: it would begin 2 s after the first
 
 
-@pytest.mark.parametrize("left_open", [BAD_READ, GUARDED, IGNORED], ids=["bad_read", "guarded", "arrows_ignored"])
+@pytest.mark.parametrize("left_open", [
+    BAD_READ, GUARDED, IGNORED,
+    attempt_result(O.NO_PANEL, t_space_ns=0),  # it opened late, or the camera gave no picture
+    attempt_result(O.BAD_READ, t_space_ns=0),  # the panel model failed
+], ids=["bad_read", "guarded", "arrows_ignored", "not_seen", "model_failed"])
 def test_visit_waits_for_an_open_panel_before_it_returns(rg, monkeypatch, left_open):
-    """The next thing after a visit is farming, whose arrow keys would be typed into the panel (DES-B5b 2.3)."""
+    """The next thing after a visit is farming, whose arrow keys would be typed into the panel (DES-B5b 2.3), also into
+    one the attempt did not see."""
     rig, rune = ledge_trip(rg, monkeypatch, [left_open])
     _, panel = watched(rig, [BOX, BOX, BOX, None])
     result, _ = run(rig, rune, limit=ONE_ROUND)

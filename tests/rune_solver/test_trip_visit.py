@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from returns.result import Success
-from rune_fakes import FakeFrames, attempt_result
+from rune_fakes import FakeFrames, FakePanelDetector, attempt_result
 from test_trip import IN, OUT, POLL_NS, READ_1, RUNE, O, Rig, S, _ff2, _icon, _ledge, make, run, sighting, trip_map
 
 import src.rune_solver.trip as trip_module
@@ -32,6 +32,7 @@ BAD_READ: End = (O.BAD_READ, False, True, True)
 NO_PANEL: End = (O.NO_PANEL, False, True, False)
 UNREACHED: End = (O.UNREACHED, False, False, False)
 GONE: End = (O.RUNE_GONE, False, False, False)
+HELD: End = (O.GUARDED, False, False, False)  # the guard's no before the interact key
 
 
 @pytest.fixture(scope="module")
@@ -50,6 +51,12 @@ def scripted(rig: Rig, monkeypatch, *script: tuple[float, End]) -> None:
         return RoundResult(outcome, is_try, sent, opened, None, rig.clock.now_ns(), None, "")
 
     monkeypatch.setattr(rig.trip, "_round", one_round)
+
+
+def no_panel_shows(rig: Rig) -> None:
+    """The pictures after a round that saw no panel: a visit looks once more before the farm walks."""
+    rig.trip._frames = FakeFrames([np.zeros((4, 4, 3), np.uint8)], clock=rig.clock)
+    rig.trip._a = FakePanelDetector([None])  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def seconds(rig: Rig) -> float:
@@ -122,6 +129,7 @@ def test_a_failed_visit_on_ground_the_map_lacks_walks_back(rg, monkeypatch, outc
     """The rotation's walker cannot place her there and would end the run off the map, after a plain failed visit."""
     (lx, ly), _ = _ledge()
     rig = make(rg, monkeypatch, [(lx - 7, ly)], [outcome], rune_pos=_icon((lx, ly)))
+    no_panel_shows(rig)
     result, _ = run(rig, _icon((lx, ly)), limit=VisitLimit(1, 1.0))
     assert result == TripResult(RUNE, 1, outcome, (lx - 7, ly))
     assert rig.walker.tg is not None
@@ -152,18 +160,31 @@ def test_ends_of_the_run_send_nothing_more(rg, monkeypatch, outcome, lost):
     ([(9.0, NO_PANEL), (12.0, TRY)],
      ["rune 3: not solved in this visit (4 tries in 5 rounds, 65 s)"]),
     ([(118.4, TRY)], ["rune 3: not solved in this visit (1 try in 1 round, 118 s)"]),
-    ([(27.8, NO_PANEL)], ["rune 3: the rune window never opened in this visit (5 rounds, 147 s): wrong place or wrong "
-                          "interact key; the reader was never asked"]),
+    ([(27.8, NO_PANEL)], ["rune 3: no rune window was seen in this visit (5 rounds, 147 s): wrong place, wrong interact "
+                          "key, or no usable picture of the game; the reader was never asked"]),
     ([(40.0, UNREACHED)], ["rune 3: not reached in this visit (3 rounds, 121 s)"]),
+    ([(1.0, UNREACHED), (39.0, HELD)], [
+        "rune 3: the character stood at the rune, but the interact key was not pressed in this visit (4 rounds, 120 s): the "
+        "safety check before the key said no, or the board refused the key; the attempt lines of this rune say which"]),
     ([(5.0, TRY), (0.0, GONE)], ["rune 3 is gone"]),
     ([(5.0, SOLVED)], []),
-], ids=["panels", "one_try", "no_panel", "not_reached", "gone", "solved"])
+], ids=["panels", "one_try", "no_panel", "not_reached", "key_not_pressed", "gone", "solved"])
 def test_the_line_after_a_visit(rg, monkeypatch, script, lines):
     logged: list[str] = []
     rig = make(rg, monkeypatch, [IN], log=logged.append)
     scripted(rig, monkeypatch, *script)
+    no_panel_shows(rig)
     rig.trip.run(sighting(), 1, 2, LIMIT)
     assert logged == lines
+
+
+def test_a_key_the_board_refused_is_not_called_not_reached(rg, monkeypatch):
+    """She stood at the rune: "not reached" would send Hong to the map for a fault it does not have."""
+    logged: list[str] = []
+    refused = attempt_result(O.NO_PANEL, detail="interact key refused: REJECTED", space_failed=True)
+    rig = make(rg, monkeypatch, [IN], [refused] * 60, log=logged.append)
+    rig.trip.run(sighting(), 1, 2, VisitLimit(4, 3.0))
+    assert len(logged) == 1 and "stood at the rune, but the interact key was not pressed" in logged[0]
 
 
 # ---- Whatever happens ----

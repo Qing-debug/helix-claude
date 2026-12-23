@@ -657,6 +657,7 @@ ENDS_THE_RUN = frozenset({AttemptOutcome.STOPPED, AttemptOutcome.LINK_DOWN, Atte
                           AttemptOutcome.NO_ROUTE})
 # Step 7: the outcomes of a round that end the trip; so does UNREACHED with `lost`
 _TRIP_ENDS = ENDS_THE_RUN | {AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE}
+_HELD = frozenset({AttemptOutcome.GUARDED, AttemptOutcome.NO_PANEL})  # with no interact key sent: she stood at the rune
 _CLOSED_POLL_S = 0.2  # `_wait_panel_closed`: from the start of one look for the panel to the next
 _CLOSED_PICTURES = 2  # and how many pictures in a row without a box say that it is closed
 _EDGE_PX = 2  # `_step_clear` stays this far from the end of a platform line
@@ -712,7 +713,8 @@ class _Trip:
     #   `RuneEntry.failed`, so a new trip starts with those of the trips before; `run` adds them, `_round` only reads them
     tries: int = 0  # the rounds so far with `is_try`,
     panels: int = 0  # with `panel_opened`,
-    sent: int = 0  # and with `interact_sent`; `run` counts all three
+    sent: int = 0  # with `interact_sent`,
+    held: int = 0  # and those at the rune whose interact key the guard or the board refused; `run` counts all four
     visit_start_ns: int | None = None  # when the visit began; None: a trip without a limit
     exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
@@ -734,8 +736,12 @@ def _visit_line(trip: _Trip, outcome: AttemptOutcome, took_s: float) -> str:
         tries = "1 try" if trip.tries == 1 else f"{trip.tries} tries"
         return f"rune {trip.rune}: not solved in this visit ({tries} in {rounds}, {took_s:.0f} s)"
     if trip.sent:
-        return (f"rune {trip.rune}: the rune window never opened in this visit ({rounds}, {took_s:.0f} s): wrong place "
-                "or wrong interact key; the reader was never asked")
+        return (f"rune {trip.rune}: no rune window was seen in this visit ({rounds}, {took_s:.0f} s): wrong place, wrong "
+                "interact key, or no usable picture of the game; the reader was never asked")
+    if trip.held:
+        return (f"rune {trip.rune}: the character stood at the rune, but the interact key was not pressed in this visit "
+                f"({rounds}, {took_s:.0f} s): the safety check before the key said no, or the board refused the key; the "
+                "attempt lines of this rune say which")
     return f"rune {trip.rune}: not reached in this visit ({rounds}, {took_s:.0f} s)"
 
 
@@ -819,6 +825,8 @@ class RuneTrip:
         trip_no = self._trips.get(sighting.rune, 0) + 1  # this rune's trip number, for step 5's folders
         self._trips[sighting.rune] = trip_no
         entry = self.see(sighting)
+        if entry.rune in self._keyed:  # keys were pressed for this rune under another watch number
+            self._keyed.add(sighting.rune)
         trip = _Trip(sighting.rune, sighting.pos, trip_no=trip_no, failed=entry.failed,
                      no_key_yet=sighting.rune not in self._keyed)
         until_ns: int | None = None  # with a limit: no round begins at this time or later
@@ -840,6 +848,7 @@ class RuneTrip:
             trip.tries += last.is_try
             trip.panels += last.panel_opened
             trip.sent += last.interact_sent
+            trip.held += last.outcome in _HELD and not last.interact_sent
             if last.outcome is AttemptOutcome.SOLVED:
                 entry.solved = (last.answer, last.end_ns)  # wrong after all if the rune is seen later (`RuneBook.see`)
             elif last.answer is not None:  # every later attempt at this rune gets it in `avoid` (DC9, PC201)
@@ -852,6 +861,11 @@ class RuneTrip:
                     trip.tries >= limit.max_tries
                     or last.end_ns + round(self._wait_s(last) * _NS_PER_S) >= until_ns):  # no wait for a round too late
                 break
+        if last.interact_sent and trip.panel is None and last.outcome in (AttemptOutcome.NO_PANEL, AttemptOutcome.BAD_READ):
+            trip.panel = last.end_ns  # none was seen, but one can open late, or the camera or the model gave no answer.
+            #   Only a visit's limit ends a trip here, and the farm walks at once, without the retry wait
+        if sighting.rune in self._keyed:  # `_round` keeps the watch's number; the next trip may have another
+            self._keyed.add(entry.rune)
         return self._finish(trip, last.outcome, last.lost, lap, leg)
 
     def _finish(self, trip: _Trip, outcome: AttemptOutcome, lost: str | None, lap: int, leg: int) -> TripResult:

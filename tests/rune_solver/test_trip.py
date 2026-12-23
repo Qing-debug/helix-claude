@@ -859,6 +859,21 @@ def test_a_second_trip_after_a_walk_with_no_attempt_drops_the_no_key_claim(rg, m
     assert rig.walker.route_checks == [OUT, OUT] and len(rig.walker.calls) == 1 and rig.attempts.attempts == []
 
 
+def test_a_new_watch_number_of_the_rune_drops_the_no_key_claim(rg, monkeypatch):
+    """The watch gave one rune the numbers 3, 4 and 5, and only number 4's trip pressed keys. The claim is about the rune,
+    so number 5's no-route line must not make it."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [IN, OUT], [O.SOLVED], no_route=["no path"], log=logged.append)
+    rig.trip.see(sighting())
+    ends = []
+    for number in (4, 5):
+        seen = replace(sighting(number), last_seen_ns=rig.clock.now + S)
+        rig.watch.add(rig.clock.now, seen)
+        ends.append(rig.trip.run(seen, 1, 3).outcome)
+    assert ends == [O.SOLVED, O.NO_ROUTE]
+    assert "the run stops here" in logged[-1] and "no key was pressed" not in logged[-1]
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
