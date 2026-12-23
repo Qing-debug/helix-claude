@@ -17,7 +17,6 @@ import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -139,7 +138,7 @@ def _report(recording: HudRecording, out: Path) -> int | None:
 
 
 def _record(out: Path, minutes: float) -> int:
-    shared: Any = runtime.SharedFrame()                       # Any: the holder declares no type for the period
+    shared = runtime.SharedFrame()
     shared.screen_period_s = SCREEN_PERIOD_S or PERIOD_S      # before the capture starts
     runtime.start_capture(shared)
     first = runtime.wait_first_frame(shared, FIRST_FRAME_S)

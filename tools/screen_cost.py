@@ -92,7 +92,7 @@ def _ms(ns: int | None) -> str:
     return "-" if ns is None else f"{ns / 1e6:.0f}"
 
 
-def _run(shared: Any, searches: list[tuple[int, int]], number: int, seconds: float, out: Path) -> list[str]:
+def _run(shared: StampedFrame, searches: list[tuple[int, int]], number: int, seconds: float, out: Path) -> list[str]:
     """One run of `ORDER`: prints its figures and returns what of it was not measured."""
     name, period, hud = ORDER[number - 1]
     folder = out / f"run-{number}"
@@ -157,7 +157,7 @@ def main(argv: Sequence[str] | None = None, state_dir: Path = needs_look.STATE_D
     except SystemExit as done:                                # argparse's own exit: 2, or 0 after --help
         return done.code if isinstance(done.code, int) else 2
 
-    shared: Any = StampedFrame()                              # Any: the holder declares no type for the period
+    shared = StampedFrame()
     out = state_dir / "screen_cost" / f"{datetime.now(UTC):%Y%m%d-%H%M%S}"
     wrong: list[str] = []
     with _searches() as searches:                             # before the capture starts: the first match is a search's

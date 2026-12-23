@@ -159,7 +159,6 @@ class CountingFrame(runtime.SharedFrame):
         self.was_lost = False
         self._down = None
         super().__init__()  # sets minimap_frame, capture_down and screen to None, through the properties below
-        self.screen_period_s: float | None = None  # said again here: SharedFrame declares it as None only
 
     @property
     def minimap_lost(self) -> bool:
