@@ -104,7 +104,7 @@ class Reader:
 def new_watch(shared: Any = None, windows: Any = None, reader: Any = None, **callbacks: Any) -> Any:
     reader = reader or Reader()
     calls = {"on_state": reader.on_state, "beat": reader.beat, "on_error": reader.on_error, **callbacks}
-    return HudWatch(shared or SharedFrame(), LAYOUT, windows=windows, **calls)
+    return HudWatch(shared or SharedFrame(), LAYOUT, windows=windows or NoWindows(), **calls)
 
 
 def until(condition) -> None:
@@ -294,7 +294,6 @@ def test_no_windows_never_lets_a_key_out():
     assert look == WindowLook((), None, False)
     assert NoWindows().expect("rune_panel", (0, 0, 1, 1), 5) is None
     watch = new_watch()
-    assert isinstance(watch.windows, NoWindows)
     assert watch.step(frame(UNCOVERED)).title_active is None               # a reason of `unsure`
 
 

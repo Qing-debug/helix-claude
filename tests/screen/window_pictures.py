@@ -62,6 +62,7 @@ def saved_game(recording: str, file: Path) -> np.ndarray | None:
 # --- the made world ---------------------------------------------------------------------------------------------------
 
 WORLD_W, WORLD_H = 2 * GAME_W, 1400
+ELSEWHERE = 10_000                            # added to a camera's x: another part of the map, behind a portal
 HUD_BOXES: tuple[Box, ...] = ((0, 0, 190, 150), (0, 632, 316, 768), (316, 700, 806, 768), (806, 680, 1366, 768), BUFFS)
 
 
@@ -78,21 +79,31 @@ def _texture(seed: int, w: int, h: int, base: tuple[int, int, int]) -> np.ndarra
 @lru_cache(maxsize=1)
 def _world() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """(far layer, near layer, where the near one is solid, the HUD on an empty picture)."""
+    # Wide patches: where the two layers meet, no shift explains the picture, and a scroll must stay a good one.
     blobs = np.random.default_rng(3).random((WORLD_H // 20, WORLD_W // 20)).astype(np.float32)
-    blobs = cv2.resize(cv2.GaussianBlur(blobs, (0, 0), 3), (WORLD_W, WORLD_H), interpolation=cv2.INTER_LINEAR)
+    blobs = cv2.resize(cv2.GaussianBlur(blobs, (0, 0), 6), (WORLD_W, WORLD_H), interpolation=cv2.INTER_LINEAR)
     hud = _texture(4, GAME_W, GAME_H, (70, 66, 60))
     return (_texture(1, WORLD_W, WORLD_H, (170, 130, 95)), _texture(2, WORLD_W, WORLD_H, (60, 105, 85)),
             blobs > np.quantile(blobs, 0.4), hud)
 
 
-def made_game(camera: At) -> np.ndarray:
+def made_game(camera: At, cliff: int | None = None) -> np.ndarray:
     """The made game picture with the camera's top left at `camera`: near layer in whole px, far layer at half its
-    speed, the HUD at its fixed place. x goes to WORLD_W - GAME_W, y to WORLD_H - GAME_H."""
+    speed, the HUD at its fixed place. x goes to WORLD_W - GAME_W, y to WORLD_H - GAME_H. With `cliff` the ground fills
+    the world up to that x and right of it is a sky that never moves. `ELSEWHERE` is the same world upside down, so that
+    no shift explains a jump there."""
     far, near, solid, hud = _world()
-    x, y = camera
-    picture = far[y // 2:y // 2 + GAME_H, x // 2:x // 2 + GAME_W].copy()
+    x, y = camera[0] % ELSEWHERE, camera[1]
     view = np.s_[y:y + GAME_H, x:x + GAME_W]
-    picture[solid[view]] = near[view][solid[view]]
+    if cliff is None:
+        picture = far[y // 2:y // 2 + GAME_H, x // 2:x // 2 + GAME_W].copy()
+        picture[solid[view]] = near[view][solid[view]]
+    else:
+        picture = far[:GAME_H, :GAME_W].copy()
+        ground = min(GAME_W, max(0, cliff - x))
+        picture[:, :ground] = near[view][:, :ground]
+    if camera[0] >= ELSEWHERE:
+        picture = picture[::-1, ::-1].copy()
     for x1, y1, x2, y2 in HUD_BOXES:
         picture[y1:y2, x1:x2] = hud[y1:y2, x1:x2]
     return picture
@@ -115,6 +126,45 @@ def camera_path(kind: Camera, pictures: int) -> list[At]:
             x, y = (x + right // 2) % right, down - 40
         path.append((x, y))
     return path
+
+
+def route(*parts: tuple[Literal["stand", "right", "left", "jump"], int], start: At = (400, 200)) -> list[At]:
+    """One camera place per picture, part after part: `("right", 4)` = 4 pictures, each 32 px further right. A jump goes
+    `ELSEWHERE`, and the next one back again."""
+    x, y = start
+    path = []
+    for kind, pictures in parts:
+        for _ in range(pictures):
+            if kind == "jump":
+                x += ELSEWHERE if x < ELSEWHERE else -ELSEWHERE
+            else:
+                x += {"stand": 0, "right": 32, "left": -32}[kind]
+            path.append((x, y))
+    return path
+
+
+def scattered(game: np.ndarray, seed: int, columns: tuple[int, int] = (0, GAME_W)) -> np.ndarray:
+    """The picture with patches of 64 px strewn over it, 44 % of the area between `columns`: too much to explain a
+    scroll, too thin for a window."""
+    out, noise = game.copy(), _texture(seed, GAME_W, GAME_H, (130, 130, 130))
+    for y in range(0, GAME_H - 64, 96):
+        for x in range(columns[0], columns[1] - 64, 96):
+            out[y:y + 64, x:x + 64] = noise[y:y + 64, x:x + 64]
+    return out
+
+
+def noise(w: int, h: int, seed: int) -> np.ndarray:
+    """A skill effect, or the inside of a window that moves: another look for every seed."""
+    return _texture(100 + seed, w, h, (150, 120, 190))
+
+
+def fog(game: np.ndarray, picture: int, px_per_picture: int = 4, share: float = 0.35) -> np.ndarray:
+    """The picture under soft clouds up to 35 % strong that drift slowly to the right."""
+    clouds = np.random.default_rng(9).random((8, 24)).astype(np.float32)
+    clouds = cv2.resize(clouds, (2 * GAME_W, GAME_H), interpolation=cv2.INTER_CUBIC)
+    left = GAME_W - px_per_picture * picture
+    strength = share * np.clip(clouds[:, left:left + GAME_W, None], 0, 1)
+    return (game * (1 - strength) + 235 * strength).astype(np.uint8)
 
 
 # --- windows ----------------------------------------------------------------------------------------------------------

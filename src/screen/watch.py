@@ -24,7 +24,7 @@ from returns.result import Failure, Result, Success
 from src.screen.bars import ReadMemory, Readings, read_hud
 from src.screen.layout import BarSpec, HudLayout
 from src.screen.types import Box, HudState, Overlay, ScreenFrame
-from src.screen.windows import GameCut, NoWindows, WindowFinder
+from src.screen.windows import GameCut, NoWindows, OverlayFinder, WindowFinder
 
 PICTURE_WAIT_S = 0.5         # the longest wait for a picture, so that `beat` comes at least once per second without any
 JOIN_S = 1.0                 # the longest `stop` waits for the thread
@@ -61,6 +61,14 @@ def _lies_over(overlays: tuple[Overlay, ...], box: Box) -> bool:
                for over in overlays)
 
 
+def _finder_of_a_run(layout: HudLayout) -> tuple[WindowFinder, str | None]:
+    """The finder, and why the watch must not start with it."""
+    try:
+        return OverlayFinder([box for boxes in layout.masks.values() for box in boxes], layout), None
+    except ValueError as error:
+        return NoWindows(), str(error)
+
+
 class HudWatch:
     def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None],
                  beat: Callable[[], None], on_error: Callable[[str], None],
@@ -68,7 +76,7 @@ class HudWatch:
         self._shared: Any = shared               # SharedInfo or runtime.SharedFrame
         self._layout = layout
         self._on_state, self._beat, self._on_error = on_state, beat, on_error
-        self.windows: WindowFinder = NoWindows() if windows is None else windows
+        self.windows, self._fault = _finder_of_a_run(layout) if windows is None else (windows, None)
         self._places = {"hp": _bar_place(layout.hp), "mp": _bar_place(layout.mp), "exp": _bar_place(layout.exp),
                         "level": layout.level_box}         # game px: a window over one makes what is read there unknown
 
@@ -89,6 +97,8 @@ class HudWatch:
     def start(self) -> Result[None, str]:
         if self._thread is not None or self._ended.is_set():
             return Failure("the HUD watch can be started only once")
+        if self._fault is not None:
+            return Failure(self._fault)
         if getattr(self._shared, "screen_new", None) is None:
             return Failure("the screen capture hands over no whole-monitor picture")
         if getattr(self._shared, "screen_period_s", None) is None:
