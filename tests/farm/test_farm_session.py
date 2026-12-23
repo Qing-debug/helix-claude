@@ -130,6 +130,26 @@ def test_what_is_wrong_is_said_before_anything_starts(files: Files, recorded, wr
     assert files.args == {} and read_needs_look(files.state_dir) is None
 
 
+def test_without_an_attack_an_unattended_run_needs_a_limit(tmp_path: Path, recorded):
+    """The engine ends a run without EXP only when she has an attack."""
+    files = recorded(Files(tmp_path, keys={}))
+    files.set(unattended=True, laps=None, minutes=None)
+    assert "needs an end" in files.build().failure()
+    assert is_successful(files.build(plan=lambda parts: None, measurement="M1"))
+    files.set(minutes=3.0)
+    assert is_successful(files.build())
+
+
+def test_minutes_no_timer_can_count_are_refused(tmp_path: Path, recorded):
+    """From the profile: the command checks only its own."""
+    assert "minutes must be" in recorded(Files(tmp_path, minutes=1e9)).build().failure()
+
+
+def test_a_second_player_watch_cannot_be_given(files: Files, recorded):
+    with pytest.raises(TypeError, match="make_watcher"):
+        recorded(files).build(make_watcher=object)
+
+
 def test_a_layout_that_does_not_load_is_refused(files: Files, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(farm_session, "DEFAULT_LAYOUT", files.out / "no_hud.json")
     assert "no_hud.json" in files.build().failure()
@@ -218,9 +238,18 @@ def test_the_command_starts_an_unattended_run_and_gives_its_code(files: Files, s
     assert kwargs["capture_running"] is False and kwargs["sigint"] is True
 
 
+def test_a_crash_is_7(files: Files, started, monkeypatch, capsys):
+    """Not Python's 1, which is the code of a lost link."""
+    def crash() -> int:
+        raise RuntimeError("wiring")
+    monkeypatch.setattr(command, "make_farm_session", lambda *args, **kwargs: Success(SimpleNamespace(run=crash)))
+    assert command.main(_argv(files, "--looked-at", "1")) == 7 and "wiring" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("more", [
     [], ["--looked-at", "nan"], ["--looked-at", "1", "--laps", "0"], ["--looked-at", "1", "--minutes", "0"],
-    ["--looked-at", "1", "--minutes", "nan"], ["--looked-at", "1", "--seed", "-1"]])
+    ["--looked-at", "1", "--minutes", "nan"], ["--looked-at", "1", "--seed", "-1"],
+    ["--looked-at", "1", "--map", "."]])
 def test_wrong_arguments_are_refused_with_2(files: Files, started, more, capsys):
     assert command.main(_argv(files, *more)) == 2 and started == []
 

@@ -6,12 +6,14 @@ is `RunSession.run()`. Everybody outside `src.farm` takes the types of a farm ru
 """
 
 import secrets
+import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
+from src.classes.kit import SkillKind
 from src.classes.moves import moves_for
 from src.classes.table import CLASS_TABLE
 from src.farm.extras import FarmConfig, FarmExtras
@@ -33,6 +35,7 @@ from src.rune_solver.attempt_log import ATTEMPTS_FILE
 from src.screen.layout import DEFAULT_LAYOUT, load_layout
 from src.screen.types import SCREEN_PERIOD_S
 
+MOST_MINUTES = threading.TIMEOUT_MAX / 60  # above it the time limit's `Timer` dies in its thread: no limit at all
 _NO_RUNES_YET = "this version cannot solve runes yet; set solve_runes to false in the profile"
 
 
@@ -59,6 +62,14 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     kit = kit_for(data.kit, profile)
     if not is_successful(kit):
         return Failure(kit.failure())
+    minutes = profile.minutes if settings.minutes is None else settings.minutes
+    if minutes is not None and not 0 < minutes <= MOST_MINUTES:  # false for nan too, which a profile may hold
+        return Failure(f"minutes must be above 0 and at most {MOST_MINUTES:g}, not {minutes}")
+    if (settings.unattended and plan is None and settings.laps is None and minutes is None
+            and all(active.skill.kind is not SkillKind.ATTACK for active in kit.unwrap().skills)):
+        # without an attack the engine's NO_EXP end is off, so nothing would ever end this run
+        return Failure("the profile has no attack with a key, so with nobody at the PC the run needs an end: give --laps or "
+                       "--minutes, or give an attack its key in the profile")
 
     # its CSV is looked for beside the farm file, so one from elsewhere would check another map than the one she walks
     farm_file = farm_path_for(settings.map_csv, profile.class_key)
@@ -105,12 +116,11 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
         layout=layout.unwrap().for_class(profile.class_key), rune=rune, safety=safety, log=farm_log, plan=plan,
         measurement=measurement, parts=parts, on_event=on_event, say=log, seed=seed))
     run = RunSession(
-        RunSettings(map_csv=settings.map_csv, character=profile.class_key, laps=settings.laps,
-                    minutes=profile.minutes if settings.minutes is None else settings.minutes,
+        RunSettings(map_csv=settings.map_csv, character=profile.class_key, laps=settings.laps, minutes=minutes,
                     countdown_s=0.0 if profile.focus == "auto" else settings.countdown_s,  # "auto" waits for no click
                     seed=seed, out=settings.out, count_party=settings.count_party),
         shared, on_event=on_event, log=log, extras=extras, moves=moves.unwrap(), gate_sends=True,
-        start_capture=start_capture, portals=farm_plan.unwrap().portals, **session_args)
+        start_capture=start_capture, portals=farm_plan.unwrap().portals, make_watcher=None, **session_args)
     safety.bind(run.stop)
     extras.bind(run.stop)
     return Success(run)
