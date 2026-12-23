@@ -549,6 +549,7 @@ class MapEditor:
         )
         self.minimap_canvas.pack(padx=8, pady=8)  # default side=TOP centers horizontally in the frame
         self.minimap_canvas.bind("<Button-1>", self._onCanvasClick)
+        self.minimap_canvas.bind("<Button-3>", self._onCanvasRightClick)
         self.window.bind("<Delete>", self._onDeleteKey)
         self._bindArrowKeys()
         self._refreshInspector()  # start with empty inspector since no node is selected yet
@@ -685,9 +686,9 @@ class MapEditor:
     def _onCanvasClick(self, event):
         """Left-click on canvas. With "Add rope" armed the click is a rope end (`_addRopeClick`). Otherwise: select an
         existing node within SELECT_RADIUS_PX; else select a rope whose line is within ROPE_SELECT_PX (`_selectRopeAt`,
-        D3: node first, then rope); else, on a floor line, a `?` or a grey dashed line of the outline, open its question
-        (`OutlineCheck.click`, OUTLINE spec 5); else place a new node, unless that spot is inside a rope's keep-out (H91): then
-        nothing is placed and the status says why.
+        D3: node first, then rope); else, on a `?` of the outline, open its question (`OutlineCheck.click`, OUTLINE spec 5);
+        else place a new node, on a floor line too, unless that spot is inside a rope's keep-out (H91): then nothing is
+        placed and the status says why.
 
         event.x/event.y are in canvas pixels (post-scale); divide by RENDER_SCALE to get
         native minimap coords for storage and hit-testing.
@@ -734,6 +735,12 @@ class MapEditor:
         self._refreshInspector()
         self._refreshRopeBoxes()
         self._renderNodes()
+
+    def _onCanvasRightClick(self, event):
+        """Right-click on a floor line, a grey dashed line or a `?` of the outline: open its question (OUTLINE spec 5). It
+        never places or selects anything, and does nothing while "Add rope" waits for its two clicks."""
+        if not self.state.add_rope_armed:
+            self._outline.click(event.x // RENDER_SCALE, event.y // RENDER_SCALE, lines=True)
 
     def _findNodeAt(self, x, y):
         """Return local_id of the first node within SELECT_RADIUS_PX of (x, y), or None."""

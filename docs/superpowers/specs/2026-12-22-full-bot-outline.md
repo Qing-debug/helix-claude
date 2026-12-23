@@ -57,7 +57,7 @@ GapAnswer: right_end: int | None; left_end: int | None; gaps: tuple[Pair, ...]; 
 | # | Case | Taken as |
 |---|---|---|
 | 1 | the left one is a right end, or the right one is a left end, or the person answered "gap" for this pair (`gaps`, §4) | gap |
-| 2 | a pair with dx <= 19 | floor: the walker links it anyway (`terrain.py:62`). A short gap nobody marked is walked as floor, as today. The editor shows it: the floor line runs across it, and a click on the line opens Q1 |
+| 2 | a pair with dx <= 19 | floor: the walker links it anyway (`terrain.py:62`). A short gap nobody marked is walked as floor, as today. The editor shows it: the floor line runs across it, and a right click on the line opens Q1 |
 | 3 | the left one is marked as left end **and** the right one as right end | floor; open when `gaps` is None or the pair is in `still_open` |
 | 4 | anything else over 19 px, also "one of them is alone on its row", "only one of the two is marked", "between two marked ends", "lowest floor" | **open**: asked in the editor (Q1), a gap in a run. Not when the floor goes on flat from one of the two (below): then a gap, not asked |
 | 5 | two outermost nodes facing each other, neither with a mark on the facing side (that is row 1; a mark on the other side changes nothing), dy over 6 and <= dx / 2, so no pair by the test above and never linked by the walker (a long slope drawn only at its ends) | open, same question |
@@ -149,13 +149,13 @@ Evidence `[ran]`: Wild Pig Land as saved: lower floor (y 46, 46, 46, 46, 45) -> 
 Both lines are written by hand like `# minimap_size` (a comma must not be quoted). Their format and readers are in `map_format.py`; the app and a run skip `# outline_kept`. Older Helix versions skip both (`map_csv.py` reads only keys it knows).
 
 ## 5. The editor
-**Shown all the time**, for the chosen class: each platform as one line with a cap at both ends. The cap is filled where the point carries the end mark and open where it does not. Added points as small hollow grey dots (no selection, no label), ways up and down as thin grey lines; open pairs as a dashed orange line with `?`; a pair answered "gap" as a thin grey dashed line without `?`; platforms nothing reaches in red. A click on a floor line, a `?` or a grey dashed line opens Q1 for that stretch. Updates 200 ms after the last edit (8 to 19 ms without the placing `[ran]`; O4a times the whole).
+**Shown all the time**, for the chosen class: each platform as one line with a cap at both ends. The cap is filled where the point carries the end mark and open where it does not. Added points as small hollow grey dots (no selection, no label), ways up and down as thin grey lines; open pairs as a dashed orange line with `?`; a pair answered "gap" as a thin grey dashed line without `?`; platforms nothing reaches in red. A click on a `?` opens Q1 for that stretch, and so does a right click on a floor line, a grey dashed line or a `?`. A plain click on a line places a point, as everywhere else (ADJ292). The panel says it from the start: `If a floor line runs across a gap, right-click the line. To change an answer, right-click the grey dashed line.` Updates 200 ms after the last edit (8 to 19 ms without the placing `[ran]`; O4a times the whole).
 
 **Panel `Check of the outline`** under the ropes: one question at a time, `Question 1 of 3`, its place ringed on the map.
 
 | | When | Text and buttons |
 |---|---|---|
-| Q1 | open pair (F1 rows 3 to 5), or a click | `Is there floor all the way between these two points?` `[Yes, floor]` `[No, a gap]` |
+| Q1 | open pair (F1 rows 3 to 5), or a click as above | `Is there floor all the way between these two points?` `[Yes, floor]` `[No, a gap]` |
 | Q2 | H3 rows 4, 6 (its exception), 8, from the picture | `The minimap shows a floor N px lower than your points here. Is it this platform?` (or `higher`, here and below) `[Yes, move the points]` `[No, leave them]` |
 | Q2-dot | H3 rows 2, 3, 4, 5, 6 (its exception), 8, from her dot | `She stands N px lower than your points here. Is she standing on this platform?` `[Yes, move the points]` `[No, on another floor]`. "No" ends this question until the next load and writes nothing into `outline_kept`; the panel adds: `If that floor is not on your map yet, outline it.` `Yes` writes the platform into `# outline_kept` (§4), so the picture can't move it away again. |
 | notice | corrected | one line and one button per platform: `Moved 5 points down by 3 to 4 px, onto the floor the minimap shows.` `[Put back]` (both directions: `Moved 3 points up or down by at most 2 px, ...`; from her dot: `..., onto the floor she stands on.`). When it applies: `1 point is now too near a rope: move it sideways.` |
@@ -166,7 +166,7 @@ Both lines are written by hand like `# minimap_size` (a comma must not be quoted
 | F5 | other platform | Nothing leads onto it, and it is higher above the nearest floor she can reach than she gets up: `Kanna can't get onto this platform: it is 39 px above the nearest floor she can reach, and she teleports 23 px up.` (`she jumps 23 px up` or `she has no move up`, by the class's move up). Any other reason: `Kanna can't get onto this platform. The nearest places are ...` (the rest as in the row above). Nothing leads from it to a stop: `Kanna can't get from this platform back to a stop. The nearest places are ...`. |
 
 **After an answer to Q1:**
-- `Yes`: `Floor: Helix put 1 point between them. Delete it to be asked again.` (Nothing to add, on a short pair or a pair under row 3, also one that was open only because of its `?`: `Floor.`) An entry of the pair goes, with or without `?`. Where no point can be placed (F2's `hole`): `Helix can't put points there (a rope is too near, or the slope is too steep for single steps), so this place stays a gap. Answer "No, a gap" to end the question.` and the pair stays open.
+- `Yes`: `Floor: Helix put 1 point between them. Delete it to be asked again.` (Nothing to add, on a short pair or a pair under row 3, also one that was open only because of its `?`: `Floor.`; when the two points had end marks that face each other, these go and the text is `Floor: the two end marks between these points are gone.`, and when a floor beside it was floor only by one of them: `Helix now asks about the floor beside it, because only an end mark that is gone said there is floor.`) An entry of the pair goes, with or without `?`. Where no point can be placed (F2's `hole`): `Helix can't put points there (a rope is too near, or the slope is too steep for single steps), so this place stays a gap. Answer "No, a gap" to end the question.` and the pair stays open.
 - `No`, over 19 px: `Gap: Helix remembers it. If one of the two floors goes on past its last point, put a point at its real end.`
 - `No`, 19 px or less: `Gap: both points are now marked as platform ends. If one of them is not at the very end, move it there.` A `?` beside it stays, and the panel goes on asking.
 
@@ -238,7 +238,7 @@ Texts in other specs, all changed with O5: B8 §2.1 `restamp` (§1 above); the r
 ## 8. What stays manual
 - Outlining every platform, the steps and small ledges included. The program names a missing one only when a stop or a marked rope ends there.
 - Answering floor or gap once for a stretch over 19 px, unless he has ticked its left point as left end and its right point as right end.
-- A gap of 19 px or less between two platforms of about one height: tick the end boxes of its two points, or click the line and answer. Without that the program takes it as floor, and the minimap picture can't show it (FF2's 10 px gap shows as 2 px).
+- A gap of 19 px or less between two platforms of about one height: tick the end boxes of its two points, or right-click the line and answer. Without that the program takes it as floor, and the minimap picture can't show it (FF2's 10 px gap shows as 2 px).
 - A ledge drawn with one point: tick both end boxes or neither. With one box ticked it can look like the end of a wide platform, and Helix fills floor from it to the next point that carries the other mark.
 - An added point can't be edited. To have a way elsewhere, place a point of your own on both floors at one x; the fill uses it.
 - A bend inside a platform by 3 px or more needs a point at the bend: heights between two points are a straight line.

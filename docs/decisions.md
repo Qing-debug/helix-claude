@@ -4247,7 +4247,7 @@ H213's design, question D3 (`notes/ADJ280.md`, `notes/ADJ281.md`). Reason: only 
 
 Ruling, final state, for two neighbouring points on one row:
 - A gap: they carry facing end marks, or he answered "gap" for them.
-- At most 19 px apart: floor, as the walker does today; a click on the floor line opens the question.
+- At most 19 px apart: floor, as the walker does today; a right click on the floor line opens the question (first "a click"; changed by the ruling on O4a-D1, `notes/ADJ292.md`, because a plain click there has to place a point).
 - Over 19 px, the left one marked as left end and the right one as right end: floor.
 - Anything else over 19 px: asked in the editor, a gap in a run (H233 says which pairs are not asked about).
 - Also asked: two unmarked outermost points facing each other whose heights differ by more than 6 px and by at most half their distance.

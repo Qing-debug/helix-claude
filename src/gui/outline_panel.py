@@ -142,6 +142,8 @@ GAP_TEXT = "Gap: Helix remembers it. If one of the two floors goes on past its l
 GAP_MARKED_TEXT = ("Gap: both points are now marked as platform ends. If one of them is not at the very end, move it "
                    "there.")
 FLOOR_TEXT = "Floor."
+UNMARKED_TEXT = "Floor: the two end marks between these points are gone."
+ASKED_AGAIN_TEXT = (" Helix now asks about the floor beside it, because only an end mark that is gone said there is floor.")
 HOLE_TEXT = ("Helix can't put points there (a rope is too near, or the slope is too steep for single steps), so this "
              "place stays a gap. Answer \"No, a gap\" to end the question.")
 
@@ -191,17 +193,21 @@ def answerFloor(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
     nodes[k], nodes[m] = replace(nodes[k], right_end=False), replace(nodes[m], left_end=False)
     joined = Outline(outline.ids, tuple(nodes), outline.gaps - {pair}, outline.still_open - {pair})
     points = _floorPoints(joined, pair, state.ropes, rule)
-    is_floor = (k, m) in _find_rows(nodes, rule, joined.gaps, joined.still_open).floors
+    floors_before = set(_find_rows(outline.nodes, rule, outline.gaps, outline.still_open).floors)
+    rows = _find_rows(nodes, rule, joined.gaps, joined.still_open)
+    is_floor = (k, m) in rows.floors
+    asked_again = any((nodes[a].pos, nodes[b].pos) in rows.open_pairs for a, b in floors_before)
     state.gaps = _withoutPair(state.gaps, ids)
     state.still_open = _withoutPair(state.still_open, ids)
     if points is None:
         if is_floor:  # by its two outer marks: without the entry nobody would be asked again
             state.still_open.add(ids)
         return HOLE_TEXT
+    unmarked = left.is_right_platform_edge or right.is_left_platform_edge
     left.is_right_platform_edge = False
     right.is_left_platform_edge = False
     if is_floor:  # nothing to store: the fill places what the class needs
-        return FLOOR_TEXT
+        return (UNMARKED_TEXT if unmarked else FLOOR_TEXT) + (ASKED_AGAIN_TEXT if asked_again else "")
     for pos in points:
         state.nodes[state.next_local_id] = EditorNode(state.next_local_id, ORANGE_NODE, pos,
                                                       can_fall=left.can_fall and right.can_fall)
@@ -308,17 +314,19 @@ def middle(places: Collection[Pos]) -> tuple[float, float]:
     return sum(x for x, _ in places) / len(places), sum(y for _, y in places) / len(places)
 
 
-LINE_CLICK_PX = 1       # native px; a click this near a floor line or a grey dashed line opens the question [first value]
+LINE_CLICK_PX = 3       # native px; a right click this near a floor line or a grey dashed line opens the question [first value]
 QUESTION_CLICK_PX = 4   # native px around the middle of a `?` [first value]
 
 
-def pairAt(view: OutlineView, pos: Pos) -> Pair | None:
-    """The pair a click at `pos` asks about: a `?` first, then the nearest floor line or grey dashed line. The orange line
-    beside a `?` is not one: a point can be put on it."""
+def pairAt(view: OutlineView, pos: Pos, lines: bool) -> Pair | None:
+    """The pair a click at `pos` asks about: a `?`, and with `lines` (a right click) else the nearest floor line or grey
+    dashed line. A plain click on a line places a point there, so it asks nothing."""
     for pair in view.questions:
         x, y = middle(pair)
         if (pos[0] - x) ** 2 + (pos[1] - y) ** 2 <= QUESTION_CLICK_PX ** 2:
             return pair
+    if not lines:
+        return None
     near = [(_distance(pos, pair), pair) for pair in (*view.floors, *view.gaps)]
     best = min(near, default=None)
     return best[1] if best is not None and best[0] <= LINE_CLICK_PX else None
@@ -338,6 +346,8 @@ CANVAS_TAG_RING = "editor_outline_ring"
 CANVAS_TAG_NOTE = "editor_outline_note"
 FLOOR_COLOR, UNREACHED_COLOR, ADDED_COLOR, QUESTION_COLOR = "white", "red", "gray70", "orange"
 QUESTION_TEXT = "Is there floor all the way between these two points?"
+LINE_HINT_TEXT = ("If a floor line runs across a gap, right-click the line. To change an answer, right-click the grey dashed "
+                  "line.")
 # screen px
 CAP_INSIDE_PX, CAP_OUTSIDE_PX, CAP_HALF_HEIGHT_PX = 8, 12, 7   # a cap stands just outside the dot of the end point
 ADDED_RADIUS_PX = 3
@@ -356,6 +366,7 @@ class OutlineCheck:
         self._shown: IdPair | None = None    # the pair the panel's question is about
         self._outline: Outline | None = None  # what `view` was made from
         self._answer = ""
+        self._answer_places: set[Pos] = set()  # where the points stood after the answer; another place ends its text
         self._notes_shown: list[tk.Label] = []
         self.view = OutlineView()
 
@@ -363,6 +374,8 @@ class OutlineCheck:
         self._mark_font = tkfont.Font(family=editor._font_section.cget("family"), size=11, weight="bold")
         tk.Label(parent, text="Check of the outline", bg=background, fg=header_color,
                  font=editor._font_section).pack(anchor="w", pady=(0, 4))
+        tk.Label(parent, text=LINE_HINT_TEXT, bg=background, font=editor._font_body, justify=tk.LEFT,
+                 wraplength=wraplength).pack(anchor="w", pady=(0, 4))
 
         def line(font: tkfont.Font) -> tk.Label:
             return tk.Label(parent, bg=background, font=font, justify=tk.LEFT, wraplength=wraplength)
@@ -404,6 +417,8 @@ class OutlineCheck:
         character = agent.characterClass
         data = None if character is None else class_data_of(character)
         self._outline = outline
+        if {node.pos for node in outline.nodes} != self._answer_places:
+            self._answer = ""
         self.view = lookAt(outline, completion, rule, None if data is None else data.name,
                            [id_to_node[local_id] for local_id in outline.ids],
                            [id_to_node[local_id] for local_id in editor.state.rotation_order],
@@ -427,12 +442,13 @@ class OutlineCheck:
                 return left, right
         return self.view.questions[0] if self.view.questions else None
 
-    def click(self, x: int, y: int) -> bool:
-        """A click on the map that hit no point and no rope. True: it was on a floor line, a `?` or a grey dashed line, and
-        the panel now asks about that stretch. Any other click ends a question opened this way."""
+    def click(self, x: int, y: int, lines: bool = False) -> bool:
+        """A click on the map that hit no point and no rope, or with `lines` a right click anywhere on it. True: it was on a
+        `?` (with `lines` also a floor line or a grey dashed line), and the panel now asks about that stretch. Any other
+        click ends a question opened this way."""
         if self._due:
             self.refresh()
-        pair = pairAt(self.view, (x, y))
+        pair = pairAt(self.view, (x, y), lines)
         if pair is None:
             self.dropClicked()
             return False
@@ -457,6 +473,7 @@ class OutlineCheck:
             return
         self._clicked = None
         self._answer = answer(self._editor.state, pair, fillNumbers(self._editor.controller.agent)[1])
+        self._answer_places = {node.pos for node in self._editor.state.nodes.values()}
         self._editor._recomputeDirty()
         self._editor._refreshInspector()
         self._editor._renderNodes()

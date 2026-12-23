@@ -4,6 +4,7 @@ an answer writes, and that the preview is the map a run makes of the saved file.
 Shares `test_map_editor_ropes.py`'s fixture (a real `MapEditor` on a withdrawn Tk root, every box patched, `after` only
 recorded): `refresh()` stands for the 200 ms timer."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from src.controller.controller import MapleAgent
 from src.controller.map_csv import EditorNode
 from src.controller.map_format import WALK_LINK_PX
 from src.controller.rope_file import RopeMark
+from src.gui.map_editor import RENDER_SCALE
 
 make_editor = ropes.make_editor  # the fixture, shared
 
@@ -63,6 +65,10 @@ def no(editor, left, right):
 def yes(editor, left, right):
     ask(editor, left, right)
     editor._outline.yes_button.invoke()
+
+
+def right_click(editor, x, y):
+    editor._onCanvasRightClick(SimpleNamespace(x=x * RENDER_SCALE, y=y * RENDER_SCALE))
 
 
 def questions(editor):
@@ -238,7 +244,19 @@ def test_floor_on_a_marked_short_gap_takes_the_two_marks_back(make_editor):
     assert answer_text(editor) == ("Gap: both points are now marked as platform ends. If one of them is not at the very "
                                    "end, move it there.")
     yes(editor, (20, 50), (35, 50))
-    assert ends(editor) == {} and answer_text(editor) == "Floor." and len(editor.state.nodes) == 2
+    assert ends(editor) == {} and answer_text(editor) == outline_panel.UNMARKED_TEXT and len(editor.state.nodes) == 2
+
+
+def test_floor_between_his_own_end_marks_says_what_else_is_asked_now(make_editor):
+    editor = make_editor().editor
+    put(editor, [(10, 50, "L"), (50, 50, "R"), (62, 50, "L"), (100, 50, "R")])
+    assert questions(editor) == []
+    yes(editor, (50, 50), (62, 50))
+    assert questions(editor) == [((10, 50), (50, 50)), ((62, 50), (100, 50))]
+    assert answer_text(editor) == outline_panel.UNMARKED_TEXT + outline_panel.ASKED_AGAIN_TEXT
+    editor.state.nodes[4].pos = (99, 50)
+    edited(editor)
+    assert not editor._outline._answer_label.winfo_manager()  # the text goes with the next change of the points
 
 
 @pytest.mark.parametrize("marks", ["", "LR"])
@@ -332,22 +350,25 @@ def test_the_picture_with_and_without_a_class(make_editor):
         map(order.index, drawn(editor, "editor_node")))
 
 
-def test_a_click_on_a_line_asks_and_any_other_click_edits(make_editor):
+def test_a_right_click_on_a_line_asks_and_a_plain_click_places_a_point(make_editor):
     editor = make_editor().editor
     put(editor, rowOf(20, 35, 90))
     look = editor._outline
-    ropes.click(editor, 28, 51)  # the floor line
+    right_click(editor, 28, 53)  # the floor line, from 3 px
     assert look._asked() == ((20, 50), (35, 50)) and not look._count_label.winfo_manager()
     assert len(drawn(editor, outline_panel.CANVAS_TAG_RING)) == 1
     ropes.click(editor, 62, 52)  # the `?`
     assert look._asked() == ((35, 50), (90, 50)) and look._count_label.winfo_manager()
     look.no_button.invoke()
     assert questions(editor) == [] and look._asked() is None
-    ropes.click(editor, 75, 50)  # the grey dashed line
+    right_click(editor, 75, 50)  # the grey dashed line
     assert look._asked() == ((35, 50), (90, 50)) and len(editor.state.nodes) == 3
-    ropes.click(editor, 28, 40)
-    assert len(editor.state.nodes) == 4 and look._clicked is None
+    right_click(editor, 28, 40)  # no line there
+    assert len(editor.state.nodes) == 3 and look._clicked is None
     yes(editor, (35, 50), (90, 50))
+    put(editor, rowOf(20, 35))
+    ropes.click(editor, 28, 50)  # a plain click on the floor line
+    assert editor.state.nodes[3].pos == (28, 50) and look._asked() is None
     put(editor, rowOf(20, 90))
     ropes.click(editor, 30, 50)  # beside a `?` a point can be put on the orange line
     assert len(editor.state.nodes) == 3
