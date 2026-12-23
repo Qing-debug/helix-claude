@@ -211,9 +211,9 @@ def standing_hints(legs_path: Path, platforms: Sequence[Sequence[Node]], ropes: 
             continue
         off = math.ceil(abs(below) - Fraction(1, 2))  # a half goes to the smaller number
         lines.append(f"On the floor from {platform[0].minimap_position} to {platform[-1].minimap_position} she stood "
-                     f"{off} px {'lower' if below > 0 else 'higher'} than the map says. Open the map in the editor and "
-                     "stand near both ends of that floor: Helix checks it there. If she stood on a floor that is not on "
-                     "the map, outline it.")
+                     f"{off} px {'lower' if below > 0 else 'higher'} than the map says. Ask Claude to check the height "
+                     "of that floor on this map. If she stood on a floor that is not on the map, outline it in the map "
+                     "editor.")  # until O4b: the editor cannot check a height yet (spec 3 has the text for then)
     return lines
 
 

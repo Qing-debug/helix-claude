@@ -116,9 +116,9 @@ ROPE = [RopeMark(41, 30, 50)]  # she reads at x = 40 on it
 
 
 def hint(ends, side, off=3):
-    return (f"On the floor from {ends[0]} to {ends[1]} she stood {off} px {side} than the map says. Open the map in the "
-            "editor and stand near both ends of that floor: Helix checks it there. If she stood on a floor that is not on "
-            "the map, outline it.")
+    return (f"On the floor from {ends[0]} to {ends[1]} she stood {off} px {side} than the map says. Ask Claude to check "
+            "the height of that floor on this map. If she stood on a floor that is not on the map, outline it in the map "
+            "editor.")
 
 
 LOW = [hint(((10, 50), (100, 50)), "lower")]
