@@ -495,7 +495,7 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
         return [Problem("the route", (
             f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
             "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
-            f"node) in the map editor and save the map, then make the farm file again with {remake}."))]
+            f"node) in the map editor and save the map. Then make the farm file again with {remake}."))]
     blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
     data = CLASS_TABLE[plan.class_key]
     problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
@@ -590,8 +590,8 @@ def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
                                     "in the farm file.")
                 for x, y in plan.portals if not (0 <= x < width and 0 <= y < height)]
     if plan.safe_spot is not None and all(node.added or node.minimap_position != plan.safe_spot for node in rg.graph):
-        problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a node of the map. Use the position "
-                                            "of a node, or null."))
+        problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a point of the map file. Use the "
+                                            "position of a point that is in the file, or null."))
     return problems
 
 

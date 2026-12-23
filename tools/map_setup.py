@@ -41,6 +41,7 @@ from src.classes.table import CLASS_TABLE  # noqa: E402
 from src.controller.controller import BuildOutcome, MapleAgent  # noqa: E402
 from src.controller.map_csv import EditorNode, read_editor_nodes, write_editor_nodes  # noqa: E402
 from src.controller.map_format import WALK_LINK_PX  # noqa: E402
+from src.controller.node import Node  # noqa: E402
 from src.controller.path_graph import PathGraph  # noqa: E402
 from src.controller.rope_file import (ON_ROPE_DX, RopeFile, RopeMark, near_rope_end, read_ropes,  # noqa: E402
                                       rope_file_for, write_ropes)
@@ -48,7 +49,7 @@ from src.controller.rope_finder import find_ropes  # noqa: E402
 from src.farm.map_draft import (BLUE_NODE, DraftNode, MapDraft, Surface, coverage_gaps, load_draft,  # noqa: E402
                                 nodes_for, open_gaps, spawn_points_for)
 from src.farm.needs_look import STATE_DIR  # noqa: E402
-from src.farm.plan import (FARM_SUFFIX, csv_sha256, default_plan, farm_notes, farm_path_for,  # noqa: E402
+from src.farm.plan import (FARM_SUFFIX, FarmPlan, csv_sha256, default_plan, farm_notes, farm_path_for,  # noqa: E402
                            load_farm_file, read_farm_file, restamp, save_farm_file, validate_farm)
 from src.farm.plan_score import score_plan  # noqa: E402
 from src.input.protocol import Key  # noqa: E402
@@ -472,6 +473,20 @@ def farm(csv: Path, class_key: str) -> int:
     return 0
 
 
+def _moved(was: FarmPlan, now: FarmPlan, nodes: Iterable[Node]) -> list[str]:
+    """What `restamp` changed, and what it cannot follow."""
+    lines = [f"stop {old.index + 1} moved from {old.pos} to {new.pos} with the floor"
+             for old, new in zip(was.stops, now.stops, strict=True) if old.pos != new.pos]
+    if now.safe_spot != was.safe_spot:
+        lines.append(f"the safe spot moved from {was.safe_spot} to {now.safe_spot} with the floor")
+    elif now.safe_spot is not None and all(node.added or node.minimap_position != now.safe_spot for node in nodes):
+        lines.append(f"the safe spot {now.safe_spot} is no node of the map any more: no run starts until it is set anew")
+    if now.portals:
+        lines.append(f"the portals stay at {', '.join(map(str, now.portals))}: check that each lies on the row of its "
+                     "floor (about 4 px below the middle of its green rings), else Helix may press Up next to it")
+    return lines
+
+
 def restamp_file(csv: Path, class_key: str) -> int:
     path = farm_path_for(csv, class_key)
     plan = read_farm_file(path, class_key)
@@ -493,6 +508,8 @@ def restamp_file(csv: Path, class_key: str) -> int:
         print(saved.failure())
         return 1
     print(f"wrote {path}: the farm points are kept")
+    for line in _moved(plan.unwrap(), stamped.unwrap(), mapped.unwrap()[0].node_map.values()):
+        print(line)
     return 0
 
 

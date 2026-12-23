@@ -83,13 +83,13 @@ Texts of the `Problem`s. `where` is "stop 3 at (81, 40)" for a rule about one st
 
 | Rule | Text |
 |---|---|
-| fewer than two stops | "The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor and save the map, then make the farm file again with {farm command}." |
+| fewer than two stops | "The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor and save the map. Then make the farm file again with {farm command}." |
 | stops are not the map's | "This stop is not the same as in the map file. Make the farm file again with {farm command}." |
 | a leg without a path | "{text of `check_legs`}. Move one of the two stops, or add a node on the way, {save}" |
 | stop on a rope | "This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop to x {lo} or less, or to x {hi} or more, {save}" ({x} = the drawn column; {lo}, {hi} = `rope_file.free_x`: nearer to a rope's end the editor blocks Save) |
 | up move at a portal | "She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move this node more than 10 pixels away from the portal, or delete it, {save}" |
 | portal outside | "The portal at {pos} is outside the minimap ({w} x {h}). Correct it in the farm file." |
-| `safe_spot` is no node | "The safe spot {pos} is not a node of the map. Use the position of a node, or null." |
+| `safe_spot` is no node of the map file | "The safe spot {pos} is not a point of the map file. Use the position of a point that is in the file, or null." |
 | `place`: unknown | "The skill '{id}' is not a skill of {class name}. Correct the name in the farm file, or remove it." |
 | `place`: not a placed skill | "{skill name} does not stay where it is cast, so it cannot belong to one stop. Remove it from this stop; Helix casts it by itself when it is due." |
 | attacks without an attack | "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, or set attacks and move_attack of every stop to 0." |
