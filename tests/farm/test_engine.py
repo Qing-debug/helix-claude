@@ -720,7 +720,7 @@ class Visits(Rune):
     def visit(self, ev: Any, limit: Any) -> Any:
         t0, outcome = self.clock.now_ns(), self.outcomes.pop(0)
         self.clock.sleep(9.0)
-        self.now = RuneView(1, outcome is not SOLVED, self.now.first_seen_ns, self.now.visits + 1, self.now.tries + 2,
+        self.now = RuneView(1, outcome not in (SOLVED, AttemptOutcome.RUNE_GONE), self.now.first_seen_ns, self.now.visits + 1, self.now.tries + 2,
                             self.clock.now_ns(), outcome)
         self.log.append(("visit", t0, self.clock.now_ns()))
         return TripResult(1, 3, outcome, None, tries=2)
@@ -851,21 +851,22 @@ def test_rune_end_reports_rune_unsolved(tries, words):
 QUIET = dataclasses.replace(NEVER, attacks=0)
 
 
-def test_no_exp_after_120_s_of_farming_only():
+@pytest.mark.parametrize("outcome, trips", [(SOLVED, 2), (AttemptOutcome.RUNE_GONE, 1)])
+def test_no_exp_after_120_s_of_farming_only(outcome, trips):
     """The visit, the way to stop 1 and the wait there do not count."""
-    rig, rune = _rune_rig(ATTACK, stops=(QUIET, QUIET))
+    rig, rune = _rune_rig(ATTACK, stops=(QUIET, QUIET), outcomes=(outcome,))
     rig.hud.shows = lambda t: {"exp_points": 1000}
     rune.now = dataclasses.replace(rune.now, present=False)
     farmed = 0.0
     for leg in range(200):
-        if leg == 50:  # a rune comes up, is solved at the end of this leg and leaves 18 s without farming
+        if leg == 50:  # a rune comes up, is visited at the end of this leg: 9 or 18 s without farming
             rune.now = dataclasses.replace(rune.now, present=True, first_seen_ns=rig.clock.now_ns())
         before, visits = rig.clock.now_ns(), len(rune.log)
         rig.turn(1 + leg // 2, leg % 2)
         farmed += (rig.clock.now_ns() - before) / S if len(rune.log) == visits else 1.0
         if rig.ends:
             break
-    assert [cause for cause, _ in rig.ends] == [StopCause.NO_EXP] and len(rune.log) == 2
+    assert [cause for cause, _ in rig.ends] == [StopCause.NO_EXP] and len(rune.log) == trips
     assert 118.0 <= farmed <= 123.0
 
 

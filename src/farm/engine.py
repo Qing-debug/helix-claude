@@ -491,7 +491,7 @@ class FarmEngine:
     def _follow_leg(self, ev: BetweenLegs) -> None:
         """The proof of a move, which way she faces, the legs since a visit and the start of a lap."""
         again = self._leg_at == (ev.lap, ev.leg)  # a leg that was tried again
-        self._last, self._leg_at, self._restart = None, (ev.lap, ev.leg), False
+        self._last, self._leg_at = None, (ev.lap, ev.leg)
         self._opened = self._opened or any(_went(move) for move in ev.record.moves)
         for move in ev.record.moves:
             if move.input == "ok" and move.direction in ("LEFT", "RIGHT") and move.t_ns > self._turned_ns:
