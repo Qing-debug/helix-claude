@@ -66,6 +66,7 @@ class End:
     source: str | None = None  # of the `release` line; None = the run ends without a stop, and there is no such line
     note: bool = True  # somebody has to look before the next unattended run
     between_s: tuple[float, float] | None = None  # when the stop has to come, in seconds of the run's clock
+    or_no_line: bool = False  # the `release` line of `source` is there or not, by who found the cause first
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
@@ -230,7 +231,7 @@ def judge_end(facts: Facts, end: End) -> Verdict:
         if at_s is None or not end.between_s[0] <= at_s <= end.between_s[1]:
             faults.append(f"the stop came at {at_s} s, not between {end.between_s[0]:g} and {end.between_s[1]:g} s")
     releases = [(record["source"], record["after_ms"] >= 0) for record in facts.of("release")]
-    if releases != ([] if end.source is None else [(end.source, True)]):
+    if releases != ([] if end.source is None else [(end.source, True)]) and not (end.or_no_line and not releases):
         faults.append(f"release lines {releases}, expected {'none' if end.source is None else 'one of ' + end.source}")
     return _verdict("e", faults, f"exit {end.code}, {end.reason}, "
                     + ("no key after the stop" if facts.trigger_ns is not None else "ended without a stop"))
