@@ -4364,3 +4364,19 @@ Built in `tools/map_setup.py` (`_keep_copy`). Cost if wrong: extra files beside 
 Ruling: the height is named only where it is the reason. Else the sentence is "Kanna can't get onto this platform." or "Kanna can't get from this platform back to a stop.", and then the two nearest places and how far apart they are. Reason: these are the spec's own words, and they are true in every case.
 
 Built in `src/route/outline_notes.py` (`platform_notes`); so far only the simulator prints it. Cost if wrong: a text. Undo: `platform_notes`, with its tests. He may overturn it.
+
+## H239 (2026-12-23): The run's last sentence when MP does not rise after three potions (ruled by the orchestrator)
+
+`notes/B2a-E2R.md`, finding m3: the spec had a sentence for HP only.
+
+Ruling: a farm run that ends because three MP potions did not raise MP says "MP did not rise after 3 potions: none left, the wrong key, or the attacks use more than a potion gives". Reason: it names the three possible causes, as the sentence for HP does.
+
+Built in `src/farm/engine.py` (`_SPENT`), spec b2a. Cost if wrong: a text. Undo: that line. He may overturn it.
+
+## H240 (2026-12-23): No farm run with nobody watching on a map whose camera scrolls, until the window finder is mended (ruled by the orchestrator)
+
+`notes/B1b-U2a-2R-fable.md` (B1b-U2a-2R-D1). While the camera moves, the finder can miss a window that opens in the middle of the picture, a Lie Detector window among them, and nothing else is sure to stop the keys then.
+
+Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, until the finder's fix unit (B1b-U2a-3) is built, reviewed and merged. Maps whose camera stands still are not affected. No code enforces this: whoever starts the run must check it. Reason: it only makes the bot more careful.
+
+Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.
