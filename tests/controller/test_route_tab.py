@@ -22,17 +22,18 @@ from returns.result import Failure
 
 import src.gui.gui as gui_module
 import src.gui.live_minimap as live_minimap_module
+import src.gui.messages as messages_module
 import src.gui.route_tab as route_tab_module
+import src.gui.run_texts as run_texts_module
 import test_gui_character_buttons
 import test_gui_startup
 import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
 from src.gui.minimap_lost import CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT
-from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, endedText, folderSize,
+from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, folderSize,
                                formatSize, savedRuns, validateSettings)
 from src.route import runtime, session
-from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.session import RECORD_GB_PER_HOUR, START_FREE_BYTES, RunEvent, RunSession, RunSettings
 from src.route.step_log import SNAPSHOT, STEPS_FILE
 from src.route_view.follow import LiveController
@@ -50,12 +51,6 @@ LAPS_ERROR = "Laps must be a whole number of 1 or more"
 MINUTES_ERROR = f"Minutes must be a number above 0 and at most {threading.TIMEOUT_MAX / 60:g}"
 COUNTDOWN_ERROR = "Countdown must be a whole number of seconds from 1 to 60"
 RUN_NAME = "2026-10-31T140231Z"
-# BADPIC240-U3: typed out here, so a change to the words in route_tab.py fails a test (spec 5.5)
-BAD_MINIMAP_SENTENCE = ("Ended: the minimap picture was bad for 10 s in a row, so the run stopped (it stopped updating, "
-                        "or the character's dot could not be found on it). Details: the console box on the Setup tab.")
-UNREACHED_SENTENCE = ("Ended: the character did not reach its next stop in 3 tries of 20 s each, so the run stopped. "
-                      "Is the game window in front, and is the character free to move? "
-                      "Details: the console box on the Setup tab.")
 
 
 @pytest.mark.parametrize("laps, minutes, countdown, expected", [
@@ -98,139 +93,6 @@ def test_class_key_is_kanna():
     assert classKey(object()) is None
 
 
-@pytest.fixture
-def folder(tmp_path):
-    made = tmp_path / RUN_NAME
-    made.mkdir()
-    return made
-
-
-@pytest.mark.parametrize("code, text, expected", [
-    (0, "max_laps/", "Ended: all laps done."),  # the natural end: no trigger
-    (0, "max_laps/hotkey", "Ended: all laps done."),  # a stop that lands as the last lap ends still did the laps
-    (0, "max_laps/button", "Ended: all laps done."),
-    (0, "stopped/timer", "Ended: the time limit was reached."),
-    (0, "stopped/hotkey", "Ended: you pressed F12."),
-    (0, "stopped/button", "Ended: you pressed Stop."),
-    (0, "stopped/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    (0, "cancelled/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    (0, "stopped/window_close", ""),
-    (0, "cancelled/window_close", ""),
-    (0, "cancelled/hotkey", "Ended: cancelled before the walk (you pressed F12)."),
-    (0, "cancelled/button", "Ended: cancelled before the walk (you pressed Stop)."),
-    (0, "cancelled/countdown_focus",
-     "Not started: click the game first. Press Start, then click the game before the countdown ends."),
-    (0, "none/", "Ended (none/)."),  # choice 3's "none" comes only with codes 2-5 and 9, which map by code
-    (0, "stopped/", "Ended (stopped/)."),
-    (0, "xyz/abc", "Ended (xyz/abc)."),
-    (11, "none/", "Ended (exit 11, none/)."),  # a non-zero code no producer sends: the code is shown (RT-7-S1 S1-a)
-    (8, "stopped/hotkey", "Ended (exit 8, stopped/hotkey)."),
-])
-def test_ended_text_table(code, text, expected):
-    assert endedText(code, text, None) == expected
-
-
-@pytest.mark.parametrize("code, expected", [
-    (1, "Ended: the board link was lost."),
-    (2, "Could not start: the run folder could not be written."),
-    (3, "Could not start: no minimap frame or character found."),
-    (4, "Could not start: the board did not connect."),
-    (5, "Could not start: the map, route or character icon did not load."),
-    (9, "Could not start: the F12 stop key could not be installed."),
-    (10, "Ended: the character was lost (exit 10)."),
-    (12, BAD_MINIMAP_SENTENCE),  # BADPIC240-U3: a code with a reason that has no sentence of its own reads as the code
-    (13, UNREACHED_SENTENCE),
-])
-@pytest.mark.parametrize("text", ["none/", "max_laps/", "stopped/hotkey", "link_down/", "anything"])
-def test_ended_text_maps_a_nonzero_code_first(code, expected, text, folder):
-    assert endedText(code, text, folder) == expected
-
-
-@pytest.mark.parametrize("code, text, expected", [
-    (12, "bad_minimap/", BAD_MINIMAP_SENTENCE),
-    (0, "bad_minimap/", BAD_MINIMAP_SENTENCE),  # keyed on the reason, whatever the code (the rune run's code is its own)
-    (11, "bad_minimap/", BAD_MINIMAP_SENTENCE),
-    (13, "unreached/", UNREACHED_SENTENCE),
-    (0, "unreached/", UNREACHED_SENTENCE),
-    (10, "unreached/", UNREACHED_SENTENCE),  # the reason wins over a code row that says something else
-    (13, "bad_minimap/", BAD_MINIMAP_SENTENCE),
-    (12, "unreached/", UNREACHED_SENTENCE),
-])
-def test_ended_text_for_the_bad_picture_and_failed_leg_stops_goes_by_the_reason(code, text, expected, folder):
-    """BADPIC240-U3: the reason's sentence comes before the code table, with no folder name; it says what the stop is
-    (H151), what to check, and where the details are (the walker's end line is in the console box)."""
-    assert endedText(code, text, folder) == expected == endedText(code, text, None)
-    assert folder.name not in expected and "Ended (exit" not in expected
-
-
-def test_the_bad_picture_and_failed_leg_sentences_are_these_words():
-    """The numbers in them are the rule's own constants, not typed copies (H152: 10 s in a row; H153: 3 tries of 20 s)."""
-    assert BAD_MINIMAP_SENTENCE.startswith("Ended: the minimap picture was bad for 10 s in a row, so the run stopped")
-    assert UNREACHED_SENTENCE.startswith("Ended: the character did not reach its next stop in 3 tries of 20 s each, ")
-    assert BAD_PICTURE_STOP_S == 10.0 and (session.FAILED_LEGS_STOP, session.LEG_TIMEOUT_S) == (3, 20.0)
-
-
-NO_ROUTE_SENTENCE = ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a "
-                     "node near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and "
-                     "need measuring. Details: the console box on the Setup tab.")
-
-
-@pytest.mark.parametrize("code", [14, 0, 10, 11, 12, 13])
-@pytest.mark.parametrize("source", ["", "hotkey"])
-def test_ended_text_for_no_route_goes_by_the_reason_under_any_code(code, source, folder):
-    """C20 amendment (6) (H157): a rune trip that found no route to the rune ends the rune run with reason `no_route`
-    (exit 14). Its sentence comes before the code table, whatever the code, with no folder name; it names no rune and
-    no place (the trip's own line in the console box does)."""
-    text = f"no_route/{source}"
-    assert endedText(code, text, folder) == NO_ROUTE_SENTENCE == endedText(code, text, None)
-    assert folder.name not in NO_ROUTE_SENTENCE and "Ended (exit" not in NO_ROUTE_SENTENCE
-
-
-@pytest.mark.parametrize("text", ["none/", "max_laps/", "stopped/hotkey", "link_down/", "anything"])
-def test_ended_text_for_code_14_without_the_reason_reads_the_same(text, folder):
-    """C20 amendment (6): code 14 with no `no_route` reason reads as the reason does."""
-    assert endedText(14, text, folder) == NO_ROUTE_SENTENCE == endedText(14, text, None)
-
-
-@pytest.mark.parametrize("code", [6, 7])
-@pytest.mark.parametrize("text", ["none/", "stopped/hotkey", "x"])
-def test_ended_text_walker_failed_names_the_folder_once(code, text, folder):
-    assert endedText(code, text, folder) == f"Ended: the walker failed; see {folder.name}."
-
-
-@pytest.mark.parametrize("code, text", [
-    (0, "stopped/hotkey"), (0, "stopped/button"), (0, "stopped/timer"), (0, "max_laps/"), (0, "max_laps/hotkey"),
-    (0, "cancelled/hotkey"), (0, "cancelled/button"), (1, "link_down/"), (10, "off_graph/"), (10, "no_position/"),
-    (0, "stopped/app_focus"), (0, "cancelled/app_focus"), (0, "cancelled/countdown_focus"), (0, "stopped/window_close"),
-    (0, "xyz/abc"), (0, "none/"), (2, "none/"), (3, "none/"), (4, "none/"), (5, "none/"), (9, "none/"), (11, "none/"),
-    (15, "other_player/other_player"),
-])
-def test_ended_texts_never_name_the_folder(code, text, folder):
-    """H68 removed choice 7 and ruling orch 110 the folder's name: no text gets the name or " Replay is open.", even
-    with a step log in the folder; only spec 5.5's own texts that name it (codes 6 and 7, "stopped unexpectedly") do."""
-    (folder / "steps.jsonl").write_text("{}\n", encoding="utf-8")
-    shown = endedText(code, text, folder)
-    assert shown == endedText(code, text, None) and folder.name not in shown and "Replay" not in shown
-    assert endedText(0, "stopped/hotkey", folder) == "Ended: you pressed F12."
-
-
-def test_ended_text_unexpected_stop(folder, tmp_path):
-    """Spec 5.5 (H71): the details are in the app's console box, and the text names it so."""
-    error = "the run stopped unexpectedly: RuntimeError: x"
-    alone = "Ended: the run stopped unexpectedly: RuntimeError: x. See the console box on the Setup tab."
-    assert endedText(None, error, folder) == ("Ended: the run stopped unexpectedly: RuntimeError: x. See the console box "
-                                              f"on the Setup tab and {folder.name}.")
-    gone = tmp_path / "never_made"  # an exception before the leg log leaves no folder
-    assert endedText(None, error, gone) == alone
-    assert endedText(None, error, None) == alone
-
-
-@pytest.mark.parametrize("code", [6, 7])
-def test_ended_text_walker_failed_without_a_folder(code):
-    """Spec 5.5 (H71): codes 6 and 7 with no run folder point at the console box."""
-    assert endedText(code, "error/", None) == "Ended: the walker failed; see the console box on the Setup tab."
-
-
 def test_countdown_text():
     assert countdownText(5, 5) == "Click the game now. Starting in 5 ... F12 stops."
     assert countdownText(5, 1) == "Click the game now. Starting in 5 ... 4 ... 3 ... 2 ... 1. F12 stops."
@@ -257,9 +119,8 @@ RUN_FOLDER_EXISTS = "A run folder for this second already exists. Press Start ag
 DRIVE_TEXT = (f"Less than {START_FREE_BYTES / 2**30:g} GB free on {{drive}}. "
               "Delete old runs in data/route, then press Start.")
 HEAD = "0123abc"
-# spec 5.5's watchdog texts (H71): the console box, and the run folder when it exists
-UNEXPECTED = "Ended: the run stopped unexpectedly; see the console box on the Setup tab."
-UNEXPECTED_AND = "Ended: the run stopped unexpectedly; see the console box on the Setup tab and {}."
+# the watchdog's text (DES-B7 2.7)
+UNEXPECTED = "Ended: The run stopped unexpectedly. Open the Setup tab to see the details."
 
 
 class UnkeyedClass(Kanna):
@@ -869,12 +730,12 @@ def test_ended_text_survives_the_next_drain(make_rig):
     rig = make_rig()
     tab = rig.tab
     tab.state = "ended"
-    tab.status_var.set("Ended: you pressed F12.")
+    tab.status_var.set("Ended: You pressed F12.")
 
     tab.drainEvents()
     tab.drainEvents()
 
-    assert tab.status_var.get() == "Ended: you pressed F12." and tab.state == "ended"
+    assert tab.status_var.get() == "Ended: You pressed F12." and tab.state == "ended"
     assert str(tab.start_button.cget("state")) == "normal"
 
     rig.gui.controller.agent.CSVParser.CSV_file = rig.csv.with_name("other.csv")  # the map changes
@@ -1071,7 +932,7 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     made.on_event(_event("ended", "stopped/button", code=0))
     tab.drainEvents()  # `ended` read while the worker is still returning: the controls wait for the worker's end
 
-    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: you pressed Stop.")
+    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: You pressed Stop.")
     assert locks == [True] and _state(tab.start_button) == "disabled"
 
     thread.finish()
@@ -1080,7 +941,7 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     assert locks == [True, False] and tab.worker is None
     assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")  # the Ready row's controls
-    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: you pressed Stop.")  # the text stays (choice 8)
+    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: You pressed Stop.")  # the text stays (choice 8)
 
 
 @pytest.mark.parametrize("ticked", [True, False])
@@ -1117,7 +978,7 @@ def test_a_field_changed_just_before_start_does_not_overwrite_the_end_text(make_
     tab.drainEvents()
 
     assert tab.worker is None
-    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: you pressed Stop.")
+    assert (tab.state, tab.status_var.get()) == ("ended", "Ended: You pressed Stop.")
 
 
 def test_start_twice_builds_one_session(make_rig):
@@ -1144,9 +1005,9 @@ def test_events_drained_into_the_status_line(make_rig):
         (_event("running", "Running."), "running", RUNNING),
         (_event("warning", "Recording stopped: x. The walk goes on."), "running",
          RUNNING + " Recording stopped: x. The walk goes on."),  # appended after one space (choice 5)
-        (_event("ended", "max_laps/", code=0), "ended", "Ended: all laps done."),
+        (_event("ended", "max_laps/", code=0), "ended", "Ended: All laps are done."),
         (_event("warning", "Recording stopped: y. The walk goes on."), "ended",
-         "Ended: all laps done. Recording stopped: y. The walk goes on."),  # a late warning, appended to Ended too
+         "Ended: All laps are done. Recording stopped: y. The walk goes on."),  # a late warning, appended to Ended too
     ]
     for event, state, text in steps:
         made.on_event(event)
@@ -1161,21 +1022,34 @@ def test_events_queued_together_are_read_in_one_drain(make_rig):
                   _event("running", "Running."), _event("warning", "W."), _event("ended", "stopped/timer", code=0)]:
         made.on_event(event)
     rig.tab.drainEvents()
-    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", "Ended: the time limit was reached.")
+    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", "Ended: The time limit was reached.")
 
 
-@pytest.mark.parametrize("code, text, sentence", [
-    (12, "bad_minimap/", BAD_MINIMAP_SENTENCE),
-    (13, "unreached/", UNREACHED_SENTENCE),
-])
-def test_a_bad_picture_or_failed_leg_end_shows_its_sentence_on_the_status_line(make_rig, code, text, sentence):
-    """BADPIC240-U3: the tab's end of a run for exit 12 and 13, through the event queue and the drain."""
+def test_the_end_sentence_gets_what_this_run_left(make_rig):
+    """The folder with the number of the stop, whether the walk ran, and the session's first error line; the next Start
+    forgets all three."""
     rig = make_rig()
-    made, _ = _start(rig)
-    made.on_event(_event("running", "Running."))
-    made.on_event(_event("ended", text, code=code))
-    rig.tab.drainEvents()
-    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", sentence)
+
+    def run(*events, lines, stop):
+        made, thread = _start(rig)
+        rig.out.mkdir(parents=True)
+        (rig.out / "stop.json").write_text(json.dumps(stop), encoding="utf-8")
+        for line in lines:
+            made.log(*line)
+        for event in events:
+            made.on_event(event)
+        thread.finish()
+        rig.tab.drainEvents()
+        return rig.tab.status_var.get()
+
+    ended = run(_event("running", "Running."), _event("ended", "unreached/", code=13), lines=[("an error", True)],
+                stop={"reason": "unreached", "stop": 5})
+    assert ended.startswith("Ended: The character did not reach stop 5 in 3 tries of 20 s each.")
+
+    rig.out = rig.run_root / "2026-10-31T150231Z"
+    lines = [("walk: 6 stops", False), ("error: route graph: no platform", True), ("error: another", True)]
+    not_loaded = run(_event("ended", "none/", code=5), lines=lines, stop={})
+    assert not_loaded.startswith("Could not start: Route graph: no platform.")
 
 
 # ---- Feature D Task 7: another player on the map (the running line is built by `_runningLine()`) -----------------------
@@ -1336,10 +1210,7 @@ def test_worker_that_ends_without_ended(make_rig, folder_made):
     thread.finish()  # run() returns with nothing posted
     tab.drainEvents()
 
-    if folder_made:
-        assert tab.status_var.get() == UNEXPECTED_AND.format(rig.out.name)
-    else:
-        assert tab.status_var.get() == UNEXPECTED
+    assert tab.status_var.get() == UNEXPECTED
     assert tab.state == "ended" and tab.worker is None
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")
     assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
@@ -1359,7 +1230,7 @@ def test_worker_that_ends_without_ended_race_order(make_rig):
     thread.alive_check = ended_then_dead
     tab.drainEvents()
 
-    assert tab.status_var.get() == "Ended: you pressed F12."  # that event's 5.5 text, not the watchdog's
+    assert tab.status_var.get() == "Ended: You pressed F12."  # that event's 5.5 text, not the watchdog's
     assert [call for call in tab.calls if call[0] == "ended"] == [("ended", 0, "stopped/hotkey", "ended", RUNNING)]
     assert tab.worker is None and _state(tab.start_button) == "normal"
 
@@ -1685,7 +1556,7 @@ def test_hooks_called_once_per_event(make_rig):
     made.on_event(_event("ended", "stopped/hotkey", code=0))
     tab.drainEvents()
     assert tab.calls[1:] == [("ended", 0, "stopped/hotkey", "ended", RUNNING)]  # before the status line was set
-    assert tab.status_var.get() == "Ended: you pressed F12."  # no folder name (H68, ruling orch 110)
+    assert tab.status_var.get() == "Ended: You pressed F12."  # no folder name (H68, ruling orch 110)
 
     thread.finish()
     tab.drainEvents()
@@ -1705,7 +1576,7 @@ def test_hooks_watchdog_end_calls_on_ended_once(make_rig):
     tab.drainEvents()
 
     assert tab.calls == [("ended", None, "", "ended", STOPPING_CONNECT)]  # before the watchdog's text
-    assert tab.status_var.get() == UNEXPECTED_AND.format(rig.out.name)
+    assert tab.status_var.get() == UNEXPECTED
 
 
 def test_drain_reschedules_when_its_body_raises(make_rig, monkeypatch):
@@ -2085,7 +1956,8 @@ def test_no_window_style_or_focus_call_during_a_run(make_rig, monkeypatch):
     assert called == ["Misc.focus", "Wm.attributes"]
 
 
-@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module], ids=["route_tab", "live_minimap"])
+@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module, messages_module, run_texts_module],
+                         ids=["route_tab", "live_minimap", "messages", "run_texts"])
 def test_route_tab_source_has_no_focus_or_dialog_names(module):
     """Spec 5.12's source scan covers the tab and the idle minimap it hosts, which is drawn during Connecting and the
     countdown (RDO110-R m3)."""
@@ -2237,7 +2109,7 @@ def test_view_rebuilt_per_run_and_kept_at_its_end(make_rig, tmp_path):
         _append(rig.outs[run], G[5:])
         _finish(rig, made, thread)
         assert tab.view is rig.views[run] and tab.view.live and tab.view.folder == rig.outs[run]
-        assert tab.live is None and _one_view(tab) and tab.status_var.get() == "Ended: all laps done."
+        assert tab.live is None and _one_view(tab) and tab.status_var.get() == "Ended: All laps are done."
     assert rig.log == ["live0.stop", "view0.destroy", "live1.stop"] and len(rig.views) == 2 and rig.loads == []
 
 
@@ -2258,7 +2130,7 @@ def test_final_steps_reach_the_frozen_view_when_ended_drains_before_a_tick(make_
     view = tab.view
     assert view is rig.views[0] and view.live and _one_view(tab) and rig.loads == []
     assert view.model is not None and len(view.model.events) == len(full.events) == len(G)
-    assert view.index == len(G) - 1 and tab.status_var.get() == "Ended: all laps done."
+    assert view.index == len(G) - 1 and tab.status_var.get() == "Ended: All laps are done."
 
 
 def _zoom_shown(view):
@@ -2287,7 +2159,7 @@ def test_zoom_hidden_while_walking_and_shown_on_the_kept_view(make_rig, tmp_path
     assert tab.view is view and view.live and tab.live is None and _one_view(tab)
     assert _zoom_shown(view) and view.head.pack_slaves() == [view.zoom_row, view.title_label]
     status, width = tab.status_var.get(), int(view.canvas.cget("width"))
-    assert view.scale == 4 and status == "Ended: you pressed Stop."
+    assert view.scale == 4 and status == "Ended: You pressed Stop."
     view.scale_buttons[2].invoke()
     assert view.scale == 2 and int(view.canvas.cget("width")) == width // 2 and view.live
     assert made.stops == ["button"] and tab.state == "ended" and tab.status_var.get() == status
@@ -2339,7 +2211,7 @@ def test_end_freezes_the_live_view(make_rig, tmp_path, end_line):
     assert tab.live is None and rig.log == ["live0.stop"] and rig.loads == [] and _one_view(tab)
     assert view.title_label.cget("text").split(" · ")[1] == ("ended: max_laps" if end_line else "ended")
     assert view.shown_background == "live" and len(view.model.events) == len(G) - (0 if end_line else 1)
-    assert tab.status_var.get() == "Ended: you pressed Stop."
+    assert tab.status_var.get() == "Ended: You pressed Stop."
     assert tab._backShown() and tab.back_button.cget("text") == "Back to live minimap"
     slaves = tab.view_frame.master.pack_slaves()
     assert slaves.index(tab._back_frame) == slaves.index(tab.view_frame) - 1
@@ -2364,7 +2236,7 @@ def test_end_without_a_live_view(make_rig, tmp_path, case):
     _finish(rig, made, thread, "cancelled/button")
     assert len(rig.views) == views and rig.loads == []
     assert tab.view is None and _packed(tab) == [tab.live_minimap.canvas] and not tab._backShown()
-    assert tab.status_var.get() == "Ended: cancelled before the walk (you pressed Stop)."
+    assert tab.status_var.get() == "Ended: You pressed Stop before the first key."
     assert rig.log[log:] == (["view0.destroy"] if case == "kept_view" else [])
 
 
@@ -2385,7 +2257,7 @@ def test_back_to_live(make_rig, tmp_path):
     assert tab.view is None and tab.live is None and _packed(tab) == [minimap.canvas] and not tab._backShown()
     assert rig.log == ["live0.stop", "view0.destroy"] and tab.status_var.get() == ended
     tab.drainEvents()
-    assert minimap.draws == draws + 1 and tab.status_var.get() == ended == "Ended: all laps done."
+    assert minimap.draws == draws + 1 and tab.status_var.get() == ended == "Ended: All laps are done."
     made, _ = _start(rig)  # a new run after Back: its live view hides the zoom buttons again
     _write_run(rig.outs[-1], G[:3])
     _post(rig, made, _event("running", "Running."))
@@ -2657,7 +2529,7 @@ def test_no_window_style_or_focus_call_with_the_hosted_view(make_rig, tmp_path, 
         _append(out, chunk)
         live.tick()  # a 100 ms tick
     _finish(rig, made, thread, "stopped/button")  # no `end` line: the view is kept as it is
-    assert tab.view is not None and tab.view.live and tab.status_var.get() == "Ended: you pressed Stop."
+    assert tab.view is not None and tab.view.live and tab.status_var.get() == "Ended: You pressed Stop."
     assert _zoom_shown(tab.view)  # zoom205-1 = B: on the kept view only
     for s in (2, 3, 4):
         tab.view.scale_buttons[s].invoke()
@@ -2916,23 +2788,6 @@ def test_focus_rise_stops_even_if_showing_the_queued_running_raises(make_rig, mo
     assert made.stops == ["app_focus"] and tab.state == "running"
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("stopped/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    ("cancelled/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    ("cancelled/countdown_focus",
-     "Not started: click the game first. Press Start, then click the game before the countdown ends."),
-])
-def test_app_focus_texts(make_rig, text, expected):
-    """H73 (Hong answered A); spec 5.5's `app_focus` and `countdown_focus` rows, on the status line after `ended`."""
-    assert endedText(0, text, None) == expected
-    rig = make_rig()
-    made, thread = _start(rig)
-    made.on_event(_event("ended", text, code=0))
-    thread.finish()
-    rig.tab.drainEvents()
-    assert rig.tab.status_var.get() == expected
-
-
 def test_focus_rise_then_stop_keeps_app_focus(make_rig, monkeypatch):
     """H73 (Hong answered A): a press on Stop while walking is first a click on the app; the rise's stop lands first,
     Stop still sends its own, and the session keeps the first trigger (`runtime.py:6`), so the click text shows."""
@@ -2948,7 +2803,7 @@ def test_focus_rise_then_stop_keeps_app_focus(make_rig, monkeypatch):
     made.on_event(_event("ended", "stopped/app_focus", code=0))
     thread.finish()
     tab.drainEvents()
-    assert tab.status_var.get() == "Stopped: you clicked the app. Press Start to run again."
+    assert tab.status_var.get() == "Ended: You clicked this app, so the run stopped. Press Start to run again."
 
 
 def test_focus_on_a_widget_tkinter_did_not_make_is_the_app(make_rig, monkeypatch):
@@ -3438,16 +3293,10 @@ def test_laps_start_at_one_and_empty_still_means_until_stopped(make_rig, laps_te
     assert rig.sessions[0].settings.laps == expected
 
 
-STOP_TEXTS = [  # spec 5.5: every end by a stop, and every stop before the walk
-    ("stopped/timer", "Ended: the time limit was reached."),
-    ("stopped/hotkey", "Ended: you pressed F12."),
-    ("stopped/button", "Ended: you pressed Stop."),
-    ("stopped/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    ("cancelled/hotkey", "Ended: cancelled before the walk (you pressed F12)."),
-    ("cancelled/button", "Ended: cancelled before the walk (you pressed Stop)."),
-    ("cancelled/app_focus", "Stopped: you clicked the app. Press Start to run again."),
-    ("cancelled/countdown_focus",
-     "Not started: click the game first. Press Start, then click the game before the countdown ends."),
+STOP_TEXTS = [  # a stop and a stop before the walk; every word is in test_run_texts.py
+    ("stopped/timer", "Ended: The time limit was reached."),
+    ("cancelled/countdown_focus", "Not started: the game was not in front when the countdown ended. Press Start, then "
+                                  "click the game before the countdown ends."),
 ]
 
 
@@ -3487,17 +3336,6 @@ def test_other_ends_add_no_console_line(make_rig, code, text):
     tab.drainEvents()
 
     assert tab.order == [("event", "ended")]
-
-
-def test_stop_text_is_the_status_text_of_a_clean_stop_only():
-    assert route_tab_module.stopText(0, "stopped/button") == "Ended: you pressed Stop."
-    assert route_tab_module.stopText(0, "cancelled/countdown_focus") == STOP_TEXTS[-1][1]
-    assert route_tab_module.stopText(0, "stopped/window_close") == ""  # known, nothing to show
-    for code, text in [(0, "max_laps/"), (0, "stopped/other"), (0, "other/button"), (0, ""), (3, "stopped/button"),
-                       (None, "stopped/button")]:
-        assert route_tab_module.stopText(code, text) is None
-    for text, expected in STOP_TEXTS:  # and endedText says the same words
-        assert endedText(0, text, None) == route_tab_module.stopText(0, text) == expected
 
 
 def _run_folder_with_session(rig):
@@ -3558,7 +3396,7 @@ def test_saved_runs_refresh_when_the_worker_ends_with_no_ended(make_rig, monkeyp
 
     tab.drainEvents()
 
-    assert tab.status_var.get() == UNEXPECTED_AND.format(rig.out.name)
+    assert tab.status_var.get() == UNEXPECTED
     assert [run.folder for run in tab._saved] == [folder]
 
 
@@ -3581,183 +3419,6 @@ def test_saved_runs_are_not_read_again_while_the_window_closes(make_rig, monkeyp
 
 # ---- CAPRST241 C3 (H156): the capture broke, and the Start refusal after it gave up -------------------------------------
 
-CAPTURE_BROKEN_SENTENCE = ("Ended: Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
-                           "stopped. No key was sent while it was down. If the minimap here does not come back, close Helix "
-                           "and start it again. Details: the console box on the Setup tab.")
-
-
-@pytest.mark.parametrize("code", [12, 0, 11, 13])
-def test_ended_text_for_capture_broken_goes_by_the_reason_under_any_code(code, folder):
-    """Keyed on the reason, as `bad_minimap` and `unreached`: the sentence says what the stop is (H151), what to do and
-    where the details are, and carries no folder name. With no `error` in stop.json it stands without one."""
-    plain = CAPTURE_BROKEN_SENTENCE.format(error="")
-    assert endedText(code, "capture_broken/", folder) == endedText(code, "capture_broken/", None) == plain
-    assert folder.name not in plain and "Ended (exit" not in plain
-
-
-def test_ended_text_for_capture_broken_carries_the_error_from_stop_json(folder):
-    (folder / "stop.json").write_text('{"reason": "capture_broken", "error": "ValueError: Invalid Region", '
-                                      '"trigger_ns": null, "trigger_source": null}', encoding="utf-8")
-    assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error=" (ValueError: Invalid Region)")
-    assert endedText(12, "capture_broken/", None) == CAPTURE_BROKEN_SENTENCE.format(error="")  # no folder: no error
-    for broken in ("not json", "[1]", '{"error": 5}', '{"error": ""}', "{}"):  # unreadable or no text: the plain sentence
-        (folder / "stop.json").write_text(broken, encoding="utf-8")
-        assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error="")
-    (folder / "stop.json").unlink()
-    assert endedText(12, "capture_broken/", folder) == CAPTURE_BROKEN_SENTENCE.format(error="")
-
-
-def test_a_capture_broken_end_shows_its_sentence_on_the_status_line(make_rig):
-    rig = make_rig()
-    made, _ = _start(rig)
-    made.on_event(_event("running", "Running."))
-    made.on_event(_event("ended", "capture_broken/", code=12))
-    rig.tab.drainEvents()
-    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", CAPTURE_BROKEN_SENTENCE.format(error=""))
-
-
-# ---- OTHERSTOP-T2 (H164): the walk ended because another player was seen -----------------------------------------------
-
-OTHER_PLAYER_SENTENCE = ("Ended: Helix saw another player on this map{when}, so it stopped the walk and let go of the keys. "
-                         "Press Start again when you are alone on the map, or change the channel first. If it was a member "
-                         'of your party, untick "Also count party members as other players" before you press Start. '
-                         "Details: the console box on the Setup tab.")
-OTHER_PLAYER_END = "other_player/other_player"  # the `ended` event's reason and source, exit 15
-
-
-def _wall_utc(minute):
-    """The `wall_utc` of a moment on 2026-12-22, written in a zone one hour east of the PC's own, and that moment's local
-    HH:MM:SS: a reader that prints the stored hour fails on any PC, one at UTC+0 included."""
-    local = datetime(2026, 12, 22, 14, minute, 7).astimezone()
-    written = local.astimezone(timezone(local.utcoffset() + timedelta(hours=1)))
-    assert written.strftime("%H:%M:%S") != local.strftime("%H:%M:%S")
-    return written.isoformat(), local.strftime("%H:%M:%S")
-
-
-def _player_line(wall_utc, event="joined"):
-    """One line of `players.jsonl`, as the session writes it."""
-    return json.dumps({"event": event, "t_ns": 1, "wall_utc": wall_utc, "dots": [{"class": "stranger", "x": 40.0, "y": 30.0}]})
-
-
-def _write_players(folder, *lines):
-    (folder / session.PLAYERS_FILE).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
-
-
-def test_ended_text_for_other_player_names_the_time(folder):
-    first, first_clock = _wall_utc(3)
-    _write_players(folder, _player_line(first))
-    text = endedText(15, OTHER_PLAYER_END, folder)
-    assert text == OTHER_PLAYER_SENTENCE.format(when=f" at {first_clock}")
-    assert folder.name not in text
-    later, _ = _wall_utc(5)  # the first "joined" asked for the stop, so a later one does not move the time
-    _write_players(folder, _player_line(first), _player_line(later, "left"), _player_line(later))
-    assert endedText(15, OTHER_PLAYER_END, folder) == text
-
-
-def test_ended_text_for_other_player_without_the_time_leaves_it_out(folder, tmp_path):
-    plain = OTHER_PLAYER_SENTENCE.format(when="")
-    for where in (None, tmp_path / "never_made", folder):  # no folder, no run folder, no players.jsonl
-        assert endedText(15, OTHER_PLAYER_END, where) == plain
-    good, _ = _wall_utc(3)
-    for lines in ((), ("not json",), ("[1]",), (_player_line(good, "left"),), (json.dumps({"event": "joined"}),),
-                  (_player_line(5),), (_player_line("not a time"),),
-                  (_player_line("1900-01-01T00:00:00+00:00"),)):  # the last: Windows cannot turn it into local time
-        _write_players(folder, *lines)
-        assert endedText(15, OTHER_PLAYER_END, folder) == plain, lines
-    (folder / session.PLAYERS_FILE).write_bytes(b"\xff\xfe\x00")  # not UTF-8
-    assert endedText(15, OTHER_PLAYER_END, folder) == plain
-    (folder / session.PLAYERS_FILE).unlink()
-    (folder / session.PLAYERS_FILE).mkdir()  # a read that fails
-    assert endedText(15, OTHER_PLAYER_END, folder) == plain
-
-
-@pytest.mark.parametrize("code", [15, 0, 99])
-def test_ended_text_for_other_player_goes_by_the_reason_under_any_code(code, folder):
-    wall_utc, clock = _wall_utc(3)
-    _write_players(folder, _player_line(wall_utc))
-    assert endedText(code, OTHER_PLAYER_END, folder) == OTHER_PLAYER_SENTENCE.format(when=f" at {clock}")
-    assert endedText(code, OTHER_PLAYER_END, None) == OTHER_PLAYER_SENTENCE.format(when="")
-
-
-def test_code_15_alone_gives_the_other_player_sentence(folder):
-    plain = OTHER_PLAYER_SENTENCE.format(when="")
-    assert endedText(15, "none/", folder) == plain == endedText(15, "none/", None)
-
-
-def test_an_other_player_end_shows_its_sentence_on_the_status_line(make_rig):
-    rig = make_rig()
-    made, thread = _running(rig)
-    wall_utc, clock = _wall_utc(3)
-    rig.out.mkdir(parents=True, exist_ok=True)
-    _write_players(rig.out, _player_line(wall_utc))
-    _post(rig, made, _event("players", PLAYER))
-    assert PLAYER in rig.tab.status_var.get()
-    _finish(rig, made, thread, OTHER_PLAYER_END, code=15)
-    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", OTHER_PLAYER_SENTENCE.format(when=f" at {clock}"))
-
-
-# ---- STATUS262-T1 (H162, orch244-1 = B): a size-change stop names both sizes ---------------------------------------------
-
-SIZE_SENTENCE = ("Ended: the minimap picture changed size during the run (it was {was} pixels, it is now {now}), so the run "
-                 "stopped. Details: the console box on the Setup tab.")
-SIZE_ERROR = session.size_change_error((162, 82), (170, 90))  # what the session writes under reason `bad_minimap`
-
-
-def _write_stop(folder, error=None, reason="bad_minimap"):
-    payload = {"reason": reason, "trigger_ns": None, "trigger_source": None}
-    if error is not None:
-        payload["error"] = error
-    (folder / "stop.json").write_text(json.dumps(payload), encoding="utf-8")
-
-
-def test_ended_text_for_a_size_change_names_both_sizes(folder):
-    _write_stop(folder, SIZE_ERROR)
-    text = endedText(12, "bad_minimap/", folder)
-    assert text == SIZE_SENTENCE.format(was="162x82", now="170x90")
-    assert folder.name not in text
-
-
-@pytest.mark.parametrize("code", [12, 0, 99])
-def test_ended_text_for_a_size_change_goes_by_the_reason_under_any_code(code, folder):
-    _write_stop(folder, session.size_change_error((300, 200), (7, 9)))
-    assert endedText(code, "bad_minimap/", folder) == SIZE_SENTENCE.format(was="300x200", now="7x9")
-
-
-def test_ended_text_for_bad_minimap_without_sizes_keeps_the_general_sentence(folder):
-    general = endedText(12, "bad_minimap/", None)
-    assert "changed size" not in general and "in a row" in general
-    assert endedText(12, "bad_minimap/", folder) == general  # no stop.json
-    _write_stop(folder)  # no `error`
-    assert endedText(12, "bad_minimap/", folder) == general
-    _write_stop(folder, "the minimap picture changed size during the run")  # an `error` with no sizes
-    assert endedText(12, "bad_minimap/", folder) == general
-    for broken in ("not json", "[1]", '{"error": 5}', '{"error": ""}', "{}"):  # the five bad shapes of capture_broken's test
-        (folder / "stop.json").write_text(broken, encoding="utf-8")
-        assert endedText(12, "bad_minimap/", folder) == general
-    # the sizes belong to the reason: another reason's `error` is never read as a size change
-    _write_stop(folder, SIZE_ERROR, reason="capture_broken")
-    assert endedText(12, "capture_broken/", folder).startswith("Ended: Helix's screen capture stopped working")
-
-
-def test_the_size_sentence_reads_the_error_the_session_writes(folder):
-    """Built with the session's own helper, so a change to the wording there fails here instead of silently dropping the
-    sizes from the status line."""
-    for was, now in (((162, 82), (170, 90)), ((1, 1), (1920, 1080)), ((1000, 999), (10, 20))):
-        _write_stop(folder, session.size_change_error(was, now))
-        assert endedText(12, "bad_minimap/", folder) == SIZE_SENTENCE.format(was="%dx%d" % was, now="%dx%d" % now)
-
-
-def test_a_size_change_end_shows_its_sentence_on_the_status_line(make_rig):
-    rig = make_rig()
-    made, _ = _start(rig)
-    rig.out.mkdir(parents=True, exist_ok=True)
-    _write_stop(rig.out, SIZE_ERROR)
-    made.on_event(_event("running", "Running."))
-    made.on_event(_event("ended", "bad_minimap/", code=12))
-    rig.tab.drainEvents()
-    assert (rig.tab.state, rig.tab.status_var.get()) == ("ended", SIZE_SENTENCE.format(was="162x82", now="170x90"))
-
-
 @pytest.mark.parametrize("how", ["stop", "ended"])
 def test_a_warning_is_appended_beside_running_and_stays_until_the_run_ends_or_stop_is_pressed(make_rig, how):
     """H160: the session posts a `warning` (here the stuck one) once; the tab only appends it after one space. Nothing
@@ -3779,7 +3440,7 @@ def test_a_warning_is_appended_beside_running_and_stays_until_the_run_ends_or_st
     else:
         made.on_event(_event("ended", "max_laps/", code=0))
         rig.tab.drainEvents()
-        assert rig.tab.state == "ended" and rig.tab.status_var.get() == endedText(0, "max_laps/", rig.out)
+        assert rig.tab.state == "ended" and rig.tab.status_var.get() == "Ended: All laps are done."
         assert session.STUCK_WARNING not in rig.tab.status_var.get()
 
 
