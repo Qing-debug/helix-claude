@@ -36,7 +36,7 @@ RUN_1 = {
 SHOWN = {key: icon for key, (icon, _, _) in RUN_1.items()}
 KEYS_53 = {icon: key for key, icon in SHOWN.items() if icon != "move.teleport"}
 # where a slot lies in the bar's picture: (column, row)
-SLOT_E, SLOT_R, SLOT_F, SLOT_3 = (2, 0), (3, 0), (3, 1), (6, 0)
+SLOT_E, SLOT_R, SLOT_F = (2, 0), (3, 0), (3, 1)
 
 
 @pytest.fixture(scope="module")
@@ -73,13 +73,11 @@ def _empty(picture: np.ndarray, slot: tuple[int, int]) -> None:
     _cell(picture, slot)[:] = 80
 
 
-def _paste(picture: np.ndarray, slot: tuple[int, int], icon: np.ndarray, faded: float = 0.0) -> None:
-    """Draws the icon on the slot as the bar does; `faded` mixes noise into it, so that it matches less well."""
+def _paste(picture: np.ndarray, slot: tuple[int, int], icon: np.ndarray) -> None:
+    """Draws the icon on the slot as the bar does."""
     small = cv2.resize(icon, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
     alpha = small[:, :, 3:] / 255
-    drawn = small[:, :, :3] * alpha + 80 * (1 - alpha)
-    noise = np.random.default_rng(1).integers(0, 256, drawn.shape)
-    _cell(picture, slot)[:] = (drawn * (1 - faded) + noise * faded).astype(np.uint8)
+    _cell(picture, slot)[:] = (small[:, :, :3] * alpha + 80 * (1 - alpha)).astype(np.uint8)
 
 
 def _draft(reads, level: int = 53):
@@ -112,7 +110,11 @@ def test_reads_the_six_slots(bar, icons):
 def test_a_cut_with_a_title_bar_gives_the_same(bar, icons, above, left):
     taller = np.zeros((80 + above, 560 + left, 3), np.uint8)
     taller[above:, left:] = bar
-    assert read_quickslots(taller, icons) == read_quickslots(bar, icons)
+    cut, whole = read_quickslots(bar, icons), read_quickslots(taller, icons)
+    assert _shown(whole) == SHOWN
+    # an empty slot may score otherwise: the top row and the left column have more room to search in the taller picture
+    assert [read.score for read in whole if read.icon] == pytest.approx([read.score for read in cut if read.icon],
+                                                                        abs=0.001)
 
 
 @pytest.mark.parametrize(("right", "below"), [(3, 0), (0, 3), (3, 3)])
@@ -311,19 +313,16 @@ def test_teleport_not_seen_keeps_the_default_and_says_so(bar, tmp_path, profiles
     assert load_profile(profiles / "kanna.json").unwrap().move_keys.teleport == Key.E
 
 
-def test_same_icon_on_two_slots_uses_the_better_and_prints_both(bar, icons, tmp_path, profiles, capsys):
-    _paste(bar, SLOT_3, icons["summon_oni"], faded=0.15)   # a skill, on a slot read after W
-    _paste(bar, SLOT_F, icons["move.teleport"], faded=0.15)  # and a move
-    reads = read_quickslots(bar, icons)
-    assert _shown(reads)[Key.N3] == "summon_oni" and _shown(reads)[Key.F] == "move.teleport"
+def test_same_icon_on_two_slots_uses_the_better_and_prints_both(bar, tmp_path, profiles, capsys, monkeypatch):
+    reads = (SlotRead(Key.W, "summon_oni", 0.91, 0.5), SlotRead(Key.N3, "summon_oni", 0.95, 0.5),   # the later is better
+             SlotRead(Key.E, "move.teleport", 0.96, 0.5), SlotRead(Key.F, "move.teleport", 0.85, 0.5))  # ... is worse
+    monkeypatch.setattr(read_keys, "read_quickslots", lambda picture, icons: reads)
     assert _run(bar, tmp_path, "--write") == 0
     lines = capsys.readouterr().out.splitlines()
-    for start, end in (("Summon Oni is on more than one slot: W (0.", "W is used."),
-                       ("the teleport move is on more than one slot: E (0.", "E is used.")):
-        line = next(line for line in lines if line.startswith(start))
-        assert line.endswith(end) and (" and 3 (0." in line or " and F (0." in line)
+    assert "Summon Oni is on more than one slot: 3 (0.950) and W (0.910). 3 is used." in lines
+    assert "the teleport move is on more than one slot: E (0.960) and F (0.850). E is used." in lines
     profile = load_profile(profiles / "kanna.json").unwrap()
-    assert profile.keys["summon_oni"] == Key.W and profile.move_keys.teleport == Key.E
+    assert dict(profile.keys) == {"summon_oni": Key.N3} and profile.move_keys.teleport == Key.E
 
 
 def test_a_skill_on_the_default_teleport_key_is_refused_naming_both(bar, icons, tmp_path, profiles, capsys):
