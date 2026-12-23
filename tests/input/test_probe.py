@@ -1679,7 +1679,7 @@ def test_link_loss_hold_waits_five_seconds_for_windows_before_it_repairs(tmp_pat
 def test_link_loss_hold_a_key_nothing_lifts_ends_the_trials_and_says_still_down(tmp_path, clock, monkeypatch, capsys):
     r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}],
               release_lifts=False, tap_lifts=False)
-    assert r.code == probe.EXIT_OK and r.link.holds == 1  # no further reset with a key stuck
+    assert r.code == probe.EXIT_STOP and r.link.holds == 1  # no further reset with a key stuck, no probe after it
     assert _verdict(r.lines)[0].startswith("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: none")
     assert _verdict(r.lines)[1] == "slowest up after LINK_LOST: none"
     assert "[review] link_loss_hold: still down: RIGHT" in r.lines
@@ -1718,7 +1718,8 @@ def test_a_reset_without_its_line_is_not_tested_and_its_repair_still_fails_the_p
     r = _hold(tmp_path / "2", clock, monkeypatch,
               trials=[{"no_reset_line": True, "ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}])
     assert [row["counted"] for row in r.loss] == [False] + [True] * 5
-    assert _verdict(r.lines)[0] == "link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: release_all)"
+    assert _verdict(r.lines)[0] == ("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: release_all, "
+                                    "in a try that tested nothing)")
 
 
 def test_an_up_after_the_reset_line_is_a_fail(tmp_path, clock, monkeypatch):
@@ -1840,6 +1841,7 @@ def test_hold_report_a_key_that_never_goes_up_fails_without_a_repair_row(tmp_pat
     rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.RIGHT: 1450}, {}))
     assert _verdict(rep.lines)[0].startswith("link_loss_hold probe: FAIL (ALT stayed down")
     assert _verdict(rep.lines)[1] == "slowest up after LINK_LOST: none" and "still down: ALT" in rep.review
+    assert rep.stop == "still down: ALT"
 
 
 def test_hold_report_an_up_after_a_repair_is_no_lift_by_windows(tmp_path):

@@ -1097,7 +1097,7 @@ def link_loss_hold_report(run_dir: Path) -> ProbeReport:
             if repair is not None or (up is None and not_tested is None):
                 stayed = True
                 parts.append(f"{name} stayed down, repair that worked: {repair or 'none'}")
-                reasons.append(parts[-1])
+                reasons.append(parts[-1] if not_tested is None else f"{parts[-1]}, in a try that tested nothing")
             elif up is not None and not_tested is None:
                 ups_ms.append(max(0.0, (up - loss["lost_ns"]) / analyze.NS_PER_MS))
                 parts.append(f"{name} up after {ups_ms[-1]:.0f} ms")
@@ -1117,7 +1117,8 @@ def link_loss_hold_report(run_dir: Path) -> ProbeReport:
         review.append(f"still down: {_key_names(still)}")
     lines.append("link_loss_hold probe: " + (f"FAIL ({'; '.join(review)})" if review else "PASS"))
     lines.append("slowest up after LINK_LOST: " + ("none" if stayed or not ups_ms else f"{max(ups_ms):.0f} ms"))
-    return ProbeReport(lines, review)
+    # a key that Windows still holds down would be held through every probe listed after this one
+    return ProbeReport(lines, review, stop=f"still down: {_key_names(still)}" if still else None)
 
 
 PROBES: dict[str, Probe] = {
