@@ -6,8 +6,10 @@ tenths of a second times 100 ms in ns, so no float rounding enters a comparison.
 
 import pytest
 
+from src.rune_solver.rune_params import RuneParams
 from src.watch.dots import Dot
-from src.watch.presence import Presence, PresenceEvent
+from src.watch.presence import JOIN_S, PICTURE_GAP_S, Presence, PresenceEvent
+from src.watch.watcher import WATCH_FPS
 
 S = 1_000_000_000
 STEP = S // 10  # one frame every 100 ms
@@ -134,6 +136,59 @@ def test_a_feed_gap_of_exactly_gap_s_ends_no_stretch():
     assert kinds(events) == [("joined", at(2.0)), ("left", at(7.0))]
 
 
+@pytest.mark.parametrize(("pause_s", "joined_s"), [(0.6, 2.1), (1.4, 2.9), (1.5, 3.0)])
+def test_a_pause_of_the_capture_does_not_restart_the_count(pause_s, joined_s):
+    # CHUNK-SCREEN-D1: no new picture for up to PICTURE_GAP_S, with the dot on both sides: the player was there all along.
+    p = Presence()
+    events = feed_span(p, 0.0, 1.5, dot=True) + feed_span(p, 1.5 + pause_s, 9.0, dot=True)
+    assert kinds(events) == [("joined", at(joined_s))]
+
+
+def test_a_longer_pause_restarts_the_count():
+    p = Presence()
+    events = feed_span(p, 0.0, 1.5, dot=True) + feed_span(p, 3.1, 9.0, dot=True)  # 1.6 s without a picture
+    assert kinds(events) == [("joined", at(5.1))]
+
+
+def test_a_player_gone_after_the_pause_is_not_joined():
+    p = Presence()
+    events = feed_span(p, 0.0, 1.9, dot=True) + feed_span(p, 3.3, 9.0, dot=False)
+    assert events == []
+    assert not p.present
+
+
+@pytest.mark.parametrize(("none_to_s", "joined_s"), [(2.4, 2.5), (2.8, 4.9)])
+def test_a_pause_is_not_time_without_a_dot(none_to_s, joined_s):
+    # 0.6 s without a picture from 1.5, then pictures without a dot: only these count against gap_s (0.4 s goes on with
+    # the count, 0.8 s restarts it at the next dot).
+    p = Presence()
+    events = feed_span(p, 0.0, 1.5, dot=True) + feed_span(p, 2.1, none_to_s, dot=False)
+    events += feed_span(p, none_to_s + 0.1, 9.0, dot=True)
+    assert kinds(events) == [("joined", at(joined_s))]
+
+
+@pytest.mark.parametrize(("dot_from_s", "joined_s"), [(2.5, 2.5), (2.8, 4.8)])
+def test_time_without_a_dot_before_a_pause_still_counts(dot_from_s, joined_s):
+    # No dot at 1.6 to 1.9, then no picture until 2.5: these 0.4 s without a dot in pictures stay counted after the pause. A
+    # dot at 2.5 goes on with the count; pictures without one up to 2.7 make 0.7 s and restart it at 2.8.
+    p = Presence()
+    events = feed_span(p, 0.0, 1.5, dot=True) + feed_span(p, 1.6, 1.9, dot=False)
+    events += feed_span(p, 2.5, dot_from_s - 0.1, dot=False) + feed_span(p, dot_from_s, 9.0, dot=True)
+    assert kinds(events) == [("joined", at(joined_s))]
+
+
+def test_a_pause_of_the_capture_is_not_absence():
+    p = Presence()
+    events = feed_span(p, 0.0, 3.0, dot=True) + feed_span(p, 3.1, 4.0, dot=False) + feed_span(p, 4.6, 9.0, dot=False)
+    assert kinds(events) == [("joined", at(2.0)), ("left", at(6.6))]
+
+
+def test_the_limit_covers_a_rune_burst():
+    # A burst (at most 0.1 s over its length) plus one look of the watcher stays inside the limit, and every "joined" has
+    # pictures with a dot behind it. A longer burst later fails here.
+    assert RuneParams().burst_s + 0.1 + 1 / WATCH_FPS <= PICTURE_GAP_S < JOIN_S
+
+
 @pytest.mark.parametrize("start_s", [0.0, 5000.0])
 def test_already_there_at_start_counts(start_s):
     # pd192-3: a player already there when the walk starts is "joined" 2 s after Start, like any arrival. The second case is
@@ -169,7 +224,7 @@ def test_the_tracker_does_not_filter_by_class(cls):
 
 
 def test_the_times_can_be_set():
-    p = Presence(join_s=1.0, leave_s=0.5, gap_s=0.2)
+    p = Presence(join_s=1.0, leave_s=0.5, gap_s=0.2, picture_gap_s=0.2)
     events = feed_span(p, 0.0, 0.3, dot=True) + feed_span(p, 0.6, 2.0, dot=True)  # 0.3 s gap: restarts at 0.6
     events += feed_span(p, 2.1, 3.0, dot=False)
     assert kinds(events) == [("joined", at(1.6)), ("left", at(2.6))]
