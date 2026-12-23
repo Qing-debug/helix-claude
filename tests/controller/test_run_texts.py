@@ -296,6 +296,16 @@ def test_farm_sentence_shows_the_first_problem_and_counts_the_others(text, sente
     assert farmSentence(text) == sentence
 
 
+@pytest.mark.parametrize("detail", [  # src/farm/start.py, then a problem of src/farm/plan.py
+    "This farm file is for a 162x61 minimap, the game shows 200x90. Go to the map of a.csv and open its whole minimap, or "
+    "choose the map she stands on.",
+    "Helix has no picture of the minimap to hold the farm file against. Open the minimap in the game.",
+    f"The route: she cannot get to stop 3. Add a node on the way, {farm_plan._SAVE_MAP}",
+])
+def test_a_refusal_that_names_its_repair_does_not_send_him_to_claude(detail, stopped):
+    assert stopped(5, "farm_file", detail=detail) == f"Ended: {detail}"
+
+
 def test_a_farm_file_that_refuses_the_start(stopped):
     detail = "C:/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed\nHow to fix it: run python x."
     assert stopped(5, "farm_file", detail=detail) == (

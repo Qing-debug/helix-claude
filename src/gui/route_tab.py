@@ -332,7 +332,7 @@ class RouteTab:
         self._out: Path | None = None  # the run folder of the run in progress or last ended
         self._ended_seen = False  # this run's `ended` event has been drained (the watchdog's test)
         self._ran = False  # this run's `running` event has been drained: an end is no failed start (`endedText`)
-        self._first_error = ""  # the first error line this run's session logged, "" for none (`endedText`)
+        self._first_error = ""  # this run's first "error: ..." line, "" for none (`endedText`)
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
         self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
         self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
@@ -611,7 +611,8 @@ class RouteTab:
                 text, error = self._lines.get_nowait()
             except queue.Empty:
                 return
-            if error and not self._first_error:
+            # not the link's own "Bluetooth: ..." line, which comes before it (a board with other firmware)
+            if error and not self._first_error and text.startswith("error: "):
                 self._first_error = text
             self._toConsole(text, error)
 

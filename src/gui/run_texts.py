@@ -146,6 +146,9 @@ _ERROR_BEHIND_RE = re.compile(r" stopped working: .*", re.DOTALL)
 _FARM_PATH_RE = re.compile(r"^.*?\.farm\.json: ")
 _FARM_REPAIR = "\nHow to fix it:"
 _FARM_PROBLEM = "  - "
+# Words of a refusal that itself says what Hong can do; the farm points are then not what is wrong. The first two are
+# of `src/farm/start.py`, the last of `src/farm/plan.py`.
+_NAMES_ITS_REPAIR = ("the game shows", "Helix has no picture of the minimap", "in the map editor and save the map")
 _MORE_PROBLEMS_RE = re.compile(r"\.\.\. and (\d+) more")  # the last line of a list that was cut
 
 
@@ -153,9 +156,9 @@ def endedText(code: int | None, text: str, folder: Path | None, first_error: str
               auto: bool) -> str:
     """The status line for a run that has ended ("" when the app is closing). `code` and `text` are the `ended` event's:
     `text` is `"<stop.json's reason, or none>/<source of the first stop, or empty>"`, and with no code the text of the
-    exception that left the run. `folder` is the run folder. `first_error` is the first error line the session logged in
-    this run, "" for none. `looks`: the needs-a-look file exists, so the next Start waits for a person. `ran`: a
-    `running` event came. `auto`: a farm run that brings the game to the front itself."""
+    exception that left the run. `folder` is the run folder. `first_error` is this run's first line "error: ...", in
+    which the session says why it ends early, "" for none. `looks`: the needs-a-look file exists, so the next Start
+    waits for a person. `ran`: a `running` event came. `auto`: a farm run that brings the game to the front itself."""
     if code is None:
         end = _End(_sentence(text), _SEE_DETAILS)
     else:
@@ -210,7 +213,10 @@ def _end(code: int, text: str, folder: Path | None, first_error: str, looks: boo
     detail = record.get("detail")
     if isinstance(detail, str) and detail:
         said = farmSentence(detail) if reason == "farm_file" else detail
-        return _End(detailText(said), _BY_REASON[reason].advice if reason in _BY_REASON else "")
+        advice = _BY_REASON[reason].advice if reason in _BY_REASON else ""
+        if reason == "farm_file" and any(words in said for words in _NAMES_ITS_REPAIR):
+            advice = ""
+        return _End(detailText(said), advice)
     if reason in _BY_REASON:
         return _by_reason(reason, record, folder)
     if code == 0:

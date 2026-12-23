@@ -33,6 +33,7 @@ from src.gui.live_minimap import LiveMinimap
 from src.gui.minimap_lost import CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT
 from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, folderSize,
                                formatSize, savedRuns, validateSettings)
+from src.input import link
 from src.route import runtime, session
 from src.route.session import RECORD_GB_PER_HOUR, START_FREE_BYTES, RunEvent, RunSession, RunSettings
 from src.route.step_log import SNAPSHOT, STEPS_FILE
@@ -1050,6 +1051,12 @@ def test_the_end_sentence_gets_what_this_run_left(make_rig):
     lines = [("walk: 6 stops", False), ("error: route graph: no platform", True), ("error: another", True)]
     not_loaded = run(_event("ended", "none/", code=5), lines=lines, stop={})
     assert not_loaded.startswith("Could not start: Route graph: no platform.")
+
+    rig.out = rig.run_root / "2026-10-31T160231Z"
+    lines = [("Bluetooth: the link reported a problem (seq=1 ping REJECTED reason=1)", True),  # the link logs it first
+             (f"error: connect failed: {link._wrong_version(1)}", True)]
+    old_board = run(_event("ended", "none/", code=4), lines=lines, stop={})
+    assert old_board.startswith("Could not start: The program on the keyboard board does not fit this version of Helix.")
 
 
 # ---- Feature D Task 7: another player on the map (the running line is built by `_runningLine()`) -----------------------
