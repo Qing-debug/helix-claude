@@ -28,6 +28,8 @@ GREY_STEP = 10           # px that differ by more are different; a block is the 
 _SAME_LIMIT = 38         # 9 of 64 px at 255 give a mean of 35.9, 10 of 64 give 39.8
 STANDS = 0.75            # the camera stands when this share is the same as before
 SHIFT_BLOCKS = 60        # a shift counts when it explains this many blocks
+_EASING = ((-2, 0), (2, 0), (0, -2), (0, 2))     # half-size px; the camera sets off and stops this slowly, and `_peaks` leaves
+                         # these out because they lie beside the peak of what stands still
 SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
@@ -38,8 +40,9 @@ WAIT_NS = 1_000_000_000  # after a jump or a poor scroll a place gets no new mem
 SETTLED_NS = 3_000_000_000                  # a small new thing that stands this long belongs to the world
 FIXED_PX = 16            # game px; a scroll this far tells a window from the world, twice this counts double
 CORE_W, CORE_H, CORE_FULL = 11, 8, 0.80     # blocks; the smallest window, 200 x 150 px less one block
-FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.70, 0.50
+FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.80, 0.60      # with 0.70 and 0.50 a notice that went was a frame
 FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way
+FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
 SAME_WINDOW = 0.3        # a region that covers this much of an overlay is that overlay
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
@@ -314,7 +317,9 @@ class _Search:
         still = _same(half, before)
         shift, moved, out = self._scroll(half, before, still)
         new = free & ~still & ~moved & ~out
-        boxes = self._window_boxes(new)
+        # The last step of a fade changes only a part of the window's blocks; the others came just before.
+        came = still & self._came_new & (t_ns - self._since <= WAIT_NS)
+        boxes = self._window_boxes(new, new | came)
         jump = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
                 and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
         if jump:
@@ -339,9 +344,10 @@ class _Search:
             old = still & self._came_new & differs & ~covered & (t_ns - self._since > WAIT_NS)
             self._forget(old, t_ns)
             differs &= self.known
-        if not jump:
-            self._note_fades(half, ring, shift, still, differs)
-        evidence = still & self._came_new & differs & free
+        fades = np.zeros_like(still) if jump else self._note_fades(half, t_ns, ring, shift, differs)
+        # A listed window's blocks stay evidence when a jump or a scroll takes the memory under them.
+        shows = differs | (covered & ~self.known)
+        evidence = ((still & self._came_new & shows) | fades) & free
         fixed = still & (self._fixed >= 2) & free & ~_same(half, self._first)
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
@@ -389,7 +395,7 @@ class _Search:
                 explained = explained | best[2]
             return int(explained.sum()) >= EXPLAINED * self.free_count
 
-        if not any(explains_enough(shift) for shift in last):
+        if not any(explains_enough(shift) for shift in (*last, *_EASING)):
             self._spectrum = _spectrum(half)
             for shift in _peaks(_spectrum(before) if spectrum is None else spectrum, self._spectrum):
                 if explains_enough(shift):
@@ -405,11 +411,11 @@ class _Search:
         inside = _moved_blocks(np.ones_like(still), furthest)
         return layers[0][1], moved, ~inside & ~still & ~moved & self.free
 
-    def _window_boxes(self, new: np.ndarray) -> np.ndarray | None:
+    def _window_boxes(self, new: np.ndarray, window: np.ndarray) -> np.ndarray | None:
         """The blocks of one or two big windows, when they alone explain what is new; else None."""
         boxes = np.zeros_like(new)
-        for blocks, box in _parts(_cores(new)):
-            if (new & blocks).sum() < BOX_FULL * (box[2] - box[0]) * (box[3] - box[1]):
+        for _, box in _parts(_cores(new)):
+            if window[_in(box)].sum() < BOX_FULL * (box[2] - box[0]) * (box[3] - box[1]):
                 return None
             boxes[_in(box)] = True
         if not boxes.any():
@@ -447,19 +453,24 @@ class _Search:
         self._lost_ns[blocks] = t_ns
         self._calm[blocks] = 0
 
-    def _note_fades(self, half: np.ndarray, ring: Sequence[_Kept], shift: tuple[int, int], still: np.ndarray,
-                    differs: np.ndarray) -> None:
-        """Rule 5: picture = memory + a x (window - memory) with a rising share a, in three pictures in a row."""
-        if len(ring) < 2 or shift != (0, 0) or ring[-1].shift != (0, 0) or not (differs & still).any():
-            return
+    def _note_fades(self, half: np.ndarray, t_ns: int, ring: Sequence[_Kept], shift: tuple[int, int],
+                    differs: np.ndarray) -> np.ndarray:
+        """Rule 5: picture = memory + a x (window - memory) with a rising share a, in three pictures in a row. It has to
+        rise by `GREY_STEP`: a HUD whose memory a scroll carried away differs all the time, and drifting fog rises by
+        about 1 level per picture."""
+        if (len(ring) < 2 or t_ns - ring[-2].t_ns > FADE_NS or shift != (0, 0) or ring[-1].shift != (0, 0)
+                or not differs.any()):
+            return np.zeros_like(differs)
         steps = [cv2.subtract(picture, self._memory, dtype=cv2.CV_32F)
                  for picture in (ring[-2].half, ring[-1].half, half)]
         sizes = [_mean(step * step) for step in steps]
-        fades = differs & (sizes[2] >= sizes[1]) & (sizes[1] >= sizes[0])
+        rises = np.sqrt(sizes[2]) - np.sqrt(sizes[0]) >= GREY_STEP
+        fades = differs & (sizes[2] >= sizes[1]) & (sizes[1] >= sizes[0]) & rises
         for n in (0, 1):
             fades &= _mean(steps[n] * steps[n + 1]) >= FADE_ALIKE * np.sqrt(sizes[n] * sizes[n + 1] + 1)
         self._came_new |= fades
         self._faded |= fades
+        return fades
 
     # --- from blocks to overlays --------------------------------------------------------------------------------------
 

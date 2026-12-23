@@ -62,6 +62,7 @@ def saved_game(recording: str, file: Path) -> np.ndarray | None:
 # --- the made world ---------------------------------------------------------------------------------------------------
 
 WORLD_W, WORLD_H = 2 * GAME_W, 1400
+ELSEWHERE = 10_000                            # added to a camera's x: another part of the map, behind a portal
 HUD_BOXES: tuple[Box, ...] = ((0, 0, 190, 150), (0, 632, 316, 768), (316, 700, 806, 768), (806, 680, 1366, 768), BUFFS)
 
 
@@ -89,9 +90,10 @@ def _world() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
 def made_game(camera: At, cliff: int | None = None) -> np.ndarray:
     """The made game picture with the camera's top left at `camera`: near layer in whole px, far layer at half its
     speed, the HUD at its fixed place. x goes to WORLD_W - GAME_W, y to WORLD_H - GAME_H. With `cliff` the ground fills
-    the world up to that x and right of it is a sky that never moves."""
+    the world up to that x and right of it is a sky that never moves. `ELSEWHERE` is the same world upside down, so that
+    no shift explains a jump there."""
     far, near, solid, hud = _world()
-    x, y = camera
+    x, y = camera[0] % ELSEWHERE, camera[1]
     view = np.s_[y:y + GAME_H, x:x + GAME_W]
     if cliff is None:
         picture = far[y // 2:y // 2 + GAME_H, x // 2:x // 2 + GAME_W].copy()
@@ -100,6 +102,8 @@ def made_game(camera: At, cliff: int | None = None) -> np.ndarray:
         picture = far[:GAME_H, :GAME_W].copy()
         ground = min(GAME_W, max(0, cliff - x))
         picture[:, :ground] = near[view][:, :ground]
+    if camera[0] >= ELSEWHERE:
+        picture = picture[::-1, ::-1].copy()
     for x1, y1, x2, y2 in HUD_BOXES:
         picture[y1:y2, x1:x2] = hud[y1:y2, x1:x2]
     return picture
@@ -126,13 +130,13 @@ def camera_path(kind: Camera, pictures: int) -> list[At]:
 
 def route(*parts: tuple[Literal["stand", "right", "left", "jump"], int], start: At = (400, 200)) -> list[At]:
     """One camera place per picture, part after part: `("right", 4)` = 4 pictures, each 32 px further right. A jump goes
-    far away, and the next one back again."""
+    `ELSEWHERE`, and the next one back again."""
     x, y = start
     path = []
     for kind, pictures in parts:
         for _ in range(pictures):
             if kind == "jump":
-                x, y = (x + 650 if x < 650 else x - 650), WORLD_H - GAME_H + 32 - y
+                x += ELSEWHERE if x < ELSEWHERE else -ELSEWHERE
             else:
                 x += {"stand": 0, "right": 32, "left": -32}[kind]
             path.append((x, y))

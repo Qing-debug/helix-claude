@@ -271,8 +271,9 @@ def windows_seen(finder, games, start=0):
 
 
 def is_window(overlay, box):
-    """It lies on the window and has about its size: at most one block too much or too little on each side."""
-    return all(abs(a - b) <= 24 for a, b in zip(overlay.box, box))
+    """It lies on the window and has about its size: a core that is 80 % full can reach three blocks beyond it, where a
+    scroll uncovers something beside the window."""
+    return all(abs(a - b) <= 48 for a, b in zip(overlay.box, box))
 
 
 def ages(seen, box, start=0):
@@ -297,14 +298,14 @@ def cause_after(seen, box, opens):
 def test_window_opened_in_a_jump_is_found_at_next_scroll(size):
     """Rule 2 of 2.4: nothing known lies under it, but it stands while the world moves. Its age is that of its blocks."""
     cameras = wp.route(("stand", 4), ("jump", 1), ("stand", 8), ("right", 4))
-    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(*size, 1), opens=4))
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(size[0], size[1], 1), opens=4))
     assert ages(seen, box_of(size)) == [None] * 13 + [9, 10, 11, 12]
 
 
 @pytest.mark.parametrize("look", ["light", "dark"])
 @pytest.mark.parametrize("size", [SMALL, MIDDLE, BIG])
 def test_window_listed_in_second_picture_with_first_pictures_time(size, look):
-    seen = windows_seen(OverlayFinder(), film(wp.route(("stand", 9)), wp.solid_window(*size, look), opens=3))
+    seen = windows_seen(OverlayFinder(), film(wp.route(("stand", 9)), wp.solid_window(size[0], size[1], look), opens=3))
     assert ages(seen, box_of(size)) == [None] * 4 + [1, 2, 3, 4, 5]
 
 
@@ -324,7 +325,7 @@ def test_guard_pair_after_a_hole(before_the_hole):
 @pytest.mark.parametrize("fade_s", [0.5, 1.0])
 def test_fade_half_and_one_second(fade_s, size, look):
     """With `BIG`: test_big_window_with_a_still_camera of the spec, coming in slowly."""
-    seen = windows_seen(OverlayFinder(), film(wp.route(("stand", 12)), wp.solid_window(*size, look), opens=3,
+    seen = windows_seen(OverlayFinder(), film(wp.route(("stand", 12)), wp.solid_window(size[0], size[1], look), opens=3,
                                               fade_s=fade_s))
     assert cause_after(seen, box_of(size), 3) <= 1.5
 
@@ -338,11 +339,12 @@ def test_low_contrast_fade():
     assert cause_after(seen, box_of(MIDDLE), 3) <= 1.5
 
 
-@pytest.mark.parametrize("strength_at_jump", [0.5, 0.9])
-def test_jump_after_a_fade_keeps_the_window(strength_at_jump):
-    """The jump takes the memory of every place but one under an overlay that is listed."""
+@pytest.mark.parametrize("pictures", [3, 6])
+def test_jump_after_a_fade_keeps_the_window(pictures):
+    """The jump takes the memory of every place but one under an overlay that is listed, and one that fades in is listed
+    in its third picture."""
     opens = 4
-    jump = opens + round((strength_at_jump - 0.1) * 5)
+    jump = opens + pictures
     cameras = wp.route(("stand", jump), ("jump", 1), ("stand", 8))
     window = wp.solid_window(*MIDDLE, "dark")
     without = OverlayFinder()
@@ -350,6 +352,13 @@ def test_jump_after_a_fade_keeps_the_window(strength_at_jump):
     assert without.undecided(box_of(MIDDLE))
     seen = windows_seen(OverlayFinder(), film(cameras, window, opens=opens, fade_s=1.0))
     assert cause_after(seen, box_of(MIDDLE), opens) <= 1.5
+
+
+def test_listed_window_keeps_its_size_when_the_place_loses_its_memory():
+    """Jumps and long scrolls take the memory of the places around it, and the scroll brings those under the window."""
+    cameras = wp.route(("stand", 4), ("jump", 1), ("right", 9))
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.solid_window(*MIDDLE, "light"), opens=2))
+    assert ages(seen, box_of(MIDDLE)) == [None] * 3 + list(range(1, 12))
 
 
 @pytest.mark.parametrize("size", [SMALL, MIDDLE])
@@ -368,7 +377,7 @@ def test_window_while_scrolling(fade_s, size):
     for n, game in enumerate(film(cameras)):
         windows_seen(without, [game], start=n)
         assert not without.undecided(box_of(size)), n
-    seen = windows_seen(OverlayFinder(), film(cameras, wp.solid_window(*size, "light"), opens=6, fade_s=fade_s))
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.solid_window(size[0], size[1], "light"), opens=6, fade_s=fade_s))
     assert cause_after(seen, box_of(size), 6) <= 1.5
 
 
@@ -502,6 +511,16 @@ def test_camera_stop_is_no_window():
     assert windows_seen(OverlayFinder(), film(cameras)) == [[]] * len(cameras)
 
 
+def test_camera_that_stops_slowly_is_followed_to_the_last_step():
+    """A step nobody explained looks like many new things in front of a standing camera (picture 00245 of
+    `wild_boar_land`: 4 px)."""
+    finder, x = OverlayFinder(), 400
+    for n, step in enumerate((0, 0, 32, 32, 16, 8, 4, 2, 0, 0)):
+        x += step
+        assert windows_seen(finder, film([(x, 200)]), start=n) == [[]]
+        assert not finder.undecided(box_of(MIDDLE)), step
+
+
 @pytest.mark.parametrize("way", ["right", "left"])
 def test_uncovered_fixed_sky_is_no_window(way):
     """The ground gives the sky free piece by piece, and covers it again."""
@@ -512,7 +531,7 @@ def test_uncovered_fixed_sky_is_no_window(way):
 
 def test_fixed_sky_known_for_long_is_no_window_after_a_poor_scroll():
     """Rule 3 of 2.4 (picture 00409 of `wild_boar_land`): the sky stands, but its memory moves with the world."""
-    here, away = (700, 200), (100, 200)
+    here, away = (700, 200), (wp.ELSEWHERE, 200)
     cameras = [here] * 3 + [away] * 3 + [here] * 9 + [(732, 200)] * 8
     games = [wp.scattered(game, 1, columns=(192, 768)) if n == 15 else game
              for n, game in enumerate(film(cameras, cliff=1500))]
@@ -561,11 +580,11 @@ def test_window_under_a_mask_does_not_count():
 
 def test_same_answers_on_jpeg70():
     cameras = wp.route(("stand", 3), ("right", 5), ("stand", 5), ("right", 3), ("stand", 4))
-    games = list(film(cameras, wp.solid_window(*MIDDLE, "dark"), opens=9, closes=17, fade_s=0.5))
+    games = list(film(cameras, wp.solid_window(*MIDDLE, "dark"), opens=8, closes=12, fade_s=0.5))
     live, saved = (ages(windows_seen(OverlayFinder(wp.LAYOUT_MASKS), pictures), box_of(MIDDLE))
                    for pictures in (games, [wp.jpeg70(game) for game in games]))
     assert live == saved
-    assert live[8:16] != [None] * 8 and live[17:] == [None] * 3
+    assert live[10:] == [2, 3] + [None] * 8
 
 
 def test_no_np_ints_in_a_found_window():
