@@ -317,8 +317,12 @@ def _records(folder: Path) -> Iterator[tuple[dict[str, Any], Callable[[], list[b
     record is asked for. A file ends at a record that is not whole (a crash in the last write); that is said once."""
     said = False
     for path in sorted(_recording(folder).glob("seg-*.hxp")):
-        size = path.stat().st_size
-        with open(path, "rb") as file:
+        try:
+            file = open(path, "rb")
+        except FileNotFoundError:
+            continue                 # a recording that still runs in the short mode has deleted it
+        with file:
+            size = os.fstat(file.fileno()).st_size
             while file.tell() < size:
                 try:
                     header, lengths = _header(file, size)

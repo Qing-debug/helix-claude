@@ -241,6 +241,7 @@ def test_a_picture_that_cannot_be_decoded_is_left_out(tmp_path, lines, space, ca
 
 # --- free space (spec 2.8, "What is kept") ----------------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_low_space_keeps_60_s_and_all_older_full_pace(tmp_path, lines, space):
     writer = opened(tmp_path, lines)
     space["free"] = 4 * GB                                   # at least 4 GB: still the full pace
@@ -330,6 +331,15 @@ def test_a_segment_that_a_reader_holds_is_deleted_later(tmp_path, lines, space):
         writer.add(tiny(n * S))
     writer.close()
     assert segments(tmp_path) == ["seg-000004.hxp", "seg-000005.hxp", "seg-000006.hxp"]
+
+
+def test_a_segment_that_goes_while_the_recording_is_read_is_left_out(tmp_path, lines, space):
+    """A recording that still runs in the short mode takes its oldest segment away under a reader."""
+    written(tmp_path, lines, [tiny(n * 60 * S) for n in range(3)])
+    pictures = load_pictures(tmp_path)
+    assert next(pictures).t_ns == 0
+    (tmp_path / "seg-000002.hxp").rename(tmp_path / "gone")
+    assert [picture.t_ns for picture in pictures] == [120 * S]
 
 
 # --- covered or moved game --------------------------------------------------------------------------------------------
@@ -458,6 +468,7 @@ def recorder_of(watch, out: Path, lines: list[str], recorders: list, **more) -> 
     return recorder
 
 
+@pytest.mark.slow
 def test_thread_saves_every_new_picture_and_every_expect(tmp_path, lines, space, recorders):
     watch = new_watch()
     recorder = recorder_of(watch, tmp_path, lines, recorders)
@@ -484,6 +495,7 @@ def test_stop_writes_what_is_there(tmp_path, lines, space, recorders):
     assert seconds(tmp_path) == [1] and len(load_expects(tmp_path)) == 1
 
 
+@pytest.mark.slow
 def test_no_picture_before_the_game_is_found(tmp_path, lines, space, recorders):
     """A state without a cut must not make the loop turn on and on."""
     watch = new_watch()
@@ -557,6 +569,7 @@ def test_write_error_one_line_and_end(tmp_path, lines, space, recorders):
     assert session(tmp_path)["ended"] and "seg-000002.hxp" in session(tmp_path)["error"]
 
 
+@pytest.mark.slow
 def test_start_is_refused(tmp_path, lines, space, recorders):
     watch = new_watch()
     broken = recorder_of(watch, tmp_path / "a", lines, recorders, layout_path=tmp_path / "no.json")
