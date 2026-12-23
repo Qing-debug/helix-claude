@@ -202,12 +202,12 @@ class PictureWriter:
         if not self._short:
             return
         self._short_segments.append(path)
-        while len(self._short_segments) > SHORT_SEGMENTS_KEPT:
+        for old in self._short_segments[:-SHORT_SEGMENTS_KEPT]:
             try:
-                self._short_segments[0].unlink(missing_ok=True)
+                old.unlink(missing_ok=True)
             except OSError:
-                break                    # a reader holds it: tried again at the next segment
-            del self._short_segments[0]
+                continue                 # a reader holds it: tried again at the next segment, and the others go
+            self._short_segments.remove(old)
 
     def _close_file(self) -> None:
         file, self._file = self._file, None
@@ -413,12 +413,15 @@ def _export(folder: Path, last_s: float, every_s: float, out: Path) -> int:
     if not stamps:
         print(f"no pictures in {folder}")
         return 1
+    if out.is_dir() and any(out.iterdir()):
+        print(f"{out} is not empty: old pictures in it could be taken for these; name a new folder")
+        return 1
     end = stamps[-1]
     due, step = end - round(last_s * 1e9), max(1, round(every_s * 1e9))
 
     def wanted(t_ns: int) -> bool:
         nonlocal due
-        if t_ns < due:
+        if not due <= t_ns <= end:           # later ones: the recording still runs
             return False
         due += ((t_ns - due) // step + 1) * step
         return True
@@ -448,7 +451,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     export.add_argument("folder", type=Path, help="a recording, or a run folder with pictures/ in it")
     export.add_argument("--last-s", type=_seconds, default=10.0)
     export.add_argument("--every-s", type=_seconds, default=1.0)
-    export.add_argument("--out", type=Path, required=True)
+    export.add_argument("--out", type=Path, required=True,
+                        help="a new folder that git ignores (in data/ or scripts/): the pictures show the names of the "
+                             "character and of other players")
     args = parser.parse_args(argv)
     return _export(args.folder, args.last_s, args.every_s, args.out)
 

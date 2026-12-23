@@ -7,11 +7,14 @@ does so for an event, for at most `PATIENCE_S`.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -138,12 +141,21 @@ def test_a_record_holds_the_picture_and_the_parts_read_exactly(tmp_path, lines, 
     parts = [(x1, y1 + 31, x2, y2 + 31) for x1, y1, x2, y2 in EXACT] + [(2, 54, 212, 194), (0, 0, 1366, 31)]
     assert sorted(tuple(blob["box"]) for blob in header["blobs"][1:]) == sorted(parts)
     assert {blob["codec"] for blob in header["blobs"][1:]} == {"png"}
-    assert blobs[0][:2] == b"\xff\xd8"
+    assert blobs[0] == cv2.imencode(".jpg", cut.bgr, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
     [picture] = load_pictures(tmp_path)
     assert (picture.t_ns, picture.minimap_box, picture.bgr.shape) == (5 * S, (12, 64, 202, 184), (799, 1366, 3))
     for x1, y1, x2, y2 in parts:
         assert np.array_equal(picture.bgr[y1:y2, x1:x2], cut.bgr[y1:y2, x1:x2]), (x1, y1, x2, y2)
     assert not np.array_equal(picture.bgr, cut.bgr)
+
+
+@pytest.mark.parametrize("minimap, part", [((4, 5, 194, 125), [0, 0, 204, 135]),
+                                           ((1200, 700, 1362, 795), [1190, 690, 1366, 799])])
+def test_the_parts_end_at_the_edge_of_the_picture(tmp_path, lines, space, minimap, part):
+    written(tmp_path, lines, [replace(noise_cut(), minimap_box=minimap)])
+    [(header, _)] = raw_records(tmp_path / "seg-000001.hxp")
+    assert part in [blob["box"] for blob in header["blobs"]]
+    assert len(list(load_pictures(tmp_path))) == 1
 
 
 def test_round_trip_states_equal(tmp_path, lines, space):
@@ -197,8 +209,9 @@ def test_session_json_at_the_start_and_at_the_end(tmp_path, lines, space):
     assert at_start["started"] and "ended" not in at_start
     writer.add(tiny(S))
     writer.close()
-    writer.close()
+    writer.close("too late")                                  # a second call does nothing
     at_end = session(tmp_path)
+    assert "error" not in at_end and at_end["layout_sha256"] == hashlib.sha256(DEFAULT_LAYOUT.read_bytes()).hexdigest()
     assert at_end["ended"] and (at_end["pictures"], at_end["left_out_covered"], at_end["expects"]) == (1, 0, 0)
     assert at_end["short_mode"] == [] and at_end["layout_sha256"] == at_start["layout_sha256"]
 
@@ -214,6 +227,32 @@ def test_cut_off_last_record_is_skipped(tmp_path, lines, space, capsys, cut_to):
     assert seconds(tmp_path) == [0, 1]
     assert capsys.readouterr().err.count("cut off") == 1
     assert full_pace_hours(tmp_path) == 0
+
+
+def test_other_bytes_where_a_record_should_begin_end_the_file(tmp_path, lines, space, capsys):
+    written(tmp_path, lines, [tiny(n * S) for n in range(3)])
+    path = tmp_path / "seg-000001.hxp"
+    data = bytearray(path.read_bytes())
+    at = data.index(b"HXP1", 4)
+    data[at:at + 4] = b"HXP2"
+    path.write_bytes(data)
+    assert seconds(tmp_path) == [0]
+    assert capsys.readouterr().err.count("cut off") == 1
+
+
+@pytest.mark.parametrize("name", ["seg-000004.hxp", "session.json", "expects.jsonl"])
+def test_a_folder_with_any_part_of_a_recording_is_refused(tmp_path, lines, space, name):
+    (tmp_path / name).write_bytes(b"keep")
+    assert "already holds a recording" in PictureWriter(tmp_path, lines.append).open().failure()
+    assert [(path.name, path.read_bytes()) for path in tmp_path.iterdir()] == [(name, b"keep")]
+
+
+def test_never_writes_over_a_segment(tmp_path, lines, space):
+    writer = opened(tmp_path, lines)
+    (tmp_path / "seg-000001.hxp").write_bytes(b"keep")
+    with pytest.raises(FileExistsError):
+        writer.add(tiny(0))
+    assert (tmp_path / "seg-000001.hxp").read_bytes() == b"keep"
 
 
 def test_zeros_at_the_end_count_as_cut_off(tmp_path, lines, space, capsys):
@@ -236,6 +275,20 @@ def test_a_picture_that_cannot_be_decoded_is_left_out(tmp_path, lines, space, ca
     data[at:at + 100] = b"\0" * 100
     path.write_bytes(data)
     assert seconds(tmp_path) == [0, 2]
+    assert capsys.readouterr().err.count("cannot be decoded") == 1
+
+
+def test_a_picture_with_a_damaged_size_is_left_out(tmp_path, lines, space, capsys):
+    """The JPEG header names a size OpenCV does not take. Two of them: still one line."""
+    written(tmp_path, lines, [tiny(n * S) for n in range(3)])
+    path = tmp_path / "seg-000001.hxp"
+    data = bytearray(path.read_bytes())
+    second = data.index(b"HXP1", 4)
+    for start in (second, data.index(b"HXP1", second + 4)):
+        at = data.index(b"\xff\xc0", start)                   # the JPEG's frame header: length, bits, height, width
+        data[at + 5:at + 9] = b"\xff" * 4
+    path.write_bytes(data)
+    assert seconds(tmp_path) == [0]
     assert capsys.readouterr().err.count("cannot be decoded") == 1
 
 
@@ -333,6 +386,46 @@ def test_a_segment_that_a_reader_holds_is_deleted_later(tmp_path, lines, space):
     assert segments(tmp_path) == ["seg-000004.hxp", "seg-000005.hxp", "seg-000006.hxp"]
 
 
+def test_a_second_short_mode_leaves_what_the_first_one_kept(tmp_path, lines, space):
+    space["free"] = 0
+    writer = opened(tmp_path, lines)
+    for n in range(300):
+        if n in (50, 100):
+            space["free"] = 100 * GB if n == 50 else 0
+        writer.add(tiny(n * S))
+    writer.close()
+    assert segments(tmp_path) == [f"seg-{n:06d}.hxp" for n in (1, 2, 3, 8, 9, 10)]
+    assert seconds(tmp_path) == [*range(100), *range(220, 300)]
+
+
+def test_a_new_pace_begins_a_new_segment(tmp_path, lines, space):
+    writer = opened(tmp_path, lines)
+    space["free"] = 0
+    for n in range(60):
+        writer.add(tiny(n * S // 5))
+    writer.close()
+    assert [len(raw_records(tmp_path / name)) for name in segments(tmp_path)] == [50, 10]
+
+
+def test_one_held_segment_does_not_keep_the_others(tmp_path, lines, space):
+    """Else a reader that stays in one file turns the short mode off, and the drive fills up."""
+    space["free"] = 0
+    writer = opened(tmp_path, lines)
+    writer.add(tiny(0))
+    with open(tmp_path / "seg-000001.hxp", "rb"):
+        for n in range(1, 300):
+            writer.add(tiny(n * S))
+        assert segments(tmp_path) == ["seg-000001.hxp", "seg-000008.hxp", "seg-000009.hxp", "seg-000010.hxp"]
+    writer.close()
+
+
+def test_the_free_space_is_the_drives_free_space(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(record.shutil, "disk_usage",
+                        lambda path: asked.append(path) or SimpleNamespace(total=9 * GB, used=8 * GB, free=GB))
+    assert record._free_bytes(tmp_path) == GB and asked == [tmp_path]
+
+
 def test_a_segment_that_goes_while_the_recording_is_read_is_left_out(tmp_path, lines, space):
     """A recording that still runs in the short mode takes its oldest segment away under a reader."""
     written(tmp_path, lines, [tiny(n * 60 * S) for n in range(3)])
@@ -370,6 +463,11 @@ def test_full_pace_hours_leaves_gaps_out(tmp_path, lines, space, monkeypatch):
     assert full_pace_hours(tmp_path) == pytest.approx((full + 0.2) / 3600)
 
 
+def test_a_stamp_that_goes_back_takes_no_hours_away(tmp_path, lines, space):
+    written(tmp_path, lines, [tiny(tenths * S // 10) for tenths in (100, 102, 50, 52)])
+    assert full_pace_hours(tmp_path) == pytest.approx(0.4 / 3600)
+
+
 # --- the expect calls -------------------------------------------------------------------------------------------------
 
 def test_expects_round_trip(tmp_path, lines, space):
@@ -390,6 +488,16 @@ def test_expects_round_trip(tmp_path, lines, space):
     assert loaded[:2] == calls and loaded[2].box == (1, 2, 3, 4)
     assert loaded[0].box == (600, 331, 800, 391) and before <= loaded[0].t_ns <= loaded[1].t_ns
     assert session(tmp_path)["expects"] == 3
+
+
+def test_a_cut_off_expects_line_is_left_out(tmp_path, lines, space, capsys):
+    writer = opened(tmp_path, lines)
+    call = ExpectCall(S, "rune_panel", (1, 2, 3, 4), 2 * S)
+    writer.add_expect(call)
+    with open(tmp_path / "expects.jsonl", "a", encoding="utf-8") as file:
+        file.write('{"t_ns": 5, "ki')
+    assert load_expects(tmp_path) == [call]
+    assert "cut off" in capsys.readouterr().err
 
 
 def test_no_expects_file_no_expects(tmp_path, lines, space):
@@ -552,6 +660,45 @@ def test_stop_waits_at_most_join_s(tmp_path, lines, space, recorders, monkeypatc
     until(lambda: not recorder._thread.is_alive())
 
 
+def test_a_picture_that_comes_with_the_stop_is_saved(tmp_path, lines, space, recorders):
+    class Last(FakeHud):
+        def cut(self):
+            return tiny(2 * S if recorder._stopping.is_set() else S)
+
+        def take_expects(self):
+            recorder._stopping.set()
+            return []
+
+    recorder = recorder_of(Last(), tmp_path, lines, recorders)
+    assert is_successful(recorder.start())
+    until(lambda: not recorder._thread.is_alive())
+    assert seconds(tmp_path) == [1, 2]
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_any_error_is_one_line_and_the_log_may_call_stop(tmp_path, lines, space, recorders, full):
+    """Also when `session.json` cannot be completed."""
+    def no_space():
+        raise OSError(28, "No space left on device")
+
+    class Broken(FakeHud):
+        def cut(self):
+            if full:
+                recorder._writer._save_session = no_space
+            raise RuntimeError("broken")
+
+    def log(line):
+        recorder.stop()
+        lines.append(line)
+
+    recorder = PictureRecorder(Broken(), tmp_path, log)
+    recorders.append(recorder)
+    assert is_successful(recorder.start())
+    until(lambda: not recorder._thread.is_alive())
+    assert lines == ["pictures: the recording ended: RuntimeError: broken"]
+    assert ("error" in session(tmp_path)) is not full
+
+
 def test_write_error_one_line_and_end(tmp_path, lines, space, recorders):
     watch = new_watch()
     recorder = recorder_of(watch, tmp_path, lines, recorders)
@@ -599,6 +746,40 @@ def test_export_writes_png(tmp_path, lines, space, capsys):
     last = cv2.imread(str(out / names[-1]))
     assert np.array_equal(last, list(load_pictures(folder))[-1].bgr)
     assert "11 pictures" in capsys.readouterr().out
+
+
+def test_export_after_a_gap_keeps_the_distance(tmp_path, lines, space):
+    folder, out = tmp_path / "rec", tmp_path / "png"
+    written(folder, lines, [tiny(tenths * S // 10) for tenths in (0, *range(80, 101, 2))])
+    assert record.main(["export", str(folder), "--last-s", "10", "--every-s", "1", "--out", str(out)]) == 0
+    assert [path.name[6:] for path in sorted(out.iterdir())] == [f"{n}.0s-before-end.png" for n in (10, 2, 1, 0)]
+
+
+def test_export_refuses_a_folder_with_files(tmp_path, lines, space, capsys):
+    folder, out = tmp_path / "rec", tmp_path / "png"
+    written(folder, lines, [tiny(n * S) for n in range(12)])
+    assert record.main(["export", str(folder), "--out", str(out)]) == 0
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+    assert record.main(["export", str(folder), "--last-s", "3", "--out", str(out)]) == 1
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+    assert "not empty" in capsys.readouterr().out
+
+
+def test_export_of_a_recording_that_goes_on_ends_where_it_began(tmp_path, lines, space, monkeypatch):
+    folder, out = tmp_path / "rec", tmp_path / "png"
+    writer = opened(folder, lines)
+    for n in range(5):
+        writer.add(tiny(n * S))
+    frames = record._frames
+
+    def later(*args):
+        writer.add(tiny(5 * S))
+        return frames(*args)
+
+    monkeypatch.setattr(record, "_frames", later)
+    assert record.main(["export", str(folder), "--last-s", "2", "--out", str(out)]) == 0
+    writer.close()
+    assert [path.name[6:] for path in sorted(out.iterdir())] == [f"{n}.0s-before-end.png" for n in (2, 1, 0)]
 
 
 def test_export_of_nothing_says_so(tmp_path, capsys):
