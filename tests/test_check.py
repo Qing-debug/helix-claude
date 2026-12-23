@@ -201,4 +201,4 @@ def test_one_process_runs_the_tests_in_pytests_order_in_one_process(tiny):
     code, out = tiny({"test_a.py": "import sys\ndef test_first(): sys.modules['left_behind'] = sys\n",
                       "test_b.py": "import sys\ndef test_second(): assert 'left_behind' in sys.modules\n"}, "--one-process")
     assert code == 0, out
-    assert "2 passed in" in out and "group" not in out
+    assert "2 passed (" in out and "group" not in out

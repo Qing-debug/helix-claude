@@ -18,7 +18,8 @@ fewer as it takes to leave KEEP_FREE_GB of the PC's memory free, going by what i
 the first line says how many and why. A test file is put in a group by itself, so a new one needs no edit here
 (SECONDS only balances the groups: a file missing there counts as DEFAULT_S). The tests that measure real time run
 ALONE, one after the other, when everything else has ended: those named in ALONE, and every test with
-`@pytest.mark.alone` (use the marker for a new one). One more pytest process only collects the whole suite; the check fails unless each test it lists ran exactly once in the groups and the alone part.
+`@pytest.mark.alone` (use the marker for a new one). One more pytest process only collects the whole suite; the check fails unless each test it lists ran exactly once in the groups and the alone part
+(or in the one process of --one-process).
 This file is also the pytest plugin (`-p tools.check`) that does the splitting and the counting in those processes.
 
 Prints one PASS/FAIL line per check with its time, the output of any failing part, and the total wall time. Exits 0 if
@@ -33,7 +34,6 @@ import argparse
 import ctypes
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -130,7 +130,7 @@ def is_alone(nodeid: str, entries: Iterable[str]) -> bool:
 
 def pytest_addoption(parser):
     group = parser.getgroup("tools/check.py")
-    group.addoption("--check-part", choices=("collect", "group", "alone"), help="which part of the suite this process runs")
+    group.addoption("--check-part", choices=("collect", "group", "alone", "all"), help="which part of the suite this process runs")
     group.addoption("--check-out", help="the JSON file for what this process collected, left for the alone part and ran")
 
 
@@ -145,7 +145,7 @@ class _Recorder:
     def pytest_collection_modifyitems(self, items):
         if self.part == "collect":  # runs before `-m` takes the slow tests out, so an ALONE entry that is slow counts
             self.data["stale"] = [e for e in ALONE if not any(is_alone(item.nodeid, [e]) for item in items)]
-        else:
+        elif self.part != "all":
             items[:] = [item for item in items if self._alone(item) == (self.part == "alone")]
 
     def pytest_collection_finish(self, session):
@@ -349,7 +349,7 @@ def _report_static(job: Job) -> bool:
 
 
 def _report_pytest(label: str, seconds: float, collector: PytestPart, parts: Sequence[PytestPart]) -> bool:
-    """`parts` are the groups, then the alone part when it ran."""
+    """`parts` are the groups, then the alone part when it ran; or the one process that ran all."""
     problems = []
     if collector.ok():
         problems = count_problems(collector.data["collected"], [i for p in parts for i in p.data.get("ran", [])])
@@ -407,26 +407,29 @@ def _run_side_by_side(full: bool, keep_going: bool, groups: int, folder: Path) -
 
 
 def _run_one_process(full: bool, keep_going: bool, folder: Path) -> list[str]:
-    """The checks one after the other, the tests in one plain pytest process."""
+    """The checks one after the other, then all tests in one pytest process, counted as the groups are."""
     failed = []
-    for i, (label, cmd) in enumerate([*_static_steps(), (_pytest_label(full), _pytest_cmd(full))]):
-        job = Job(label, cmd, folder / f"step{i}.txt").start()
-        try:
-            _wait([job])
-        finally:
-            job.stop()
-        if label.startswith("pytest"):
-            ok, output = job.code == 0, job.output()
-            _say(ok, label, job.seconds, _summary_line(output))
-            if not ok:
-                print(output.rstrip(), flush=True)
-        else:
-            ok = _report_static(job)
-        if not ok:
+    for i, (label, cmd) in enumerate(_static_steps()):
+        job = Job(label, cmd, folder / f"static{i}.txt")
+        _run_alone(job)
+        if not _report_static(job):
             failed.append(label)
             if not keep_going:
-                break
+                return failed
+    collector = _pytest_part("collect", "collect", full, [], folder)
+    _run_alone(collector)
+    whole = _pytest_part("one-process", "all", full, [], folder)
+    _run_alone(whole)
+    if not _report_pytest(_pytest_label(full), whole.seconds, collector, [whole]):
+        failed.append(_pytest_label(full))
     return failed
+
+
+def _run_alone(job: Job) -> None:
+    try:
+        _wait([job.start()])
+    finally:
+        job.stop()
 
 
 def _baseline_warning() -> str | None:
@@ -444,18 +447,6 @@ def _baseline_warning() -> str | None:
 def _last_line(output: str) -> str:
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     return lines[-1] if lines else ""
-
-
-# pytest's closing line, like "797 passed, 10 skipped in 66.05s (0:01:06)" or "no tests ran in 0.01s"
-_PYTEST_SUMMARY = re.compile(r"\b(\d+ (passed|failed|errors?|skipped|deselected|xfailed|xpassed)|no tests ran)\b.* in [\d.]+s")
-
-
-def _summary_line(output: str) -> str:
-    """pytest's own summary line (a warning on stderr can come after it, the OpenCV one does), else the last line."""
-    for line in reversed(output.splitlines()):
-        if _PYTEST_SUMMARY.search(line):
-            return line.strip("= ").strip()
-    return _last_line(output)
 
 
 def main(argv: list[str] | None = None) -> int:
