@@ -161,15 +161,18 @@ def test_wrong_facing_kills_nothing(face, key, met):
     assert (world.casts[0].met, world.casts[0].kills) == (met, met)
 
 
-def test_an_attack_in_the_air_hits_where_she_is():
+@pytest.mark.parametrize("face, turn", [("right", None), ("left", Key.LEFT)])
+def test_an_attack_in_the_air_hits_where_she_is(face, turn):
     clock = FarmClock()
     terrain = SimTerrain((200, 80), (SimPlatform("top", True, ((0, 16), (200, 16))),
                                      SimPlatform("floor", False, ((0, 40), (200, 40)))))
     sim = SimWorld(terrain, 20, 20, SimParams(), NoiseConfig.off(), np.random.default_rng(1), (50, 16))
-    stop = StopPlan(index=0, pos=(50, 40), attacks=1, face="right", place=(), spawn_points=4, move_attack=0.0)
+    stop = StopPlan(index=0, pos=(50, 40), attacks=1, face=face, place=(), spawn_points=4, move_attack=0.0)
     world = FarmWorld(sim, clock, FarmPlan("made_up.csv", "", (200, 80), "made_up", (stop,), None, (), None), kit(STRIKE))
     link = FarmLink(world, clock)
     link.play(press(Key.DOWN, Key.ALT))  # the fall takes 0.65 s
+    if turn:
+        link.play(press(turn))  # an arrow in the fall turns her and does not land her
     link.play(press(Key.S))
     assert world.casts[0].met == 0 and 16 < sim.position_at(clock.now_ns())[1] < 40  # and she goes on falling
     clock.sleep(1)
