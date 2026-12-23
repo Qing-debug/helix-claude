@@ -18,7 +18,7 @@ LAYOUT = load_layout(DEFAULT_LAYOUT).unwrap()
 
 
 def copy_of_the_layout(tmp_path):
-    for name in (DEFAULT_LAYOUT.name, "landmark.png", "landmark_mask.png"):
+    for name in (DEFAULT_LAYOUT.name, "landmark.png", "landmark_mask.png", "title_caption.png"):
         shutil.copy(DEFAULT_LAYOUT.with_name(name), tmp_path / name)
     return tmp_path / DEFAULT_LAYOUT.name
 
@@ -70,6 +70,16 @@ BROKEN = {
     "exact_boxes": lambda d: d.update(exact_boxes=[[0, 0, 10]]),
     "gauges.kanna.oni": lambda d: d.update(gauges={"kanna": {"oni": {"box": [63, 310, 208, 535], "axis": "z",
                                                                        "fill": 100}}}),
+    "masks.all": lambda d: d["masks"].update(all=[[0, 632, 316, 800]]),
+    "masks: not": lambda d: d.update(masks=[]),
+    "title_caption_box": lambda d: d.update(title_caption_box=[40, 1, 136, 32]),            # below the 31 title rows
+    "title_caption: 'gone.png'": lambda d: d.update(title_caption="gone.png"),
+    "title_caption: 'landmark.png'": lambda d: d.update(title_caption="landmark.png"),
+    "title_flat_box": lambda d: d.update(title_flat_box=[140, 4, 1190, 27]),                # not whole blocks
+    "title_states.caption": lambda d: d["title_states"][0].update(caption=[40, 0]),
+    "title_states.bar": lambda d: d["title_states"][1].update(bar=[230, 256]),
+    "title_states.active": lambda d: d["title_states"][1].update(active="no"),
+    "title_states: not": lambda d: d.update(title_states=[]),
 }
 
 
@@ -104,6 +114,28 @@ def test_unknown_class_has_no_gauges(tmp_path):
     assert loaded.for_class("night_lord").gauges == {}
     assert LAYOUT.for_class("kanna").gauges == {}
     assert list(loaded.gauges) == ["kanna", "other"]                      # the layout itself is unchanged
+
+
+def test_masks_over_15_percent_refused(tmp_path):
+    fits = [0, 100, 1366, 215]                                             # 15.0 % (14.97) of the 768 rows
+    assert is_successful(load_layout(changed(tmp_path, lambda d: d.update(masks={"all": [fits, fits]}))))
+    message = load_layout(changed(tmp_path, lambda d: d.update(masks={"all": [[0, 100, 1366, 216]]}))).failure()
+    assert "masks.all" in message and "15%" in message
+    # a class's own masks count together with those of all classes, and not with another class's
+    half, more = [0, 100, 1366, 160], [0, 300, 1366, 360]
+    message = load_layout(changed(tmp_path, lambda d: d.update(masks={"all": [half], "kanna": [more]}))).failure()
+    assert "masks.kanna" in message
+    assert is_successful(load_layout(changed(tmp_path, lambda d: d.update(masks={"other": [half], "kanna": [more]}))))
+
+
+def test_for_class_adds_only_its_masks(tmp_path):
+    everyone = LAYOUT.masks["all"]
+    assert everyone == ((0, 632, 316, 724), (806, 688, 1366, 756), (1240, 0, 1366, 40))
+    assert LAYOUT.for_class("kanna").masks == {"all": everyone, "kanna": ((63, 310, 208, 535),)}
+    assert LAYOUT.for_class("night_lord").masks == {"all": everyone}
+    loaded = load_layout(changed(tmp_path, lambda d: d["masks"].update(other=[[0, 0, 10, 10]]))).unwrap()
+    assert loaded.for_class("other").masks == {"all": everyone, "other": ((0, 0, 10, 10),)}
+    assert list(loaded.masks) == ["all", "kanna", "other"]                 # the layout itself is unchanged
 
 
 def with_hud():
