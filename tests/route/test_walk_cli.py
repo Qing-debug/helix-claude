@@ -1032,8 +1032,8 @@ def test_lost_off_graph_on_the_last_leg_of_the_last_lap_exits_10(sim, monkeypatc
 def test_three_failed_legs_at_one_stop_exit_13_unreached(sim, monkeypatch, capsys):
     """The board refuses every key from the first leg of lap 1 on: each try sends moves and runs out of its 20 s. The
     walker walks the same stop three times, logs a line after the first two tries and its end line after the third,
-    and walks no further leg. Exit 13, `stop.json` reason `unreached` with no stop-control trigger, then the
-    `stopped: unreached` line every stop.json write prints; the lap is not written."""
+    and walks no further leg. Exit 13, `stop.json` reason `unreached` with the stop's number (from 1) and no
+    stop-control trigger, then the `stopped: unreached` line every stop.json write prints; the lap is not written."""
     sim.frame = np.zeros((4, 6, 3), np.uint8)  # minimap.png can be written, so the step log starts (no other line)
     walked: list[tuple[int, int]] = []
 
@@ -1051,7 +1051,8 @@ def test_three_failed_legs_at_one_stop_exit_13_unreached(sim, monkeypatch, capsy
     assert len({(leg["lap"], leg["leg"], tuple(leg["from"]), tuple(leg["to"])) for leg in tries}) == 1
     assert all(leg["end_ns"] - leg["start_ns"] >= 20 * 10**9 for leg in tries)
     assert _lines(sim.out / "laps.jsonl") == []
-    assert _json(sim.out / "stop.json") == {"reason": "unreached", "trigger_ns": None, "trigger_source": None}
+    assert _json(sim.out / "stop.json") == {"reason": "unreached", "stop": 2, "trigger_ns": None,
+                                               "trigger_source": None}
     assert sim.stops[0].triggers == []
     assert sim.link.release_calls >= 1 and sim.link.close_calls == 1
     out, err = capsys.readouterr()

@@ -38,8 +38,9 @@ Rulings this builds on top of the plan text:
 - H153 (failed legs; LEG237-D1 = A, LEG237-D2 = A): a leg that sent moves and then timed out is retried at the same
   stop (`WalkerConfig.failed_legs_stop=FAILED_LEGS_STOP`, the walker's rule); a leg that reaches its stop starts the
   count again, so a stop is tried at most 3 times. The third failed leg in a row ends the run with the walker's one end
-  line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `session.json`
-  records `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
+  line, reason `unreached`, `stop.json` reason `unreached` and exit 13 (the session adds no line); `stop.json` then has
+  `stop`, the number of that stop counted from 1 (DES-B2b 2.1, every run), and `session.json` records
+  `failed_legs_stop`. A user's stop (F12, Ctrl+C, the `--minutes` timer, the tab's Stop, a click on the app)
   that lands after the walker's last stop-flag check on that third leg wins: `stop.json` reason `stopped`, exit 0
   (the end line has already printed).
 - Off the map (QB213, QB215): a walker that ends `off_map` (the character stood still, 0.5 s, more than 6 px from every
@@ -572,7 +573,8 @@ class _LostLegSink:
     """Passes every record to `inner`. A leg that timed out with no move ends the run (B19-D1): after the record is
     written it triggers the stop control with `off_graph` or `no_position` and calls `walker.stop_now()` itself. A leg
     that timed out after it sent moves is a failed leg the walker tries again (H153): it asks `warn` for the `stuck`
-    warning (`RunSession._warn` keeps it to one per run and to the time after `running`)."""
+    warning (`RunSession._warn` keeps it to one per run and to the time after `running`). `last_leg` is the lap and leg
+    of the last record, whatever its outcome (for stop.json's `stop`)."""
 
     def __init__(self, inner: LegSink, log: Callable[[str, bool], None] = _print_line,
                  warn: Callable[[str, str], None] | None = None) -> None:
@@ -581,6 +583,7 @@ class _LostLegSink:
         self._warn = warn
         self._trigger: Callable[[str], None] | None = None
         self._stop_now: Callable[[], None] | None = None
+        self.last_leg: tuple[int, int] | None = None
 
     def arm(self, trigger: Callable[[str], None], stop_now: Callable[[], None]) -> None:
         """`trigger` is the stop control's `trigger`, `stop_now` the walker's; set once both exist."""
@@ -588,6 +591,7 @@ class _LostLegSink:
         self._stop_now = stop_now
 
     def write_leg(self, rec: LegRecord) -> Result[None, str]:
+        self.last_leg = (rec.lap, rec.leg)
         written = self._inner.write_leg(rec)
         if rec.outcome == LegOutcome.TIMED_OUT and not rec.moves:
             source = "off_graph" if rec.off_graph else "no_position"
@@ -693,6 +697,16 @@ def _sha256(path: Path) -> str:
 def _report_payload(report: StopReport, error: str | None = None) -> dict:
     """The stop.json keys of a run that `report` ended; `error` is the text of a crash it won over."""
     return {"reason": report.reason, "detail": report.detail, **({} if error is None else {"error": error})}
+
+
+def _failed_stop(last_leg: tuple[int, int] | None, stops: int) -> dict:
+    """stop.json's `stop` for a run that ended `unreached`: the number, from 1 and as the walker's end line counts, of
+    the stop the last leg led to. Lap 0 walks to stop 1; leg i of a later lap walks from stop i + 1 to the next one, the
+    last leg back to stop 1. No leg seen: no key."""
+    if last_leg is None:
+        return {}
+    lap, leg = last_leg
+    return {"stop": 1 if lap == 0 else (leg + 1) % stops + 1}
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -1321,7 +1335,8 @@ class RunSession:
                 stop_payload = {"reason": OTHER_PLAYER}
                 code = 15
             elif summary is not None and summary.reason == "unreached" and not _user_stopped(source):
-                stop_payload = {"reason": "unreached"}  # H153: the third failed leg in a row (LEG237-D2 = A)
+                # H153: the third failed leg in a row (LEG237-D2 = A)
+                stop_payload = {"reason": "unreached", **_failed_stop(sink.last_leg, len(rotation))}
                 code = 13  # the walker's end line is the console line; this adds none
             elif summary is not None and source in _LOST_SOURCES:
                 stop_payload = {"reason": source}

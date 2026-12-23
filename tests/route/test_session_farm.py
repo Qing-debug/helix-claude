@@ -11,7 +11,7 @@ import test_session
 from returns.pipeline import is_successful
 from returns.result import Failure, Success
 from test_session import FakeExtras, _cleanup_names, _ended, _kinds, _log_stop_now, _no_run_thread_left
-from test_walk_cli import _json, _lines, _patch_walk_leg, _raise_kaboom
+from test_walk_cli import _json, _lines, _patch_walk_leg
 
 from src.input import input_layer
 from src.input.input_layer import InputError
@@ -211,6 +211,55 @@ def test_none_keeps_todays_mapping(env, farm, monkeypatch, end, source, code, re
     assert farm.asked == [source] and farm.ends == [(code, reason, source)]
 
 
+def _fail_leg(env, monkeypatch, lap: int, leg: int) -> None:
+    """The board refuses every key of one leg, so it fails until the run ends `unreached` (H153)."""
+    def before(at_lap: int, at_leg: int) -> None:
+        env.link.reject = (at_lap, at_leg) == (lap, leg)
+
+    _patch_walk_leg(monkeypatch, before)
+
+
+@pytest.mark.parametrize("farmed", [False, True])
+@pytest.mark.parametrize(("lap", "leg", "stop"), [(0, 0, 1), (1, 0, 2), (1, 3, 5), (1, -1, 1), (2, -1, 1)])
+def test_stop_json_names_the_stop_that_failed(env, request, monkeypatch, farmed, lap, leg, stop):
+    """Counted from 1, as the walker's end line counts it: lap 0 walks to stop 1, and a lap's last leg (`leg` -1 here)
+    goes back to stop 1. In every run, not only in a farm run."""
+    if farmed:
+        request.getfixturevalue("farm")
+    env.lines, env.laps = [], 2
+    env.positions.world.pos = tuple(map(float, env.rotation[1].minimap_position))  # not at stop 1: lap 0 has a way to go
+    _fail_leg(env, monkeypatch, lap, leg % len(env.rotation))
+    assert env.run() == 13
+    assert (_stop_json(env)["reason"], _stop_json(env)["stop"]) == ("unreached", stop)
+    assert [text for text, _ in env.lines if text.startswith(f"the character did not reach stop {stop} at ")]
+
+
+def test_only_an_unreached_end_names_a_stop(env, farm, monkeypatch):
+    """A user's stop on the third failed leg wins over `unreached`, and so does the extras' own cause: neither has it."""
+    _fail_leg(env, monkeypatch, 1, 0)
+    real = RouteWalker.run
+    source = ["hotkey"]
+
+    def run(self):
+        ended = real(self)
+        env.stops[-1].trigger_source = source[0]
+        return ended
+
+    monkeypatch.setattr(RouteWalker, "run", run)
+    assert env.run() == 0
+    assert _stop_json(env)["reason"] == "stopped" and "stop" not in _stop_json(env)
+    farm.reports, source[0] = {"human_input": MOUSE}, "human_input"
+    env.out = env.out.with_name("second")
+    assert env.run() == 22
+    assert _stop_json(env)["reason"] == "human_input" and "stop" not in _stop_json(env)
+
+
+def test_an_unreached_end_without_a_leg_names_no_stop(env, farm, monkeypatch):
+    _end_as(env, monkeypatch, farm, "unreached", None)
+    assert env.run() == 13
+    assert "stop" not in _stop_json(env)
+
+
 # ---- body() ----------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("source", "code", "reason"), [(None, 0, "plan_done"), ("hotkey", 0, "stopped"),
@@ -340,6 +389,7 @@ def test_gate_sends_blocks_a_key_after_trigger(env, farm, monkeypatch, gated):
 def test_the_walk_gets_the_farms_keys_and_hooks(env, farm):
     farm.keys_of_class = MoveKeys(jump=Key.SPACE)
     env.more = {"gate_sends": True, "use_stimulus": False}
+    env.link.on_connect = lambda: env.log.append("connect")
     assert env.run() == 0
     config = farm.parts.config
     assert (config.between_moves, config.next_rotation) == (farm.between_moves, farm.next_rotation)
