@@ -1676,9 +1676,9 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
 
 
 def test_extras_run_parts_are_the_walkers_own_objects(env, extras, monkeypatch):
-    """C20 amendment (5) (H157): `RunParts` carries all 15 fields (the last two: test_session_farm.py); `rng`, `config` and `wait_frame` are the objects the
-    walker was built with, `config.between_legs` is the extras' hook, and `node_map` and `build_path_graph` are the map
-    agent's (a trip builds its graph from them, R9b)."""
+    """C20 amendment (5) (H157): `RunParts` carries all 15 fields (the last two: test_session_farm.py); `rng`, `config`
+    and `wait_frame` are the objects the walker was built with, `config.between_legs` is the extras' hook, and `node_map`
+    and `build_path_graph` are the map agent's (a trip builds its graph from them, R9b)."""
     ran: list[RouteWalker] = []
     real_run = RouteWalker.run
     monkeypatch.setattr(RouteWalker, "run", lambda self: (ran.append(self), real_run(self))[1])

@@ -1052,7 +1052,7 @@ def test_three_failed_legs_at_one_stop_exit_13_unreached(sim, monkeypatch, capsy
     assert all(leg["end_ns"] - leg["start_ns"] >= 20 * 10**9 for leg in tries)
     assert _lines(sim.out / "laps.jsonl") == []
     assert _json(sim.out / "stop.json") == {"reason": "unreached", "stop": 2, "trigger_ns": None,
-                                               "trigger_source": None}
+                                            "trigger_source": None}
     assert sim.stops[0].triggers == []
     assert sim.link.release_calls >= 1 and sim.link.close_calls == 1
     out, err = capsys.readouterr()
