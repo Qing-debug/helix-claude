@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import test_gui_startup
 import test_live_minimap
-from test_gui_character_buttons import _nothing_drawn, _path_window, _window, _with_icons
+from test_gui_character_buttons import _nothing_drawn, _window, _with_icons
 from test_gui_startup import FRAME_H, FRAME_W, _console, _frame, _lock_is_free
 from test_map_editor_ropes import RecordingLock
 
@@ -236,11 +236,11 @@ def test_the_console_box_says_once_outside_a_run_that_the_capture_gave_up(make_g
                 "Helix and start it again.")
     shared.capture_down = "COMError: lost"
     gui._updateCanvas()
-    assert sentence not in gui.gui_console.get("1.0", "end")  # restarting: the minimap area says it, the box waits
+    assert sentence not in _console(gui)  # restarting: the minimap area says it, the box waits
     shared.capture_gave_up = True
     gui._updateCanvas()
     gui._updateCanvas()
-    assert gui.gui_console.get("1.0", "end").count(sentence) == 1
+    assert _console(gui).count(sentence) == 1
 
 
 def test_the_console_box_waits_for_the_run_to_end_before_saying_the_give_up(make_gui):
@@ -250,11 +250,11 @@ def test_the_console_box_waits_for_the_run_to_end_before_saying_the_give_up(make
     gui.route_tab = SimpleNamespace(isRunLive=lambda: live[0])  # type: ignore[assignment]
     shared.capture_down, shared.capture_gave_up = "COMError: lost", True
     gui._updateCanvas()
-    assert "Helix no longer sees the screen" not in gui.gui_console.get("1.0", "end")
+    assert "Helix no longer sees the screen" not in _console(gui)
     live[0] = False
     gui._updateCanvas()
     gui._updateCanvas()
-    assert gui.gui_console.get("1.0", "end").count("Helix no longer sees the screen") == 1
+    assert _console(gui).count("Helix no longer sees the screen") == 1
 
 
 def test_live_minimap_shows_the_capture_texts_and_the_picture_comes_back(make_minimap):
@@ -321,17 +321,16 @@ def test_the_refusal_says_the_minimap_is_lost_and_being_searched_for():
     assert LOST_REFUSAL_TEXT.startswith(LOST_TEXT)  # the one wording of "lost", not a second copy of it
 
 
-@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter", "showPathToGoalNode"])
+@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter"])
 @pytest.mark.parametrize("lost", [False, True])
 @pytest.mark.parametrize("gave_up, says", [(False, "Helix's screen capture stopped, and Helix is starting it again. Press the "
                                                    "button again when the minimap is back."),
                                            (True, CAPTURE_GAVE_UP_TEXT)])
-def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_gave_up(make_gui, monkeypatch, button, lost,
-                                                                                      gave_up, says):
+def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_gave_up(make_gui, button, lost, gave_up,
+                                                                                      says):
     """INT2R m2, m3: the frame is frozen then too, with the minimap in sight (`lost` False) or not, and the button says what
     the window says. After the give-up nothing comes back, so it does not say to try again."""
-    gui, connected = _path_window(make_gui, _with_icons(ICON_AT), monkeypatch)
-    shared = gui.sharedInfo
+    gui, shared = _window(make_gui, _with_icons(ICON_AT))
     shared.capture_down, shared.capture_gave_up, shared.minimap_lost = "ValueError: Invalid Region", gave_up, lost
 
     getattr(gui, button)()
@@ -339,7 +338,7 @@ def test_the_buttons_refuse_in_the_windows_words_while_the_capture_is_down_or_ga
     said = _console(gui)
     assert said.count(says) == 1 and ("again when the minimap is back" in said) is not gave_up
     assert LOST_TEXT not in said and "Character Position" not in said
-    assert gui._character_locator is None and connected == [] and _lock_is_free(shared)
+    assert gui._character_locator is None and _lock_is_free(shared)
     _nothing_drawn(gui)
 
     shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False  # the next picture
@@ -370,21 +369,6 @@ def test_the_draw_buttons_refuse_while_the_minimap_is_lost_and_work_again_with_t
     getattr(gui, button)()
     assert gui.node_count == 1 and f"Type of Node: {node_type}" in _console(gui)
     assert _console(gui).count(LOST_REFUSAL_TEXT) == 1
-
-
-def test_the_path_button_refuses_while_the_minimap_is_lost(make_gui, monkeypatch, capsys):
-    gui, connected = _path_window(make_gui, _with_icons(ICON_AT), monkeypatch)
-    gui.sharedInfo.minimap_lost = True
-    capsys.readouterr()  # drop what loading the map printed
-
-    gui.showPathToGoalNode()
-
-    assert _console(gui).count(LOST_REFUSAL_TEXT) == 1 and connected == [] and gui._character_locator is None
-    assert capsys.readouterr().out == ""
-
-    gui.sharedInfo.minimap_lost = False
-    gui.showPathToGoalNode()
-    assert len(connected) == 1
 
 
 def test_a_lost_minimap_does_not_stop_the_buttons_that_read_no_frame(make_gui):

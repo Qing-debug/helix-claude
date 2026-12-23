@@ -5,6 +5,7 @@ Same real-Tk-root setup as test_gui_startup.py (skipped where Tk cannot open a d
 import gc
 import inspect
 import json
+import queue
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
@@ -376,6 +377,7 @@ def test_seven_refusals(make_rig, what, text):
     if text == "disk":
         text = DRIVE_TEXT.format(drive=session.drive_name(rig.run_root))
     assert rig.tab.status_var.get() == text
+    assert text in _console(rig.gui)  # every refusal of a Start is in the message list too (DES-B7 2.2)
     assert rig.sessions == []  # a refusal builds no session
     assert _toplevels(rig.gui) == []  # and opens no window
 
@@ -405,7 +407,7 @@ def test_start_is_refused_while_the_minimap_is_lost_and_goes_through_once_it_is_
     assert searched == [] and not rig.out.exists()  # the frozen frame was not searched, no run folder was made
     assert tab.state == "ready" and str(tab.start_button.cget("state")) == "normal"  # nothing locked
     assert _toplevels(rig.gui) == []
-    assert MINIMAP_LOST not in _console(rig.gui)  # the status line only
+    assert MINIMAP_LOST in _console(rig.gui)  # and in the message list, as every refusal of a Start (DES-B7 2.2)
 
     rig.shared.minimap_lost = False  # the next frame
     tab.startRun()
@@ -753,6 +755,80 @@ def test_editor_opening_and_closing_changes_the_readiness_text(make_rig):
     rig.gui.map_editor = None
     rig.tab.drainEvents()
     assert rig.tab.status_var.get() == READY
+
+
+# ---- DES-B7 A2a: tell and note, the capture's search lines, the flag for the minimap -------------------------------------
+
+LOST_LINE, FOUND_LINE = "Minimap lost: searching for it.", "Minimap found again."
+
+
+def test_minimap_lines_reach_only_the_list(make_rig):
+    """H196, DES-B7 2.2: the capture's search lines go to the message list, idle or running, never the status line."""
+    rig = make_rig()
+    tab = rig.tab
+    lines = rig.gui.sharedInfo.minimap_lines = queue.SimpleQueue()  # as `SharedInfo` of src/main.py has it
+
+    lines.put(LOST_LINE)
+    tab.drainEvents()
+    assert _console(rig.gui).count(LOST_LINE) == 1 and tab.status_var.get() == READY
+
+    _running(rig)
+    running = tab.status_var.get()
+    lines.put(FOUND_LINE)
+    tab.drainEvents()
+    assert _console(rig.gui).count(FOUND_LINE) == 1 and tab.status_var.get() == running
+
+
+def test_tell_during_a_run_leaves_the_status_line(make_rig):
+    """While a run is live only the tab writes the status line; before and after it, `tell` writes it too."""
+    rig = make_rig()
+    tab = rig.tab
+    made, thread = _running(rig)
+    running = tab.status_var.get()
+
+    rig.gui.tell("Loaded map: a; graph built.")
+
+    assert tab.status_var.get() == running and "Loaded map: a; graph built." in _console(rig.gui)
+
+    made.on_event(_event("ended", "stopped/button", code=0))
+    thread.finish()
+    tab.drainEvents()
+    rig.gui.tell("Loaded map: b; graph built.")
+    tab.drainEvents()
+
+    assert tab.status_var.get() == "Loaded map: b; graph built."
+
+
+def test_a_long_map_error_shows_line_one_and_the_count(make_rig):
+    """H16's bad-lines list: its first line on the status line and where the rest is; all of it in the list. A refused
+    load also leaves no map, so the readiness line changes, and must not wipe the message at the next drain."""
+    rig = make_rig()
+    tab = rig.tab
+    rig.gui.controller.agent.CSVParser.CSV_file = None
+    rig.gui.tell("The map file x is not in the expected format.\n\nline 2: 7 cells, expected 6.\n", error=True)
+    tab.drainEvents()
+
+    assert tab.status_var.get() == ("The map file x is not in the expected format. "
+                                    "(open the Setup tab to see all 3 lines)")
+    assert "line 2: 7 cells, expected 6." in _console(rig.gui)
+    assert str(tab.start_button.cget("state")) == "disabled"
+
+    tab.laps_var.set("3")  # a readiness input changes: the line is the tab's again
+    tab.drainEvents()
+    assert tab.status_var.get() == NO_MAP
+
+
+def test_ready_follows_minimap_seen(make_rig):
+    """The tab asks whether a first frame came, not whether the Setup tab has a minimap picture."""
+    rig = make_rig(frame=False)
+    assert rig.tab.status_var.get() == NO_MINIMAP
+
+    rig.gui.minimap_seen = True
+    rig.tab.drainEvents()
+
+    assert rig.tab.status_var.get() == READY and str(rig.tab.start_button.cget("state")) == "normal"
+    rig.tab.startRun()
+    assert len(rig.sessions) == 1
 
 
 def test_readiness_does_not_print_to_the_console(make_rig):
@@ -1130,6 +1206,23 @@ def test_two_warnings_both_stay(make_rig):
     assert rig.tab.status_var.get() == f"{RUNNING} {PLAYER} {RECORD_WARNING} {WATCH_WARNING}"  # arrival order
 
 
+def test_a_warning_goes_to_the_list_once(make_rig):
+    """A warning is also in the message list; one the session logged in the same words (the watcher's failure) is there
+    once, and the next run's is listed again."""
+    rig = make_rig()
+    for runs in (1, 2):
+        made, thread = _running(rig)
+        made.log(WATCH_WARNING, True)  # as `RunSession._on_watch_error`: the line, then the event
+        made.on_event(_event("warning", WATCH_WARNING))
+        made.on_event(_event("warning", RECORD_WARNING))
+        made.on_event(_event("ended", "stopped/button", code=0))
+        thread.finish()
+        rig.tab.drainEvents()
+        console = _console(rig.gui)
+        assert console.count(WATCH_WARNING) == runs and console.count(RECORD_WARNING) == runs
+        rig.out = rig.run_root / "2026-10-31T150231Z"
+
+
 def test_a_new_start_clears_the_players_text_and_the_warnings(make_rig):
     rig = make_rig()
     made, thread = _running(rig)
@@ -1268,7 +1361,7 @@ def test_worker_wrapper_keeps_exceptions_off_the_thread(make_rig, monkeypatch, c
 
     console = _console(rig.gui)
     assert "Traceback (most recent call last)" in console and "in raising_session" not in console
-    assert console.endswith("RuntimeError: boom in run\n\n") and not console.endswith("\n\n\n")  # one line end
+    assert console.endswith(f"RuntimeError: boom in run\n{UNEXPECTED}\n\n")  # one line end each
     assert rig.tab.state == "ended" and rig.tab.worker is None
     assert rig.tab.status_var.get() == UNEXPECTED
     assert (_state(rig.tab.start_button), _state(rig.tab.stop_button)) == ("normal", "disabled")
@@ -1306,9 +1399,10 @@ def test_run_lines_reach_the_console_box(make_rig):
     tab.order.clear()
     tab.drainEvents()
 
+    ended = tab.status_var.get()
     assert tab.order == [("console", "walk failed: boom", True), ("console", "stopped: error", False),
-                         ("event", "ended")]
-    assert _console(rig.gui) == before.removesuffix("\n") + "walk failed: boom\nstopped: error\n\n"
+                         ("event", "ended"), ("console", ended, True)]
+    assert _console(rig.gui) == before.removesuffix("\n") + f"walk failed: boom\nstopped: error\n{ended}\n\n"
 
 
 class LateLineTab(ConsoleSpyTab):
@@ -1336,7 +1430,8 @@ def test_a_line_put_just_before_ended_is_written_before_the_end_shows(make_rig):
 
     tab.drainEvents()
 
-    assert tab.order == [("console", "cleanup failed: link.close: RuntimeError: x", True), ("event", "ended")]
+    assert tab.order == [("console", "cleanup failed: link.close: RuntimeError: x", True), ("event", "ended"),
+                         ("console", tab.status_var.get(), True)]
 
 
 def test_lines_below_the_session_reach_the_console_box(make_rig, capsys):
@@ -3330,9 +3425,9 @@ def test_stop_texts_are_also_written_to_the_console_box(make_rig, text, expected
     (0, "max_laps/"), (0, "max_laps/hotkey"), (0, "stopped/window_close"), (0, "cancelled/window_close"),
     (0, "stopped/never_sent"), (0, "none/"), (1, "stopped/hotkey"), (4, "none/"), (6, "error/"), (10, "stopped/"),
 ])
-def test_other_ends_add_no_console_line(make_rig, code, text):
-    """Only a stop or a stop before the walk gets the extra console line: a finished run, a closing window (its text is
-    empty), a pair no producer sends and the failures (whose details the session already printed) get none."""
+def test_every_other_end_goes_to_the_list_once_too(make_rig, code, text):
+    """DES-B7 2.2: every end text is in the message list (it tells a night's story); a closing window's end has no
+    text and adds nothing."""
     rig = make_rig(cls=ConsoleSpyTab)
     tab = rig.tab
     made, thread = _start(rig)
@@ -3342,7 +3437,9 @@ def test_other_ends_add_no_console_line(make_rig, code, text):
 
     tab.drainEvents()
 
-    assert tab.order == [("event", "ended")]
+    said = tab.status_var.get()
+    assert bool(said) is not text.endswith("window_close")
+    assert tab.order == [("event", "ended"), *([("console", said, code != 0)] if said else [])]
 
 
 def _run_folder_with_session(rig):

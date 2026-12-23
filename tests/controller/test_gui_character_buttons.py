@@ -1,4 +1,4 @@
-"""The main window's "draw node on character" buttons and the dev "get path" button find the character with the route
+"""The main window's "draw node on character" buttons find the character with the route
 walker's locator (`src.route.character`), and say "Character not found" instead of drawing a guess (issue 2, decision H20).
 
 Same real-Tk-root setup as test_gui_startup.py (skipped where Tk cannot open a display). The frames are synthetic, built
@@ -11,8 +11,6 @@ import numpy as np
 import pytest
 
 import src.gui.gui as gui_module
-from src.classes.classes import Kanna
-from src.controller.node import CharacterNode
 from src.route.character import CharacterLocator
 import test_gui_startup
 from test_gui_startup import _console, _lock_is_free
@@ -114,51 +112,6 @@ def test_the_count_only_moves_when_a_dot_is_drawn(make_gui):
     assert "Identifier: 2, Type of Node: Orange Node" in _console(gui)
     assert _console(gui).count("Character not found") == 1
     assert len(gui.minimap_canvas.find_withtag("node")) == 2
-
-
-def _path_window(make_gui, frame, monkeypatch):
-    """A window with the fossil-foundry map loaded and Kanna picked, so showPathToGoalNode has a real graph. `_drawGraph`
-    opens a matplotlib window, so it is replaced; `connectCharacterNode` is wrapped to record the character node."""
-    gui, shared = _window(make_gui, frame)
-    gui.controller.setCharacterClass(Kanna())
-    gui.controller.loadMap(FIXTURE_MAP)
-    assert gui.controller.agent.pathGraph is not None
-    monkeypatch.setattr(gui, "_drawGraph", lambda: None)
-    connected = []
-    real = gui.controller.connectCharacterNode
-
-    def spy(char_node=None):
-        connected.append(char_node)
-        real(char_node)
-
-    monkeypatch.setattr(gui.controller, "connectCharacterNode", spy)
-    return gui, connected
-
-
-def test_get_path_starts_from_the_found_character(make_gui, monkeypatch, capsys):
-    top_left = (40, 20)
-    gui, connected = _path_window(make_gui, _with_icons(top_left), monkeypatch)
-    capsys.readouterr()  # drop what loading the map printed
-
-    gui.showPathToGoalNode()
-
-    assert len(connected) == 1 and isinstance(connected[0], CharacterNode)
-    assert connected[0].minimap_position == _centre(top_left)
-    assert "Character not found" not in _console(gui)
-    assert "goal node" in capsys.readouterr().out  # "computed path ..." or "no path found ...", the walk went on
-
-
-def test_get_path_with_a_missing_character_says_so_and_does_nothing(make_gui, monkeypatch, capsys):
-    gui, connected = _path_window(make_gui, _blank(), monkeypatch)
-    nodes_before = len(gui.controller.getNodeMap())
-    capsys.readouterr()  # drop what loading the map printed
-
-    gui.showPathToGoalNode()
-
-    assert MISS_TEXT in _console(gui)
-    assert connected == []
-    assert len(gui.controller.getNodeMap()) == nodes_before
-    assert capsys.readouterr().out == ""
 
 
 def test_the_locator_is_built_once_and_searches_outside_the_frame_lock(make_gui, monkeypatch):

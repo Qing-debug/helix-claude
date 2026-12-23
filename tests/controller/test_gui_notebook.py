@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import test_gui_startup
-from test_gui_startup import _console, _frame
+from test_gui_startup import _frame
 
 make_gui = test_gui_startup.make_gui  # the fixture, shared (no conftest.py under tests/)
 
@@ -22,17 +22,9 @@ WM_KILLFOCUS = 0x0008  # WM_KILLFOCUS, "sent to a window immediately before it l
 SETUP_BUTTON_TEXTS = [
     "draw blue node on character",
     "draw orange node on character",
-    "clear console",
     "clear drawn nodes on minimap",
     "Load Map (Browse...)",
     "Open Map Editor",
-    "(delete or move to a separate tab on the GUI) setup agent",
-    "(delete or move to a separate tab on the GUI) used to visualise the graph",
-    "(delete or move to a separate tab on the GUI) used to add character node to graph "
-    "(node is d in just for testing purposes only)",
-    "(delete or move to a separate tab on the GUI) used to delete character node from graph "
-    "(node is hardcoded in just for testing purposes only)",
-    "(delete after done testing) used get the path to goal node",
 ]
 
 
@@ -47,18 +39,16 @@ def _descendants(widget):
 
 
 def _locked_widgets(gui) -> list:
-    """The eleven buttons spec 5.1 greys out during a run (C4): draw blue, draw orange, clear console, clear drawn
-    nodes, Load Map, Open Map Editor and the five dev buttons."""
-    return [gui.draw_blue_node_button, gui.draw_orange_node_button, gui.clear_gui_console_button,
-            gui.clear_gui_minimap_button, gui.load_map_button, gui.open_editor_button, gui.setup_agent_button,
-            gui.display_graph_button, gui.connect_character_node_button, gui.delete_node_button,
-            gui.get_path_button]
+    """The five buttons spec 5.1 greys out during a run (C4): draw blue, draw orange, clear drawn nodes, Load Map and
+    Open Map Editor. The message list's Clear is not one (DES-B7 mock-up 06)."""
+    return [gui.draw_blue_node_button, gui.draw_orange_node_button, gui.clear_gui_minimap_button, gui.load_map_button,
+            gui.open_editor_button]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="sends Windows' own focus messages to Tk's window")
 def test_focus_record_follows_windows_focus_messages(make_gui, monkeypatch):
     """Tk's real Windows path, in-process: WM_SETFOCUS and WM_KILLFOCUS sent to one of the app's own widgets (the
-    Setup tab's console) become <FocusIn>/<FocusOut>, and `focus_get()` (Tk's own record, no Windows call) follows
+    Setup tab's message list) become <FocusIn>/<FocusOut>, and `focus_get()` (Tk's own record, no Windows call) follows
     them. Nothing is shown, no focus moves on screen, no key is sent and no other window is addressed. A generated
     <FocusIn> cannot replace this: it fires the binding but leaves the record unchanged. Not covered: that Windows
     sends WM_KILLFOCUS when another program takes the keyboard (Hong's check by hand, spec 9)."""
@@ -80,7 +70,7 @@ def test_focus_record_follows_windows_focus_messages(make_gui, monkeypatch):
     send_message = ctypes.WinDLL("user32").SendMessageW
     send_message.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     send_message.restype = wintypes.LPARAM
-    hwnd = gui.gui_console.winfo_id()
+    hwnd = gui.message_list.text.winfo_id()
 
     send_message(hwnd, WM_SETFOCUS, 0, 0)
     root.update()
@@ -108,14 +98,15 @@ def test_two_tabs_setup_first(make_gui, monkeypatch):
     tabs = gui.notebook.tabs()
     assert [gui.notebook.tab(tab, "text") for tab in tabs] == ["Setup", "Route"]
     assert tabs == (str(gui.setup_tab), str(gui.route_tab_frame))
-    for widget in (gui.gui_console, gui.draw_blue_node_button, gui.character_picker, gui.minimap_status_label):
+    for widget in (gui.message_list, gui.draw_blue_node_button, gui.character_picker, gui.minimap_status_label):
         assert _is_under(widget, gui.setup_tab)
     assert sizes == ["1120x1000"]
     assert gui.isSetupTabShown()
     assert gui.route_tab is None and gui.route_tab_frame.winfo_children() == []
 
 
-def test_setup_widgets_unchanged(make_gui):
+def test_testing_buttons_are_gone(make_gui):
+    """H136: the Setup tab's buttons are these, so the five testing ones are gone."""
     gui, _, _ = make_gui(route_tab_factory=None)
 
     packed = gui.scrollable_frame.pack_slaves()
@@ -158,23 +149,38 @@ def test_run_lock_disables_exactly_these(make_gui):
     gui, _, _ = make_gui(route_tab_factory=None)
     buttons = _locked_widgets(gui)
     clickable = [w for w in _descendants(gui.setup_tab) if w.winfo_class() in ("Button", "TCombobox")]
-    assert len(buttons) == 11 and set(clickable) == {*buttons, gui.character_picker}  # none missed, none extra
+    clear = gui.message_list.clear_button
+    assert len(buttons) == 5 and set(clickable) == {*buttons, clear, gui.character_picker}  # none missed, none extra
 
     gui.setRunLocked(True)
 
-    assert [str(b.cget("state")) for b in buttons] == ["disabled"] * 11
+    assert [str(b.cget("state")) for b in buttons] == ["disabled"] * 5
     assert str(gui.character_picker.cget("state")) == "disabled"
-    assert str(gui.gui_console.cget("state")) == "normal"  # a disabled Text drops _printToGUIConsole's inserts
-    gui._printToGUIConsole("still printing")
-    assert "still printing" in _console(gui)
+    assert str(clear.cget("state")) == "normal"
+    assert str(gui.message_list.text.cget("state")) == "normal"  # a disabled Text drops the list's inserts
+    gui.note("still printing")
+    assert "still printing" in gui.message_list.text.get("1.0", "end")
     assert gui.notebook.tab(gui.setup_tab, "state") == "normal"  # H74 (Hong's answer A to RTF98-1-D1): the header stays selectable
 
     gui.setRunLocked(False)
 
-    assert [str(b.cget("state")) for b in buttons] == ["normal"] * 11
+    assert [str(b.cget("state")) for b in buttons] == ["normal"] * 5
     assert str(gui.character_picker.cget("state")) == "readonly"
-    assert str(gui.gui_console.cget("state")) == "normal"
     assert gui.notebook.tab(gui.setup_tab, "state") == "normal"
+
+
+def test_the_list_is_filled_only_while_the_setup_tab_shows_and_once_when_it_is_opened(make_gui):
+    gui, _, _ = make_gui(route_tab_factory=None)
+    shown = lambda: gui.message_list.text.get("1.0", "end")  # noqa: E731
+
+    gui.notebook.select(gui.route_tab_frame)
+    gui.note("while hidden")
+    assert "while hidden" not in shown()
+    gui.notebook.select(gui.setup_tab)
+    gui.gui.update()  # the tab change's event; the root stays withdrawn
+    assert "while hidden" in shown()
+    gui.note("while shown")
+    assert "while shown" in shown()
 
 
 def test_wheel_only_on_setup_tab(make_gui, monkeypatch):
@@ -208,6 +214,7 @@ def test_update_canvas_skips_drawing_while_live_on_route_tab(make_gui, monkeypat
     gui.notebook.select(gui.route_tab_frame)
     gui._updateCanvas()
     assert drawn == [] and gui.minimap_canvas is None  # live and the Route tab shown: no picture
+    assert gui.minimap_seen  # but a first frame came, drawn or not
     assert scheduled[-1] == (10, gui._updateCanvas)  # the 10 ms loop goes on
 
     live["now"] = False
