@@ -57,6 +57,11 @@ def numbers_used(rg: RouteGraph, stops: Sequence[Node]) -> frozenset[str]:
     used = {"walk_px_per_s"}
     for i, j in _legs(stops):
         for u, v, kind in _steps(ways, stops[i], stops[j]):
+            if kind in (EdgeKind.UP, EdgeKind.DOWN) and p.side_kind != SideKind.NONE and (
+                    u.minimap_position[0] != v.minimap_position[0]):
+                # she lines up for the move, or goes on from where it lands: a side move when a marked end stops it there
+                # (`planner._run`, rule 1). Any px counts, because she stands up to `arrive_px` beside a stop
+                used |= _SIDE_NUMBERS
             if kind == EdgeKind.UP:
                 used |= _UP_NUMBERS
             elif kind == EdgeKind.DOWN:

@@ -18,3 +18,4 @@ def test_no_way_reads_as_its_own_sentence(tmp_path, source, with_folder):
 def test_no_way_is_no_clean_end():
     """`stopText` is what the tab also writes to the console box, for a stop only."""
     assert route_tab.stopText(5, "no_way/") is None
+    assert route_tab.stopText(5, "no_way/button") is None  # Stop pressed while the map loaded

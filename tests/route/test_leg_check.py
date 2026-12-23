@@ -13,8 +13,10 @@ from src.classes.kanna_moves import KANNA_MOVES
 from src.classes.moves import NUMBER_NAMES, MoveSet, UpKind, UpMove, unsourced
 from src.controller.controller import MapleAgent
 from src.controller.node import Node
+from src.input.protocol import Key
 from src.route.leg_check import NoPath, check_legs, numbers_used
 from src.route.params import params_for, vertical_reach_px
+from src.route.planner import MoveKind, next_move
 from src.route.route_graph import EdgeKind, RouteGraph
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -178,6 +180,20 @@ def test_numbers_used_going_down(tmp_path):
     assert numbers_used(*_route(tower, CLIMBER_MOVES, Walker())) == WALK | UP
     down_too = dataclasses.replace(CLIMBER_MOVES, down_teleport_px=number(23))
     assert numbers_used(*_route(tower, down_too, Walker())) == WALK | UP | DOWN
+    assert numbers_used(*_route(tower, KANNA, Kanna())) == WALK | UP | DOWN  # straight above: nothing to line up
+
+
+@pytest.mark.parametrize("x", [27, 29])
+def test_numbers_used_beside_an_up_move(tmp_path, x):
+    """No WALK edge on the way, but up at x she lands beside the stop at the marked end, and a side move takes her to it.
+    From 29 that is so when she stood 2 px beside the lower stop, which counts as at the stop."""
+    tower = _map(tmp_path, (15, 17, "f"), (30, 17, "sfr"), (x, 36, "s"))
+    rg, stops = _route(tower, KANNA, Kanna())
+    assert check_legs(rg, stops, "Kanna") == []
+    after_up = next_move(rg, (27, 17), stops[0], np.random.default_rng(0)).unwrap().move
+    assert after_up is not None and (after_up.kind, after_up.direction) == (MoveKind.TELEPORT, Key.RIGHT)
+    assert numbers_used(rg, stops) == WALK | SIDE | UP | DOWN
+    assert numbers_used(*_route(tower, CLIMBER_MOVES, Walker())) == WALK | UP  # a class with no side move walks there
 
 
 def test_numbers_used_leaves_out_a_leg_without_a_way(tmp_path):

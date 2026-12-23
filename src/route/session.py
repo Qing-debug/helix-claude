@@ -348,12 +348,13 @@ class RunExtras(Protocol):
         ...
 
     def stop_keys(self) -> dict:
-        """Merged into `stop.json` by the cleanup's stop.json step."""
+        """Merged into `stop.json` by the cleanup's stop.json step. Also called on extras that were never prepared (a map
+        the class cannot walk ends the run before `prepare`); it must not raise, or `stop.json` is lost."""
         ...
 
     def cleanup(self, phase: Literal["after_keys", "after_logs"]) -> list[tuple[str, Callable[[], object]]]:
         """Steps for `run_cleanup`: the `"after_keys"` ones go right after release_all, the `"after_logs"` ones right
-        after the leg log. A raise is logged and adds no steps."""
+        after the leg log. A raise is logged and adds no steps. Also called on extras that were never prepared."""
         ...
 
 
