@@ -6,7 +6,7 @@ round's record.
 """
 
 import pytest
-from rune_fakes import RuneWorld, attempt_result, outcome_read
+from rune_fakes import RuneWorld, attempt_result, judged_as
 from test_trip import (FLOOR_RUNE, HANGING, IN, KEYS_1, OUT, POLL_NS, READ_1, ROPE_RUNE, ROPES, RUNE, RUNE_POS, UP_THERE,
                        WAIT_NS, O, Rig, _ff2, make, real_parts, run, sighting, tried)
 
@@ -48,7 +48,7 @@ FAIL = tried(READ_1, KEYS_1, O.FAILED)
 NO_PANEL = attempt_result(O.NO_PANEL, t_space_ns=0)
 WRONG_COUNT = attempt_result(O.BAD_READ, t_space_ns=0, read=READ_1[:3], panel_xyxy=BOX)
 IGNORED = attempt_result(O.ARROWS_IGNORED, detail="arrow keys: rejected", t_space_ns=0, read=READ_1, panel_xyxy=BOX)
-CUT = (attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True), outcome_read(O.FAILED))
+CUT = (attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True), judged_as(O.FAILED))
 
 
 @pytest.mark.parametrize("entry, outcome, is_try, interact_sent, panel_opened, answer", [

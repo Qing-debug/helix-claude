@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from rune_fakes import FakeFarm, S
+from rune_fakes import S, FakeFarm, judged_as
 from test_solve_attempt import ARRIVED, BURST_STAMPS, PANEL, REPO, SPIN_13, STATIC, STATIC_KEYS, _boxes, _rig
 from test_trip import IN, OUT, TICK_NS, O, _ff2, make, real_parts, run, zones  # noqa: F401 (a fixture)
 from test_trip_reach import ICON, NEAR, NO_PANEL, SOLVE, SPOT
@@ -197,7 +197,7 @@ def judged(monkeypatch, outcome: O = O.SOLVED) -> None:
     """The real attempt runs; what its answer did is given, because the judging has keys of its own (test_trip_judge.py)."""
     def judge(_, trip, *rest):
         trip.panel = None  # as after the real one
-        return outcome, ""
+        return judged_as(outcome)
     monkeypatch.setattr(RuneTrip, "_judge", judge)
 
 

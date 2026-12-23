@@ -6,6 +6,9 @@ The real `attempt` and the real judging run on `RuneWorld`, where what she sees 
 test_trip.py's. The numbers are written out here on purpose. On Fossil Foundry 2 the floor line goes from x 37 to 129 at
 y 60, mid-right from x 97 to 118 at y 43.
 """
+from dataclasses import replace
+
+import cv2
 import numpy as np
 import pytest
 from returns.pipeline import is_successful
@@ -21,6 +24,8 @@ from src.route.leg_log import LegOutcome
 from src.route.params import MovementParams
 from src.route.route_graph import RouteGraph
 from src.route.walker import WalkerConfig
+from src.rune_solver.harness.eval_outcome import evaluate
+from src.rune_solver.saved_frames import load_outcome_cases
 from src.rune_solver.trip import _Trip
 from src.rune_solver.trip_graph import TripMap
 
@@ -425,3 +430,46 @@ def test_class_without_teleport(rg, monkeypatch):
     assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and result.outcome is O.SOLVED
     assert world.typed == [] and {name for name, _, _ in rig.layer.calls} == {"tap", "sequence", "walk"}
     assert keys(rig, "tap") == [(Key.Y,)] * 2
+
+
+# ---- The outcome case (DES-B5a 2.8, U7a) ----
+
+@pytest.mark.parametrize("right, no_dot, outcome", [
+    (True, False, O.SOLVED), (False, False, O.FAILED), (True, True, O.UNKNOWN)])
+def test_case_replays_to_the_same_outcome(rg, monkeypatch, tmp_path, right, no_dot, outcome):
+    """The real judging is saved, loaded and judged again (`eval_outcome`): the same outcome and the same words."""
+    rig, world = world_rig(rg, monkeypatch, right=right)
+    world.no_dot = no_dot
+    rig.trip._save_dir = tmp_path
+    rec = round_1(rig, world)
+    case, = load_outcome_cases(tmp_path).unwrap()
+    assert (case.read_as, rec.outcome) == (outcome.value, outcome) and rec.detail.endswith(case.detail)
+    row, = evaluate((replace(case, expected="solved"),), world).rows  # pyright: ignore[reportArgumentType]
+    assert (row.read, row.detail) == (case.read_as, case.detail)
+    assert 1 < case.first_clear < len(case.minimaps)
+    stamps = [t_ns for _, t_ns in case.minimaps]
+    assert stamps == sorted(stamps) and stamps[case.first_clear] - stamps[case.first_clear - 1] > S  # her step
+    assert [frame[0, 0, 0] for frame, _ in case.minimaps[case.first_clear - 1:case.first_clear + 1]] == [90, 104]
+    assert set(case.dots) == {None if no_dot else (104, 57)}
+
+
+def test_a_judging_without_a_look_is_saved_too(rg, monkeypatch, tmp_path):
+    """She could not step clear: the window's pictures are there, no look is, and judged again it is UNKNOWN."""
+    rig, world = world_rig(rg, monkeypatch, gain=0.0)
+    rig.trip._save_dir = tmp_path
+    assert round_1(rig, world).outcome is O.UNKNOWN
+    case, = load_outcome_cases(tmp_path).unwrap()
+    assert case.first_clear == len(case.minimaps) > 1 and case.dots == ()
+    row, = evaluate((replace(case, expected="failed"),), world).rows  # pyright: ignore[reportArgumentType]
+    assert (row.read, row.correct) == ("unknown", False)
+
+
+def test_no_saved_picture_is_larger_than_the_panel_cut(rg, monkeypatch, tmp_path):
+    """Privacy (design 2.4): of the whole monitor only the panel's box and 40 px around it reach the disk."""
+    rig, world = world_rig(rg, monkeypatch)
+    rig.trip._save_dir = tmp_path
+    round_1(rig, world)
+    assert world.full_frame().unwrap()[0].shape == (300, 400, 3)
+    shapes = {path.name: cv2.imread(str(path)).shape for path in tmp_path.rglob("*.png")}
+    assert shapes.pop("panel_frame.png") == (100, 200, 3)  # BOX (40, 20, 160, 60) and 40 px, cut off at the screen's edge
+    assert len(shapes) > 50 and all(height <= 100 and width <= 200 for height, width, _ in shapes.values())

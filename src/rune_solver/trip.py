@@ -62,8 +62,8 @@ refused, an answer just typed), and Left and Right are walking keys and panel an
 when the trip ends `RUNE_GONE` in the wait between rounds, before the walk back and the rotation's next leg.
 DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
 the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
-its place (`_look`, `solve.judge_look`). Until B5a U7a no outcome case is saved. An answer that could not be judged
-may have solved the rune; then the interact key opens nothing, and once she steps away again, so that the watch can see
+its place (`_look`, `solve.judge_look`). With a `save_dir` the pictures it went by are saved as an outcome case (`_save`),
+whatever the judging came to. An answer that could not be judged may have solved the rune; then the interact key opens nothing, and once she steps away again, so that the watch can see
 that the rune is gone (`_Trip.unjudged`, `_look_again`).
 """
 
@@ -95,8 +95,8 @@ from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.hooks import RuneHooks
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
-from src.rune_solver.saved_frames import save_frames
-from src.rune_solver.solve import AttemptResult, Look, attempt, judge_look, rune_here, wait_outcome
+from src.rune_solver.saved_frames import save_frames, save_outcome_case
+from src.rune_solver.solve import AttemptResult, Judged, Look, attempt, judge_look, rune_here, wait_outcome
 from src.rune_solver.spawn import RuneLocator
 from src.rune_solver.spinning import SpinSolver
 from src.rune_solver.trip_graph import TripMap, TripWalker, back_node, build_trip_graph
@@ -856,8 +856,11 @@ class RuneTrip:
         # else type into it (DES-B5a 2.5).
         if res.t_panel_first_ns is not None:
             trip.panel = res.t_panel_first_ns
-        outcome, judged_text = (self._judge(trip, res, approach, walker, lap, leg) if res.outcome is None
-                                else (res.outcome, ""))
+        judged: Judged | None = None  # None: no arrow key was sent, so there is nothing to judge
+        outcome, judged_text = res.outcome, ""
+        if outcome is None:
+            judged = self._judge(trip, res, approach, walker, lap, leg)
+            outcome, judged_text = judged.outcome, judged.detail
         # A Space that did nothing on a rope (RUNE225-U05-ADJ-D1 = A): Space was sent (space_failed False) and no
         # panel came. From the read Space's stimulus came from (step 3's in-reach read, or the approach's), the
         # walker's no-op rope order toward the rune node's x (C15 step 7; C18b rule 5: `tg.node`).
@@ -882,8 +885,8 @@ class RuneTrip:
         elif trip.unjudged and outcome is AttemptOutcome.NO_PANEL and res.t_space_ns is not None:
             outcome, again_text = self._look_again(trip, approach, walker, lap, leg)
         end_ns = clock.now_ns()  # after the rope keys and the look again: the retry wait starts when they are done
-        # Step 5: the burst under save_dir; a save that failed, or was not made, is a "save: ..." text.
-        burst_dir, save_texts = self._save(trip, res)
+        # Step 5: the burst and the outcome case under save_dir; a save that failed is a "save: ..." text.
+        burst_dir, save_texts = self._save(trip, res, judged)
         detail = "; ".join(text for text in (res.detail, judged_text, *rope_texts, again_text, *save_texts) if text)
         # Step 6: the record.
         self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
@@ -1046,20 +1049,25 @@ class RuneTrip:
                 clock.sleep(max(0, next_ns - clock.now_ns()) / _NS_PER_S)
 
     def _judge(self, trip: _Trip, res: AttemptResult, approach: Approach, walker: TripWalker, lap: int,
-               leg: int) -> tuple[AttemptOutcome, str]:
-        """Did the answer `res` typed solve the rune (DES-B5a 2.5)? The outcome and its text for the record: `SOLVED`,
-        `FAILED`, `UNKNOWN`, or `STOPPED`, `LINK_DOWN`, `BAD_MINIMAP` from the way there. Its order is the point: the
+               leg: int) -> Judged:
+        """Did the answer `res` typed solve the rune (DES-B5a 2.5)? The outcome with its text for the record (`SOLVED`,
+        `FAILED`, `UNKNOWN`, or `STOPPED`, `LINK_DOWN`, `BAD_MINIMAP` from the way there), and the pictures it went by,
+        those of a judging that ended before the look too. Its order is the point: the
         window in which the game shows what the keys did, then the wait until the panel is closed, and only then a step,
         because Left and Right are panel answers too; and the look only from beside the rune, because on it she hides the
         icon after every answer. `lap` and `leg` are labels, as in `Approach.run`."""
         assert res.t_keys_done_ns is not None  # `attempt` stamps it whenever the arrow keys went out, or may have
         window = wait_outcome(self._shared, self._frames, res.t_keys_done_ns, self._clock, self._stop, self._params)
+        seen: tuple[tuple[np.ndarray, Look], ...] = ()
         if window.stopped:
-            return AttemptOutcome.STOPPED, "stopped in the outcome window"
-        if self._wait_panel_closed(trip) is not None:
-            return AttemptOutcome.STOPPED, "stopped while the rune panel was open"
-        ended = self._step_clear(trip, approach, walker, lap, leg)
-        return self._look(trip) if ended is None else ended
+            outcome, detail = AttemptOutcome.STOPPED, "stopped in the outcome window"
+        elif self._wait_panel_closed(trip) is not None:
+            outcome, detail = AttemptOutcome.STOPPED, "stopped while the rune panel was open"
+        else:
+            ended = self._step_clear(trip, approach, walker, lap, leg)
+            outcome, detail, seen = self._look(trip) if ended is None else (*ended, ())
+        return Judged(outcome, detail, window.minimaps + tuple((picture, look.t_ns) for picture, look in seen),
+                      len(window.minimaps), tuple(look.dot for _, look in seen), window.panel_frame)
 
     def _step_clear(self, trip: _Trip, approach: Approach, walker: TripWalker, lap: int,
                     leg: int) -> tuple[AttemptOutcome, str] | None:
@@ -1145,20 +1153,21 @@ class RuneTrip:
         return next((node for _, _, node in sorted(reached, key=lambda entry: entry[:2])
                      if walker.no_route(node.minimap_position) is None), None)
 
-    def _look(self, trip: _Trip) -> tuple[AttemptOutcome, str]:
+    def _look(self, trip: _Trip) -> tuple[AttemptOutcome, str, tuple[tuple[np.ndarray, Look], ...]]:
         """DES-B5a 2.5, point 4, from the moment she stands clear: every new minimap picture is a `Look`, until
         `judge_look` has an answer, or `look_limit_s` is over on this clock, which goes on when no new picture comes. The
         picture that is there at the start may be older than her step, so it is none; nor is one that cannot be
-        matched."""
+        matched. The outcome, its text, and each picture (an RGB copy) with its `Look`."""
         params = self._params
         clock = self._clock
         until_ns = clock.now_ns() + round(params.look_limit_s * _NS_PER_S)
         with self._shared.minimap_frame_lock:
             last_frame = self._shared.minimap_frame
         looks: list[Look] = []
+        pictures: list[np.ndarray] = []
         while True:
             if self._stop.is_set():
-                return AttemptOutcome.STOPPED, "stopped while looking at the rune"
+                return AttemptOutcome.STOPPED, "stopped while looking at the rune", tuple(zip(pictures, looks, strict=True))
             copy = None
             t_ns = 0
             with self._shared.minimap_frame_lock:
@@ -1170,9 +1179,10 @@ class RuneTrip:
                 if is_successful(found):
                     looks.append(Look(t_ns, None if self._dot is None else self._dot(copy),
                                       rune_here(found.unwrap(), trip.rune_pos, params.outcome_spot_px)))
+                    pictures.append(copy)
             judged = judge_look(looks, trip.rune_pos, params)
             if judged[0] is not AttemptOutcome.UNKNOWN or clock.now_ns() > until_ns:
-                return judged
+                return *judged, tuple(zip(pictures, looks, strict=True))
             clock.sleep(params.outcome_poll_s)
 
     def _look_again(self, trip: _Trip, approach: Approach, walker: TripWalker, lap: int,
@@ -1238,13 +1248,13 @@ class RuneTrip:
             return None
         return seen
 
-    def _save(self, trip: _Trip, res: AttemptResult) -> tuple[str | None, tuple[str, ...]]:
-        """C18 step 5, only with a `save_dir`: cycle `trip.n`'s burst goes in
-        `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/burst/` when the attempt took one (BGR,
-        `save_frames`; the trip number keeps a second trip of the rune, whose attempts count from 1 again, out of the
-        first one's folders: RUNE246-U23aR-D1 = A). Returns the record's `burst_dir` (None when no burst was saved) and
-        a "save: ..." text for each save that failed; the record is still written and the trip goes on. The outcome case
-        of a judged answer is not saved before B5a U7a, which gives it its new form; the text says so."""
+    def _save(self, trip: _Trip, res: AttemptResult, judged: Judged | None) -> tuple[str | None, tuple[str, ...]]:
+        """C18 step 5, only with a `save_dir`: into `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the
+        trip number keeps a second trip of the rune, whose attempts count from 1 again, out of the first one's folders:
+        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and
+        its outcome case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
+        `burst_dir` (None when no burst was saved) and a "save: ..." text for each save that failed; the record is still
+        written and the trip goes on."""
         if self._save_dir is None:
             return None, ()
         folder = self._save_dir / f"rune{trip.rune:03d}_trip{trip.trip_no:02d}_attempt{trip.n:03d}"
@@ -1256,8 +1266,18 @@ class RuneTrip:
                 burst_dir = str(saved.unwrap())
             else:
                 texts.append(f"save: {saved.failure()}")
-        if res.outcome is None:
-            texts.append("save: outcome case not saved before U7a")
+        if judged is not None:
+            case_dir = folder / "outcome"
+            if res.panel_xyxy is None or res.t_keys_done_ns is None:
+                missing = " and ".join(name for name, value in (("panel_xyxy", res.panel_xyxy),
+                                                                ("t_keys_done_ns", res.t_keys_done_ns))
+                                       if value is None)
+                texts.append(f"save: cannot save the outcome case in {case_dir}: the attempt has no {missing}")
+            else:
+                saved = save_outcome_case(case_dir, trip.rune_pos, res.panel_xyxy, res.t_keys_done_ns,
+                                          res.t_space_ns, res.t_panel_ns, judged, self._params)
+                if not is_successful(saved):
+                    texts.append(f"save: {saved.failure()}")
         return burst_dir, tuple(texts)
 
     def _record(self, trip: _Trip, start_ns: int, end_ns: int, char_pos: tuple[int, int] | None,

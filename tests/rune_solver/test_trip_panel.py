@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import pytest
-from rune_fakes import FakeArrowDetector, FakeFrames, RecordingPanelDetector, attempt_result, outcome_read
+from rune_fakes import FakeArrowDetector, FakeFrames, RecordingPanelDetector, attempt_result, judged_as
 from test_trip import (E2E_ARROWS, IN, KEYS_1, OUT, POLL_NS, READ_1, RUNE, S, O, Rig, _ff2, _icon, _ledge,
                        make, real_parts, run, sighting)
 
@@ -33,10 +33,10 @@ IGNORED = attempt_result(O.ARROWS_IGNORED, detail="arrow keys: rejected", read=R
 
 def tried(outcome: O) -> tuple:
     """A round that typed its answer, whose panel was first seen at `FIRST`."""
-    return attempt_result(read=READ_1, pressed=KEYS_1, t_panel_first_ns=FIRST), outcome_read(outcome)
+    return attempt_result(read=READ_1, pressed=KEYS_1, t_panel_first_ns=FIRST), judged_as(outcome)
 
 
-SOLVE = attempt_result(read=READ_1, pressed=KEYS_1), outcome_read(O.SOLVED)  # its panel closed long ago
+SOLVE = attempt_result(read=READ_1, pressed=KEYS_1), judged_as(O.SOLVED)  # its panel closed long ago
 
 
 @pytest.fixture(scope="module")

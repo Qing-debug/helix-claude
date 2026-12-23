@@ -8,7 +8,7 @@ that the rune is gone: `RuneRotation` starts no second trip for a rune number th
 """
 import pytest
 from returns.result import Success
-from rune_fakes import S, RuneWorld, attempt_result, outcome_read
+from rune_fakes import S, RuneWorld, attempt_result, judged_as
 from test_trip import IN, RUNE, WAIT_NS, O, Rig, _ff2, make, run, sighting
 from test_trip_judge import key_times, keys, world_rig
 
@@ -254,7 +254,7 @@ BOX_UNREAD = attempt_result(O.BAD_READ, t_space_ns=0, panel_xyxy=(100, 100, 300,
 NO_BOX = attempt_result(O.BAD_READ, t_space_ns=0)
 REFUSED = attempt_result(O.NO_PANEL, space_failed=True)
 UNCERTAIN = attempt_result(O.NO_PANEL, space_failed=True, t_space_ns=0)
-CUT = (attempt_result(arrows_cut=True), outcome_read(O.UNKNOWN))
+CUT = (attempt_result(arrows_cut=True), judged_as(O.UNKNOWN))
 
 
 @pytest.mark.parametrize("script, looks", [

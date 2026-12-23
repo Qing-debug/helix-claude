@@ -930,14 +930,15 @@ def test_9b_and_15_the_runs_one_trip_is_built_from_the_sessions_objects(sim, mon
 
 
 @pytest.mark.slow  # a subprocess (tests/CLAUDE.md, Speed)
-def test_rune_run_is_switched_off():
-    """Until B5a U7a a trip saves no outcome case, so no real run may start, whatever the arguments."""
-    done = subprocess.run([sys.executable, "-m", "src.rune_solver.run", "--map", str(FIXTURE), "--supervised"], cwd=REPO,
+def test_the_command_reaches_main():
+    """`python -m src.rune_solver.run` ends with `main`'s own code and text (here its first refusal, before anything
+    starts); it was switched off from B5a U6b to U7a."""
+    done = subprocess.run([sys.executable, "-m", "src.rune_solver.run", "--map", str(FIXTURE)], cwd=REPO,
                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
                           env={**os.environ, "HELIX_NO_ELEVATE": "1"})
     assert (done.returncode, done.stdout) == (2, "")
-    assert done.stderr == ("error: rune runs are switched off until B5a U7a, because a trip would save no outcome "
-                           "case\n")
+    assert done.stderr == ("error: the rune run sends keys to the game; run it only while you watch, with "
+                           "--supervised\n")
 
 
 def _timed_out(lap: int, leg: int, off_graph: int) -> LegRecord:
@@ -1152,7 +1153,7 @@ def test_10_one_trip_solved_mid_run_is_in_rune_trips_and_rune_sightings(sim, mon
     [(pos, read, plays)] = shown
     [rec] = _lines(sim.out / attempt_log.ATTEMPTS_FILE)
     assert rec["outcome"] == "solved"
-    assert "rune 1 attempt 1: solved" in capsys.readouterr().out  # B5a U7a: the whole line again, without "save: ..."
+    assert "rune 1 attempt 1: solved" in capsys.readouterr().out.splitlines()  # no "save: ...": the case was saved
     pairs = [(leg["lap"], leg["leg"]) for leg in _lines(sim.out / "legs.jsonl")]
     assert pairs[pairs.index((1, 2)) + 1] == (1, 3)
     stop_json = _json(sim.out / "stop.json")

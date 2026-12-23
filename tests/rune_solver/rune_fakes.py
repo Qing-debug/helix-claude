@@ -6,7 +6,7 @@ U16) added `FakeWalker`, `ScriptedPositions` and `SpyLayer`; C21 (the screen cap
 `FakeFrames`; C16 (the solve attempt, build unit U17) gave `FakeFrames` its `burst` and added `FakePanelDetector`,
 `FakeArrowDetector` and `FakeSpin`; C17 (the outcome read, build unit U19) added `TimedShared` and
 `RecordingPanelDetector`; C18 (the rune trip, build unit U22) added `FakeWatch`, `ScriptedAttempts` (with the
-`attempt_result` and `outcome_read` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
+`attempt_result` and `judged_as` builders) and `FailingSink`; C18b (the trip graph, build piece B2) gave
 `FakeWalker` its `tg` and scripted `no_route`, and added `ff2_trip_map`; C20 (the rune run, build unit U28) gave
 `FakeWatch` its `start` and `stop`; DES-B5a's U5 (the farm's hooks) added `FakeFarm` and gave `ScriptedAttempts.attempt`
 the three keywords of the hooks; U6a (the wait for a closed panel) gave `attempt_result` its `t_panel_first_ns`;
@@ -27,7 +27,7 @@ from src.route.walker import WalkerConfig
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.hooks import RuneHooks
-from src.rune_solver.solve import AttemptResult, OutcomeRead
+from src.rune_solver.solve import AttemptResult, Judged
 from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip_graph import TripMap
 
@@ -436,7 +436,7 @@ LONG_AGO_NS = -60 * S  # a panel first seen then has closed by itself long befor
 
 def attempt_result(outcome: AttemptOutcome | None = None, **fields) -> AttemptResult:
     """An `AttemptResult`: with outcome None, an attempt that sent four arrow keys (`read` and `pressed`
-    `SENT_KEYS`, a panel box, the clock fields 0, as C17's `read_outcome` needs); with an outcome, one that ended with
+    `SENT_KEYS`, a panel box, the clock fields 0, as the judging needs); with an outcome, one that ended with
     it and sent no arrow key. `fields` replace any field. A result with a panel box has a `t_panel_first_ns`, as a real
     one; left out, it is `LONG_AGO_NS`, so a trip knows of a panel and need not wait for it to close (U6a)."""
     sent = outcome is None
@@ -451,12 +451,9 @@ def attempt_result(outcome: AttemptOutcome | None = None, **fields) -> AttemptRe
     return AttemptResult(**values)
 
 
-def outcome_read(outcome: AttemptOutcome, detail: str = "", **fields) -> OutcomeRead:
-    """An `OutcomeRead` with `outcome` and `detail`, nothing looked at; `fields` replace any other field."""
-    values: dict = dict(outcome=outcome, detail=detail, looks=0, absent_run=0, panel_gone=None, minimaps=(),
-                        panel_frame=None, t_end_ns=0)
-    values.update(fields)
-    return OutcomeRead(**values)
+def judged_as(outcome: AttemptOutcome, detail: str = "", **fields) -> Judged:
+    """A `Judged` with `outcome` and `detail` that went by no picture; `fields` replace any other field."""
+    return Judged(outcome, detail, **fields)
 
 
 _READ_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.FAILED, AttemptOutcome.UNKNOWN})
@@ -466,12 +463,12 @@ class ScriptedAttempts:
     """Stand-ins for `solve.attempt` and `RuneTrip._judge`; `install(monkeypatch, module)` puts them into `module`, which
     is `src.rune_solver.trip`. Attempt call k uses `script[k]` (the last entry again):
     - an `AttemptOutcome` is shorthand: SOLVED, FAILED or UNKNOWN is an attempt that sent its keys
-      (`attempt_result()`) and an outcome read of that outcome (`outcome_read`); any other outcome is an attempt that
-      ended with it (`attempt_result(outcome)`), with no outcome read; NO_PANEL and BAD_READ sent the interact key,
+      (`attempt_result()`) and a judging of that outcome (`judged_as`); any other outcome is an attempt that
+      ended with it (`attempt_result(outcome)`), with no judging; NO_PANEL and BAD_READ sent the interact key,
       and BAD_READ has a panel box;
-    - an `AttemptResult` is returned as it is, with no outcome read;
-    - an `(AttemptResult, OutcomeRead)` pair gives both.
-    The judging gives the current entry's outcome and detail, and fails the test (AssertionError) when it has none. As
+    - an `AttemptResult` is returned as it is, with no judging;
+    - an `(AttemptResult, Judged)` pair gives both.
+    The judging gives the current entry's `Judged`, and fails the test (AssertionError) when it has none. As
     after the real one, no panel is known to be open then, unless a stop came. `RuneTrip._look_again` finds nothing and
     presses nothing (`NO_PANEL`), so a script may have NO_PANEL after UNKNOWN.
     Each call appends its arguments, a dict by parameter name, to `attempts` / `outcomes` and, with a clock, the
@@ -494,7 +491,7 @@ class ScriptedAttempts:
     def _entry(entry) -> tuple:
         if isinstance(entry, AttemptOutcome):
             if entry in _READ_BACK:
-                return attempt_result(), outcome_read(entry)
+                return attempt_result(), judged_as(entry)
             if entry is AttemptOutcome.NO_PANEL:
                 return attempt_result(entry, t_space_ns=0), None
             if entry is AttemptOutcome.BAD_READ:
@@ -529,13 +526,13 @@ class ScriptedAttempts:
         if self._clock is not None:
             self.outcome_times.append(self._clock.now)
         assert self._current is not None and self._current[1] is not None, \
-            "judged after an attempt that scripted no outcome read"
+            "judged after an attempt that scripted no judging"
         if self.on_outcome is not None:
             self.on_outcome(len(self.outcomes))
         read = self._current[1]
         if read.outcome is not AttemptOutcome.STOPPED:
             trip.panel = None
-        return read.outcome, read.detail
+        return read
 
 
 class FakeFarm:
@@ -676,7 +673,7 @@ class RuneWorld:
             x, y = self.foot[0], self.foot[1] - 3
             hidden = (max(abs(x - self.icon[0]), abs(y - self.icon[1])) <= 5 or self._in(self.pet)
                       or self._gone())
-            self._frame = np.array([[[x, y, not hidden]]])
+            self._frame = np.array([[[x, y, not hidden]]], np.uint8)
         return self._frame
 
     def locate_all(self, minimap_rgb):
@@ -689,7 +686,7 @@ class RuneWorld:
         self.clock.sleep(0.01)
         self.grabs += 1
         shown = self._in(self.panel) and self.grabs not in self.missed
-        return Success((np.full((100, 200, 3), shown, np.uint8), self.clock.now))
+        return Success((np.full((300, 400, 3), shown, np.uint8), self.clock.now))
 
     def find(self, frame_bgr):
         return Success(self.BOX if frame_bgr.any() else None)

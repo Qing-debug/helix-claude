@@ -1,7 +1,7 @@
 """The rune solver's tunable numbers (plan contract R7, `RuneParams`; plan task C15, build unit U15).
 
 Every field that the plan calls a guess is marked "unverified" or "guess" here and is measured in the supervised
-session (C22). C17 (build unit U19) added `outcome_poll_s` and `outcome_spot_px`, which `solve.read_outcome` reads.
+session (C22). `OUTCOME_READ_FIELDS` names the ones an answer is judged with.
 """
 
 from dataclasses import dataclass
@@ -32,9 +32,9 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     bad_minimap_stop_s: float = BAD_PICTURE_STOP_S  # H150, H152 (Hong): how long in a row the minimap picture may
     #   be bad (not updating, or the character's dot not found) in the walk to a rune before the approach ends the
     #   run (BAD_MINIMAP); the walker's constant, so the 10 s lives in one place (BADPIC235 PLANR m5)
-    outcome_poll_s: float = 0.02  # piece 3c: minimap poll period in C17's outcome window (repeats are dropped)
+    outcome_poll_s: float = 0.02  # piece 3c: minimap poll period in the outcome window and in the look (repeats are dropped)
     outcome_spot_px: int = 4  # piece 3c: a match farther than this (either axis) from the rune is another
-    #   icon in C17's outcome read (RuneWatch's moved_px default)
+    #   icon when an answer is judged (RuneWatch's moved_px default)
     clear_px: int = 9  # DES-B5a 2.5: how far her dot must be from the rune icon's centre, on x or on y, before a picture
     #   without the icon says that the rune is gone: nearer, the dot hides the icon. The watch has the same 9 of its own
     step_px: int = 14  # how far from the icon she steps to look at it: `clear_px` and 1.5 times the 3 px by which short
@@ -45,7 +45,8 @@ class RuneParams:  # N3PC67-D4 → A: no deadline logic; "unverified" fields are
     panel_life_s: float = 10.5  # after its first picture a panel counts as closed: the game closes it after 10 s, and
     #   half a second to spare. Below 10 s she could walk into a panel that is still open
 
-# The `RuneParams` fields `solve.read_outcome` reads (the outcome reader's settings), in the class's order. A saved
-# outcome case records them (`saved_frames`, `case.json`'s `read_params`, M1254A) so a replay can use the ones its
-# trip used.
-OUTCOME_READ_FIELDS = ("outcome_window_s", "gone_frames", "outcome_poll_s", "outcome_spot_px")
+# The `RuneParams` fields an answer is judged with (`solve.wait_outcome`, `RuneTrip._look`, `solve.judge_look`), in the
+# class's order. A saved outcome case records them (`saved_frames`, `case.json`'s `read_params`, M1254A), so a replay
+# judges with the numbers its trip had. A new name here changes the case's format.
+OUTCOME_READ_FIELDS = ("outcome_window_s", "gone_frames", "outcome_poll_s", "outcome_spot_px", "clear_px", "clear_look_s",
+                       "look_limit_s")

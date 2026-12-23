@@ -551,5 +551,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    print("error: rune runs are switched off until B5a U7a, because a trip would save no outcome case", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(main())
