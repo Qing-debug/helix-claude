@@ -96,15 +96,16 @@ class RawSource(Protocol):                      # open, next, name, close: only 
     def close(self) -> None                     # RIDEV_REMOVE, DestroyWindow
     def wake(self) -> None                      # any thread: PostThreadMessageW(WM_QUIT)
 ```
-`WindowsRawSource.next`: `MsgWaitForMultipleObjects(0, NULL, FALSE, ms, QS_ALLINPUT = 0x04FF)`, then `PeekMessageW(PM_REMOVE)` until empty, each message also to `DispatchMessageW`, so Windows can free the input data. No window procedure in Python: the messages are read from the queue, and `Static` has its own.
+`WindowsRawSource.next`: `MsgWaitForMultipleObjectsEx(0, NULL, ms, QS_ALLINPUT = 0x04FF, MWMO_INPUTAVAILABLE)`, then `PeekMessageW(PM_REMOVE)` up to the first input or until empty (a moving mouse can fill the queue faster than it is emptied, and nobody would hear of it before the mouse rests; the flag makes the next wait return at once when messages are left), each message also to `DispatchMessageW`, so Windows can free the input data. No window procedure in Python: the messages are read from the queue, and `Static` has its own.
 
 **Thread `human-input`** (daemon):
 ```
 open(); ready event
-loop: events = source.next(0.25)                    # None → close, end
+loop: events = source.next(0.25)                    # None → close, end; None without `stop` → an exception, so WATCH_DEAD
       safety.beat("human-input") at most every 0.2 s and at least every 0.25 s + one batch
       arrival → names[device] = name(device) or ""; is_board(names[device]) → board_seen.set();  removal → names.pop(device)     # Windows may give a handle out again
-      input: n = names.get(device), else look it up now.  is_board(n) and what == "keyboard" → _board_events += 1, F12 or not.  f12 → skip.  not is_board(n) → safety.report(HUMAN_INPUT, sentence)
+      board off Windows' list = a removal of a name that passes is_board, and no other handle has that same name (else the board is back already under a new number); it ends when the board's name comes again
+      input: n = names.get(device), else look it up now.  is_board(n) and what == "keyboard" → _board_events += 1, F12 or not.  n is empty, the board is off Windows' list, and what is "keyboard" or "media" → nobody's (the board's last keys: Windows says "removed" before it hands them over; the run ends by the link).  f12 → skip.  not is_board(n) → safety.report(HUMAN_INPUT, sentence)
 any exception → safety.hold(WATCH_DEAD, "The watch for a person at the PC stopped working."); then log(f"{type(exc).__name__}: {exc}", True) in a suppress(Exception); close; end
 ```
 - `_board_events` is a plain number that only this thread changes. It shows that the watch hears: its silence alone would look the same for "nobody is there" and for "raw input does not arrive". With the game in front only the board can show it, because no software input is made while the game is open (H169).
@@ -112,7 +113,7 @@ any exception → safety.hold(WATCH_DEAD, "The watch for a person at the PC stop
 - From the touch to `RunSession.stop` there is one thread switch: under 20 ms expected, bound 0.2 s (phase 1 gate) up to "all keys up on the board", measured in M1.
 - A mouse with 1000 events a second: about 20 µs each in Python, 2 % of one core, and only until the run has ended.
 
-**`start()`**: (1) start the thread, wait up to 2 s for `open`; (2) wait up to 3 s for the event `board_seen`, which human-input sets when a name passes `is_board` (route-run never walks through `names` itself: Python raises when a dict changes size meanwhile): `BleLink.connect` may return before Windows has listed the keyboard. A failure of either: stop the thread, `safety.hold(WATCH_DEAD, text)`, return `Failure(text)`. Here too, as in the thread, the hold comes before any `log` call and `log` is called in a `suppress(Exception)`: a log that raises, or waits, must not lose the hold (stop first, log second). Texts: `Windows did not let Helix watch the mouse and keyboard.` (Windows' error number goes to `log`); `Windows does not list the Helix board as a keyboard under its own name. Pair it again.`
+**`start()`**, once per watch: a second `start` is refused (`hold(WATCH_DEAD)`, `Failure`), because the events of the first are spent. (1) start the thread, wait up to 2 s for `open`; (2) wait up to 3 s for the event `board_seen`, which human-input sets when a name passes `is_board` (route-run never walks through `names` itself: Python raises when a dict changes size meanwhile): `BleLink.connect` may return before Windows has listed the keyboard. A failure of either: stop the thread, `safety.hold(WATCH_DEAD, text)`, return `Failure(text)`. Here too, as in the thread, the hold comes before any `log` call and `log` is called in a `suppress(Exception)`: a log that raises, or waits, must not lose the hold (stop first, log second). Texts: `Windows did not let Helix watch the mouse and keyboard.` (Windows' error number goes to `log`); `Windows does not list the Helix board as a keyboard under its own name. Pair it again.`
 
 **`idle_seconds()`**: `GetLastInputInfo` and `GetTickCount`, `((now - dwTime) & 0xFFFFFFFF) / 1000` (*run*: 32.0, six seconds later 38.03). The board's keys reset it. **Consequence:** the next unattended start is possible 10 minutes after the last key of the run before. Nothing shortens that: between two runs nobody of ours watches for a person, and this figure cannot tell whose key it was.
 
@@ -390,7 +391,7 @@ Nothing here names a class, a skill or a map. The proof uses walking, which ever
 | `runtime._install_hook` | Swallows F12 with a low-level hook on the thread `stop-hook`. The watch has a thread of its own; two message loops on one thread would starve each other |
 | `ctypes.WinDLL("user32")` | Every call gives a new object with its own `argtypes`. Set all of them for handles (`HWND`, `HANDLE`, `LPARAM`): without them 64-bit handles are cut |
 | `WM_INPUT` | `DispatchMessageW` is needed after reading, or Windows does not free the data. The data is gone afterwards: read first |
-| `tests/test_anti_cheat_names.py` | Bans 15 names under `src/` and `tools/`, comments included. `GetRawInputDeviceInfoW`, `CreateWindowExW`, `GetLastInputInfo`, `MsgWaitForMultipleObjects` are not among them. Do not look a window class up by its name, and do not use Tk's or Windows' question for the active window in `focus_check.py`: `<FocusIn>` is enough |
+| `tests/test_anti_cheat_names.py` | Bans 15 names under `src/` and `tools/`, comments included. `GetRawInputDeviceInfoW`, `CreateWindowExW`, `GetLastInputInfo`, `MsgWaitForMultipleObjectsEx` are not among them. Do not look a window class up by its name, and do not use Tk's or Windows' question for the active window in `focus_check.py`: `<FocusIn>` is enough |
 | `src/input/harness/soak.py` | Imports the listener, which holds the question for the front window. `focus_check.py` imports `soak` inside `windows` and `pass` only, after the arguments; `src/farm/` outside `measure/` never does (test: scan imports) |
 | `ImageGrab` | Its size depends on whether the process is DPI-aware (*run*: 5760x2160 for both monitors). Fine for looking, not for coordinates |
 | Git Bash | Turns `/query` of `powercfg` into a path; `subprocess.run([...])` does not |
