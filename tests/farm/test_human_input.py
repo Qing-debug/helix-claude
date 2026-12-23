@@ -144,6 +144,28 @@ def test_who_counts_as_a_person(name, what, f12, sentence, counted):
         assert watch.board_events() == counted
 
 
+def test_the_last_keys_of_a_board_that_left_are_nobody():
+    """The link broke: Windows says "removed" first and hands over the board's last keys after it, without a name. A run
+    that ended with "somebody used this PC" for it could start again by itself."""
+    names: dict[int, str | None] = {1: BOARD}
+    key, no_name = RawEvent("input", 1, "keyboard"), RawEvent("input", 0, "mouse")
+
+    def link_breaks() -> Iterator[list[RawEvent]]:
+        yield HERE
+        del names[1]
+        yield [RawEvent("removal", 1), key, RawEvent("input", 0, "keyboard")]
+        yield [no_name]  # the board has no mouse
+        names[7] = USB_KEYBOARD
+        yield [RawEvent("input", 7, "keyboard")]
+        names[2] = BOARD
+        yield [RawEvent("arrival", 2), RawEvent("input", 0, "keyboard")]
+        names[3] = BOARD  # back under a new number before Windows says that the old one is gone
+        yield [RawEvent("arrival", 3), RawEvent("removal", 2), RawEvent("input", 0, "keyboard")]
+
+    _, monitor = hear(Script(link_breaks(), names))
+    assert monitor.said == [touched(UNNAMED), touched(KEYBOARD), touched(UNNAMED), touched(UNNAMED)]
+
+
 def test_devices_that_come_and_go_keep_their_names_apart():
     """300 made-up histories of plugging, unplugging and typing, where Windows gives the numbers 2 to 4 out again and does
     not always announce a device. A touch counts for the device that has the number at that moment."""
@@ -293,6 +315,27 @@ def test_start_says_at_once_when_the_watch_breaks_before_the_board_is_there():
     assert monitor.said[0] == held(STOPPED) and held(NO_BOARD) not in monitor.said
 
 
+def test_an_end_nobody_asked_for_is_a_dead_watch():
+    source = Script([HERE])
+    watch, monitor = watch_on(source)
+    assert is_successful(watch.start())
+    source.wake()  # not `stop`: the number of an ended thread, used by other code of the program
+    deadline = time.monotonic() + WAIT_S
+    while not monitor.said and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert monitor.said[0] == held(STOPPED)
+    watch.stop()
+
+
+def test_a_second_start_is_refused():
+    """The events of the first start are spent: a second one would say Success and hear nothing."""
+    source = Script([HERE])
+    watch, monitor = hear(source)
+    assert watch.start().failure() == STOPPED
+    assert monitor.said[0] == held(STOPPED) and [line[0] for line in monitor.said[1:]] == ["log"]
+    assert source.closed == 1 and no_thread_left()
+
+
 def test_stop_without_start():
     watch, monitor = watch_on(Script([]))
     watch.stop()
@@ -313,7 +356,7 @@ class Windows:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         real = human_input._user32
-        self.MsgWaitForMultipleObjects = real.MsgWaitForMultipleObjects
+        self.MsgWaitForMultipleObjectsEx = real.MsgWaitForMultipleObjectsEx
         self.PeekMessageW = real.PeekMessageW
         self.DispatchMessageW = real.DispatchMessageW
         self.real_post = real.PostThreadMessageW
@@ -388,7 +431,11 @@ def test_messages_become_events(monkeypatch):
     windows.post(WM_DEVICE, 1, -5)  # the same number as in input 107
     for number in range(101, 108):  # Windows does not know 106
         windows.post(WM_INPUT, 1, number)
-    assert source.next(5.0) == [
+    got: list[RawEvent] = []
+    while batch := source.next(0.01):
+        assert [event.kind for event in batch].count("input") <= 1  # else a mouse that never rests is never reported
+        got += batch
+    assert got == [
         RawEvent("arrival", 8), RawEvent("removal", 8), RawEvent("arrival", 2**64 - 5),
         RawEvent("input", 7, "mouse"), RawEvent("input", 8, "keyboard"), RawEvent("input", 8, "keyboard", f12=True),
         RawEvent("input", 9, "media"), RawEvent("input", 0, "mouse"), RawEvent("input", 0),

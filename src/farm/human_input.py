@@ -39,6 +39,7 @@ _NOT_THE_BOARD = "Something that is not the Helix board gave input to this PC."
 _NOT_ALLOWED = "Windows did not let Helix watch the mouse and keyboard."
 _NO_BOARD = "Windows does not list the Helix board as a keyboard under its own name. Pair it again."
 _STOPPED = "The watch for a person at the PC stopped working."
+_TWICE = "HumanInputWatch.start was called a second time; a watch hears one run, build a new one."
 _HANGS = f"The watch for a person at the PC did not end within {END_S:g} s."
 
 _BLE_KEYBOARD = "{00001812-0000-1000-8000-00805f9b34fb}"  # the Bluetooth service "human interface device"
@@ -74,7 +75,7 @@ class RawSource(Protocol):
         ...
 
     def next(self, timeout_s: float) -> list[RawEvent] | None:
-        """Waits up to `timeout_s` for events; None = `wake` was called."""
+        """Waits up to `timeout_s` for events and returns at the first input; None = `wake` was called."""
         ...
 
     def name(self, device: int) -> str | None:
@@ -106,6 +107,7 @@ _RIDI_DEVICENAME = 0x20000007
 _FAILED = 0xFFFFFFFF  # (UINT)-1 of the raw input functions, and WAIT_FAILED
 _PM_REMOVE = 0x0001
 _QS_ALLINPUT = 0x04FF
+_MWMO_INPUTAVAILABLE = 0x0004  # do not wait when something is still in the queue
 _VK_F12 = 0x7B
 
 _WATCHED = ((1, 6), (1, 2), (12, 1))  # usage page and usage: keyboards, mice (touchpads too), media keys
@@ -147,9 +149,9 @@ _user32.GetRawInputData.restype = wintypes.UINT
 _user32.GetRawInputDeviceInfoW.argtypes = [
     wintypes.HANDLE, wintypes.UINT, wintypes.LPVOID, ctypes.POINTER(wintypes.UINT)]
 _user32.GetRawInputDeviceInfoW.restype = wintypes.UINT
-_user32.MsgWaitForMultipleObjects.argtypes = [
-    wintypes.DWORD, wintypes.LPVOID, wintypes.BOOL, wintypes.DWORD, wintypes.DWORD]
-_user32.MsgWaitForMultipleObjects.restype = wintypes.DWORD
+_user32.MsgWaitForMultipleObjectsEx.argtypes = [
+    wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
+_user32.MsgWaitForMultipleObjectsEx.restype = wintypes.DWORD
 _user32.PeekMessageW.argtypes = [
     ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
 _user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
@@ -184,16 +186,20 @@ class WindowsRawSource:
             self._thread_id = threading.get_native_id()
 
     def next(self, timeout_s: float) -> list[RawEvent] | None:
-        if _user32.MsgWaitForMultipleObjects(0, None, False, int(timeout_s * 1000), _QS_ALLINPUT) == _FAILED:
-            raise _refused("MsgWaitForMultipleObjects")
+        if _user32.MsgWaitForMultipleObjectsEx(0, None, int(timeout_s * 1000), _QS_ALLINPUT,
+                                               _MWMO_INPUTAVAILABLE) == _FAILED:
+            raise _refused("MsgWaitForMultipleObjectsEx")
         events: list[RawEvent] = []
         message = wintypes.MSG()
-        # Until the queue is empty: the next wait does not see what was left in it.
-        while _user32.PeekMessageW(ctypes.byref(message), None, 0, 0, _PM_REMOVE):
+        # Up to the first input, not until the queue is empty: each call here may wait 5 ms for a busy Python thread, so a
+        # moving mouse can fill the queue faster than it is emptied, and nobody would hear of it before the mouse rests.
+        heard = False
+        while not heard and _user32.PeekMessageW(ctypes.byref(message), None, 0, 0, _PM_REMOVE):
             if message.message == _WM_QUIT:
                 return None
             if message.message == _WM_INPUT:
                 events.append(self._read(message.lParam))
+                heard = True
             elif message.message == _WM_INPUT_DEVICE_CHANGE:
                 device = ctypes.c_size_t(message.lParam).value  # as in the header, where a handle has no sign
                 events.append(RawEvent("arrival" if message.wParam == _GIDC_ARRIVAL else "removal", device))
@@ -279,13 +285,18 @@ class HumanInputWatch:
         self._open_error: Exception | None = None
         self._board_seen = threading.Event()  # or the thread died: `_died`
         self._died = False
+        self._started = False
         self._stopping = threading.Event()
         self._names: dict[int, str] = {}  # only on human-input
+        self._board_left = False  # only on human-input: Windows has taken the board off its list
         self._board_events = 0  # only human-input writes it
 
     def start(self) -> Result[None, str]:
         """Once, after the board has connected. Waits at most 5 s until Windows lists the board, normally under 0.1 s. A
         Failure has already told the monitor (`WATCH_DEAD`), so the run cannot start."""
+        if self._started:  # the events of the first start are spent: it would say Success and hear nothing
+            return self._refuse(_STOPPED, _TWICE)
+        self._started = True
         self._thread = threading.Thread(target=self._run, name="human-input", daemon=True)
         self._thread.start()
         if not self._opened.wait(OPEN_S):
@@ -354,7 +365,9 @@ class HumanInputWatch:
         while not self._stopping.is_set():
             events = self._source.next(NEXT_S)
             if events is None:
-                return
+                if self._stopping.is_set():
+                    return
+                raise RuntimeError("somebody else ended the message queue")
             for event in events:  # before the beat, which looks at the disk
                 self._take(event)
             now = _monotonic()
@@ -366,12 +379,16 @@ class HumanInputWatch:
         if event.kind == "arrival":
             self._learn(event.device)
         elif event.kind == "removal":
-            self._names.pop(event.device, None)  # Windows may give the number to another device
+            name = self._names.pop(event.device, "")  # Windows may give the number to another device
+            if is_board(name) and name not in self._names.values():  # else it is back already, under a new number
+                self._board_left = True
         else:
             name = self._names.get(event.device) or self._learn(event.device)
             if is_board(name):
                 if event.what == "keyboard":
                     self._board_events += 1
+            elif not name and self._board_left and event.what in ("keyboard", "media"):
+                pass  # the board's last keys: Windows says "removed" before it hands them over. The run ends by the link.
             elif not event.f12:
                 self._safety.report(StopCause.HUMAN_INPUT, _NOT_THE_BOARD if not name or event.what is None
                                     else f"Someone used the {_SPOKEN[event.what]} of this PC.")
@@ -379,6 +396,7 @@ class HumanInputWatch:
     def _learn(self, device: int) -> str:
         name = self._names[device] = self._source.name(device) or ""
         if is_board(name):
+            self._board_left = False
             self._board_seen.set()
         return name
 
