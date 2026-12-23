@@ -353,7 +353,7 @@ def test_link_still_reads_a_drop_as_before():
 
 def _press(first: Key, second: Key) -> list[Step]:
     """`first` down, then `second` joins it, then both up: the two keys' first downs are in that order."""
-    return [Step(10, first), Step(10, first | second), Step(10, Key(0))]
+    return [Step(10, first), Step(10, first | second), Step(10, first), Step(10, Key(0))]
 
 
 @pytest.mark.parametrize("steps, kind", [

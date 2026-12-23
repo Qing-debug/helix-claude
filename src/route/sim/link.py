@@ -22,18 +22,22 @@ Where the plan is silent: a play that fails from `fail_next` advances no time an
 `release_all` share one seq counter (as `BleLink` does); a read draws one `rng.random()` every call, even with
 `miss_p = 0`; a read rounds with Python's `round()`, so a half goes to the even integer (42.5 reads as 42), and
 subtracts the dot offset after rounding, so that adding it back gives exactly the plain rounded y; two keys
-that go down at the same tick are ordered by their step order, as the board applies them; a key never released counts
-as released at the schedule's end.
+that go down at the same tick are ordered by their step order, as the board applies them; a schedule `BleLink` does not
+send (`validate_schedule`) gets the same `Failure` here, and no time passes.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
+from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.input.link import InputError, SendReport
-from src.input.protocol import Accepted, Done, DoneStatus, Key, MoveKeys, Step, key_name, transitions
+from src.input.protocol import (
+    MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, Accepted, Done, DoneStatus, Key, MoveKeys, Step, key_name, transitions,
+    validate_schedule,
+)
 from src.route.position import foot_from_dot
 from src.route.sim.world import SimParams, SimWorld
 
@@ -67,7 +71,7 @@ class SimClock:
 @dataclass(frozen=True)
 class _Press:
     """One press of one key. `down_at` and `up_at` number the schedule's key changes (one per step), so that they order
-    two changes at one tick; a key never lifted has the schedule's end in `up_100us` and `up_at`."""
+    two changes at one tick."""
     key: Key
     down_100us: int
     down_at: int
@@ -76,15 +80,13 @@ class _Press:
 
 
 def _presses(steps: Sequence[Step]) -> list[_Press]:
-    """The presses of a schedule, in the order their keys go down."""
-    total = sum(step.delta_100us for step in steps)
-    changes = transitions(steps)
+    """The presses of a valid schedule, in the order their keys go down."""
     presses: list[_Press] = []
     held: dict[Key, int] = {}  # key -> index of its press that is not lifted yet
-    for at, (t, key, is_down) in enumerate(changes):
+    for at, (t, key, is_down) in enumerate(transitions(steps)):
         if is_down:
             held[key] = len(presses)
-            presses.append(_Press(key, t, at, total, len(changes)))
+            presses.append(_Press(key, t, at, t, at))  # its up is filled in below
         else:
             index = held.pop(key)
             presses[index] = replace(presses[index], up_100us=t, up_at=at)
@@ -113,11 +115,16 @@ class SimLink:
         self.plays += 1
         if self.fail_next:
             return Failure(self.fail_next.pop(0))
+        deltas = [step.delta_100us for step in steps]  # `BleLink._play`'s two checks, in its order
+        if len(steps) > MAX_STEPS or sum(deltas) > MAX_TOTAL_DELTA or any(d > MAX_STEP_DELTA for d in deltas):
+            return Failure(InputError.TOO_LONG)
+        if not is_successful(validate_schedule(steps)):
+            return Failure(InputError.REJECTED)
         seq = self._next_seq()
         sent_ns = self.clock.now_ns()
         self.clock.advance(round(self.params.link_latency_s * 1e9))
         written_ns = self.clock.now_ns()
-        self.clock.advance(sum(step.delta_100us for step in steps) * _NS_PER_100US)
+        self.clock.advance(sum(deltas) * _NS_PER_100US)
         t_end = self.clock.now_ns()
         self._apply(_presses(steps), t_end)
         return Success(SendReport(seq, sent_ns, written_ns, written_ns, t_end, Accepted(seq, 0),

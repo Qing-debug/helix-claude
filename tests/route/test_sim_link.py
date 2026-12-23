@@ -133,26 +133,37 @@ def test_schedules_without_a_class_key_that_are_no_move_are_nothing(terrain):
 
 def test_same_tick_chord_is_ordered_by_step_order(terrain):
     world, link = _hand_built_link(terrain, (101, 24))
-    link.play([Step(0, Key.DOWN), Step(0, Key.DOWN | Key.E), Step(500, Key(0))])
+    link.play([Step(0, Key.DOWN), Step(0, Key.DOWN | Key.E), Step(500, Key.DOWN), Step(0, Key(0))])
     assert world.effects[-1].kind == "teleport"
     world2, link2 = _hand_built_link(terrain, (101, 24))
     with pytest.raises(UnknownMove, match="keys E, DOWN$"):
-        link2.play([Step(0, Key.E), Step(0, Key.DOWN | Key.E), Step(500, Key(0))])
+        link2.play([Step(0, Key.E), Step(0, Key.DOWN | Key.E), Step(500, Key.DOWN), Step(0, Key(0))])
     assert world2.effects == []
 
 
-def test_arrow_never_released_counts_as_released_at_the_end(terrain):
+def test_a_walk_is_as_long_as_its_arrow_is_held(terrain):
     world, link = _hand_built_link(terrain, (82, 60))
-    result = link.play([Step(0, Key.RIGHT), Step(1000, Key.RIGHT)])
-    assert is_successful(result), result
-    assert world.effects[-1].kind == "walk"
-    assert world.pos[0] - 82 == pytest.approx(0.1 * SimParams().walk_px_per_s)
+    link.play(_toggle(Key.RIGHT, Key.RIGHT))  # down at 10 ms, up at 20 ms
+    assert world.pos[0] - 82 == pytest.approx(0.01 * SimParams().walk_px_per_s)
 
 
-def test_arrow_never_released_is_still_down_when_the_teleport_key_goes_down(terrain):
-    world, link = _hand_built_link(terrain, (101, 24))
-    link.play(_toggle(Key.DOWN, Key.E, Key.E))
-    assert [e.kind for e in world.effects] == ["teleport"]
+@pytest.mark.parametrize("steps, error", [
+    ([], InputError.REJECTED),
+    (_toggle(Key.DOWN, Key.E, Key.E), InputError.REJECTED),  # the arrow is never lifted
+    ([Step(0, Key.DOWN | Key.E), Step(900, Key.DOWN), Step(100, Key(0))], InputError.REJECTED),  # two keys in one step
+    # An air jump whose second press begins before the first ends: its presses would read as a `jump_off`.
+    ([Step(0, Key.RIGHT), Step(250, Key.RIGHT | Key.ALT), Step(600, Key.RIGHT | Key.ALT), Step(500, Key.RIGHT),
+      Step(400, Key.RIGHT), Step(100, Key(0))], InputError.REJECTED),
+    ([Step(0, Key.RIGHT), Step(65_536, Key(0))], InputError.TOO_LONG),
+    ([Step(40_000, Key.F1 if n % 2 == 0 else Key(0)) for n in range(4)], InputError.TOO_LONG),
+    (_toggle(*[Key.F1] * 18), InputError.TOO_LONG),
+], ids=["empty", "never_lifted", "two_keys_in_a_step", "overlapping_air_jump", "long_step", "long_total", "18_steps"])
+def test_a_schedule_the_real_link_does_not_send_is_a_failure(terrain, steps, error):
+    others = _Others()
+    world, link = _hand_built_link(terrain, (101, 24), on_other=others)
+    before = link.clock.now_ns()
+    assert link.play(steps) == Failure(error)
+    assert world.effects == [] and others == [] and link.clock.now_ns() == before
 
 
 # --- 1b. the rows of the table, with the class's keys ------------------------------------------------------------
@@ -270,6 +281,13 @@ def test_teleport_key_none_matches_nothing(terrain):
     second = link.play(_toggle(Key.E, Key.E)).unwrap()
     assert others == [((Key.RIGHT, Key.E), first.done_ns), ((Key.E,), second.done_ns)]
     assert [e.kind for e in world.effects] == ["none", "none"] and world.pos == (82.0, 60.0)
+
+
+def test_on_other_is_called_after_the_world_has_its_effect(terrain):
+    seen = []
+    world, _, _, layer = _setup(terrain, (82, 60), on_other=lambda keys, t: seen.append(world.effects[-1].t_end_ns == t))
+    assert is_successful(layer.cast(Key.CTRL))
+    assert seen == [True]
 
 
 def test_a_window_switch_is_refused_when_alt_is_the_jump_key(terrain):
