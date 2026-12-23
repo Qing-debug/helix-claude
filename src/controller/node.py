@@ -6,9 +6,11 @@ class Node:
     its behavior and position in the game world.
     """
     node_id_counter = 0  #static attribute used to give nodes an ID.
+    added: bool = False  #a point Helix put into an outlined map for one class (outline.py); never written to the CSV
 
     def __init__(self, nodetype : str  = None, minimap_pos : tuple = None, can_fall : bool = None,
-                 fall_dist_exceeds_vertical_tp : bool = None, is_left_platform_edge : bool = None, is_right_platform_edge : bool = None):
+                 fall_dist_exceeds_vertical_tp : bool = None, is_left_platform_edge : bool = None, is_right_platform_edge : bool = None,
+                 added : bool = False):
         """
         Initialize a new Node with the specified properties.
 
@@ -19,7 +21,9 @@ class Node:
             fall_dist_exceeds_vertical_tp (bool, optional): Whether falling from this node exceeds vertical teleport distance.
             is_left_platform_edge (bool, optional): Whether this node is on the left edge of a platform.
             is_right_platform_edge (bool, optional): Whether this node is on the right edge of a platform.
+            added (bool, optional): Whether Helix added it to an outlined map.
         """
+        self.added = added
         self.uuid = Node.getGlobalUniqueID()
         self.nodetype = nodetype
         self.minimap_position = minimap_pos

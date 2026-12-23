@@ -72,6 +72,7 @@ from src.input.input_layer import InputLayer
 from src.input.protocol import Key
 from src.input.timing import TimingModel
 from src.route.leg_log import JsonlLegLog, LegOutcome, MemorySink
+from src.route.outline_notes import fill_numbers
 from src.route.params import MovementParams, params_of, validate, vertical_reach_px
 from src.route.planner import MoveKind
 from src.route.ropes import RopeZones
@@ -107,8 +108,11 @@ REAL_GROUND_SIM = SimParams(dot_above_foot_px=3, side_teleport_extra_px=0.0)
 REAL_GROUND_NOISE = NoiseConfig(knockback_p=0.02, rope_grab_p=0.2)
 
 
-def _load_agent(csv_path: Path, character: CharacterClass, params: MovementParams) -> Result[MapleAgent, str]:
-    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
+def _load_agent(csv_path: Path, character: CharacterClass, params: MovementParams,
+                complete_outline: bool = True) -> Result[MapleAgent, str]:
+    reach, row_rule = fill_numbers(params, character)
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params), reach=reach,
+                       row_rule=row_rule, complete_outline=complete_outline)
     with contextlib.redirect_stdout(io.StringIO()):
         loaded = agent.loadMap(csv_path)
     if not is_successful(loaded):
@@ -148,7 +152,8 @@ def _load_shifted_agent(map_csv: Path, character: CharacterClass, params: Moveme
         with tempfile.TemporaryDirectory() as tmp:
             shifted = Path(tmp) / map_csv.name
             _write_offset_csv(map_csv, shifted, k, rng)
-            loaded = _load_agent(shifted, character, params)
+            # not filled: each node has its own offset and the copy has no rope file (OUTLINE spec 1)
+            loaded = _load_agent(shifted, character, params, complete_outline=False)
             csv_bytes = shifted.read_bytes()
     except OSError as err:
         return Failure(f"cannot read or write the node-offset copy of {map_csv}: {err}")

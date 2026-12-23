@@ -290,7 +290,9 @@ def _build_graph(map_path: Path, header: RunHeader) -> Result[tuple[RouteGraph, 
         return Failure(f"unknown class {header.character}")
     try:
         params = MovementParams(**header.params)
-        agent = MapleAgent(characterClass=data.character(), vertical_reach_px=vertical_reach_px(params))
+        # an outlined map is not filled here: a replay shows the nodes the file holds
+        agent = MapleAgent(characterClass=data.character(), vertical_reach_px=vertical_reach_px(params),
+                           complete_outline=False)
         with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
             loaded = agent.loadMap(map_path)
         if not is_successful(loaded):

@@ -182,6 +182,7 @@ from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_check import check_legs
+from src.route.outline_notes import fill_numbers
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -655,8 +656,10 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
         return route
 
 
-def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None) -> Result[_Route, str]:
-    """The route of a run: `character` with `moves` (None = the first row of its class)."""
+def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None,
+                portals: Sequence[tuple[int, int]] = ()) -> Result[_Route, str]:
+    """The route of a run: `character` with `moves` (None = the first row of its class). An outlined map is filled in
+    for this run's numbers; `portals` (a farm run's) are places no added way may start beside."""
     data = class_data_of(character)
     if moves is None and data is None:  # `params_of` would give Kanna's reach without a word
         return Failure(f"{type(character).__name__} has no entry in the class table")
@@ -664,7 +667,9 @@ def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None 
     if not is_successful(numbers):
         return Failure(f"{type(character).__name__ if data is None else data.name}: {numbers.failure()}")
     params = numbers.unwrap()
-    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
+    reach, row_rule = fill_numbers(params, character)
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params), reach=reach,
+                       row_rule=row_rule, portals=portals)
     with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
         loaded = agent.loadMap(map_csv)
     if not is_successful(loaded):
@@ -804,7 +809,8 @@ class RunSession:
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
                  log: Callable[[str, bool], None] = _print_line, extras: RunExtras | None = None,
                  make_watcher: MakeWatcher | None = None, moves: MoveSet | None = None,
-                 gate_sends: bool = False, use_stimulus: bool = True) -> None:
+                 gate_sends: bool = False, use_stimulus: bool = True,
+                 portals: Sequence[tuple[int, int]] = ()) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -825,6 +831,7 @@ class RunSession:
         self._report: StopReport | None = None  # the extras' report that ended the run
         self._make_watcher = make_watcher
         self._moves = moves  # what the character can do (DES-B10); None: the first row of its class
+        self._portals = tuple(portals)  # a farm run's: no point added to an outlined map starts a way beside one
         self._players_unwritable = False  # a players.jsonl write failed; only the watcher's thread reads or sets it
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
@@ -1065,7 +1072,9 @@ class RunSession:
             # Keep this route load before the first event (the "status" below): its redirect_stdout must end before
             # the Tk thread can react to an event and start its own (the live view's RunModel.open), or the two
             # swaps overlap and stdout is left on a dead buffer (DBG115).
-            if self._moves is None:
+            if self._portals:
+                route = _load_route(s.map_csv, character, self._moves, self._portals)
+            elif self._moves is None:
                 route = _load_route(s.map_csv, character)
             else:
                 route = _load_route(s.map_csv, character, self._moves)

@@ -15,7 +15,8 @@ Pure: it builds no `Node` or `EditorNode`, so importing or calling it never touc
 
 import ast
 import csv
-from collections.abc import Callable, Iterable, Mapping
+import re
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard
@@ -104,6 +105,45 @@ class MapRow:
     fall_dist_exceeds_vertical_tp: bool
     is_left_platform_edge: bool
     is_right_platform_edge: bool
+
+
+_GAPS_KEY = "outline_gaps="
+_GAP_ENTRY = re.compile(r"\((\d+),\s*(\d+)\)\s*-\s*\((\d+),\s*(\d+)\)\s*(\??)")
+
+
+@dataclass(frozen=True)
+class OutlineGaps:
+    """The `# outline_gaps=` line of a map (OUTLINE spec 4): the pairs the person answered "gap" and the pairs still open
+    (entries with `?`), each pair left point first. `gaps` None: the line cannot be read, or it names a point the map
+    does not have; `problem` then says which line and how to fix it."""
+    gaps: frozenset[tuple[tuple[int, int], tuple[int, int]]] | None
+    still_open: frozenset[tuple[tuple[int, int], tuple[int, int]]]
+    problem: str | None = None
+
+
+def read_outline_gaps(lines: Iterable[str], positions: Collection[tuple[int, int]]) -> OutlineGaps:
+    """`positions`: the places of the map's nodes. No line reads as no answer."""
+    gaps: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    still_open: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    end = ("Fix it, or delete the line; then Helix asks about these places again (not between a left-end and a "
+           "right-end mark: it takes that as floor).")
+    for number, raw in enumerate(lines, start=1):
+        text = raw.strip()
+        if not is_comment(text) or not text[1:].strip().startswith(_GAPS_KEY):
+            continue
+        for entry in text[1:].strip()[len(_GAPS_KEY):].split(";"):
+            found = _GAP_ENTRY.fullmatch(entry.strip())
+            if found is None:
+                return OutlineGaps(None, frozenset(), f"line {number}: the \"# {_GAPS_KEY}\" line is '{text}'; it must "
+                                   f"be pairs of points like \"# {_GAPS_KEY}(60, 16)-(86, 12)\". {end}")
+            x1, y1, x2, y2 = (int(cell) for cell in found.groups()[:4])
+            left, right = sorted(((x1, y1), (x2, y2)))
+            for point in (left, right):
+                if point not in positions:
+                    return OutlineGaps(None, frozenset(), f"line {number}: the \"# {_GAPS_KEY}\" line names {point}, "
+                                       f"but this map has no point there. {end}")
+            (still_open if found.group(5) else gaps).add((left, right))
+    return OutlineGaps(frozenset(gaps), frozenset(still_open))
 
 
 def is_comment(line: str) -> bool:
