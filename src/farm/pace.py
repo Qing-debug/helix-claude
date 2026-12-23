@@ -9,7 +9,7 @@ WAVE_S = 7.56  # one refill of the map (a community figure)
 
 class Pace:
     def __init__(self, first_attack_s: float) -> None:
-        self._attack_s = first_attack_s      # running mean of what one attack takes, send to end of lock
+        self._attack_s = first_attack_s      # running mean of what one attack takes, from its stimulus to the end of its lock
         self._start_ns: int | None = None    # start of this lap's first leg; None = this lap is not counted
         self._extra_s = 0.0                  # time this lap has spent in extra attacks
         self._base_s: float | None = None    # length of the last counted lap without its extra attacks

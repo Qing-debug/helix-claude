@@ -129,6 +129,8 @@ class _Seen:
     state: "HudState | None"
     action: Action | None
     waited: bool = False  # for a picture newer than the question
+    asked_ns: int = 0     # when the question was asked
+    showed_ns: int = 0    # the picture a potion answers: the first of this look that asked for it
 
 
 class FarmEngine:
@@ -149,6 +151,7 @@ class FarmEngine:
         self._mode = Mode.FARM
         self._opened = parts.measuring       # a move of this run had its effect, so the keys reach the game
         self._facing: Key | None = None      # LEFT, RIGHT, None = unknown
+        self._turned_ns = 0                  # when an arrow of the engine last turned her
         self._last: BetweenMoves | None = None  # the newest call of `between_moves` in this leg
         self._last_sent = False              # and it left the move to the walker
         self._attack_due = False             # the draw for the move of `_last`, until an attack went out
@@ -200,6 +203,11 @@ class FarmEngine:
             return HookDid.HELD if seen.waited else HookDid.NOTHING
         if seen.action.kind is ActionKind.HOLD:
             self._hold(at, seen)
+            # A potion goes out on the picture that ended the hold: where every second picture cannot be read (a blinking
+            # bar), two good ones in a row never come.
+            seen = self._look(at, seen.asked_ns)
+            if seen is not None and seen.action is not None and seen.action.kind is ActionKind.DRINK:
+                self._act(at, seen, seen.action, seen.now_ns)
             return HookDid.HELD
         error = self._act(at, seen, seen.action, ev.read_ns)
         if error in _NO_LINK and not self._ending():
@@ -208,12 +216,13 @@ class FarmEngine:
 
     def between_legs(self, ev: BetweenLegs) -> None:
         """Takes in the leg that was walked. The turn at the stop itself (attacks, runes, loot) is unit E4."""
+        again = self._leg_at == (ev.lap, ev.leg)  # a leg that was tried again
         self._last, self._leg_at = None, (ev.lap, ev.leg)
         self._opened = self._opened or any(_went(move) for move in ev.record.moves)
         for move in ev.record.moves:
-            if move.input == "ok" and move.direction in ("LEFT", "RIGHT"):
+            if move.input == "ok" and move.direction in ("LEFT", "RIGHT") and move.t_ns > self._turned_ns:
                 self._facing = Key[move.direction]
-        if ev.lap > 0 and ev.leg == 0:
+        if ev.lap > 0 and ev.leg == 0 and not again:
             self._pace.lap_starts(ev.record.start_ns)
 
     def idle(self, before_interact: bool) -> None:
@@ -237,16 +246,22 @@ class FarmEngine:
 
     # --- one look
 
-    def _look(self, at: _At) -> _Seen | None:
-        """What to do now; None = the run is ending. A key is asked for only on a picture from after this call began: the
-        newest one may be 2 s old. The wait costs little, as the reaction to what is done next runs meanwhile."""
-        asked_ns = self._clock.now_ns()
-        seen, waited = self._look_once(at), False
+    def _look(self, at: _At, asked_ns: int | None = None) -> _Seen | None:
+        """What to do now; None = the run is ending. A key is asked for only on a picture from after `asked_ns` (None =
+        now): the newest one may be 2 s old. The wait costs little, as the reaction to what is done next runs meanwhile."""
+        if asked_ns is None:
+            asked_ns = self._clock.now_ns()
+        first, waited = self._look_once(at), False
+        seen = first
         while (seen is not None and seen.action is not None and seen.action.kind in _KEYS
                and seen.state is not None and seen.state.t_ns <= asked_ns):
             self._wait_newer(asked_ns)
             seen, waited = self._look_once(at), True
-        return None if seen is None else _Seen(seen.now_ns, seen.state, seen.action, waited)
+        if first is None or seen is None:
+            return None
+        same = first.action is not None and seen.action is not None and first.action.what == seen.action.what
+        shows = first.state if same else seen.state
+        return _Seen(seen.now_ns, seen.state, seen.action, waited, asked_ns, 0 if shows is None else shows.t_ns)
 
     def _look_once(self, at: _At) -> _Seen | None:
         if self._ending():
@@ -328,16 +343,16 @@ class FarmEngine:
             return InputError.ABORTED
         assert seen.state is not None  # a key is never asked for without a picture
         if action.what is not None:
-            return self._drink(at, seen.now_ns, seen.state, action.what)
+            return self._drink(at, seen, seen.state, action.what)
         assert action.skill is not None
         return self._cast(at, seen.now_ns, action.skill, action.why, stimulus_ns)
 
-    def _drink(self, at: _At, now: int, state: "HudState", what: str) -> InputError | None:
+    def _drink(self, at: _At, seen: _Seen, state: "HudState", what: str) -> InputError | None:
         hp = what == "hp"
         key, before = (self._p.profile.hp_key, state.hp) if hp else (self._p.profile.mp_key, state.mp)
         assert key is not None and before is not None  # `choose` asks for no other
-        done_ns, error = self._sent(self._p.layer.tap(key, self._stimulus(state.t_ns)))
-        self._write(DrinkRecord(now, at.lap, at.leg, at.pos, "hp" if hp else "mp", before, done_ns,
+        done_ns, error = self._sent(self._p.layer.tap(key, self._stimulus(seen.showed_ns)))
+        self._write(DrinkRecord(seen.now_ns, at.lap, at.leg, at.pos, "hp" if hp else "mp", before, done_ns,
                                 None if error is None else error.name))
         if done_ns is not None:
             self._drinks[what].drank(before, done_ns)
@@ -345,7 +360,7 @@ class FarmEngine:
         return error
 
     def _cast(self, at: _At, now: int, skill: "ActiveSkill", why: str, stimulus_ns: int) -> InputError | None:
-        arrow, began_ns = self._arrow(at, skill), self._clock.now_ns()
+        arrow = self._arrow(at, skill)
         done_ns, error = self._sent(self._p.layer.cast(skill.key, hold_with=arrow, stimulus_ns=self._stimulus(stimulus_ns)))
         self._write(CastRecord(now, at.lap, at.leg, at.pos, skill.skill.id, key_name(skill.key), why, done_ns,  # pyright: ignore[reportArgumentType]
                                None if error is None else error.name))
@@ -354,11 +369,11 @@ class FarmEngine:
         self._book.cast(skill, done_ns)
         self._casts += 1
         if arrow in (Key.LEFT, Key.RIGHT):
-            self._facing = arrow
+            self._facing, self._turned_ns = arrow, done_ns
         free_ns = done_ns + skill.lock_ms * 1_000_000
         if skill.skill.kind is SkillKind.ATTACK:
             self._attack_due = False
-            self._pace.attack_took((free_ns - began_ns) / 1e9, extra=False)
+            self._pace.attack_took((free_ns - stimulus_ns) / 1e9, extra=False)
         while not self._ending() and (left_ns := free_ns - self._clock.now_ns()) > 0:
             self._clock.sleep(min(SLICE_S, left_ns / 1e9))
         return None
@@ -394,11 +409,12 @@ class FarmEngine:
 
     def _hold_and_drink(self, at: _At) -> None:
         """Rows 1 and 2 until neither applies."""
-        drinks = 0
-        while (seen := self._look(at)) is not None:
-            action = seen.action
+        drinks, asked_ns = 0, None
+        while (seen := self._look(at, asked_ns)) is not None:
+            action, asked_ns = seen.action, None
             if action is not None and action.kind is ActionKind.HOLD:
                 self._hold(at, seen)
+                asked_ns = seen.asked_ns  # the picture that ended the hold is newer than the question
             elif drinks == MAX_IDLE_DRINKS:
                 return
             elif action is not None:

@@ -231,7 +231,8 @@ def test_t_ns_of_a_cast_and_a_drink_is_the_decision(monkeypatch):
     drink, = rig.of(DrinkRecord)
     picture_ns = rig.hud.t0 + round(PERIOD_S * S)  # the first one after the question
     assert picture_ns <= drink.t_ns < picture_ns + 10_000_000
-    assert rig.board.played[0][0] == picture_ns + 300_000_000  # a potion answers the picture
+    # a potion answers the first picture that showed the low HP, and still waits for one from after the question
+    assert rig.board.played[0][0] == rig.hud.t0 + 300_000_000 > picture_ns
     rig.hud.shows = lambda t: {}
     rig.clock.sleep(PERIOD_S)
     read_ns = rig.clock.now_ns()
@@ -288,6 +289,16 @@ def test_turns_toward_the_planned_move(facing, planned, held):
     assert rig.ask(direction=planned) is HookDid.NOTHING
     assert rig.ask(1, planned) is HookDid.ACTED  # she faces that way now
     assert rig.keys[1] == Key.A
+
+
+def test_an_arrow_held_around_an_attack_turns_her_after_the_last_move_of_the_leg():
+    rig = Rig(ATTACK, stop=ALWAYS)
+    move = MoveEntry(rig.clock.now_ns(), (50, 40), "teleport", "RIGHT", None, 1.0, "ok", (63, 40))
+    rig.clock.sleep(1)
+    rig.ask(0, Key.LEFT)  # 3 px back to the stop: the arrow of the attack brings her there, no move follows
+    rig.leg(move)
+    rig.ask(0, Key.RIGHT)
+    assert rig.keys == [Key.A | Key.LEFT, Key.A | Key.RIGHT]
 
 
 def test_facing_is_unknown_after_a_rope_move():
@@ -390,6 +401,16 @@ def test_hold_answers_held_and_ends_with_the_first_good_state():
     assert good_ns <= rig.clock.now_ns() <= good_ns + SLICE_S * S
     assert rig.of(HoldRecord) == [HoldRecord(began, 1, 0, (50, 40), rig.of(HoldRecord)[0].reason, rig.clock.now_ns())]
     assert rig.board.asked == 0
+
+
+@pytest.mark.parametrize("ask", [lambda rig: rig.ask(), lambda rig: rig.engine.idle(False)], ids=["moves", "idle"])
+def test_a_potion_goes_out_on_the_picture_that_ends_a_hold(ask):
+    """Every second picture cannot be read (a blinking HP bar): two good ones in a row never come."""
+    rig = Rig()
+    rig.hud.shows = lambda t: {"hp": 0.3 if round(t / PERIOD_S) % 2 else None}
+    ask(rig)
+    assert rig.keys == [Key.PAGE_UP]
+    assert rig.board.played[0][0] <= rig.hud.t0 + (PERIOD_S + SLICE_S) * S
 
 
 def test_hold_backstop_reports_after_12_s():
@@ -546,6 +567,7 @@ def test_lost_link_answers_nothing(error):
     assert rig.ask() is HookDid.NOTHING
 
 
+@pytest.mark.alone
 def test_nothing_call_is_cheap():
     rig = Rig(ATTACK, BUFF)
     rig.ask()
