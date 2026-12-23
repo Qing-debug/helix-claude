@@ -7,12 +7,16 @@ from dataclasses import dataclass
 import networkx as nx
 
 from src.classes.classes import CharacterClass
+from src.classes.moves import UpKind
 from src.controller.node import Node
 from src.controller.outline import Completion, Pair, Pos, Reach, RowRule
 from src.route.params import MovementParams
 from src.route.planner import _offered
 from src.route.route_graph import RouteGraph
 
+# how `platform_notes` says how far up the class gets
+_UP_WORDS = {UpKind.NONE: "she has no move up", UpKind.TELEPORT: "she teleports {} px up",
+             UpKind.UP_JUMP: "she jumps {} px up"}
 _FILL_KINDS = frozenset({"hole", "no_way"})  # the notes of the fill that can be why a way is missing
 
 
@@ -92,14 +96,14 @@ def platform_notes(rg: RouteGraph, stops: Sequence[Node], platforms: Sequence[Se
             a, b = _nearest(from_stops, platform)
             places = _places(a, b)
             height = a.minimap_position[1] - b.minimap_position[1]  # y grows downward
-            text = (f"{class_name} can't get onto this platform: it is {height} px above the nearest floor below, and "
-                    f"she teleports {rg.reach_v} px up." if height > rg.reach_v else
+            text = (f"{class_name} can't get onto this platform: it is {height} px above the nearest floor she can "
+                    f"reach, and {_UP_WORDS[rg.params.up_kind].format(rg.reach_v)}." if height > rg.reach_v else
                     f"{class_name} can't get onto this platform. " + _nearest_text(places))
             notes.append(WayNote("no_way_on", places, text))
         elif to_stops.isdisjoint(platform):
             places = _places(*_nearest(to_stops, platform))
             notes.append(WayNote("no_way_off", places,
-                                 f"{class_name} can't get off this platform. " + _nearest_text(places)))
+                                 f"{class_name} can't get from this platform back to a stop. " + _nearest_text(places)))
     return notes
 
 

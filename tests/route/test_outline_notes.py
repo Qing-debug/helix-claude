@@ -66,9 +66,10 @@ def test_t5_a_leg_without_a_way_names_the_places_nearest_to_the_next_stop(tmp_pa
 
 
 @pytest.mark.parametrize("height,text", [
-    (30, "Kanna can't get onto this platform: it is 30 px above the nearest floor below, and she teleports 23 px up."),
-    (90, "Kanna can't get off this platform. The nearest places are (10, 60) and (10, 90): 0 px apart, 30 px different "
-         "in height. If there is a step or a ledge between them, outline it."),
+    (30, "Kanna can't get onto this platform: it is 30 px above the nearest floor she can reach, and she teleports 23 px "
+         "up."),
+    (90, "Kanna can't get from this platform back to a stop. The nearest places are (10, 60) and (10, 90): 0 px "
+         "apart, 30 px different in height. If there is a step or a ledge between them, outline it."),
 ])
 def test_a_platform_out_of_reach_is_named_by_what_she_cannot_do(tmp_path, height, text):
     """A floor with two stops, and a ledge 30 px above it, or a floor 30 px below that she can only drop to."""
