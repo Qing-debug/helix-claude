@@ -1868,6 +1868,15 @@ def test_a_repair_taps_no_key_while_the_test_window_is_not_in_front(tmp_path, cl
     assert "[review] link_loss_hold: still down: RIGHT" in capsys.readouterr().err.splitlines()
 
 
+def test_a_reused_run_name_leaves_no_report_of_a_probe_never_reached(tmp_path, clock, monkeypatch):
+    monkeypatch.setitem(probe.PROBES, "one", _dummy("one"))
+    assert _verdict(_hold(tmp_path, clock, monkeypatch).lines)[0] == "link_loss_hold probe: PASS"
+    rig = HoldRig(clock, monkeypatch, connect_fails=(1,))
+    code, _ = _run(tmp_path, clock, probes=("one", "link_loss_hold"), rig=rig)
+    assert code == soak.EXIT_ABORT and len(rig.links) == 1  # the second probe was not run
+    assert not (tmp_path / "run" / "link_loss_hold" / "report.txt").exists()
+
+
 def _judge(error="LINK_LOST", alt_down=0, right_down=1, launch=1_000, injected=3_500, ups=()):
     """`_hold_not_tested` on made-up rows (ns)."""
     ev = [{"vk": VK_BY_KEY[k], "down": d, "repeat": False, "qpc_ns": t} for k, t, d in
@@ -2020,3 +2029,173 @@ def test_hold_report_a_hold_that_did_not_end_link_lost_is_not_tested(tmp_path):
     rep = probe.link_loss_hold_report(run)
     assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (only 4 of 5 trials tested)"
     assert any("not tested: the hold ended OK, not LINK_LOST" in line for line in rep.lines)
+
+
+# ---- no report outlives a run that did not write it -------------------------------------------------------------
+# `focus_check link-loss` is given a report by its path, runs after every run of the probe, also a failed one, and
+# takes a PASS of the last hour (flash session, step 7a)
+
+def _report_files(tmp_path, *names):
+    return [tmp_path / "run" / name / "report.txt" for name in names]
+
+
+def _from_the_earlier_run(reports):
+    return [r.parent.name for r in reports if r.exists() and "EARLIER" in r.read_text(encoding="utf-8")]
+
+
+def _raiser(error):
+    def boom(*a, **k):
+        raise error
+    return boom
+
+
+def _answer(read):
+    return lambda monkeypatch, rig: monkeypatch.setattr(soak, "_read_answer", read)
+
+
+def _board_list(listed):
+    return lambda monkeypatch, rig: monkeypatch.setattr(probe, "_board_list_json", listed)
+
+
+def _first_probe(commands=None, report=None):
+    """Probe "one" with other commands or another report than the earlier run had."""
+    def arrange(monkeypatch, rig):
+        old = probe.PROBES["one"]
+        new = probe.Probe("one", commands or old.commands, report or (lambda d: probe.ProbeReport(["new"])))
+        monkeypatch.setitem(probe.PROBES, "one", new)
+    return arrange
+
+
+def _no_connect(monkeypatch, rig):
+    make = rig.new_link
+
+    def new_link():
+        link = make()
+        link.connect = lambda timeout_s=30.0: Failure("board not found")
+        return link
+    rig.new_link = new_link
+
+
+EARLY_ENDS = {
+    "answer_n": (_answer(lambda: Success("n")), soak.EXIT_REFUSED),
+    "no_answer": (_answer(lambda: Failure("none")), soak.EXIT_REFUSED),
+    "ctrl_c_at_the_question": (_answer(_raiser(KeyboardInterrupt())), soak.EXIT_INTERRUPTED),
+    "no_board_port": (_board_list(lambda cli: Success('{"detected_ports": []}')), probe.EXIT_BLOCKED),
+    "ctrl_c_at_the_port_lookup": (_board_list(_raiser(KeyboardInterrupt())), KeyboardInterrupt),
+    "no_listener": (lambda mp, rig: setattr(rig, "start_sink", _raiser(OSError("no hook"))), soak.EXIT_ABORT),
+    "window_never_in_front": (lambda mp, rig: rig.sink_kw.update(click=False), probe.EXIT_BLOCKED),
+    "no_connect": (_no_connect, soak.EXIT_ABORT),
+    "focus_lost": (lambda mp, rig: rig.sink_kw.update(away_from_check=3), soak.EXIT_ABORT),
+    "link_lost": (lambda mp, rig: rig.link_kw.update(fail_plays={1}), soak.EXIT_ABORT),
+    "ctrl_c_in_a_probe": (_first_probe(commands=_raiser(KeyboardInterrupt())), soak.EXIT_INTERRUPTED),
+    "error_in_a_probe": (_first_probe(commands=_raiser(RuntimeError("in the probe"))), RuntimeError),
+    "error_in_a_report": (_first_probe(report=_raiser(RuntimeError("in the report"))), RuntimeError),
+    "a_report_says_stop": (_first_probe(report=lambda d: probe.ProbeReport(["new"], stop="s")), probe.EXIT_STOP),
+}
+
+
+@pytest.mark.parametrize("end", EARLY_ENDS)
+def test_a_run_that_ends_early_leaves_no_earlier_report_of_a_probe_asked_for(tmp_path, clock, monkeypatch, end):
+    for name in ("one", "two"):
+        said = [f"{name} EARLIER"]
+        monkeypatch.setitem(probe.PROBES, name, _dummy(name, report=lambda d, said=said: probe.ProbeReport(said)))
+    reports = _report_files(tmp_path, "one", "two")
+    assert _run(tmp_path, clock, probes=("one", "two"))[0] == probe.EXIT_OK
+    assert _from_the_earlier_run(reports) == ["one", "two"]
+    arrange, expected = EARLY_ENDS[end]
+    rig = Rig(clock)
+    arrange(monkeypatch, rig)
+    if isinstance(expected, int):
+        assert _run(tmp_path, clock, probes=("one", "two"), rig=rig)[0] == expected
+    else:
+        with pytest.raises(expected):
+            _run(tmp_path, clock, probes=("one", "two"), rig=rig)
+    assert _from_the_earlier_run(reports) == []
+
+
+@pytest.mark.parametrize("end", ["no_port_of_its_own", "no_connect_after_a_reset", "a_key_still_down"])
+def test_a_link_loss_hold_that_ends_early_leaves_no_earlier_report(tmp_path, clock, monkeypatch, end):
+    monkeypatch.setitem(probe.PROBES, "one", _dummy("one", report=lambda d: probe.ProbeReport(["one EARLIER"])))
+    reports = _report_files(tmp_path, "link_loss_hold", "one")
+    probes = ("link_loss_hold", "one")
+    assert _run(tmp_path, clock, probes=probes, rig=HoldRig(clock, monkeypatch))[0] == probe.EXIT_OK
+    assert all(r.exists() for r in reports)
+    stuck = {"trials": [{"ups": {Key.ALT: 1450, Key.RIGHT: None}}], "release_lifts": False, "tap_lifts": False}
+    kw = {"no_port_of_its_own": {}, "no_connect_after_a_reset": {"connect_fails": (2,)}, "a_key_still_down": stuck}[end]
+    rig = HoldRig(clock, monkeypatch, **kw)
+    if end == "no_port_of_its_own":
+        monkeypatch.setattr(faults, "find_board_port", lambda: Failure("found 0 ports"))
+    code = _run(tmp_path, clock, probes=probes, rig=rig)[0]
+    assert code == {"no_port_of_its_own": probe.EXIT_BLOCKED, "no_connect_after_a_reset": soak.EXIT_ABORT,
+                    "a_key_still_down": probe.EXIT_STOP}[end]
+    assert len(rig.links) == 1  # "one" was never started
+    assert not reports[1].exists()
+    if end == "a_key_still_down":  # this run's own report, and it is no PASS
+        assert _verdict(reports[0].read_text(encoding="utf-8").splitlines())[0].startswith("link_loss_hold probe: FAIL")
+    else:
+        assert not reports[0].exists()
+
+
+def test_the_earlier_report_is_gone_before_the_maplestory_question(tmp_path, clock, two_dummies, monkeypatch):
+    # a run killed while the question waits (console closed, a caller's time limit) runs no code after it
+    report, = _report_files(tmp_path, "one")
+    assert _run(tmp_path, clock, probes=("one",))[0] == probe.EXIT_OK and report.exists()
+    seen = []
+    monkeypatch.setattr(soak, "_read_answer", lambda: seen.append(report.exists()) or Success("n"))
+    _run(tmp_path, clock, probes=("one",))
+    assert seen == [False]
+
+
+def test_a_probe_named_twice_leaves_no_report_of_its_first_pass_when_the_second_breaks_off(tmp_path, clock,
+                                                                                           two_dummies):
+    rig = Rig(clock)
+    make = rig.new_link
+
+    def new_link():
+        link = make()
+        if len(rig.links) == 2:
+            link.connect = lambda timeout_s=30.0: Failure("board not found")
+        return link
+    assert probe.run_probes(_cfg(tmp_path, ("one", "one")), new_link, rig.start_sink) == soak.EXIT_ABORT
+    assert not _report_files(tmp_path, "one")[0].exists()
+
+
+NOT_ITS_OWN = {"no_session": None, "another_run": '{"run_id": "other/one"}', "half_a_session": '{"run_id": "run',
+               "no_run_id": "[1]", "a_folder": '{"run_id": "run/one"}'}
+
+
+@pytest.mark.parametrize("case", NOT_ITS_OWN)
+def test_a_report_the_probe_did_not_write_stays_and_stops_the_run_before_anything(tmp_path, clock, two_dummies,
+                                                                                   monkeypatch, capsys, case):
+    assert _run(tmp_path, clock, probes=("two",))[0] == probe.EXIT_OK
+    one, two = _report_files(tmp_path, "one", "two")
+    one.parent.mkdir()
+    if NOT_ITS_OWN[case] is not None:
+        (one.parent / "session.json").write_text(NOT_ITS_OWN[case], encoding="utf-8")
+    if case == "a_folder":
+        one.mkdir()
+    else:
+        one.write_text("by hand\n", encoding="utf-8")
+    monkeypatch.setattr(soak, "_read_answer", lambda: pytest.fail("the question was asked"))
+    rig = Rig(clock)
+    capsys.readouterr()
+    assert _run(tmp_path, clock, probes=("one", "two"), rig=rig)[0] == probe.EXIT_BLOCKED
+    assert rig.links == [] and sorted(p.name for p in one.parent.iterdir() if p.name != "session.json") == ["report.txt"]
+    assert one.is_dir() or one.read_text(encoding="utf-8") == "by hand\n"
+    assert not two.exists()  # its own old report is removed all the same
+    err = capsys.readouterr().err
+    assert f"BLOCKED: {one} was not written by probe.py under the run name 'run'" in err
+
+
+def test_an_own_report_that_cannot_be_removed_stops_the_run_before_anything(tmp_path, clock, two_dummies, monkeypatch,
+                                                                            capsys):
+    report, = _report_files(tmp_path, "one")
+    assert _run(tmp_path, clock, probes=("one",))[0] == probe.EXIT_OK and report.exists()
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("in use")
+    monkeypatch.setattr(Path, "unlink", locked)
+    rig = Rig(clock)
+    capsys.readouterr()
+    assert _run(tmp_path, clock, probes=("one",), rig=rig)[0] == probe.EXIT_BLOCKED and rig.links == []
+    assert f"BLOCKED: {report} cannot be removed (in use)" in capsys.readouterr().err

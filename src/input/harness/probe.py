@@ -6,7 +6,9 @@ matching and the M7 split from `analyze.py` (H3), the sample pairing from `reali
 A run is ``data/probe/<run>/``; each probe writes a complete C5 run dir ``data/probe/<run>/<probe>/`` with its own
 `BleLink`, listener (``keys.jsonl``) and `RunWriter`, so analyze.py / realism.py read it unchanged. Per run:
 
-1. Step 1 asks "Is MapleStory closed? y/n" once (hard rule 2, `soak.maple_check`); any answer but `y` exits 2
+1. First the ``report.txt`` that an earlier run of the same name left for a probe asked for is removed, so that no
+   older report stands for this run, however it ends (`remove_old_reports`; one that probe.py did not write stays, and
+   the run is BLOCKED). Then step 1 asks "Is MapleStory closed? y/n" once (hard rule 2, `soak.maple_check`); any answer but `y` exits 2
    (refused). Step 2, the board port (hard rule 3: exactly one port with VID 0x303A / PID 0x1001 in
    ``arduino-cli board list --format json``), failing: BLOCKED (exit 3). Both come before any listener, link or
    run dir exists.
@@ -1279,6 +1281,40 @@ def _link_debug_log(run_dir: Path | None):
         handler.close()
 
 
+def _run_id(cfg: ProbeConfig, name: str) -> str:
+    return f"{cfg.out.name}/{name}"
+
+
+def _own_report(folder: Path, run_id: str) -> bool:
+    """True if `folder`'s report.txt is a file this tool wrote under this run name: the `RunWriter` of that run left
+    its run id in session.json beside it."""
+    try:
+        session = json.loads((folder / soak.SESSION_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (folder / REPORT_FILE).is_file() and isinstance(session, dict) and session.get("run_id") == run_id
+
+
+def remove_old_reports(cfg: ProbeConfig) -> list[str]:
+    """Removes the report.txt an earlier run of this name left for a probe of `cfg.probes`: `focus_check link-loss`
+    takes a PASS of the last hour from that path, whatever this run did, so no older report may stand for it. Only the
+    tool's own file is removed. One sentence per report that stays."""
+    stays = []
+    for name in dict.fromkeys(cfg.probes):
+        report = cfg.out / name / REPORT_FILE
+        if not report.exists():
+            continue
+        if not _own_report(report.parent, _run_id(cfg, name)):
+            stays.append(f"{report} was not written by probe.py under the run name {cfg.out.name!r}, so it was left as "
+                         "it is")
+            continue
+        try:
+            report.unlink()
+        except OSError as e:
+            stays.append(f"{report} cannot be removed ({e})")
+    return stays
+
+
 def _check_processes(writer: RunWriter, answer: str) -> None:
     """Records step 1's answer text in this probe's `session.json`; never asks (`run_probes` asked once)."""
     writer.session["process_check"] = answer
@@ -1291,11 +1327,11 @@ def _run_probe(p: Probe, cfg: ProbeConfig, link: BleLink,
     layer = InputLayer(link, p.model(timing_rng))
     sink = None
     ended = False
-    with RunWriter(cfg.out / p.name, link, run_id=f"{cfg.out.name}/{p.name}", seed=cfg.seed) as writer:
+    with RunWriter(cfg.out / p.name, link, run_id=_run_id(cfg, p.name), seed=cfg.seed) as writer:
         try:
             _check_processes(writer, answer)
             (writer.run_dir / listener.KEYS_FILE).write_bytes(b"")  # the listener appends: start on a fresh file
-            # A reused run name: the report of the earlier run must not stand for this one if it ends without a report.
+            # A probe named twice: the first pass' report must not stand for the second. An earlier run's is gone.
             (writer.run_dir / REPORT_FILE).unlink(missing_ok=True)
             try:
                 sink = start_sink(writer.run_dir, p.block_vks)
@@ -1337,7 +1373,16 @@ def run_probes(cfg: ProbeConfig, new_link: Callable[[], BleLink],
                start_sink: Callable[[Path, frozenset[int]], soak._SoakSink]) -> int:
     """Steps 1-2, then each probe in `cfg.probes` order; returns the exit code. Step 1 asks the MapleStory question
     once; each probe records its answer text. Any answer but `y` returns EXIT_REFUSED (2), Ctrl-C at the question
-    EXIT_INTERRUPTED (130), both before the board port is looked up and before any link, listener or run dir."""
+    EXIT_INTERRUPTED (130), both before the board port is looked up and before any link, listener or run dir.
+
+    The earlier reports go before the question (`remove_old_reports`): a run that is killed while the question waits
+    runs no code afterwards. One that stays returns EXIT_BLOCKED (3) with nothing asked."""
+    stays = remove_old_reports(cfg)
+    if stays:
+        for text in stays:
+            print(f"BLOCKED: {text}. Nothing was run, and this file is no result of this run. Use another --run name, "
+                  "or move the file away.", file=sys.stderr, flush=True)
+        return EXIT_BLOCKED
     try:
         ok, text = soak.maple_check()
     except KeyboardInterrupt:
