@@ -23,7 +23,7 @@ from src.classes.kit import SkillKind
 from src.controller.controller import MapleAgent
 from src.farm.engine import HOLD_BACKSTOP_S, SLICE_S, EngineParts, FarmEngine
 from src.farm.plan import FarmPlan
-from src.farm.records import CastRecord, DrinkRecord, FarmRecord, HoldRecord, HudRecord, RuneSeenRecord
+from src.farm.records import CastRecord, DrinkRecord, FarmRecord, HoldRecord, HudRecord, RuneSeenRecord, RuneVisitRecord
 from src.farm.safety import StopCause
 from src.input import input_layer
 from src.input.input_layer import InputLayer
@@ -37,8 +37,10 @@ from src.route.planner import Move, MoveKind
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
-from src.route.walker import BetweenLegs, BetweenMoves, HookDid, RouteWalker, WalkerConfig
+from src.route.walker import BetweenLegs, BetweenMoves, HookDid, LapStep, RouteWalker, WalkerConfig
+from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.policy import RunePolicy, RuneView
+from src.rune_solver.trip import TripResult
 from src.screen.types import HudState
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -120,7 +122,8 @@ class FakeHud:
 
 class Rig:
     def __init__(self, *skills: Any, stop: Any = NEVER, opened: bool = True, rune: Any = None, stimulus: bool = False,
-                 measuring: bool = False, stops: Any = None, board: Any = None) -> None:
+                 measuring: bool = False, stops: Any = None, board: Any = None, policy: RunePolicy | None = None,
+                 profile: Profile = PROFILE) -> None:
         self.clock = StopClock()
         self.stop = self.clock.stop
         self.board = Board(self.clock) if board is None else board(self.clock)
@@ -134,8 +137,8 @@ class Rig:
         log = SimpleNamespace(write=lambda record: Success(self.lines.append(record)))
         plan = FarmPlan("m.csv", "", (200, 100), "made_up", stops or (stop, stop), None, (), None)
         self.layer = InputLayer(self.board, TimingModel(np.random.default_rng(1)), stopped=self.stop.is_set)
-        parts = EngineParts(self.layer, self.clock, cast(Any, self.hud), cast(Any, safety), plan, kit(*skills), PROFILE, True,
-                            RunePolicy(), rune, cast(Any, log), self.said.append, lambda status: None, self.lost.append,
+        parts = EngineParts(self.layer, self.clock, cast(Any, self.hud), cast(Any, safety), plan, kit(*skills), profile, True,
+                            policy or RunePolicy(), rune, cast(Any, log), self.said.append, lambda status: None, self.lost.append,
                             self.stop, stimulus, np.random.default_rng(2), measuring)
         self.engine = FarmEngine.make(parts).unwrap()
         if opened:
@@ -146,8 +149,20 @@ class Rig:
         self.stop.set()
 
     def leg(self, *moves: MoveEntry) -> None:
-        self.engine.between_legs(BetweenLegs(0, 0, LegRecord(0, 0, None, (50, 40), 1, 2, LegOutcome.REACHED, moves, 0, 0,
-                                                             0)))
+        """Takes in a leg without the turn at its stop, which casts."""
+        self.engine._follow_leg(self._leg(0, 0, LegOutcome.REACHED, moves))  # pyright: ignore[reportPrivateUsage]
+
+    def turn(self, lap: int = 1, leg: int = 0, outcome: LegOutcome = LegOutcome.REACHED, *moves: MoveEntry,
+             walk_s: float = 1.0) -> LapStep:
+        """A leg of `walk_s` and what the walker asks at its end."""
+        self.clock.sleep(walk_s)
+        ev = self._leg(lap, leg, outcome, moves, round(walk_s * S))
+        self.engine.between_legs(ev)
+        return self.engine.next_rotation(ev)
+
+    def _leg(self, lap: int, leg: int, outcome: LegOutcome, moves: tuple[MoveEntry, ...], took_ns: int = 1) -> BetweenLegs:
+        now = self.clock.now_ns()
+        return BetweenLegs(lap, leg, LegRecord(lap, leg, None, (50, 40), now - took_ns, now, outcome, moves, 0, 0, 0))
 
     def ask(self, sent: int = 0, direction: Key | None = Key.LEFT, *, settled: bool = True) -> HookDid:
         return self.engine.between_moves(BetweenMoves(1, 0, sent, (50, 40), self.clock.now_ns(),
@@ -602,7 +617,265 @@ def test_five_simulated_laps_reach_every_stop_and_no_move_key_falls_into_a_lock(
     walker.run().unwrap()
     assert {leg.outcome for leg in sink.legs} == {LegOutcome.REACHED}
     casts = rig.of(CastRecord)
-    assert {line.why for line in casts} == {"keep_up", "move_attack"}
+    assert {line.why for line in casts} == {"keep_up", "move_attack", "attack"}
     assert len(pressed) == len(casts) + len(rig.of(DrinkRecord)) and rig.of(DrinkRecord) and rig.of(HoldRecord)
     sent = [move.t_ns for leg in sink.legs for move in leg.moves]
     assert not [line for line in casts if any(line.t_ns < at < line.done_ns + 900_000_000 for at in sent)]
+
+
+# --- the turn at a stop
+
+THREE = tuple(dataclasses.replace(NEVER, index=i, attacks=i, pos=(10 * i, 20), spawn_points=n)
+              for i, n in enumerate((9, 5, 5)))  # the first stop has the most spawn points and no attack
+
+
+def _whys(rig: Rig) -> list[str]:
+    return [line.why for line in rig.of(CastRecord)]
+
+
+def test_attacks_of_the_stop_a_leg_leads_to():
+    rig = Rig(ATTACK, stops=THREE)
+    counts = list[int]()
+    for lap, leg in [(0, 0), (1, 0), (1, 1), (1, 2)]:
+        before = len(rig.keys)
+        rig.turn(lap, leg)
+        counts.append(len(rig.keys) - before)
+    assert counts == [0, 1, 2, 0]
+    assert _whys(rig) == ["attack"] * 3
+
+
+def test_every_attack_waits_for_the_lock_before_it_and_a_reaction_to_its_end(monkeypatch):
+    rig = Rig(ATTACK, stop=dataclasses.replace(NEVER, attacks=3), stimulus=True)
+    monkeypatch.setattr(input_layer, "_clock", rig.clock.now_ns)
+    monkeypatch.setattr(input_layer, "_sleep", rig.clock.sleep)
+    monkeypatch.setattr(TimingModel, "reaction", lambda self: 300.0)
+    rig.turn()
+    lines = rig.of(CastRecord)
+    ends = [line.done_ns + 900_000_000 for line in lines]
+    assert [pressed - end for (pressed, _), end in zip(rig.board.played[1:], ends)] == [300_000_000] * 2
+
+
+@pytest.mark.parametrize("retried", [False, True], ids=["short-laps", "leg-0-walked-twice"])
+def test_extra_attacks_only_at_the_richest_stop_and_not_after_a_slow_lap(retried):
+    """Laps of 2.1 s of walking and three attacks of 1.2 s leave time for one more; with `retried` leg 0 of lap 2 is walked for 21 s first, so lap 2 leaves no time."""
+    rig = Rig(ATTACK, stops=THREE)
+    counts = dict[tuple[int, int], int]()
+    for lap in (1, 2, 3):
+        for leg in (0, 1, 2):
+            if retried and (lap, leg) == (2, 0):
+                rig.turn(lap, leg, LegOutcome.TIMED_OUT, walk_s=21.0)
+            before = len(rig.keys)
+            rig.turn(lap, leg, walk_s=0.7)
+            counts[lap, leg] = len(rig.keys) - before
+    assert [counts[1, leg] for leg in (0, 1, 2)] == [1, 2, 0]
+    assert [counts[3, leg] for leg in (0, 1, 2)] == ([1, 2, 0] if retried else [2, 2, 0])
+
+
+def test_stop_max_s_ends_the_loop_but_not_a_potion():
+    rig = Rig(ATTACK, stop=dataclasses.replace(NEVER, attacks=50))
+    rig.hud.shows = lambda t: {"hp": 0.4} if len(rig.keys) >= 9 else {}
+    rig.turn()
+    assert _whys(rig) == ["attack"] * 9  # 1.2 s each: the press, the lock and the wait for a picture
+    assert rig.keys[-1] == Key.PAGE_UP
+
+
+@pytest.mark.parametrize("outcome, keys", [(LegOutcome.REACHED, [Key.A, Key.A, Key.Z]), (LegOutcome.TIMED_OUT, [])])
+def test_failed_leg_no_attack_no_loot_no_placed_skill(outcome, keys):
+    placed = active("tower", SkillKind.KEEP_UP, duration_s=60.0)
+    rig = Rig(ATTACK, placed, stop=dataclasses.replace(NEVER, place=("tower",)),
+              profile=dataclasses.replace(PROFILE, loot="key", pickup_key=Key.Z))
+    rig.turn(1, 0, outcome)
+    assert rig.keys == keys
+    assert _whys(rig) == (["place", "attack"] if keys else [])
+
+
+@pytest.mark.parametrize("arrow, keys", [
+    ("none", [Key.LEFT | Key.A, Key.A]), ("down", [Key.LEFT, Key.DOWN | Key.A, Key.DOWN | Key.A]),
+])
+def test_she_turns_to_the_face_of_the_stop_once(arrow, keys):
+    skill = dataclasses.replace(ATTACK, skill=dataclasses.replace(ATTACK.skill, arrow=arrow))
+    rig = Rig(skill, stop=dataclasses.replace(NEVER, attacks=2, face="left"))
+    rig.turn(1, 0, LegOutcome.REACHED, MoveEntry(rig.clock.now_ns(), (40, 40), "teleport", "RIGHT", None, 1.0, "ok", (50, 40)))
+    assert rig.keys == keys
+
+
+# --- runes
+
+SOLVED = AttemptOutcome.SOLVED
+
+
+class Visits(Rune):
+    """A rune that is present until a visit solves it. `outcomes` = how the visits end, `way` = the walk to stop 1."""
+
+    def __init__(self, clock: StopClock, *outcomes: AttemptOutcome, way: AttemptOutcome | None = None) -> None:
+        super().__init__()
+        self.clock, self.outcomes, self.way = clock, list(outcomes), way
+        self.now = RuneView(1, True, clock.now_ns(), 0, 0, None, None)
+        self.log = list[tuple[str, int, int]]()  # what, from, to
+        self.on_way: Callable[[], None] = lambda: None
+
+    def view(self) -> RuneView:
+        return self.now
+
+    def visit(self, ev: Any, limit: Any) -> Any:
+        t0, outcome = self.clock.now_ns(), self.outcomes.pop(0)
+        self.clock.sleep(9.0)
+        self.now = RuneView(1, outcome is not SOLVED, self.now.first_seen_ns, self.now.visits + 1, self.now.tries + 2,
+                            self.clock.now_ns(), outcome)
+        self.log.append(("visit", t0, self.clock.now_ns()))
+        return TripResult(1, 3, outcome, None, tries=2)
+
+    def walk_to_stop(self, ev: Any, pos: Any) -> Any:
+        t0 = self.clock.now_ns()
+        self.on_way()
+        self.clock.sleep(2.0)
+        self.log.append((f"walk {pos}", t0, self.clock.now_ns()))
+        return self.way
+
+
+def _rune_rig(*skills: Any, outcomes: tuple[AttemptOutcome, ...] = (SOLVED,), way: AttemptOutcome | None = None,
+              policy: RunePolicy | None = None, stops: Any = THREE) -> tuple[Rig, Visits]:
+    rig = Rig(*skills, stops=stops, policy=policy)
+    rune = Visits(rig.clock, *outcomes, way=way)
+    object.__setattr__(rig.engine._p, "rune", rune)  # pyright: ignore[reportPrivateUsage]  # it needs the rig's clock
+    return rig, rune
+
+
+def test_before_rune_skills_then_visit_then_loop_ends():
+    before = dataclasses.replace(BUFF, skill=dataclasses.replace(BUFF.skill, id="oni", before_rune=True))
+    rig, rune = _rune_rig(ATTACK, BUFF, before, outcomes=(AttemptOutcome.FAILED,))
+    assert rig.turn(1, 1) is LapStep.GO_ON
+    line, = rig.of(CastRecord)  # not the other skill, and no attack after the visit
+    (_, t0, end), = rune.log
+    assert line.skill == "oni" and line.done_ns + 900_000_000 <= t0
+    visit, = rig.of(RuneVisitRecord)
+    assert (visit.t_ns, visit.end_ns, visit.rune, visit.rounds, visit.tries, visit.outcome) == (t0, end, 1, 3, 2, "failed")
+    assert visit.first_seen_ns == rune.now.first_seen_ns
+
+
+def test_exp_is_in_the_log_right_before_and_right_after_a_visit():
+    """`measure/compare.py` leaves a rune out without them. The picture after it cannot be read at first."""
+    rig, rune = _rune_rig()
+    rig.hud.shows = lambda t: {"exp_points": None} if 10.0 <= t < 10.6 else {}
+    rig.turn(1, 1)
+    (_, t0, end), *_ = rune.log
+    stamps = [line.t_ns for line in rig.of(HudRecord) if line.exp_points is not None]
+    assert [at for at in stamps if t0 - PERIOD_S * S <= at <= t0]
+    assert [at for at in stamps if end < at <= end + S]
+
+
+def test_a_whole_round_between_two_visits():
+    rig, rune = _rune_rig(outcomes=(AttemptOutcome.FAILED,) * 3)
+    visited = list[tuple[int, int]]()
+    for lap in (1, 2, 3):
+        for leg in (0, 1, 2):
+            if (lap, leg) == (1, 0):
+                continue
+            before = len(rune.log)
+            rig.turn(lap, leg)
+            if len(rune.log) > before:
+                visited.append((lap, leg))
+    assert visited == [(1, 1), (2, 1), (3, 1)]
+
+
+@pytest.mark.parametrize("outcome", [AttemptOutcome.NO_ROUTE, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
+                                     AttemptOutcome.STOPPED])
+@pytest.mark.parametrize("on", ["visit", "way"])
+def test_no_key_after_a_visit_or_a_way_that_ends_the_run(on, outcome):
+    rig, _ = _rune_rig(BUFF, ATTACK, outcomes=(outcome if on == "visit" else SOLVED,), way=outcome)
+    assert rig.turn(1, 1) is LapStep.GO_ON
+    assert rig.ask(direction=Key.LEFT) is HookDid.HELD
+    assert rig.keys == [] and len(rig.of(RuneVisitRecord)) == 1
+
+
+def test_solved_walks_waits_restarts_once_with_keep_ups_and_no_attack():
+    stops = tuple(dataclasses.replace(stop, move_attack=1.0) for stop in THREE)
+    rig, rune = _rune_rig(BUFF, ATTACK, stops=stops)
+    answers = list[HookDid]()
+    rune.on_way = lambda: answers.extend((rig.ask(0), rig.ask(0)))
+    began = rig.clock.now_ns() + S
+    assert rig.turn(1, 1) is LapStep.RESTART
+    assert [what for what, _, _ in rune.log] == ["visit", "walk (0, 20)"]
+    assert answers == [HookDid.ACTED, HookDid.NOTHING] and _whys(rig) == ["keep_up"]
+    arrived = rune.log[1][2]
+    assert 7.0 <= (rig.clock.now_ns() - arrived) / S < 7.0 + SLICE_S and arrived > began
+    assert rig.engine.status().runes_solved == 1
+    assert rig.turn(2, 0) is LapStep.GO_ON
+    assert _whys(rig) == ["keep_up", "attack"]
+
+
+@pytest.mark.parametrize("way, wait_s, walks", [(AttemptOutcome.UNREACHED, 7.0, 1), (None, 0.0, 0)],
+                         ids=["stop-1-not-reached", "wait-0"])
+def test_goes_on_at_once_without_a_restart(way, wait_s, walks):
+    rig, rune = _rune_rig(way=way, policy=RunePolicy(after_rune_wait_s=wait_s))
+    assert rig.turn(1, 1) is LapStep.GO_ON
+    assert len(rune.log) == 1 + walks and rig.clock.now_ns() - rune.log[-1][2] < S
+    assert rig.turn(1, 2) is LapStep.GO_ON
+
+
+def test_first_attack_after_a_visit_holds_an_arrow():
+    rig, _ = _rune_rig(ATTACK, stops=(ALWAYS, ALWAYS), outcomes=(AttemptOutcome.FAILED,))
+    rig.leg(MoveEntry(rig.clock.now_ns(), (50, 50), "teleport", "LEFT", None, 1.0, "ok", (40, 50)))
+    rig.turn(1, 0)
+    assert rig.ask(direction=Key.LEFT) is HookDid.ACTED  # she stood to the left before the visit
+    assert rig.keys == [Key.LEFT | Key.A]
+
+
+@pytest.mark.parametrize("case", ["before-skill", "border", "wait"])
+def test_a_stop_in_a_visit_leaves_no_key_and_no_restart(case):
+    before = dataclasses.replace(BUFF, skill=dataclasses.replace(BUFF.skill, before_rune=True))
+    rig, rune = _rune_rig(*([before] if case == "before-skill" else []))
+    t0 = rig.clock.now_ns() + S
+    if case == "border":
+        rig.hud.shows = lambda t: {"exp_points": None}
+    rig.clock.stop_ns = t0 + {"before-skill": 500_000_000, "border": 500_000_000, "wait": 13 * S}[case]
+    assert rig.turn(1, 1) is LapStep.GO_ON
+    assert rig.clock.now_ns() <= rig.clock.stop_ns + SLICE_S * S
+    assert len(rune.log) == (2 if case == "wait" else 0) and len(rig.keys) == (case == "before-skill")
+
+
+@pytest.mark.parametrize("tries, words", [(1, "1 try"), (4, "4 tries")])
+def test_rune_end_reports_rune_unsolved(tries, words):
+    rig, rune = _rune_rig(ATTACK)
+    rig.hud.shows = lambda t: {"exp_points": 1000}
+    now = rig.clock.now_ns()
+    rune.now = RuneView(1, True, now - 20 * 60 * S, 2, tries, now, AttemptOutcome.FAILED)
+    leg = 0
+    while not rig.ends:
+        rig.turn(1 + leg // 3, leg % 3)
+        leg += 1
+    assert rig.ends == [(StopCause.RUNE_UNSOLVED, f"The rune on the map was not solved within 20 minutes, after {words}.")]
+    assert 120.0 <= (rig.clock.now_ns() - now) / S < 130.0 and rune.log == []
+
+
+QUIET = dataclasses.replace(NEVER, attacks=0)
+
+
+def test_no_exp_after_120_s_of_farming_only():
+    """The visit, the way to stop 1 and the wait there do not count."""
+    rig, rune = _rune_rig(ATTACK, stops=(QUIET, QUIET))
+    rig.hud.shows = lambda t: {"exp_points": 1000}
+    rune.now = dataclasses.replace(rune.now, present=False)
+    farmed = 0.0
+    for leg in range(200):
+        if leg == 50:  # a rune comes up, is solved at the end of this leg and leaves 18 s without farming
+            rune.now = dataclasses.replace(rune.now, present=True, first_seen_ns=rig.clock.now_ns())
+        before, visits = rig.clock.now_ns(), len(rune.log)
+        rig.turn(1 + leg // 2, leg % 2)
+        farmed += (rig.clock.now_ns() - before) / S if len(rune.log) == visits else 1.0
+        if rig.ends:
+            break
+    assert [cause for cause, _ in rig.ends] == [StopCause.NO_EXP] and len(rune.log) == 2
+    assert 118.0 <= farmed <= 123.0
+
+
+def test_a_rune_past_its_time_that_goes_away_leaves_the_whole_120_s_again():
+    rig, rune = _rune_rig(ATTACK, stops=(QUIET, QUIET))
+    rig.hud.shows = lambda t: {"exp_points": 1000}
+    now = rig.clock.now_ns()
+    rune.now = RuneView(1, True, now - 20 * 60 * S, 1, 4, now, AttemptOutcome.FAILED)
+    for leg in range(220):
+        if leg == 110:
+            rune.now = dataclasses.replace(rune.now, present=False)
+        rig.turn(1 + leg // 2, leg % 2)
+    assert rig.ends == []

@@ -1,19 +1,21 @@
 """The farming engine (DES-B2a 2.2, 2.6, 2.7): at each decision point one look at the game, the first row of the farm's
-table that applies (`choose`), and that one action. Everything runs on route-run, without a lock; another thread only
+table that applies (`choose`), and that one action: one between two moves, at a stop one after the other until none is
+left. Everything runs on route-run, without a lock; another thread only
 sets `EngineParts.stop`.
 
 What holds for every key the engine sends:
 - none begins after `stop` is set, nor after the engine itself has asked for the end (`_ending`);
 - it is decided on a picture taken after the question (`_look`), so never on one from before a window opened, another
   window came to the front or a potion worked. With no such picture in 2 s, `unsure` turns the question into a hold;
-- the lock of a cast is waited out here, because the game loses a move key pressed during it.
+- the lock of a cast is waited out here, because the game loses a move key pressed during it, and the reaction to the
+  next cast begins at its end (`_free_ns`).
 
 A call that has nothing to do sends nothing, waits for nothing and writes nothing but the HUD line of each second: the
 walker's rhythm stays as measured.
 """
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -26,16 +28,26 @@ from src.farm.cooldowns import CooldownBook
 from src.farm.drinks import SPENT_AFTER, DrinkWatch
 from src.farm.exp_clock import NO_EXP_S, ExpClock
 from src.farm.pace import Pace
-from src.farm.records import CastRecord, DrinkRecord, FarmRecord, HoldRecord, HudRecord, RuneSeenRecord
+from src.farm.records import (
+    CastRecord,
+    DrinkRecord,
+    FarmRecord,
+    HoldRecord,
+    HudRecord,
+    RuneSeenRecord,
+    RuneVisitRecord,
+)
 from src.farm.safety import StopCause, unsure
 from src.farm.status import FarmStatus, Mode
 from src.input.link import InputError
 from src.input.protocol import Key, key_name
 from src.input.timing import TimingModel
 from src.profile.active_kit import DEFAULT_LOCK_MS
+from src.route.leg_log import LegOutcome
 from src.route.planner import MoveKind
-from src.route.walker import BetweenLegs, BetweenMoves, HookDid
-from src.rune_solver.policy import RuneStep, RuneView
+from src.route.walker import BetweenLegs, BetweenMoves, HookDid, LapStep
+from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.policy import FarmFacts, RuneStep, RuneView
 
 if TYPE_CHECKING:
     from src.farm.farm_log import FarmLog
@@ -46,7 +58,6 @@ if TYPE_CHECKING:
     from src.profile.profile import Profile
     from src.route.leg_log import MoveEntry
     from src.route.ports import Clock
-    from src.rune_solver.attempt_log import AttemptOutcome
     from src.rune_solver.policy import RunePolicy, VisitLimit
     from src.rune_solver.trip import TripResult
     from src.screen.types import HudState
@@ -60,9 +71,13 @@ HUD_EVERY_S = 1.0        # one HUD line in this time, and one at each change of 
 HUD_STEP = 0.05
 MAX_IDLE_DRINKS = 5      # in one call of `idle`
 REFUSED_IN_A_ROW = 3     # key presses the board refused: the run ends
+STOP_MAX_S = 10.0        # casts and loot in one turn at a stop [first value]; the walker's leg has 20 s
+EXP_LINE_S = 1.0         # the longest wait for a readable EXP at the border of a rune visit
 SEND_S = 0.37            # reaction 0.23, hold 0.12, link 0.02: what an attack takes besides its lock, before one was timed
 _KEYS = frozenset({ActionKind.DRINK, ActionKind.CAST, ActionKind.LOOT})
 _NO_LINK = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
+_ENDS_THE_RUN = frozenset({AttemptOutcome.NO_ROUTE, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
+                           AttemptOutcome.STOPPED})
 _NO_RUNE = RuneView(None, False, None, 0, 0, None, None)
 _SPENT = {
     "hp": f"HP did not rise after {SPENT_AFTER} potions: none left, the wrong key, or the monsters hit harder than a"
@@ -119,6 +134,13 @@ class _At:
     toward: Key | None = None      # LEFT or RIGHT: where the monsters are that an attack is for
     before_interact: bool = False
     asks_rune: bool = True
+    # a turn at a stop
+    at_stop: bool = False
+    extras: int = 0                # so many of `attacks_left` are extra ones, the last ones
+    casts: bool = True
+    loot: bool = False
+    visits: bool = False           # a rune may be visited now
+    before_rune: bool = False      # of the skills only those that go out just before a visit
 
 
 @dataclass(frozen=True)
@@ -146,6 +168,7 @@ class FarmEngine:
         self._pace = Pace(SEND_S + lock_ms / 1000)
         self._drinks = {"hp": DrinkWatch(), "mp": DrinkWatch()}
         self._exp = ExpClock()
+        self._richest = max((s for s in parts.plan.stops if s.attacks > 0), key=lambda s: s.spawn_points, default=None)
 
         self._over = False                   # the engine has asked for the end of the run
         self._mode = Mode.FARM
@@ -157,6 +180,11 @@ class FarmEngine:
         self._attack_due = False             # the draw for the move of `_last`, until an attack went out
         self._refused = 0                    # presses in a row
         self._leg_at = (0, 0)                # lap and leg of the newest `between_legs`
+        self._free_ns = 0                    # when the last key was done, its lock too, or the last hold ended
+        self._target: StopPlan | None = None  # stop 1, from a solved rune to the end of the wait there
+        self._restart = False                # the lap begins again at stop 1
+        self._rune_no: int | None = None     # the rune that `_slots_done` is about
+        self._slots_done = 0                 # legs that reached their stop since the last visit of it
 
         self._state: HudState | None = None  # the newest one taken in
         self._hud_line: HudRecord | None = None
@@ -192,7 +220,7 @@ class FarmEngine:
         """At most one action before the walker's next move."""
         self._follow(ev)
         direction = ev.next_move.direction
-        at = _At(ev.lap, ev.leg, ev.pos, self._p.plan.stop_for(ev.lap, ev.leg), ev.settled, self._mode,
+        at = _At(ev.lap, ev.leg, ev.pos, self._target or self._p.plan.stop_for(ev.lap, ev.leg), ev.settled, self._mode,
                  attacks_left=int(self._attack_due and self._mode is Mode.FARM),
                  toward=direction if direction in (Key.LEFT, Key.RIGHT) else None)
         seen = self._look(at)
@@ -215,15 +243,45 @@ class FarmEngine:
         return HookDid.ACTED
 
     def between_legs(self, ev: BetweenLegs) -> None:
-        """Takes in the leg that was walked. The turn at the stop itself (attacks, runes, loot) is unit E4."""
-        again = self._leg_at == (ev.lap, ev.leg)  # a leg that was tried again
-        self._last, self._leg_at = None, (ev.lap, ev.leg)
-        self._opened = self._opened or any(_went(move) for move in ev.record.moves)
-        for move in ev.record.moves:
-            if move.input == "ok" and move.direction in ("LEFT", "RIGHT") and move.t_ns > self._turned_ns:
-                self._facing = Key[move.direction]
-        if ev.lap > 0 and ev.leg == 0 and not again:
-            self._pace.lap_starts(ev.record.start_ns)
+        """The turn at the end of a leg: takes in the leg, then acts until nothing is left to do here. A leg that did not
+        reach its stop gets no attack, no loot and no skill that belongs to the stop."""
+        self._follow_leg(ev)
+        reached = ev.record.outcome is LegOutcome.REACHED
+        stop = self._p.plan.stop_for(ev.lap, ev.leg)
+        extras = self._pace.extra() if reached and stop is self._richest else 0
+        settled = [move.settled for move in ev.record.moves if move.settled is not None]
+        at = _At(ev.lap, ev.leg, settled[-1] if settled else ev.record.dst, stop if reached else replace(stop, place=()),
+                 True, self._mode, attacks_left=stop.attacks + extras if reached else 0,
+                 toward=None if stop.face is None else Key[stop.face.upper()], at_stop=True, extras=extras,
+                 loot=reached and self._p.profile.loot == "key", visits=True)
+        spent_ns = 0
+        while (seen := self._next(at)) is not None and seen.action is not None:
+            action = seen.action
+            if action.kind is ActionKind.RUNE:
+                return self._visit(ev, at)
+            if action.kind is ActionKind.END_RUNE:
+                tries = f"{self._view.tries} {'try' if self._view.tries == 1 else 'tries'}"
+                return self._end(StopCause.RUNE_UNSOLVED, "The rune on the map was not solved within"
+                                 f" {self._p.policy.rune_end_min:g} minutes, after {tries}.")
+            began_ns, casts = max(ev.record.end_ns, self._free_ns), self._casts
+            error = self._act(at, seen, action, ev.record.end_ns)
+            if action.kind is ActionKind.DRINK or error is not None:
+                continue
+            spent_ns += self._free_ns - began_ns
+            if action.kind is ActionKind.LOOT:
+                at = replace(at, loot=False)
+            elif self._casts > casts and action.skill is not None and action.skill.skill.kind is SkillKind.ATTACK:
+                at = replace(at, attacks_left=at.attacks_left - 1)
+            if spent_ns >= STOP_MAX_S * 1e9:
+                at = replace(at, attacks_left=0, loot=False, casts=False)
+
+    def next_rotation(self, ev: BetweenLegs) -> LapStep:
+        """After a solved rune and the wait at stop 1 the rotation begins again there."""
+        if not self._restart:
+            return LapStep.GO_ON
+        self._restart = False
+        self._pace.spoil()
+        return LapStep.RESTART
 
     def idle(self, before_interact: bool) -> None:
         """While a rune visit waits: the hold and the potions, until neither applies. `before_interact`: drinks up to the
@@ -244,7 +302,91 @@ class FarmEngine:
                           state and state.level, exp.gained, exp.exp_per_hour, self._casts, self._drunk,
                           self._runes_solved, self._view)
 
+    # --- a rune visit
+
+    def _visit(self, ev: BetweenLegs, at: _At) -> None:
+        """The skills for a visit, the visit and its line, and after a solve the way to stop 1 with the wait there."""
+        rune, view = self._p.rune, self._view
+        assert rune is not None and view.rune is not None and view.first_seen_ns is not None  # or `decide` gives no GO
+        at = replace(at, attacks_left=0, loot=False, visits=False)
+        while (seen := self._next(replace(at, before_rune=True))) is not None and seen.action is not None:
+            self._act(at, seen, seen.action, ev.record.end_ns)
+        self._exp_line(at, self._clock.now_ns() - round(EXP_LINE_S * 1e9))
+        if self._ending():
+            return
+        self._mode = Mode.RUNE
+        self._pace.spoil()
+        t0 = self._clock.now_ns()
+        self._exp.tick(t0, None, False)
+        result = rune.visit(ev, self._p.policy.limit())
+        end_ns = self._clock.now_ns()
+        self._mode = Mode.FARM
+        self._over = self._over or result.outcome in _ENDS_THE_RUN
+        self._write(RuneVisitRecord(t0, ev.lap, ev.leg, at.pos, view.rune, view.first_seen_ns, end_ns, result.attempts,
+                                    result.tries, result.outcome.value))
+        self._last, self._facing, self._slots_done = None, None, 0
+        self._exp.visit_ended()
+        self._exp_line(at, end_ns)
+        if result.outcome is AttemptOutcome.SOLVED:
+            self._runes_solved += 1
+            if self._p.policy.after_rune_wait_s > 0 and not self._ending():
+                self._way_after_solve(ev, rune)
+
+    def _way_after_solve(self, ev: BetweenLegs, rune: RuneSide) -> None:
+        """To stop 1 and the wait there. No attack: only the hold, the potions and the skills that are kept up."""
+        stop = self._target = self._p.plan.stops[0]
+        got = rune.walk_to_stop(ev, stop.pos)
+        self._last = self._facing = None  # its last move was in no call of `between_moves`
+        self._over = self._over or got in _ENDS_THE_RUN
+        if got is None:
+            at = _At(ev.lap, ev.leg, stop.pos, stop, True, Mode.FARM, at_stop=True)
+            came_ns = self._clock.now_ns()
+            until_ns = came_ns + round(self._p.policy.after_rune_wait_s * 1e9)
+            while self._clock.now_ns() < until_ns and (seen := self._next(at)) is not None:
+                if seen.action is not None:
+                    self._act(at, seen, seen.action, came_ns)
+                elif (left_ns := until_ns - self._clock.now_ns()) > 0:
+                    self._clock.sleep(min(SLICE_S, left_ns / 1e9))
+            self._restart = not self._ending()
+        self._target = None
+
+    def _exp_line(self, at: _At, after_ns: int) -> None:
+        """One HUD line with EXP at a border of a visit, from a picture taken after `after_ns`: nobody looks during most
+        of a visit, and `measure/compare.py` counts the EXP from one border on."""
+        until_ns = self._clock.now_ns() + round(EXP_LINE_S * 1e9)
+        while not self._ending() and self._clock.now_ns() < until_ns:
+            state = self._wait_newer(after_ns)
+            if state is None:
+                continue
+            if state.level is not None and state.exp_points is not None:
+                self._hud_to_log(state, at, always=True)
+                return
+            after_ns = state.t_ns
+
+    def _rune_step(self, now: int) -> RuneStep:
+        view = self._view
+        if view.rune != self._rune_no:
+            self._rune_no, self._slots_done = view.rune, 0
+        return self._p.policy.decide(view, FarmFacts(now, self._slots_done // len(self._p.plan.stops),
+                                                     self._exp.farmed_s, self._exp.came))
+
+    def _waits_for_the_policy(self, now: int) -> bool:
+        """A rune older than the policy's limit explains missing EXP; `decide` ends the run then, not `NO_EXP`."""
+        view = self._view
+        return (view.present and view.first_seen_ns is not None
+                and now - view.first_seen_ns >= self._p.policy.rune_end_min * 60e9)
+
     # --- one look
+
+    def _next(self, at: _At) -> _Seen | None:
+        """The next look that is no hold; the holds before it are waited out. None = the run is ending."""
+        asked_ns = None
+        while (seen := self._look(at, asked_ns)) is not None and seen.action is not None \
+                and seen.action.kind is ActionKind.HOLD:
+            self._hold(at, seen)
+            asked_ns = seen.asked_ns  # the picture that ended the hold is newer than the question
+        return seen
+
 
     def _look(self, at: _At, asked_ns: int | None = None) -> _Seen | None:
         """What to do now; None = the run is ending. A key is asked for only on a picture from after `asked_ns` (None =
@@ -271,6 +413,8 @@ class FarmEngine:
             return None
         state, now = self._hud.latest(), self._clock.now_ns()
         self._take_in(state, now, at)
+        if self._waits_for_the_policy(now):
+            self._exp.quiet_s = 0.0  # once the rune is gone she has the whole time again
         if self._attacks and not self._p.measuring and self._exp.quiet_s >= NO_EXP_S:
             self._end(StopCause.NO_EXP, f"Helix saw no EXP come in for {NO_EXP_S:g} s.")
             return None
@@ -279,9 +423,13 @@ class FarmEngine:
             self._p.on_status(self.status())
         drink_ok = (False, False) if state is None else (self._drinks["hp"].ready(now, state),
                                                          self._drinks["mp"].ready(now, state))
-        where = Where(now, False, at.stop, at.settled, self._opened, at.attacks_left, True, False, drink_ok,
+        where = Where(now, at.at_stop, at.stop, at.settled, self._opened, at.attacks_left, at.casts, at.loot, drink_ok,
                       at.before_interact)
-        action = choose(state, self._book.due(now), RuneStep.FARM, at.mode, where, self._rules)
+        due = self._book.due(now)
+        if at.before_rune:
+            due = tuple(s for s in due if s.skill.before_rune)
+        rune = self._rune_step(now) if at.visits else RuneStep.FARM
+        action = choose(state, due, rune, at.mode, where, self._rules)
         if action is not None and action.what is not None and self._drinks[action.what].spent:
             self._end(StopCause.SUPPLIES, _SPENT[action.what])
             return None
@@ -290,17 +438,14 @@ class FarmEngine:
     def _take_in(self, state: "HudState | None", now: int, at: _At) -> None:
         """Feeds the counters and writes what is new."""
         self._lap = at.lap
-        farming = self._opened and self._attacks and not self._p.measuring and at.mode is Mode.FARM
+        farming = (self._opened and self._attacks and not self._p.measuring and at.mode is Mode.FARM
+                   and self._target is None)
         self._exp.tick(now, state, farming)
         if state is not None and (self._state is None or state.t_ns > self._state.t_ns):
             self._state = state
             self._drinks["hp"].see(state.hp, state.t_ns)
             self._drinks["mp"].see(state.mp, state.t_ns)
-            line = HudRecord(state.t_ns, at.lap, at.leg, at.pos, state.hp, state.mp, state.exp, state.level,
-                             state.exp_points)
-            if self._hud_line is None or _worth_a_line(self._hud_line, line):
-                self._hud_line = line
-                self._write(line)
+            self._hud_to_log(state, at)
             self._compare_level(state.level)
         if self._p.rune is not None and at.asks_rune:
             view = self._view = self._p.rune.view()
@@ -308,6 +453,13 @@ class FarmEngine:
                     and view.rune not in self._runes_written):
                 self._runes_written.add(view.rune)
                 self._write(RuneSeenRecord(now, at.lap, at.leg, at.pos, view.rune, view.first_seen_ns))
+
+    def _hud_to_log(self, state: "HudState", at: _At, always: bool = False) -> None:
+        line = HudRecord(state.t_ns, at.lap, at.leg, at.pos, state.hp, state.mp, state.exp, state.level, state.exp_points)
+        old = self._hud_line
+        if old is None or (always and old.t_ns != line.t_ns) or _worth_a_line(old, line):
+            self._hud_line = line
+            self._write(line)
 
     def _compare_level(self, level: int | None) -> None:
         """One line for a level under the profile's and one for a level over it; the kit stays."""
@@ -332,20 +484,47 @@ class FarmEngine:
         elif gone != 0:
             self._facing = None  # a move on a rope went out, which the walker does not ask about
         if last is None or gone != 0:
-            self._attack_due = bool(self._p.rng.random() < self._p.plan.stop_for(ev.lap, ev.leg).move_attack)
+            self._attack_due = (self._target is None
+                                and bool(self._p.rng.random() < self._p.plan.stop_for(ev.lap, ev.leg).move_attack))
         self._last, self._last_sent = ev, False
+
+    def _follow_leg(self, ev: BetweenLegs) -> None:
+        """The proof of a move, which way she faces, the legs since a visit and the start of a lap."""
+        again = self._leg_at == (ev.lap, ev.leg)  # a leg that was tried again
+        self._last, self._leg_at, self._restart = None, (ev.lap, ev.leg), False
+        self._opened = self._opened or any(_went(move) for move in ev.record.moves)
+        for move in ev.record.moves:
+            if move.input == "ok" and move.direction in ("LEFT", "RIGHT") and move.t_ns > self._turned_ns:
+                self._facing = Key[move.direction]
+        self._slots_done += ev.record.outcome is LegOutcome.REACHED
+        if ev.lap > 0 and ev.leg == 0 and not again:
+            self._pace.lap_starts(ev.record.start_ns)
 
     # --- acting
 
     def _act(self, at: _At, seen: _Seen, action: Action, stimulus_ns: int) -> InputError | None:
-        """Sends one action. None = it went out."""
+        """Sends one action, for a cast or the loot key as a reaction to `stimulus_ns` or to the end of the key before,
+        whichever is later. None = it went out. An attack at a stop that holds its own up or down cannot hold the arrow
+        that turns her too: then that arrow goes out alone, and the attack is asked for again."""
         if self._ending():
             return InputError.ABORTED
         assert seen.state is not None  # a key is never asked for without a picture
         if action.what is not None:
             return self._drink(at, seen, seen.state, action.what)
-        assert action.skill is not None
-        return self._cast(at, seen.now_ns, action.skill, action.why, stimulus_ns)
+        stimulus_ns = max(stimulus_ns, self._free_ns)
+        if action.kind is ActionKind.LOOT:
+            key = self._p.profile.pickup_key
+            assert key is not None  # the profile's reader asks for it with loot = "key"
+            return self._sent(self._p.layer.tap(key, self._stimulus(stimulus_ns)))[1]
+        skill = action.skill
+        assert skill is not None
+        if (at.at_stop and at.toward is not None and at.toward != self._facing
+                and skill.skill.kind is SkillKind.ATTACK and skill.skill.arrow in ("up", "down")):
+            done_ns, error = self._sent(self._p.layer.tap(at.toward, self._stimulus(stimulus_ns)))
+            if done_ns is not None:
+                self._facing, self._turned_ns = at.toward, done_ns
+            return error
+        return self._cast(at, seen.now_ns, skill, action.why, stimulus_ns)
 
     def _drink(self, at: _At, seen: _Seen, state: "HudState", what: str) -> InputError | None:
         hp = what == "hp"
@@ -370,10 +549,10 @@ class FarmEngine:
         self._casts += 1
         if arrow in (Key.LEFT, Key.RIGHT):
             self._facing, self._turned_ns = arrow, done_ns
-        free_ns = done_ns + skill.lock_ms * 1_000_000
+        free_ns = self._free_ns = done_ns + skill.lock_ms * 1_000_000
         if skill.skill.kind is SkillKind.ATTACK:
             self._attack_due = False
-            self._pace.attack_took((free_ns - stimulus_ns) / 1e9, extra=False)
+            self._pace.attack_took((free_ns - stimulus_ns) / 1e9, extra=at.attacks_left <= at.extras)
         while not self._ending() and (left_ns := free_ns - self._clock.now_ns()) > 0:
             self._clock.sleep(min(SLICE_S, left_ns / 1e9))
         return None
@@ -396,7 +575,8 @@ class FarmEngine:
         """When the keys were up again, or why nothing went out. The third refusal in a row ends the run."""
         if is_successful(got):
             self._refused = 0
-            return got.unwrap().report.done_ns, None
+            self._free_ns = got.unwrap().report.done_ns
+            return self._free_ns, None
         error = got.failure()
         if not self._ending():
             self._refused += 1
@@ -409,16 +589,12 @@ class FarmEngine:
 
     def _hold_and_drink(self, at: _At) -> None:
         """Rows 1 and 2 until neither applies."""
-        drinks, asked_ns = 0, None
-        while (seen := self._look(at, asked_ns)) is not None:
-            action, asked_ns = seen.action, None
-            if action is not None and action.kind is ActionKind.HOLD:
-                self._hold(at, seen)
-                asked_ns = seen.asked_ns  # the picture that ended the hold is newer than the question
-            elif drinks == MAX_IDLE_DRINKS:
+        drinks = 0
+        while (seen := self._next(at)) is not None:
+            if drinks == MAX_IDLE_DRINKS:
                 return
-            elif action is not None:
-                if self._act(at, seen, action, seen.now_ns) is None:
+            if seen.action is not None:
+                if self._act(at, seen, seen.action, seen.now_ns) is None:
                     drinks += 1
             elif at.before_interact and self._next_drink_waits(seen):
                 self._clock.sleep(SLICE_S)
@@ -453,7 +629,8 @@ class FarmEngine:
             if now - t0 >= HOLD_BACKSTOP_S * 1e9:
                 self._end(StopCause.HUD_UNREADABLE,
                           f"Helix waited {HOLD_BACKSTOP_S:g} s and could not go on, because {reason}.")
-        self._write(HoldRecord(t0, at.lap, at.leg, at.pos, first, self._clock.now_ns()))
+        self._free_ns = self._clock.now_ns()  # nobody reacts to what was under the window before it closed
+        self._write(HoldRecord(t0, at.lap, at.leg, at.pos, first, self._free_ns))
 
     def _wait_newer(self, after_ns: int) -> "HudState | None":
         """Waits up to one slice for a picture taken after `after_ns`."""
