@@ -183,14 +183,14 @@ The panel is see-through, so with a moving background behind it the finder may n
 ### 2.9 Title bar: `title_active` (this settles O4 on pictures)
 
 **Measured on all 1,507 pictures of the two recordings and the six of 2026-12-22 [M].** The game's title bar shows the difference clearly. Active: caption black (the 20 darkest pixels average 0), bar tinted by the wallpaper, for example BGR (249, 243, 241). Inactive: caption grey (97.8 to 98.4), bar exactly (243, 243, 243). No readable picture lies between. By the caption 463 pictures are active, 1,013 inactive and 31 unreadable or not the game (28 covered; in 00325 to 00327 another program's dark picture lies over it); the six of 2026-12-22 are inactive. In the inactive stretches her dot stays where it is, except in the longest one (00572 to 00999), where it drifts by a few px at a time between boars, which I read as knock-back [I].
-The reader itself was not written: these counts come from the median colour and the 20 darkest caption pixels (`t2.py`), without steps 3 and 4 below.
+These counts come from the median colour and the 20 darkest caption pixels (`t2.py`), before the reader was written. The steps below are the reader as built in U1 (`src/screen/title.py`); on the two recordings it gives 411 active, 761 inactive and 28 unreadable (Wild Boar Land), and 52, 252 and 3 (Fossil Foundry 2).
 At a change the caption switches first and the tint follows up to one picture later (00385, 00566), so **the caption decides**, not the tint.
 
-`read_title(rows, layout)`; `rows` = the 31 rows above the game picture; fields in `HudLayout`: `title_caption_box` (32, 6, 108, 25), `title_caption.png` (which pixels belong to the letters), `title_flat_box` (120, 4, 1180, 27), `title_states`.
+`read_title(rows, layout)`; `rows` = the 31 rows above the game picture; fields in `HudLayout`: `title_caption_box` (40, 1, 136, 18), `title_caption.png` (which pixels belong to the letters), `title_flat_box` (140, 4, 1180, 27), `title_states`.
 1. Fewer than 31 rows: `None`.
-2. In `title_flat_box` at least 95 % of the pixels lie within 2 levels of the median colour; else `None` (something lies over it).
+2. `title_flat_box` is read in blocks of 20 px, beginning with the caption's bar colour: from one block to the next the colour changes by at most 4 levels, and at least 95 % of the pixels lie within 8 levels of their block's colour; else `None` (something lies over it). One median for the whole bar does not work: in the active bar of a JPEG picture taken at night only 87.9 % of the pixels lie within 2 levels of it.
 3. The letter pixels must stand out from the bar like the stored shape (90 % of them darker than the bar by at least 30 % of the difference, the others not); else `None` (another program's title bar).
-4. `title_states` = list of (bar level from, to, caption level from, to, active): (230, 255, 0, 40, true), (230, 255, 80, 130, false). None fits: `None`.
+4. The caption level is the median of the pixels with at least 90 % ink (145 in every inactive picture; not the 20 darkest pixels of the measurement above). `title_states` = list of (bar level from, to, caption level from, to, active): (230, 255, 0, 40, true), (230, 255, 110, 175, false). None fits: `None`.
 Dark window colours or another caption language give `None`, so a start is refused and no key goes out; a new row in `title_states` or a new caption shape is data. Works on the recorder's form, because the title rows are stored as PNG (B1a 2.8). Time under 1 ms [I].
 A caption that turned inactive for one picture is one state with `False`; the 0.6 s are B6a's.
 

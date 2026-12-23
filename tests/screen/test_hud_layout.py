@@ -72,6 +72,7 @@ BROKEN = {
                                                                        "fill": 100}}}),
     "masks.all": lambda d: d["masks"].update(all=[[0, 632, 316, 800]]),
     "masks: not": lambda d: d.update(masks=[]),
+    "masks.kanna: not": lambda d: d["masks"].update(kanna=5),
     "title_caption_box": lambda d: d.update(title_caption_box=[40, 1, 136, 32]),            # below the 31 title rows
     "title_caption: 'gone.png'": lambda d: d.update(title_caption="gone.png"),
     "title_caption: 'landmark.png'": lambda d: d.update(title_caption="landmark.png"),
@@ -114,6 +115,14 @@ def test_unknown_class_has_no_gauges(tmp_path):
     assert loaded.for_class("night_lord").gauges == {}
     assert LAYOUT.for_class("kanna").gauges == {}
     assert list(loaded.gauges) == ["kanna", "other"]                      # the layout itself is unchanged
+
+
+@pytest.mark.parametrize("ink", [0, 200, 255])
+def test_title_caption_without_empty_or_full_ink_refused(tmp_path, ink):
+    path = copy_of_the_layout(tmp_path)
+    cv2.imwrite(str(tmp_path / "title_caption.png"), np.full((17, 96, 3), ink, np.uint8))
+    message = load_layout(path).failure()
+    assert "title_caption: it needs" in message
 
 
 def test_masks_over_15_percent_refused(tmp_path):

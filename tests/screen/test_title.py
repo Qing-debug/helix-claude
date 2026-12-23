@@ -66,6 +66,35 @@ def test_title_covered_by_a_window_that_shows_the_world_is_none(name):
     assert read_title(picture, LAYOUT) is None
 
 
+@pytest.mark.parametrize("name", [*ACTIVE, *INACTIVE])
+def test_part_of_the_caption_or_more_ink_is_none(name):
+    bar = rows(name)[25, 200]
+    picture = rows(name)
+    picture[:, 108:140] = bar                                        # "MapleSt": the rest lies under a bar of its colour
+    assert read_title(picture, LAYOUT) is None
+    picture = rows(name)
+    picture[1:5, 40:136] = picture[1:18, 40:136].min()               # all the letters, and a line over them
+    assert read_title(picture, LAYOUT) is None
+
+
+@pytest.mark.parametrize("name", [*ACTIVE, *INACTIVE])
+def test_window_of_nearly_the_bars_colour_is_none(name):
+    off = np.zeros((31, 1366, 1), int)
+    for place in ((slice(None), slice(400, 1100)),                   # over the middle of the bar
+                  (slice(None), slice(138, None)),                   # over all of it but the caption
+                  (slice(18, None), slice(300, 1100))):              # over its lower rows, less than half of them
+        off[:] = 0
+        off[place] = 12 if place[0].start else 6
+        assert read_title((rows(name) - off).astype(np.uint8), LAYOUT) is None, place
+
+
+@pytest.mark.parametrize("name", [*ACTIVE, *INACTIVE])
+def test_small_thing_on_the_bar_does_not_matter(name):
+    picture = rows(name)
+    picture[6:26, 652:668] = 0                                       # 1.3 % of the bar, as a large mouse pointer
+    assert read_title(picture, LAYOUT) is (name in ACTIVE)
+
+
 def test_other_programs_title_is_none():
     for ink in (0, 145):
         for text in ("Obsidian", "MapleStorm", "Mail - Inbox", "||||||||||||"):
