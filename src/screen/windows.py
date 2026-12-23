@@ -1,6 +1,7 @@
 """Windows that lie over the game: the seam between HudWatch and the window finder."""
 from __future__ import annotations
 
+import copy
 import threading
 from collections import deque
 from collections.abc import Sequence
@@ -11,6 +12,8 @@ from typing import Literal, NamedTuple, Protocol
 import cv2
 import numpy as np
 
+from src.screen.layout import HudLayout
+from src.screen.title import read_title
 from src.screen.types import Box, Overlay
 
 # The words LIE DETECTOR in the title of that window, 86x16 px at the game's own size. Cut from a third-party screenshot
@@ -635,14 +638,16 @@ class OverlayFinder:
     """The `WindowFinder` of a run: the Lie Detector's window by its title, and any window of at least 200 x 150 px that
     comes while the finder looks. The two know nothing of each other, so one window can be listed twice."""
 
-    def __init__(self, masks: Sequence[Box] = ()) -> None:
-        """`masks` in game px. Raises ValueError when the title picture is missing: no run starts without it."""
-        self._masks = tuple(masks)
+    def __init__(self, masks: Sequence[Box] = (), layout: HudLayout | None = None) -> None:
+        """`masks` in game px; `layout` for the title bar, which is not read without one. Raises ValueError when the
+        title picture is missing: no run starts without it."""
+        self._masks, self._layout = tuple(masks), layout
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
         self._minimap_seen = False                                # in this picture or an older one
         self._ring: deque[_Kept] = deque()                        # the newest last
+        self._away: tuple[_Search, deque[_Kept]] | None = None    # what was known before something covered the game
         self._grey: np.ndarray | None = None                      # full size, written over by every picture
         self._corner = (0, 0)                                     # screen px of the game picture's top left
         self._expect_lock = threading.Lock()                      # never held during look
@@ -656,6 +661,8 @@ class OverlayFinder:
         self._grey = game_grey(cut.bgr[cut.game_y:], self._grey)
         half = _half(self._grey, spare)
         self._title_seen = self._look_for_title(half, cut.t_ns)
+        if self._minimap_seen:
+            self._keep_or_go_back(anchored)
         # What the search saw first is the HUD to it, so it starts when no window covers the minimap: else the minimap
         # that such a window gives free would be a window for as long as it stands.
         self._minimap_seen |= anchored
@@ -671,7 +678,20 @@ class OverlayFinder:
         for found in self._search.listed:
             x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
             overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), "unknown", ""))
-        return WindowLook(tuple(overlays), None, False)
+        title_active = None if self._layout is None else read_title(cut.bgr[:cut.game_y], self._layout)
+        return WindowLook(tuple(overlays), title_active, False)
+
+    def _keep_or_go_back(self, anchored: bool) -> None:
+        """What the search learns while something covers the game is the cover, and when the game comes back the search
+        would know nothing of it for 1.2 s, while the keys go on. So it goes back to what it knew before the cover. Its
+        list does not: a window that covered the minimap itself keeps its age. Nor the title: it needs no memory."""
+        if not anchored and self._away is None:
+            ring = deque(kept._replace(half=kept.half.copy()) for kept in self._ring)     # `look` writes over the old ones
+            self._away = copy.deepcopy(self._search), ring
+        elif anchored and self._away is not None:
+            tracked = self._search._tracked
+            (self._search, self._ring), self._away = self._away, None
+            self._search._tracked = tracked
 
     def undecided(self, box: Box) -> bool:
         """A window that opens now at `box` (screen px) may be missed: the last pair was a jump or a badly explained
