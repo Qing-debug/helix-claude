@@ -9,6 +9,7 @@ asserts them against labels computed from `preview(...)` directly) and are not r
 import dataclasses
 import time
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from returns.pipeline import is_successful
@@ -22,6 +23,7 @@ from src.route.params import MovementParams
 from src.route.planner import Move, MoveKind
 from src.route.route_preview import preview
 from src.route.step_log import STEPS_FILE, StepEvent, header_line, read_run
+from src.route_view import model as model_words
 from src.route_view.model import (
     FRAME_INDEX, FRAMES_DIR, WARN_CODE, WARN_MAP, RunModel, hop_route, load_folder, read_frame_index, render_text,
     route_changed,
@@ -949,3 +951,20 @@ def test_why_time_of_day_needs_an_event_time(tmp_path):
     model = _load(make_folder(tmp_path, [("leg", 5.0, 0, 5, (49, 28), (101, 24))],
                               default_header(wall_ns=1_761_900_000_000_000_000, perf_ns=5_000_000_000)))
     assert model._stamp(None) == "00:00.000"
+
+
+def test_a_kind_it_does_not_know_keeps_its_name():
+    """DES-B10 2.7: a kind added to the planner later is named by its own value and its arrow, never drawn as a drop."""
+    jump = Move(SimpleNamespace(value="air_jump"), Key.RIGHT, None)
+    assert (model_words._move_text(jump), model_words._move_keys(jump)) == ("air jump right", "Right")
+    up = Move(SimpleNamespace(value="up_jump"), Key.UP, None)
+    assert (model_words._move_text(up), model_words._move_keys(up)) == ("up jump up", "Up")
+    assert model_words._options_words((jump,)) == ("air jump right", "Right")
+
+
+def test_the_words_of_the_four_moves_are_as_before():
+    moves = [Move(MoveKind.WALK, Key.RIGHT, 1400.0), Move(MoveKind.TELEPORT, Key.UP, None),
+             Move(MoveKind.JUMP_OFF, Key.LEFT, None), Move(MoveKind.DROP, None, None)]
+    assert [(model_words._move_text(m), model_words._move_keys(m)) for m in moves] == [
+        ("walk right 1.4 s", "hold Right"), ("teleport up", "Up+E"), ("jump off left", "Left+Alt"),
+        ("drop", "Down+Alt")]

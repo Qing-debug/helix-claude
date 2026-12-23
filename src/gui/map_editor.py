@@ -26,6 +26,7 @@ from src.controller.node import Node
 from src.controller.rope_file import (KEEP_OUT_X_PX, KEEP_OUT_Y_PX, RopeFile, RopeMark, free_x, near_rope_end, read_ropes,
                                       rope_file_for, write_ropes)
 from src.controller.rope_finder import SAME_ROPE_PX, find_ropes, median_frame
+from src.classes.table import class_data_of
 from src.route.params import params_of
 from src.route.route_graph import RouteGraph
 from returns.pipeline import is_successful
@@ -418,14 +419,19 @@ class MapEditor:
         self._rotation_frame.pack(fill=tk.X)
 
         self._show_edges_var = tk.BooleanVar(value=False)
+        edges_row = tk.Frame(self._panel_frame, bg='lightblue')
+        edges_row.grid(row=2, column=0, columnspan=3, sticky='w', padx=PANEL_PADX, pady=(12, 0))
         self._show_edges_cb = tk.Checkbutton(
-            self._panel_frame,
+            edges_row,
             text="Show edges",
             variable=self._show_edges_var,
             bg='lightblue', font=self._font_body,
             command=self._renderPreview,
         )
-        self._show_edges_cb.grid(row=2, column=0, columnspan=3, sticky='w', padx=PANEL_PADX, pady=(12, 0))
+        self._show_edges_cb.pack(side=tk.LEFT)
+        # "for Kanna": the class the preview is drawn for (DES-B10)
+        self._show_edges_class_label = tk.Label(edges_row, bg='lightblue', font=self._font_body)
+        self._show_edges_class_label.pack(side=tk.LEFT, padx=(8, 0))
         self._evaluateShowEdgesState()  # gate the checkbox on whether a character class is selected
 
         self._show_bands_var = tk.BooleanVar(value=False)
@@ -1522,10 +1528,13 @@ class MapEditor:
 
     def onCharacterClassChanged(self) -> None:
         """Called by MapleGUI after the character picker changes (gui.py). Re-
-        evaluates editor state that depends on the selected character — today,
-        just the Show edges checkbox, which needs a character to build a preview
-        graph. This is the hook the picker handler already invokes."""
+        evaluates editor state that depends on the selected character: the Show
+        edges checkbox, which needs a character to build a preview graph, and the
+        name beside it; with the edges shown, they are drawn again for the new
+        class. This is the hook the picker handler already invokes."""
         self._evaluateShowEdgesState()
+        if self._show_edges_var.get():
+            self._renderNodes()
 
     def _buildPreviewGraph(self):
         """
@@ -1602,10 +1611,12 @@ class MapEditor:
 
     @staticmethod
     def _droppedPreviewEdges(path_graph, route: Optional[RouteGraph]) -> set:
-        """The PathGraph side edges u -> v the walker drops (ANYMAP194-D2): u and v are on different platforms, the
-        platform end u leaves from toward v stops a teleport (`route.split_ends`: a marked gap, or an end of one), and the
-        walker's graph has no u -> v. That is a gap wider than the cap (H112), or one whose teleport lands on a nearer
-        platform (H103's nearest rule).
+        """The PathGraph edges u -> v the walker drops, those the walker's graph has no u -> v for:
+        - an up or down edge the class cannot make (DES-B10): up with no way up or too short a one, down with no
+          teleport down that reaches and no drop from the upper node. Kanna drops none.
+        - a side edge (ANYMAP194-D2) with u and v on different platforms, where the platform end u leaves from toward v
+          stops a teleport (`route.split_ends`: a marked gap, or an end of one). That is a gap wider than the cap (H112),
+          one whose teleport lands on a nearer platform (H103's nearest rule), or any gap of a class that crosses none.
 
         Empty when there is no route graph: the editor cannot tell what the walker drops, so it shows and counts the
         PathGraph edges as they are, silently, as ANYMAP194-D1 rules for the links (plan minor m-new1)."""
@@ -1613,9 +1624,12 @@ class MapEditor:
             return set()
         dropped = set()
         for u, v in path_graph.graph.edges():
+            if route.graph.has_edge(u, v):
+                continue  # the walker has this one
             (ux, uy), (vx, vy) = u.minimap_position, v.minimap_position
-            if abs(vx - ux) < abs(vy - uy) or route.graph.has_edge(u, v):
-                continue  # a vertical edge is no gap (the test RouteGraph.build types by); the walker has this one
+            if abs(vx - ux) < abs(vy - uy):  # up or down, the test RouteGraph.build types by
+                dropped.add((u, v))
+                continue
             start = route.terrain.platform_index(u)
             if start != route.terrain.platform_index(v) and (start, 1 if vx > ux else -1) in route.split_ends:
                 dropped.add((u, v))
@@ -1644,7 +1658,10 @@ class MapEditor:
         cleared, so the only transition is the initial no-character state ->
         enabled on the first pick. There is no enabled->disabled path, hence no
         force-off-the-checkbox cleanup."""
-        if self.controller.agent.characterClass is None:
+        character = self.controller.agent.characterClass
+        data = None if character is None else class_data_of(character)
+        self._show_edges_class_label.config(text="" if data is None else f"for {data.name}")
+        if character is None:
             self._show_edges_cb.config(
                 state=tk.DISABLED,
                 text="Show edges (pick a character first)",

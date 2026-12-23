@@ -78,7 +78,14 @@ from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 from src.route.sim.link import SimClock, SimLink, SimPositionSource
 from src.route.sim.recovery import _LEG_TIMEOUT_S, _MarkingSink, _recovery, _rngs
-from src.route.sim.report import SimReport, _drop_only_edges_used, _known_cases, judge
+from src.route.sim.report import (
+    SimReport,
+    _drop_only_edges_used,
+    _known_cases,
+    _moves_missing,
+    _teleport_down_needed,
+    judge,
+)
 from src.route.sim.world import InjectedError, NoiseConfig, SimParams, SimWorld, load_terrain
 from src.route.step_log import MAP_COPY, STEPS_FILE, RunHeader, StepLog
 from src.route.walker import RouteWalker, RunSummary, StepObserver, WalkerConfig
@@ -319,6 +326,8 @@ def run_sim(map_csv: Path, terrain: Path, laps: int, seed: int, noise: NoiseConf
         drop_only_edges=_drop_only_edges_used(rg, rotation),
         rope_grabs=world.rope_grabs,
         jump_offs=sum(m.kind == MoveKind.JUMP_OFF for m in entries),
+        teleport_down_needed=_teleport_down_needed(rg, rotation),
+        moves_missing=_moves_missing(rg, rotation, entries),
     ))
 
 
@@ -371,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     report = result.unwrap()
     for f in fields(report):
-        print(f"{f.name}: {getattr(report, f.name)}")
+        if f.repr:  # the two that only the `abilities` line shows stay out, as out of the repr
+            print(f"{f.name}: {getattr(report, f.name)}")
     checks = judge(report, args.min_single_error_legs)
     for check in checks:
         print(f"{'PASS' if check.ok else 'FAIL'} {check.name}: {check.detail}")

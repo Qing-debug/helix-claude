@@ -141,13 +141,13 @@ def _surface_y(rg: RouteGraph, platform: int, x: int, py: int) -> int | None:
 def _landing_horizontal(
     rg: RouteGraph, from_pos: tuple[int, int], move: Move, aim: _Across, path: tuple[Node, ...], platform: int | None
 ) -> tuple[int, int]:
-    """V4's landing for a WALK or TELEPORT left or right from `from_pos`, aimed at `aim.x` on `aim.node`'s platform;
-    `platform` is the from-anchor's platform."""
+    """V4's landing for a walk or the class's side move (a teleport, or a kind added later) left or right from
+    `from_pos`, aimed at `aim.x` on `aim.node`'s platform; `platform` is the from-anchor's platform."""
     px, py = from_pos
     p = rg.params
     sign = 1 if move.direction == Key.RIGHT else -1
-    lp: int | None = None  # the platform a teleport lands on, by the planner's own rule (`side_landing`, QB282)
-    if move.kind == MoveKind.TELEPORT:
+    lp: int | None = None  # the platform a side move lands on, by the planner's own rule (`side_landing`, QB282)
+    if move.kind != MoveKind.WALK:
         landing = (px + sign * rg.reach_h, None) if platform is None else rg.side_landing(platform, px, sign)
         lx, lp = landing or (aim.x, None)  # no landing: not for a side move the planner chose
     elif 1000 * abs(aim.x - px) / p.walk_px_per_s <= p.max_walk_ms:
