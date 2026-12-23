@@ -184,7 +184,7 @@ def _blocked_by(draft: MapDraft) -> tuple[tuple[RopeMark, ...], Callable[[int, i
 def trace_rows(draft: MapDraft, stays: Sequence[Sequence[int]]) -> tuple[list[str], list[str]]:
     """(rows the trace contradicts, stays seen only once): at least two stays on one other row, 1 to 3 px from the
     surface and within 3 px of each other. A stay on a rope, or on a row the draft has there, says nothing."""
-    near: dict[tuple[str, int, int], list[tuple[int, int]]] = {}   # surface, its row, the other row -> x ranges
+    near: dict[tuple[str, int], list[tuple[int, int, int]]] = {}   # surface, the other row -> x from, x to, its row
     for y, first, last, _ in stays:
         on_rope = any(top < y < bottom and x + ON_ROPE_DX - 1 <= first and last <= x + ON_ROPE_DX + 1
                       for x, top, bottom in draft.ropes)
@@ -193,12 +193,12 @@ def trace_rows(draft: MapDraft, stays: Sequence[Sequence[int]]) -> tuple[list[st
         for surface in draft.surfaces:
             rows = [row for x in range(first, last + 1) if (row := _row(surface, x)) is not None and abs(row - y) <= 3]
             if rows:
-                near.setdefault((surface.name, rows[0], y), []).append((first, last))
+                near.setdefault((surface.name, y), []).append((first, last, rows[0]))
     wrong: list[str] = []
     once: list[str] = []
-    for (name, row, other), ranges in near.items():
+    for (name, other), ranges in near.items():
         pairs = [(a, b) for a, b in combinations(ranges, 2) if max(a[0], b[0]) - min(a[1], b[1]) <= 3]
-        place = f'surface "{name}" at y {row}: she stood on y {other} at x {min(r[0] for r in ranges)} to ' \
+        place = f'surface "{name}" at y {ranges[0][2]}: she stood on y {other} at x {min(r[0] for r in ranges)} to ' \
                 f"{max(r[1] for r in ranges)}"
         if pairs:
             wrong.append(f"{place} ({len(ranges)} stays)")

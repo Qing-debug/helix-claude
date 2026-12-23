@@ -169,10 +169,10 @@ def test_wild_boar_land_walks_125_laps(
 # --- the draft against a recording and the picture -------------------------------------------------------------------
 
 def one_floor(tmp_path: Path) -> m.MapDraft:
-    """One surface at y 30 with a step down to y 31 at x 41, and a rope drawn at x 80."""
+    """One surface at y 30 with a step down to y 31 at x 41, and a rope drawn at x 50."""
     path = tmp_path / "floor.json"
     path.write_text(json.dumps({
-        "stem": "floor", "minimap_size": [100, 60], "ropes": [[80, 10, 50]], "portals": [], "stops": [[20, 30]],
+        "stem": "floor", "minimap_size": [100, 60], "ropes": [[50, 10, 50]], "portals": [], "stops": [[20, 30]],
         "surfaces": [{"name": "floor", "points": [[10, 30], [40, 30], [41, 31], [60, 31]], "droppable": False,
                       "spawns": None, "seen": "both"}]}))
     return m.load_draft(path).unwrap()
@@ -185,8 +185,8 @@ def test_the_trace_contradicts_a_row_with_two_stays_1_px_off(tmp_path: Path) -> 
 
 def test_rope_reads_single_stays_and_a_step_contradict_nothing(tmp_path: Path) -> None:
     stays = [[31, 40, 40, 8], [31, 40, 40, 8],          # the step: the surface has y 31 one px to the right
-             [28, 79, 79, 30], [28, 80, 80, 30],        # on the rope, which reads 1 px left of its column
-             [29, 20, 22, 9], [29, 50, 52, 9]]          # two places far apart, once each
+             [28, 49, 49, 30], [28, 50, 50, 30],        # on the rope, which reads 1 px left of its column
+             [29, 20, 22, 9], [29, 55, 57, 9]]          # two places far apart, once each
     wrong, once = m.trace_rows(one_floor(tmp_path), stays)
     assert wrong == [] and len(once) == 2
 
