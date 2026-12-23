@@ -1,7 +1,7 @@
 """One command that runs every check: lint, types, import boundaries and the tests.
 
     python tools/check.py                 fast loop: ruff, basedpyright, lint-imports, pytest -m "not slow"
-    python tools/check.py --full          the same with the whole suite, slow tests included (run this before you commit)
+    python tools/check.py --full          the same with the whole suite, slow tests included (run it on the merged commit before a push)
     python tools/check.py --keep-going    do not stop pytest when ruff, basedpyright or lint-imports fails
     python tools/check.py --one-process   everything one after the other and all tests in one pytest process, in pytest's
                                           own order: for hunting a test that depends on another (it takes much longer)
@@ -14,11 +14,11 @@ through `venvPath = "."` in pyproject.toml. The tools come from the environment 
 
 How the tests run. The test files are split into groups of about equal length, each its own pytest process with its own
 `--basetemp` and cache folder; they run beside ruff, basedpyright and lint-imports. There are GROUPS groups, or as many
-fewer as it takes to leave KEEP_FREE_GB of the PC's memory free, going by what is free at the start (at least one). A test file is put in a
-group by itself, so a new one needs no edit here (SECONDS only balances the groups: a file missing there counts as
-DEFAULT_S). The tests that measure real time run ALONE, one after the other, when everything else has ended: those
-named in ALONE, and every test with `@pytest.mark.alone` (use the marker for a new one). One more pytest process only
-collects the whole suite; the check fails unless each test it lists ran exactly once in the groups and the alone part.
+fewer as it takes to leave KEEP_FREE_GB of the PC's memory free, going by what is free at the start (at least one);
+the first line says how many and why. A test file is put in a group by itself, so a new one needs no edit here
+(SECONDS only balances the groups: a file missing there counts as DEFAULT_S). The tests that measure real time run
+ALONE, one after the other, when everything else has ended: those named in ALONE, and every test with
+`@pytest.mark.alone` (use the marker for a new one). One more pytest process only collects the whole suite; the check fails unless each test it lists ran exactly once in the groups and the alone part.
 This file is also the pytest plugin (`-p tools.check`) that does the splitting and the counting in those processes.
 
 Prints one PASS/FAIL line per check with its time, the output of any failing part, and the total wall time. Exits 0 if
@@ -48,11 +48,11 @@ REPO = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(sys.executable).parent
 
 GROUPS = 5
-KEEP_FREE_GB = 4.0  # of the PC's memory, for the game and whatever else is open
-# The peak of a whole --full run on 2026-12-22 was 2.49 GB with 2 groups, 2.40 GB with 3 and 3.26 GB with 5 (committed
-# memory of the run's own processes): at most OTHERS_GB + GROUP_GB for each group
-OTHERS_GB = 1.9
-GROUP_GB = 0.3
+KEEP_FREE_GB = 1.5  # a run may bring the PC's free memory down to this, not lower
+# What one --full run took from the free memory on 2026-12-22, other programs running: 1.8 GB in one process, 2.0 GB
+# with 2 groups, 2.0 with 3, 1.7 with 5. A run of n groups is taken to need OTHERS_GB + n * GROUP_GB, which covers each.
+OTHERS_GB = 1.8
+GROUP_GB = 0.1
 DEFAULT_S = 1.0
 # Seconds of the longer test files in one full run, without their ALONE tests. Only the balance hangs on it.
 SECONDS: dict[str, float] = {
@@ -99,6 +99,7 @@ SECONDS: dict[str, float] = {
 # The tests that assert how long something took or how often it happened in real time: a file, or a test with all its
 # parameters. New ones get @pytest.mark.alone instead of a line here.
 ALONE: tuple[str, ...] = (
+    "tests/farm/test_needs_look.py::test_agent_clear_sees_a_log_that_is_kept_open",
     "tests/input/test_faults.py",
     "tests/input/test_input_layer.py::test_feedback_release_from_another_thread_aborts_the_walk_without_waiting",
     "tests/input/test_link.py",
@@ -123,6 +124,8 @@ ALONE: tuple[str, ...] = (
     "tests/rune_solver/test_frame_source.py::test_full_frame_asks_again_at_once_after_a_none_with_no_sleep_of_its_own",
     "tests/rune_solver/test_frame_source.py::test_full_frame_on_a_still_screen_fails_naming_the_time_out_within_0_6_s",
     "tests/rune_solver/test_watch.py::test_9_the_thread_latest_from_another_thread_and_the_start_stop_rules",
+    "tests/screen/test_record.py::test_a_watch_that_has_ended_does_not_spin",
+    "tests/vision/test_screen_publish.py::test_no_reader_sees_a_half_written_picture",
     "tests/vision/test_vision_camera.py",
 )
 
@@ -217,7 +220,8 @@ def free_memory_gb() -> float:
 
 def groups_for(free_gb: float) -> int:
     """How many test groups leave KEEP_FREE_GB free: GROUPS at most, and one however little is free."""
-    return max(1, min(GROUPS, int((free_gb - KEEP_FREE_GB - OTHERS_GB) / GROUP_GB)))
+    # + 1e-9: (3.8 - 1.5 - 1.8) / 0.1 comes out as 4.999...
+    return max(1, min(GROUPS, int((free_gb - KEEP_FREE_GB - OTHERS_GB) / GROUP_GB + 1e-9)))
 
 
 def count_problems(collected: Sequence[str], ran: Sequence[str]) -> list[str]:
@@ -484,9 +488,8 @@ def main(argv: list[str] | None = None) -> int:
             if groups is None:
                 free_gb = free_memory_gb()
                 groups = groups_for(free_gb)
-                if groups < GROUPS:
-                    print(f"NOTE  {groups} test group{'s' if groups > 1 else ''} instead of {GROUPS}: {free_gb:.1f} GB of "
-                          f"memory is free and {KEEP_FREE_GB:g} GB are to stay free", flush=True)
+                print(f"NOTE  {groups} of {GROUPS} test groups: {free_gb:.1f} GB of memory is free, the run needs about "
+                      f"{OTHERS_GB + groups * GROUP_GB:.1f} GB and {KEEP_FREE_GB:g} GB are to stay free", flush=True)
             failed = _run_side_by_side(args.full, args.keep_going, groups, folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)

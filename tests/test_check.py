@@ -39,11 +39,9 @@ def test_a_new_test_file_is_found_and_grouped_without_a_list(tmp_path):
 
 # ---- how many groups the free memory allows ------------------------------------------------------------------------
 
-@pytest.mark.parametrize("spare_gb, groups", [(-3.0, 1), (0.0, 1), (1.9, 1), (2.1, 2), (2.9, 2), (4.1, 4), (50.0, 4)])
-def test_the_groups_leave_the_reserve_free_and_there_is_always_one(monkeypatch, spare_gb, groups):
-    monkeypatch.setattr(check, "GROUPS", 4)
-    monkeypatch.setattr(check, "GROUP_GB", 1.0)
-    assert check.groups_for(check.KEEP_FREE_GB + check.OTHERS_GB + spare_gb) == groups
+@pytest.mark.parametrize("free_gb, groups", [(0.5, 1), (3.4, 1), (3.5, 2), (3.75, 4), (3.8, 5), (16.0, 5)])
+def test_the_groups_leave_the_reserve_free_and_there_is_always_one(free_gb, groups):
+    assert check.groups_for(free_gb) == groups
 
 
 def test_the_free_memory_is_a_plausible_number_of_gb():
@@ -151,7 +149,7 @@ def test_too_little_free_memory_means_fewer_groups_and_says_so(tiny, monkeypatch
     files = {"test_a.py": OK, "test_b.py": OK}
     code, out = tiny(files, groups=None)
     assert code == 0, out
-    assert f"NOTE  1 test group instead of {check.GROUPS}: 0.5 GB of memory is free" in out
+    assert f"NOTE  1 of {check.GROUPS} test groups: 0.5 GB of memory is free" in out
     assert "2 passed (group1" in out and "group2" not in out
     code, out = tiny(files)  # a number given by hand is taken as it is
     assert code == 0, out
