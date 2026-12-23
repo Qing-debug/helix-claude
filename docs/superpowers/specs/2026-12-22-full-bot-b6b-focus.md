@@ -170,7 +170,7 @@ _proof():
     return Failure("The game looks active, but the character does not obey the arrow keys.")
 _heard(n0): wait up to HEAR_S until board_events() > n0 → Success; else Failure(DEAF)       # no key goes out in it; asks stopped() like every wait
 _tap(key, until):
-    _sure()                                                                     # until unsure(hud.latest(), now) is None; at most 5 s → Failure(f"Helix pressed no arrow key, because {why}.")
+    _sure()                                                                     # until a state with t_ns after this call has unsure(state, now) None; at most 5 s → Failure(f"Helix pressed no arrow key, because {why}.")
     if until is not None and now >= until: return Failure("The character did not obey the arrow keys within 20 s.")
     x0 = newest reading;  layer.walk(key, TAP_MS);  Failure → log the error; Failure("The board did not play an arrow key.")
     True when a reading up to TAP_LOOK_S after done_ns lies >= MOVED_PX the way of the key
