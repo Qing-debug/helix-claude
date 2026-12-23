@@ -9,7 +9,8 @@ Exit codes (R11; walk.py's list with the rune run's additions): 0 done · 1 run 
 · 2 usage (no --supervised, a --laps below 1, a bad --minutes or --seed, a bad --param), an --out that already holds a
 run or an attempt log, a trips folder that already exists, or a leg log or attempt log that cannot be opened · 3 no first
 frame or no character found · 4 connect failed · 5 map, route graph, character icon, rune icon or either model's
-weights failed to load, or a model could not run · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
+weights failed to load, or a model could not run, or the class has no way for a leg of the map (`stop.json` reason
+`no_way`) · 6 run() returned a Failure · 7 run() raised an exception · 9 the stop control failed to start ·
 10 the character was lost: a leg timed out with no move, it stood more than 6 px from every platform, or a trip that ended
 lost was the last thing a --laps run did · 11 Helix is not running as administrator, so F12 could not stop the walk with
 MapleStory in front (H82; the CLI does not relaunch itself, RT-FIX-1b) · 12 the minimap picture was bad for 10 s in a row

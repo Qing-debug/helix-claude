@@ -469,7 +469,7 @@ class Approach:
             if move is None:  # the order is used up: the caller's own key is next, and its no-op starts it again
                 return RopeExit(None, keys)
             sent = execute(self._layer, move, held if self._use_stimulus else None)  # e
-            if not is_successful(sent):  # no key was sent
+            if not is_successful(sent):  # refused, or uncertain: then the key may have gone out and InputLayer released
                 error = sent.failure()
                 if error is InputError.ABORTED:
                     return RopeExit(AttemptOutcome.STOPPED, keys)

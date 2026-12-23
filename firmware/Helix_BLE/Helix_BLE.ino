@@ -366,6 +366,19 @@ class HelixBLEKeyboard : public BleKeyboard {
       Serial.println("HID input report found");
       inputReport->setCallbacks(new HidSubscribeCallbacks());   // not `this`: it is the output report's callbacks
     }
+
+    // The library wrote the PnP ID just before this call, always with source 2 (a USB vendor number); ours is source 1
+    // (a Bluetooth company id). Windows reads it when it pairs. Not found: setup()'s numbers stay, under source 2.
+    NimBLEService* infoSvc = pServer->getServiceByUUID(NimBLEUUID((uint16_t)0x180A));
+    NimBLECharacteristic* pnpChar =
+        infoSvc == nullptr ? nullptr : infoSvc->getCharacteristic(NimBLEUUID((uint16_t)0x2A50));
+    if (pnpChar == nullptr) {
+      Serial.println("ERROR PnP ID not found");
+    } else {
+      uint8_t pnp[7];
+      identity::pnp_id(pnp);
+      pnpChar->setValue(pnp, sizeof(pnp));
+    }
    };
 
    virtual void onConnect(NimBLEServer* pServer, NimBLEConnInfo &connInfo) override{
@@ -418,6 +431,9 @@ void setup() {
   cmdQueue = xQueueCreate(4, sizeof(QueueItem));
   bleKeyboard.setName("Guiness");
   bleKeyboard.setDelay(0);
+  bleKeyboard.set_vendor_id(identity::PNP_VENDOR);   // instead of the library's own, which are Apple's; see onStarted
+  bleKeyboard.set_product_id(identity::PNP_PRODUCT);
+  bleKeyboard.set_version(identity::PNP_VERSION);
   bleKeyboard.begin();
   Serial.printf("BONDS=%d\n", NimBLEDevice::getNumBonds());
 }

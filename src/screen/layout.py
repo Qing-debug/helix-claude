@@ -23,6 +23,8 @@ from src.screen.glyphs import LEVEL_MAX_DIFF, Font, Glyph, glyph, lit, picture_o
 from src.screen.types import Box
 
 DEFAULT_LAYOUT = Path(__file__).resolve().parents[2] / "assets" / "hud" / "gms_hud.json"
+TITLE_BLOCK_W = 20      # read_title looks at title_flat_box in blocks this wide
+MASKED_MAX = 0.15       # the masks of one class may hide at most this part of the game picture
 NEEDED = {"hpmp": "0123456789/", "exp": "0123456789,.[]%", "level": ""}     # the level's digits are learnt as seen
 
 
@@ -46,6 +48,15 @@ class GaugeSpec:
     fill: int
 
 
+@dataclass(frozen=True)
+class TitleState:
+    """One look of the game window's title bar: the grey levels of the bar and of its caption, each from, to."""
+
+    bar: tuple[int, int]
+    caption: tuple[int, int]
+    active: bool
+
+
 @dataclass(frozen=True, eq=False)
 class HudLayout:
     size: tuple[int, int]
@@ -66,10 +77,18 @@ class HudLayout:
     fonts: Mapping[str, Font]      # "hpmp", "exp", "level"
     exact_boxes: tuple[Box, ...]   # what the recorder keeps without loss
     gauges: Mapping[str, Mapping[str, GaugeSpec]]     # class key -> KitSkill.id -> gauge
+    masks: Mapping[str, tuple[Box, ...]]     # "all" or a class key -> places that change by themselves (B1b spec 2.6)
+    # The title bar (B1b spec 2.9). These two boxes are px of the title_h rows above the game picture, not game px.
+    title_caption_box: Box
+    title_caption: np.ndarray      # the ink of the caption's pixels, 0 to 255, the size of title_caption_box
+    title_flat_box: Box            # the empty bar right of the caption
+    title_states: tuple[TitleState, ...]
 
     def for_class(self, class_key: str) -> HudLayout:
-        """The layout with that class's gauges only; an unknown key gives none."""
-        return replace(self, gauges={class_key: self.gauges[class_key]} if class_key in self.gauges else {})
+        """The layout with that class's gauges only, and the masks of all classes and its own; an unknown key has none
+        of its own."""
+        return replace(self, gauges={class_key: self.gauges[class_key]} if class_key in self.gauges else {},
+                       masks={key: self.masks[key] for key in ("all", class_key) if key in self.masks})
 
     def landmark_score(self, game: np.ndarray) -> float:
         """The part of the landmark's pixels that look as they should, on a game picture."""
@@ -107,12 +126,12 @@ def _box(value: object, name: str, size: tuple[int, int]) -> Box:
     return x1, y1, x2, y2
 
 
-def _picture(folder: Path, value: object, name: str, box: Box) -> np.ndarray:
+def _picture(folder: Path, value: object, name: str, box: Box, box_name: str) -> np.ndarray:
     picture = cv2.imread(str(folder / str(value)), cv2.IMREAD_COLOR)
     if picture is None:
         raise _Wrong(f"{name}: {value!r} is missing or cannot be read")
     if picture.shape != (box[3] - box[1], box[2] - box[0], 3):
-        raise _Wrong(f"{name}: {value!r} is {picture.shape[1]}x{picture.shape[0]}, not the size of landmark_box")
+        raise _Wrong(f"{name}: {value!r} is {picture.shape[1]}x{picture.shape[0]}, not the size of {box_name}")
     return picture
 
 
@@ -171,6 +190,42 @@ def _gauges(data: object, size: tuple[int, int]) -> dict[str, dict[str, GaugeSpe
     return gauges
 
 
+def _masks(data: object, size: tuple[int, int]) -> dict[str, tuple[Box, ...]]:
+    if not isinstance(data, dict):
+        raise _Wrong("masks: not a table of classes")
+    masks: dict[str, tuple[Box, ...]] = {}
+    for key, boxes in data.items():
+        if not isinstance(boxes, list):
+            raise _Wrong(f"masks.{key}: not a list of boxes")
+        masks[key] = tuple(_box(box, f"masks.{key}", size) for box in boxes)
+    for key in masks:
+        hidden = np.zeros((size[1], size[0]), bool)
+        for x1, y1, x2, y2 in (*masks.get("all", ()), *masks[key]):
+            hidden[y1:y2, x1:x2] = True
+        if hidden.mean() > MASKED_MAX:
+            raise _Wrong(f"masks.{key}: {hidden.mean():.1%} of the game picture is masked, more than {MASKED_MAX:.0%}")
+    return masks
+
+
+def _title_states(data: object) -> tuple[TitleState, ...]:
+    if not isinstance(data, list) or not data:
+        raise _Wrong("title_states: not a list of states")
+    states = []
+    for entry in data:
+        levels = []
+        for part in ("bar", "caption"):
+            name = f"title_states.{part}"
+            low, high = _integers(_entry(entry, part, name), name, 2)
+            if not low <= high <= 255:
+                raise _Wrong(f"{name}: ({low}, {high}) is not a range of levels from 0 to 255")
+            levels.append((low, high))
+        active = _entry(entry, "active", "title_states.active")
+        if not isinstance(active, bool):
+            raise _Wrong(f"title_states.active: {active!r} is not true or false")
+        states.append(TitleState(levels[0], levels[1], active))
+    return tuple(states)
+
+
 def _layout(data: object, folder: Path) -> HudLayout:
     def value(key: str) -> object:
         return _entry(data, key, key)
@@ -178,8 +233,8 @@ def _layout(data: object, folder: Path) -> HudLayout:
     size = _integers(value("size"), "size", 2)
     size = size[0], size[1]
     landmark_box = _box(value("landmark_box"), "landmark_box", size)
-    landmark = _picture(folder, value("landmark"), "landmark", landmark_box)
-    mask = _picture(folder, value("landmark_mask"), "landmark_mask", landmark_box)[:, :, 0] > 127
+    landmark = _picture(folder, value("landmark"), "landmark", landmark_box, "landmark_box")
+    mask = _picture(folder, value("landmark_mask"), "landmark_mask", landmark_box, "landmark_box")[:, :, 0] > 127
     if not mask.any():
         raise _Wrong("landmark_mask: no pixel is set")
     share = value("landmark_min")
@@ -202,13 +257,23 @@ def _layout(data: object, folder: Path) -> HudLayout:
     if not isinstance(exact, list) or not exact:
         raise _Wrong("exact_boxes: not a list of boxes")
     minimap_dy = _integers(value("minimap_dy"), "minimap_dy")
+    title_h = _integer(value("title_h"), "title_h", 1)
+    caption_box = _box(value("title_caption_box"), "title_caption_box", (size[0], title_h))
+    caption = _picture(folder, value("title_caption"), "title_caption", caption_box, "title_caption_box")[:, :, 0]
+    if caption.min() > 0 or caption.max() < 255:
+        raise _Wrong("title_caption: it needs pixels without ink (0) and full ones (255)")
+    flat_box = _box(value("title_flat_box"), "title_flat_box", (size[0], title_h))
+    if (flat_box[2] - flat_box[0]) % TITLE_BLOCK_W:
+        raise _Wrong(f"title_flat_box: its width is not a multiple of {TITLE_BLOCK_W}")
     return HudLayout(
-        size=size, title_h=_integer(value("title_h"), "title_h"), minimap_dx=_integer(value("minimap_dx"), "minimap_dx"),
+        size=size, title_h=title_h, minimap_dx=_integer(value("minimap_dx"), "minimap_dx"),
         minimap_dy=minimap_dy, landmark_box=landmark_box, landmark=landmark, landmark_mask=mask,
         landmark_tol=_integer(value("landmark_tol"), "landmark_tol", 0, 255), landmark_min=share, hp=hp, mp=mp, exp=exp,
         level_box=level_box, white_min=_integer(value("white_min"), "white_min", 1, 255),
         level_white_min=_integer(value("level_white_min"), "level_white_min", 1, 255), fonts=loaded,
-        exact_boxes=tuple(_box(box, "exact_boxes", size) for box in exact), gauges=_gauges(value("gauges"), size))
+        exact_boxes=tuple(_box(box, "exact_boxes", size) for box in exact), gauges=_gauges(value("gauges"), size),
+        masks=_masks(value("masks"), size), title_caption_box=caption_box, title_caption=caption,
+        title_flat_box=flat_box, title_states=_title_states(value("title_states")))
 
 
 def load_layout(path: Path) -> Result[HudLayout, str]:

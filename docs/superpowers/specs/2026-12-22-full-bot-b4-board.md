@@ -124,7 +124,7 @@ Changes in `link.py` (all on the loop thread, no new lock):
 - `_on_notify`, `Rejected` branch: if `msg.reason == RejectReason.BAD_VERSION`, set `self._refused_by_version = msg.board_ver` before resolving. The field is `None` at the start of every `_connect_once`.
 - `_ready_wait`: after each `_ping_cmd`, if `self._refused_by_version is not None` return the sentence above at once. Other failures go on as today until `READY_TIMEOUT_S`.
 - `_public_ping`, `_keepalive_ping`: a refused PING is `Failure(REJECTED)`. The keepalive counts it as a soft miss (the board answered the write), as any missing PONG; this cannot happen inside a session, because the version was proved at connect.
-The refused PING logs the existing WARNING with the tag `REFUSED` once per connect, since the wait ends at the first one.
+The refused PING logs the existing WARNING once per connect, since the wait ends at the first one. It carries no tag (ruled after the review B4-U2R): a PING is no key press, so the app must not say that one was refused. A refused PLAY or RELEASE_ALL keeps the tag `REFUSED`.
 
 ### 2.5 No key may stay down: release-all and lost link in every state
 
@@ -252,7 +252,7 @@ The calls are those of the README's pairing section, which worked on 2026-10-22;
 
 ### 2.9 `SimLink`: which move is it
 
-`play` turns the steps into **presses**: `(key, down at tick, step index, up tick)`, in the order of the downs; a key never lifted counts as lifted at the end (as today). J, T, U = `keys.jump`, `keys.teleport`, `keys.up`; an entry that is `None` matches nothing.
+`play` turns the steps into **presses**: `(key, down at tick, step index, up tick)`, in the order of the downs; a schedule that `BleLink` does not send (too long, or against the shape rules of 2.2) gets the same Failure (`TOO_LONG` or `REJECTED`), and no time passes. J, T, U = `keys.jump`, `keys.teleport`, `keys.up`; an entry that is `None` matches nothing.
 
 | Presses, exactly these and in this order | Move |
 |---|---|

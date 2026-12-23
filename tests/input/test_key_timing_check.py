@@ -57,6 +57,10 @@ class Entry:
     window_dies: bool = False  # the test window's process ends during the arm
     lost: bool = False         # the capture loses the minimap during the arm, and finds it again before the end
     interrupt: bool = False    # Ctrl+C lands in the arm's analysis, after its soak ended
+    screens: int | None = None     # whole-monitor pictures published during the arm; None = what the period gives
+    anchored: int | None = None    # of them, in how many the HUD watch read the HUD; None = all
+    saved: int | None = -1         # pictures the recorder saved; -1 = all, None = session.json was not completed
+    hud_failed: str | None = None  # the recording's failure line
 
 
 LATE = dict(p50=40.0, p99=75.0, rate=120.0)  # p50 more than 2 ms above the baselines' 30; fast enough to be N
@@ -105,6 +109,28 @@ class Call:
     answered: object
     announced: int
     printed: str
+    period: float | None = None    # the whole-monitor picture's period during the arm
+    recording: bool = False        # a HUD recording was at work
+
+
+class FakeRecording:
+    """Stands in for `record_game.HudRecording`: the rig's fake soak sets its counts, as the arm's entry says."""
+
+    def __init__(self, rig, shared, out, *, watch):
+        self.rig, self.shared, self.out, self.watch = rig, shared, Path(out), watch
+        self.states = self.anchor_ok = 0
+        self.failed = None
+        self.running = False
+        rig.recordings.append(self)
+
+    def start(self):
+        if self.rig.no_start is not None:
+            return Failure(self.rig.no_start)
+        self.running = True
+        return Success(None)
+
+    def stop(self):
+        self.running = False
 
 
 class Rig:
@@ -121,6 +147,11 @@ class Rig:
         self.holder = None
         self.frame = np.zeros((4, 4, 3), np.uint8)
         self.first_picture = first_picture
+        self.recordings, self.saved = [], {}
+        self.no_start = None  # why the HUD recording cannot start
+        monkeypatch.setattr(ktc, "HudRecording", lambda shared, out, **kw: FakeRecording(self, shared, out, **kw),
+                            raising=False)
+        monkeypatch.setattr(ktc, "saved_pictures", lambda out: self.saved[Path(out)], raising=False)
         monkeypatch.setattr(ktc, "DATA", tmp_path / "data")
         monkeypatch.setattr(ktc, "_start_window", self._start_window)
         monkeypatch.setattr(ktc, "_set_capture_pause", self._set_pause)
@@ -168,8 +199,17 @@ class Rig:
     def _run_soak(self, cfg, link, start_sink, *, answered=None):
         pause = self.pauses[-1]
         self.printed += self.capsys.readouterr().out
-        self.calls.append(Call(pause, cfg, answered, self.printed.count(">>> Arm"), self.printed))
+        period = getattr(self.holder, "screen_period_s", None)
+        at_work = [r for r in self.recordings if r.running]
+        self.calls.append(Call(pause, cfg, answered, self.printed.count(">>> Arm"), self.printed, period, bool(at_work)))
         entry = self.script[pause].pop(0)
+        screens = entry.screens if entry.screens is not None else (0 if period is None else round(10 / period))
+        for _ in range(screens):  # as LostTracker.publish_screen: ten seconds' worth, the fake arm's length
+            self.holder.screen = self.frame
+        for recording in at_work:
+            recording.states, recording.failed = screens, entry.hud_failed
+            recording.anchor_ok = screens if entry.anchored is None else entry.anchored
+            self.saved[recording.out] = screens if entry.saved == -1 else entry.saved
         cfg.out.mkdir(parents=True, exist_ok=True)
         self.clock += 10.0
         if entry.lost:
@@ -862,3 +902,140 @@ def test_a_capture_break_marks_the_arm_as_a_lost_minimap_does(ktc):
     assert holder.capture_down is None and holder.capture_restarts == 1
     holder.reset()
     assert not holder.was_lost and holder.pictures == 0
+
+
+# ---- the second mode: does the whole-monitor picture make the keys late? (B1a spec 2.10, M4 part b) ------------------
+
+FLAT = dict(rate=140.0)  # an arm of the screen mode: every one runs with no pause, so flat out
+
+
+def screen_script(b1=None, hud=None, b2=None, picture=None):
+    """The entries in the order the arms run them; every arm of this mode has a pause of 0."""
+    return {0: [b1 or Entry(**FLAT), hud or Entry(**FLAT), b2 or Entry(**FLAT), *([picture] if picture else [])]}
+
+
+@pytest.mark.parametrize("extra, period", [((), 0.2), (("--period", "0.5"), 0.5)])
+def test_screen_arms_are_off_hud_off_with_one_question(make_rig, ktc, extra, period):
+    rig = make_rig(screen_script())
+    assert rig.run("--screen", *extra) == 0
+    assert "seed 1, up to 4 arms ->" in rig.calls[0].printed
+    assert rig.pauses == [0, 0, 0, 0.0]                        # the capture's own pause, then the value put back
+    assert [call.period for call in rig.calls] == [None, period, None]
+    assert [call.recording for call in rig.calls] == [False, True, False]  # stopped before the second baseline
+    [recording] = rig.recordings
+    assert recording.watch is ktc.MadeHudWatch and recording.out == rig.calls[1].cfg.out
+    assert [call.cfg.out.name for call in rig.calls] == ["1-screen-off", "2-screen-hud", "3-screen-off"]
+    assert rig.answers == 1 and [call.answered for call in rig.calls] == [ANSWERED_Y] * 3
+    result = rig.result()
+    assert result["result"] == "pass" and result["period_s"] == period
+    assert [arm["later"] for arm in result["arms"]] == [None, False, None]
+    hud = json.loads((rig.out / "2-screen-hud" / "arm.json").read_text(encoding="utf-8"))
+    assert hud["hud_anchored"] == hud["pictures_saved"] == hud["screen_pictures"] == round(10 / period)
+
+
+@pytest.mark.parametrize("picture, words", [
+    (Entry(**LATE), "already without HudWatch and the recorder"),
+    (Entry(**FLAT), "only with HudWatch and the recorder"),
+    (Entry(**FLAT, screens=24), "which of the two costs the time is not known"),  # half of 50 is 25
+])
+def test_a_later_hud_arm_asks_which_part(make_rig, picture, words):
+    rig = make_rig(screen_script(hud=Entry(p50=40.0, rate=140.0), picture=picture))
+    assert rig.run("--screen") == 0
+    assert [call.period for call in rig.calls] == [None, 0.2, None, 0.2]
+    assert [call.recording for call in rig.calls] == [False, True, False, False]
+    assert rig.calls[3].cfg.out.name == "4-screen-picture"
+    result = rig.result()
+    assert result["result"] == "fail" and words in result["reason"], result["reason"]
+
+
+@pytest.mark.parametrize("hud, words", [
+    (dict(anchored=24), "read the HUD in 24 pictures"),          # half of the 50 that 10 s at 0.2 s give is 25
+    (dict(saved=24), "saved 24 pictures"),
+    (dict(saved=None), "saved None pictures"),
+    (dict(hud_failed="pictures: the recording ended: OSError"), "the recording ended"),
+    (dict(rate=69.0), "69.0 pictures a second"),                 # under half of arm 1's 140
+    (dict(b1_rate=90.0, rate=50.0), "50.0 pictures a second"),   # over half of arm 1's 90, but no faster than a 20 ms pause
+])
+def test_a_hud_arm_without_its_load_ends_the_check(make_rig, capsys, hud, words):
+    b1 = Entry(rate=hud.get("b1_rate", 140.0))
+    rig = make_rig(screen_script(b1=b1, hud=Entry(**{**FLAT, **{k: v for k, v in hud.items() if k != "b1_rate"}})))
+    assert rig.run("--screen") == 1
+    assert len(rig.calls) == 2                                    # no third arm for Hong to sit through
+    result = rig.result()
+    assert result["result"] == "inconclusive" and words in result["reason"], result["reason"]
+    assert "arm 2" in result["reason"] and len(result["arms"]) == 2
+    assert capsys.readouterr().out.splitlines()[-1].startswith("result: inconclusive: arm 2")
+
+
+def test_a_recorder_that_cannot_start_stops_before_the_arm_sends_a_key(make_rig):
+    rig = make_rig(screen_script())
+    rig.no_start = "no pictures can be saved"
+    assert rig.run("--screen") == 1
+    assert len(rig.calls) == 1 and rig.result()["stopped"] == "arm 2: 1"
+    assert rig.pauses[-1] == 0.0 and rig.window.terminated
+
+
+@pytest.mark.parametrize("arms, verdict", [
+    (dict(hud=Entry(rate=70.0, anchored=25, saved=25)), "pass"),  # exactly half of each is enough
+    (dict(b1=Entry(rate=50.0)), "inconclusive"),                  # a 20 ms pause reaches 50: not flat out
+    (dict(b2=Entry(rate=50.0)), "inconclusive"),
+    (dict(b1=Entry(rate=51.0)), "pass"),
+    (dict(b2=Entry(**FLAT, p50=33.0)), "inconclusive"),           # the baselines disagree
+    (dict(hud=Entry(**FLAT, delivery="FAIL")), "inconclusive"),
+])
+def test_screen_arms_that_can_be_compared(make_rig, arms, verdict):
+    rig = make_rig(screen_script(**arms))
+    assert rig.run("--screen") == 0
+    assert len(rig.calls) == 3 and rig.result()["result"] == verdict
+
+
+@pytest.mark.parametrize("args", [["--period", "0.5"], ["--screen", "--period", "0"], ["--screen", "--period", "nan"],
+                                  ["--screen", "--period", "x"]])
+def test_a_wrong_period_is_refused_before_anything_starts(make_rig, args):
+    rig = make_rig()
+    with pytest.raises(SystemExit) as stopped:
+        rig.run(*args)
+    assert stopped.value.code == soak.EXIT_REFUSED
+    assert rig.windows_started == [] and rig.answers == 0 and rig.calls == []
+
+
+def test_the_made_pictures_are_read_as_a_whole_game(ktc):
+    """What the HUD arm's watch reads in place of the screen (the test window shows no game)."""
+    from src.screen.layout import DEFAULT_LAYOUT, load_layout
+    from src.screen.types import ScreenFrame
+
+    layout = load_layout(DEFAULT_LAYOUT).unwrap()
+    watch = ktc.MadeHudWatch(SimpleNamespace(), layout, on_state=None, beat=None, on_error=None)
+    captured = np.zeros((10, 10, 3), np.uint8)
+    states = [watch.step(ScreenFrame(captured, t_ns, None)) for t_ns in (1, 2, 3)]
+    assert [s.t_ns for s in states] == [1, 2, 3]                  # the captured picture's stamp
+    assert all(s.anchor_ok for s in states)
+    assert [s.hp for s in states] == [1.0, 1501 / 2268, 1.0]      # two pictures in turn, so every one is read anew
+    assert [s.mp for s in states] == [1074 / 2268, 846 / 2268, 1074 / 2268]
+    assert [s.exp for s in states] == [0.6248, 0.7060, 0.6248]
+    assert [s.level for s in states] == [None, 25, 25]
+
+
+def test_the_made_pictures_go_through_the_recorder(ktc, tmp_path):
+    """The HUD arm's load with nothing faked but the capture's grabs: the tool's holder, the capture's own publisher,
+    the real HudWatch subclass and the real recorder."""
+    import threading
+
+    import src.vision.minimap_follow as follow
+    from src.screen.types import ScreenFrame
+
+    holder = ktc.CountingFrame()
+    holder.screen_period_s = 0.2
+    publisher = follow.LostTracker(holder, lambda _line: None)
+    recording = ktc.HudRecording(holder, tmp_path, watch=ktc.MadeHudWatch)
+    assert recording.start() == Success(None)
+    captured = np.zeros((10, 10, 3), np.uint8)
+    end = time.monotonic() + 10
+    t_ns = 0
+    while recording.states < 3 and time.monotonic() < end:
+        t_ns += 1
+        publisher.publish_screen(ScreenFrame(captured, t_ns, None))
+        threading.Event().wait(0.02)
+    recording.stop()
+    assert recording.failed is None and recording.complete == recording.states >= 3
+    assert ktc.saved_pictures(tmp_path) >= 1 and holder.screens >= recording.states

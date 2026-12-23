@@ -121,7 +121,7 @@ def env(monkeypatch, tmp_path):
                         rotation=rotation, shared=runtime.SharedFrame(), map_csv=FIXTURE, laps=1, countdown_s=0.0,
                         first=Success(None), stop_start=Success(None), on_start=None, on_sleep=None, may_walk=None,
                         make_clock=lambda: clock, session=None, later_stop=False, on_event=None, make_watcher=None,
-                        count_party=True)
+                        count_party=True, more={})  # more: other keywords for RunSession (test_session_farm.py)
     e.shared.minimap_frame = np.zeros((4, 6, 3), np.uint8)
     e.link = HookLink(SimLink(world, clock, params), e.log)
     e.positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
@@ -172,7 +172,7 @@ def env(monkeypatch, tmp_path):
                                wait_first_frame=wait_first_frame, make_link=lambda: e.link, make_clock=e.make_clock,
                                make_stop=make_stop, start_capture=start_capture, may_walk=e.may_walk, sleep=sleep,
                                extras=getattr(e, "extras", None),  # C20 piece a: a test that sets `env.extras` (R11)
-                               make_watcher=e.make_watcher, **logged)  # test_session_watch.py sets `make_watcher`
+                               make_watcher=e.make_watcher, **logged, **e.more)  # test_session_watch.py sets `make_watcher`
         return e.session
 
     def run() -> int:
@@ -546,6 +546,18 @@ def test_exit_codes(env, monkeypatch, tmp_path, case):
         assert ended.text == "none/"
         assert not (env.out / "stop.json").exists()
     assert _no_run_thread_left()
+
+
+def test_a_board_of_another_version_is_named_in_the_connect_line(env):
+    """B4-U2: `BleLink.connect`'s sentence stands word for word in the run's last line, and no key was sent."""
+    env.lines = []
+    sentence = link._wrong_version(1)
+    env.link.connect_result = Failure(sentence)
+    assert env.run() == 4
+    assert "wire version 1" in sentence and "needs version 2" in sentence
+    assert [line for line in env.lines if line[1]] == [(f"error: connect failed: {sentence}", True)]
+    assert env.lines[-1] == (f"error: connect failed: {sentence}", True)
+    assert env.walks == 0 and "release_all" not in env.log
 
 
 def test_off_map_run_exits_10(env, monkeypatch):
@@ -1664,15 +1676,15 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
 
 
 def test_extras_run_parts_are_the_walkers_own_objects(env, extras, monkeypatch):
-    """C20 amendment (5) (H157): `RunParts` carries all 13 fields; `rng`, `config` and `wait_frame` are the objects the
-    walker was built with, `config.between_legs` is the extras' hook, and `node_map` and `build_path_graph` are the map
-    agent's (a trip builds its graph from them, R9b)."""
+    """C20 amendment (5) (H157): `RunParts` carries all 15 fields (the last two: test_session_farm.py); `rng`, `config`
+    and `wait_frame` are the objects the walker was built with, `config.between_legs` is the extras' hook, and `node_map`
+    and `build_path_graph` are the map agent's (a trip builds its graph from them, R9b)."""
     ran: list[RouteWalker] = []
     real_run = RouteWalker.run
     monkeypatch.setattr(RouteWalker, "run", lambda self: (ran.append(self), real_run(self))[1])
     assert env.run() == 0
     parts = extras.parts
-    assert parts is not None and len(dataclasses.fields(RunParts)) == 13
+    assert parts is not None and len(dataclasses.fields(RunParts)) == 15
     walker = ran[0]
     assert parts.rng is walker._rng and parts.config is walker._config and parts.wait_frame is walker._wait_frame
     assert parts.config.between_legs == extras.between_legs

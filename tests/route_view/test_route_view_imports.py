@@ -18,7 +18,9 @@ BOUNDARIES = [
     "src.input.actions", "src.input.timing", "src.input.harness", "src.route.walker", "src.route.walk",
     "src.route.session", "src.route.moves", "src.route.runtime", "src.route.sim",
 ]
-LEAF_SOURCES = ["src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver"]
+LEAF_SOURCES = [
+    "src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver", "src.profile",
+]
 # src.gui and src.main are not leaf sources since the Route tab hosts the view (spec 5.9)
 
 

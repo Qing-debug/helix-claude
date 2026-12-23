@@ -100,11 +100,11 @@ Decided by the user 2026-10-21. The user will see the aftermath when they get ba
 |---|---|
 | Lie detector appears | Save a screenshot + log entry, then stop all input (go AFK). |
 | Any whisper (GM or not) / white room | Save a screenshot + log entry, then stop all input (go AFK). |
-| Rune solve fails | Wait 8 seconds, then retry. |
+| Rune solve fails | Wait 2 seconds (0.5 seconds when the rune was not reached), then retry. |
 | Stuck, character dies, connection drops | Nothing special in Phase 1. The user deals with it when back; Phase 3 adds recovery. |
 
 **Claude's calls (check these):**
-- Rune retries repeat every 8 s until the rune is solved or disappears, each attempt logged.
+- Rune retries repeat 2 s after a failed try (0.5 s when the rune was not reached, H193) until the rune is solved or disappears, each attempt logged.
 - Every session writes to one predictable place: a session log plus an incident folder per event (screenshot, timestamp, what the bot was doing), and a rolling set of recent screenshots. Even for the "do nothing" cases (stuck, death, disconnect), that trail shows the user what led up to it.
 - Since a lie detector means the account is already flagged (see Phase 4), going AFK means the check is failed and the Truth Booth timeout applies. This is the accepted cost until Phase 4.
 

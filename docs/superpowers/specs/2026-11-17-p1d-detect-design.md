@@ -169,14 +169,16 @@ members count unless the user turned them off (H124, PD194-D1): `dots.COUNTED` h
 while a party member is already counted gives no second message.
 
 **The 2-second rule (pd192-2) and Start (pd192-3).** A presence tracker (`src/watch/presence.py`, pure, fake clock in
-tests) is fed every new frame. "Joined" fires once when frames have had a player for 2.0 s without a gap longer than
-0.5 s (a dot passing behind an NPC icon or under the own dot for a moment does not restart the count; agent's value).
-"Left" fires when 2.0 s of new frames have had no player (agent's value, the same 2 s). After "left", the next 2 s of
-presence is a new "joined". The tracker starts when the walk starts, so a player already there is "joined" 2 s after
-Start, like any arrival. A frame that is not new (same object as the last one: the minimap is lost, a map change)
-counts as neither; a gap of more than 0.5 s with no new frame ends the current stretch, a stretch of presence before
-"joined" or a stretch of absence before "left" alike (the count of the next stretch starts at the next frame of that
-kind: with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frames counted from 9.0 s).
+tests) is fed every new frame. "Joined" fires once when frames have had a player for 2.0 s, with no stretch of frames
+without him longer than 0.5 s (a dot passing behind an NPC icon or under the own dot for a moment does not restart the
+count; agent's value). "Left" fires when 2.0 s of new frames have had no player (agent's value, the same 2 s). After
+"left", the next 2 s of presence is a new "joined". The tracker starts when the walk starts, so a player already there
+is "joined" 2 s after Start, like any arrival. A frame that is not new (same object as the last one) is not fed. A
+pause of up to 1.5 s with no new frame is the capture's own (the search every 22 s, a rune burst): with the dot on
+both sides the player was there all along, and the pause is not counted as time without a dot. A longer one (the
+minimap lost, a map change) ends a stretch of presence before "joined". Any pause of more than 0.5 s ends a stretch of
+absence before "left": with no new frame from 6.0 s to 9.0 s, "left" needs 2.0 s of absence frames counted from 9.0 s
+(H219).
 
 **The watcher** (`src/watch/watcher.py`). A daemon thread `watch`, started by `RunSession` beside the recorder thread
 when the walk starts and closed in its cleanup. It polls the shared frame 10 times a second (as the recorder does,
