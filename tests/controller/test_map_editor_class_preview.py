@@ -4,6 +4,7 @@ dashed with no arrowhead and does not connect its nodes, as a gap the walker doe
 
 A real `MapEditor` on a withdrawn Tk root, never shown, every box patched (the fixture of `test_map_editor_ropes.py`)."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,10 +12,12 @@ import pytest
 import src.gui.map_editor as map_editor
 import test_map_editor_ropes as ropes
 import test_map_editor_teleport_links as links
-from made_classes import TELEPORT15, WALKER
 from src.classes.classes import Kanna
 from src.classes.table import CLASS_TABLE
 from src.controller.map_csv import EditorNode, read_editor_nodes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "route"))  # tests/route is not on the path yet when this folder is collected first
+from made_classes import TELEPORT15, WALKER  # noqa: E402
 
 make_editor = ropes.make_editor  # the fixture, shared
 

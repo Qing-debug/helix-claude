@@ -112,6 +112,7 @@ def test_a_usual_length_between_two_samples_is_kept_as_it_is():
 def test_number_lines_load_as_move_numbers():
     lines, _ = _numbers(_samples())
     measured = {name: MoveNumber(**line) for name, line in json.loads(json.dumps(lines)).items()}
+    assert len(measured) == 6  # side x4, walk, way up: nothing loads as nothing
     moves = moves_for(KANNA, None, measured)
     assert is_successful(moves)
     assert is_successful(params_for(moves.unwrap()))
