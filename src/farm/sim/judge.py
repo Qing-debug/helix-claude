@@ -19,6 +19,7 @@ from src.profile.active_kit import ActiveKit, ActiveSkill
 MOST = 0.9  # of the planned attacks went out; of the attacks at stops met a spawn point
 FIRST_KEEP_UP_S = 30.0  # after the first proved move
 LONGEST_LEG_S = 60.0  # from one reached stop to the next [first value]; good runs need 13 s at most, two failed legs about 50
+MISSED_WAVES = 0.01  # of the refills, and one in a short run: a turn that walks her past a spawn point costs a stop its attacks
 KEPT_UP = 0.95  # of the time a skill can be out at best
 _NS = 1_000_000_000
 
@@ -210,9 +211,8 @@ def _waves(facts: Facts) -> Verdict:
         return Verdict("d", "FAIL", "no attack met a spawn point")
     asked = range(min(met) + 1, facts.end_ns // REFILL_NS)  # not the ones the run began and ended in
     missed = [refill for refill in asked if refill not in met]
-    if not asked or missed:
-        return Verdict("d", "FAIL", f"{len(missed)} of {len(asked)} refills were met by no attack")
-    return Verdict("d", "PASS", f"all {len(asked)} refills were met, laps of {lap_s:.1f} s")
+    text = f"{len(missed)} of {len(asked)} refills were met by no attack, laps of {lap_s:.1f} s"
+    return Verdict("d", "FAIL" if not asked or len(missed) > max(1, MISSED_WAVES * len(asked)) else "PASS", text)
 
 
 def judge_end(facts: Facts, end: End) -> Verdict:
@@ -223,7 +223,9 @@ def judge_end(facts: Facts, end: End) -> Verdict:
     if facts.note != end.note:
         faults.append("a needs-a-look note was left" if facts.note else "no needs-a-look note was left")
     # `>=`: simulated time stands still between the stop and a key that the engine sends right after it
-    late = [] if facts.trigger_ns is None else [t_ns for t_ns, _ in facts.sent if t_ns >= facts.trigger_ns]
+    # where the walker found the cause itself (`or_no_line`) there was no stop: then no key after its last leg
+    stop_ns = facts.legs[-1]["end_ns"] if facts.trigger_ns is None and end.or_no_line and facts.legs else facts.trigger_ns
+    late = [] if stop_ns is None else [t_ns for t_ns, _ in facts.sent if t_ns >= stop_ns]
     if late:
         faults.append(f"{len(late)} schedules began after the stop")
     if end.between_s is not None:
@@ -234,7 +236,7 @@ def judge_end(facts: Facts, end: End) -> Verdict:
     if releases != ([] if end.source is None else [(end.source, True)]) and not (end.or_no_line and not releases):
         faults.append(f"release lines {releases}, expected {'none' if end.source is None else 'one of ' + end.source}")
     return _verdict("e", faults, f"exit {end.code}, {end.reason}, "
-                    + ("no key after the stop" if facts.trigger_ns is not None else "ended without a stop"))
+                    + ("no key after the stop" if stop_ns is not None else "ended without a stop"))
 
 
 def judge_order(facts: Facts) -> Verdict:

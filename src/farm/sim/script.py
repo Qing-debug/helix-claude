@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.farm.sim.judge import End, Facts, Verdict, judge_landed, judge_order, judge_waste
 from src.input.link import InputError
+from src.route.params import MovementParams
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.screen.types import HudState, Overlay
 
@@ -75,14 +76,16 @@ def _rune_watch_dies(farm: "SimFarm") -> None:
 
 def _order(farm: "SimFarm") -> None:
     """Rune, low HP and attacks are all due at one stop: both come when she has just arrived there, too late for a potion
-    on the way. The first two visits fail, so the rune is visited again a round later."""
+    on the way. Arrived is what the walker calls it: 3 px beside the stop she still has a step to go, and rightly drinks
+    before it. The first two visits fail, so the rune is visited again a round later."""
     farm.rune.outcomes += [AttemptOutcome.FAILED] * 2
     shown: list[bool] = []
 
     def look() -> None:
         x, y = farm.world.sim.position_at(farm.clock.now_ns())
         stop = farm.plan.stops[2 % len(farm.plan.stops)].pos
-        if not shown and farm.clock.now_ns() > EVENT_S * 1e9 and max(abs(x - stop[0]), abs(y - stop[1])) <= 3:
+        off_px = max(abs(round(x) - stop[0]), abs(round(y) - stop[1]))
+        if not shown and farm.clock.now_ns() > EVENT_S * 1e9 and off_px <= MovementParams.arrive_px:
             shown.append(True)
             farm.world.hp = 0.3
             farm.huds[-1].show_now()  # or the HUD shows it up to 260 ms later, when the visit at her arrival has begun

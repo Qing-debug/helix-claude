@@ -26,7 +26,7 @@ class CastRecord:
     done_ns: int | None  # None when the send failed
     error: str | None
     facing: Literal["left", "right"] | None = None  # the way she faces as the skill goes out; None: not known
-    down_ns: int | None = None  # when the skill's key went down; None when the send failed
+    down_ns: int | None = None  # when the skill's key went down, counted back from `done_ns`; None when the send failed
 
 
 @dataclass(frozen=True)

@@ -67,8 +67,12 @@ def test_thirty_minutes_pass(tmp_path: Path, seed: int):
 
 
 def test_waves_are_asked_on_the_small_map(tmp_path: Path):
-    verdicts = _run(tmp_path, files=_files(tmp_path, SMALL, attacks=1)).verdicts()
-    assert set(_results(verdicts).values()) == {"PASS"}, verdicts
+    farm = _run(tmp_path, files=_files(tmp_path, SMALL, attacks=1))
+    assert set(_results(farm.verdicts()).values()) == {"PASS"}, farm.verdicts()
+    facts = farm.facts()
+    for missed, result in ((1, "PASS"), (2, "FAIL")):
+        casts = [cast for cast in facts.casts if not 5 <= cast.refill < 5 + missed]
+        assert _results(judge_ordinary(dataclasses.replace(facts, casts=casts)))["d"] == result
 
 
 @pytest.mark.parametrize("name", sorted(SCRIPTS))

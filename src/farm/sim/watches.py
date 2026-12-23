@@ -44,6 +44,7 @@ class SimHud:
         self._state: HudState | None = None
         self._run_thread: int | None = None
         self._ended = False
+        self._shown_ns = -1  # of the last `show_now`: a picture from that moment or before, still on its way, is dropped
 
     def start(self) -> Result[None, str]:
         """On route-run, the one thread whose waiting moves the clock."""
@@ -64,12 +65,10 @@ class SimHud:
             title_active=world.title_active, hp=world.hp, mp=world.mp, exp=world.exp, level=world.level,
             exp_points=round(world.exp * EXP_POINTS), dead=world.hp <= 0, overlays=(), summons={}))
 
-    _shown_ns = 0  # of the last `show_now`: a picture from before it, still on its way, is dropped
-
     def show_now(self) -> None:
         """For a script: a picture of this moment that is read at once."""
-        self._shown_ns = self._clock.now_ns()
         self._hand_over(self._state_now())
+        self._shown_ns = self._clock.now_ns()
 
     def _turn(self) -> None:
         self._clock.at(self._clock.now_ns() + READ_NS, partial(self._hand_over, self._state_now()))
@@ -77,7 +76,7 @@ class SimHud:
     def _hand_over(self, state: HudState | None) -> None:
         if self._ended:
             return
-        if state is not None and state.t_ns >= self._shown_ns:
+        if state is not None and state.t_ns > self._shown_ns:
             self._state = state
             self._on_state(state)
         self._beat()
