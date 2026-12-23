@@ -1,6 +1,6 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, a map's draft, a plan's score, and the monitor that ends a run (`safety.py`; the rules that watch the screen, the final look and the log's file are still to come).
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, its writer, a run's summary and report, a map's draft, a plan's score, and the monitor that ends a run (`safety.py`; the rules that watch the screen and the final look are still to come).
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
 - `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
@@ -9,7 +9,9 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 - `safety.py` (DES-B6a 2.1, 2.2, 2.6): `StopCause` (exit code, reason; `cause.report(detail)` makes the `StopReport`), `SafetyMonitor`, `restart_rule`. Only here may a number from 20 to 29 be written.
 - `run_end.py`: so far `FinalLook` and `HOLD_AFTER_S`; `safety.py` imports it, so it must not import `safety`.
-- `farm_log.py`: only `FarmLog`'s three signatures; every call gives a `Failure` until DES-B9's L1 fills it.
+- `farm_log.py` (DES-B9 2.1): `FarmLog.open/write/close`, `lost_lines`. `open` creates `farm.jsonl` and refuses a folder that has one; `write` never raises; `close` fsyncs once and writes `farm_summary.json` (never for a log it did not open).
+- `summary.py` (DES-B9 2.2 to 2.5): `read_run`, `summarize_run`, `checks_for`, `exp_curve`, `gained`. Pure reading of a run folder; `write_summary` is its one file.
+- `measure/report.py`: `python -m src.farm.measure.report <run folder> [--all]` (exit 0 no bad check, 1 a bad one, 2 unreadable; at most 60 lines). It builds and writes a missing summary with no end report, so such a run always has `ended_as_planned` bad.
 
 ## Seams
 
@@ -19,6 +21,14 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `stop_asked`, `remove_stop_file`: the file `stop_now`. An agent makes it only while the note says "running": `mark_running` removes an older one.
 - `SafetyMonitor`, in this order: `bind(RunSession.stop)`, `use_clock`, `WatchRules`' `add_tick`, start the three watches (each `beat`s at least once a second; 3 s of silence ends the run with 29), `arm()` in the start checks (a `StopReport` = do not start), `check()` from the engine, `disarm()` right after the walk and again in `ended()`. `report` = it happened (before `arm()` forgotten), `hold`/`clear` = a state (what still holds at `arm()` refuses the start).
 - The agent's stop file is obeyed from the first beat on, before `arm()` too: `stop("agent")`, a line `agent_stop`, and `first()` stays None.
+
+## Log and summary
+
+- One `write` call per line and no `fsync` per line (`leg_log` does one; this log is written between two moves). After a failed or short write the next line starts with a line end, so half a line spoils nothing else.
+- What the summary reads that others write: `session.json` `map`, `map_sha256`, `git_head` and `farm` (`class_key`, `profile`, `solve_runes`, `after_rune_wait_s`, `measurement`, `kit`: per id `kind` = the `SkillKind` name, `lock_ms`, `cooldown_s`, `duration_s`); `stop.json` `reason`, `trigger_ns`, `trigger_source`, `watch_started_ns`. Until B2b writes these, the checks that need them are `unknown`.
+- Only `ok` is a proof: a missing input gives `unknown`, a field that cannot be known is null, never 0.
+- `close` runs after `stop.json` is written and the leg log closed (B2b's `ended()`); earlier it would read half-written files.
+- The `pictures` check reads the header of every picture under `<run>/pictures`.
 
 ## Farm file
 

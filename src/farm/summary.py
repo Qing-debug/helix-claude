@@ -36,7 +36,7 @@ _ENDED_BY_ITSELF = ("max_laps", "plan_done", "unreached", "bad_minimap", "captur
 
 Line = dict[str, Any]
 Span = tuple[int, int]
-Result3 = Literal["ok", "bad", "unknown"]
+Verdict = Literal["ok", "bad", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class ExpPoint:
 @dataclass(frozen=True)
 class Check:
     name: str
-    result: Result3
+    result: Verdict
     value: str
     limit: str
 
@@ -452,7 +452,7 @@ def _exp_checks(run: RunFiles) -> list[Check]:
 
 def _keys_check(run: RunFiles) -> Check:
     """DES-B9 2.5: where several rows of its table fit, the lowest counts, so they are asked from the bottom up."""
-    def check(result: Result3, value: str) -> Check:
+    def check(result: Verdict, value: str) -> Check:
         return Check("keys_released", result, value, f"at most {RELEASE_LIMIT_MS:g} ms")
 
     release = _release(run)
@@ -567,7 +567,7 @@ def checks_for(run: RunFiles) -> list[Check]:
         _judge("potions", "no three of a kind in 5 s", logged, bool(bursts) or supplies,
                "supplies ran out" if supplies else f"{bursts} bursts of three" if bursts else f"{len(drinks)} drinks"),
         Check("log_whole", "bad" if spoiled else "ok",
-              f"{run.lost_lines or 0} lost, {run.bad_lines} unreadable, head line {'there' if run.head else 'missing'}",
+              f"{'not counted' if run.lost_lines is None else run.lost_lines} lost, {run.bad_lines} unreadable, head line {'there' if run.head else 'missing'}",
               "nothing lost"),
         _pictures_check(run),
     ]
