@@ -6,10 +6,10 @@ runs S seconds (default 60), in this order and then reversed, so the default tak
 each run it prints the minimap pictures per second, the longest gap between two, the CPU time of the whole process, the
 searches for the minimap (the capture makes one at least every 22 s) with the longest of them, and the longest gap
 between two screen pictures around a search. The two recording runs save what they see into
-`data/farm/screen_cost/<UTC time>/` of the main checkout (about 120 MB at the default; it shows names).
+`data/farm/screen_cost/<UTC time>/` of the main checkout (about 160 MB at the default; it shows names).
 
-Exit codes: 0 every run was measured; 1 a run had no minimap picture, or a recording run never read the HUD, saved
-nothing or failed, so it did not carry its load; 2 refused; 3 no minimap."""
+Exit codes: 0 every run was measured; 1 a run had no minimap picture, the capture broke, or a recording run never
+read the HUD, saved nothing or failed, so it did not carry its load; 2 refused; 3 no minimap."""
 import argparse
 import math
 import sys
@@ -124,6 +124,8 @@ def _run(shared: Any, searches: list[tuple[int, int]], number: int, seconds: flo
           f"longest screen gap while searching {_ms(around)} ms", flush=True)
 
     wrong = [] if minimap else ["no minimap picture"]
+    if shared.capture_down is not None or shared.capture_restarts:   # from then on the matches may not come in fours
+        wrong.append("the capture broke")
     if recording is not None:
         saved = saved_pictures(folder)
         print(f"  HUD: {recording.states} pictures read, anchor_ok "

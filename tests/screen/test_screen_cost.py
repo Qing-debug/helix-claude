@@ -148,3 +148,28 @@ def test_the_real_capture_loop_is_timed(tmp_path, quick, monkeypatch, capsys):
     assert all(int(r[4]) >= 2 and r[5] != "-" for r in runs), runs
     assert [r[6] == "-" for r in runs] == [r[1] == "off" for r in runs]
     assert all(float(r[6]) >= 150 for r in runs if r[1] != "off"), runs      # about the period
+
+
+@pytest.mark.slow
+def test_a_capture_that_broke_marks_that_run_and_every_later_one(tmp_path, capture, quick, monkeypatch, capsys):
+    """After a break the template matches may no longer come in fours, so the search times are not to be trusted."""
+    capture()
+    holders, pauses = [], []
+    make = screen_cost.StampedFrame
+
+    def holder():
+        holders.append(make())
+        return holders[-1]
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 4:                              # while run 2 is counted
+            holders[0].capture_restarts = 1
+        time.sleep(seconds)
+
+    monkeypatch.setattr(screen_cost, "StampedFrame", holder)
+    monkeypatch.setattr(screen_cost, "_pause", pause)
+    assert run(tmp_path) == 1
+    said = capsys.readouterr().out
+    assert "run 1 (the capture broke)" not in said
+    assert all(f"run {number} (the capture broke)" in said for number in range(2, 9)), said
