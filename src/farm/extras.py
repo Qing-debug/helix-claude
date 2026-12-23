@@ -294,7 +294,7 @@ class FarmExtras:
 
     def session_keys(self) -> dict:
         cfg, farm_file = self._cfg, self._cfg.settings.farm_file
-        kit = {s.skill.id: {"kind": s.skill.kind.value, "key": s.key.name, "lock_ms": s.lock_ms,
+        kit = {s.skill.id: {"kind": s.skill.kind.name, "key": s.key.name, "lock_ms": s.lock_ms,
                             "lock_measured": s.skill.lock_ms is not None, "cooldown_s": s.cooldown_s,
                             "duration_s": s.duration_s, "needs": list(s.skill.needs)} for s in cfg.kit.skills}
         farm = {
