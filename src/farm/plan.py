@@ -47,6 +47,7 @@ DEFAULT_ATTACKS = 2       # of a default plan [first value]
 # no up move may start this near a portal: near_x_px 5 (how far from its node the move may start), arrive_px 2 (how far
 # from that place she may stand when she makes it) and 3 for half a portal
 PORTAL_KEEP_X_PX = 10     # [first value, O12]
+RESTAMP_RISE_PX = 6       # restamp: a node this far above or below is the same place, its height was corrected (OUTLINE)
 ROPE_FREE_DX = (-7, 5)    # rope_file.free_x of a rope at x 0: nearer to a rope the map editor lets no node be saved
 MAX_LISTED_NODES = 20     # cut-off nodes named in one note
 _FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
@@ -163,8 +164,9 @@ def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str
                         f"put the map file into the folder of the farm file, or make a new farm file with {remake}")
     if sha != plan.map_sha256:
         return _refused(path, [f"the map file {plan.map_csv} has changed since this farm file was made"],
-                        f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was moved, "
-                        f"added or removed, else make the file again with {remake}")
+                        f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was added, "
+                        f"removed, or moved sideways or more than {RESTAMP_RISE_PX} pixels up or down, else make the "
+                        f"file again with {remake}")
     differences = _stop_differences(plan.stops, node_map)
     if differences:
         return _refused(path, differences, f"make the farm file again with {remake}")
@@ -199,13 +201,16 @@ def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]:
 
 
 def restamp(plan: FarmPlan, node_map: Mapping[Hashable, Node], sha: str) -> Result[FarmPlan, str]:
-    """The plan with the hash of the changed map, when its stops are still the map's blue nodes; so a moved orange node
-    does not cost the farm points, and a moved stop does not silently keep them."""
-    differences = _stop_differences(plan.stops, node_map)
+    """The plan with the hash of the changed map, when each stop still has its blue node: the same x, and a y at most
+    RESTAMP_RISE_PX away, which the stop takes. So a moved orange node or a corrected height does not cost the farm
+    points, and a stop moved elsewhere does not silently keep them. The safe spot moves with the floor in the same way
+    when one node of the map's file can be meant; else it stays and `validate_farm` names it."""
+    differences = _stop_differences(plan.stops, node_map, RESTAMP_RISE_PX)
     if differences:
         remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
         return _refused(f"The farm points of {plan.map_csv}", differences, f"make the farm file again with {remake}")
-    return Success(replace(plan, map_sha256=sha))
+    stops = tuple(replace(stop, pos=pos) for stop, pos in zip(plan.stops, _blue_positions(node_map), strict=True))
+    return Success(replace(plan, map_sha256=sha, stops=stops, safe_spot=_safe_spot_now(plan.safe_spot, node_map)))
 
 
 def default_plan(map_csv: str, sha: str, size: tuple[int, int], class_key: str, stops: Sequence[tuple[int, int]],
@@ -411,10 +416,25 @@ def _read_stop(number: int, entry: object, problems: list[str]) -> StopPlan | No
 
 # --- the stops against the map, and the messages --------------------------------------------------------------------
 
-def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Node]) -> list[str]:
-    """What differs between the plan's stops and the map's blue nodes, which in the order of `node_map` (the order of
-    the CSV) are the rotation."""
-    blue = [node.minimap_position for node in node_map.values() if node.nodetype == BLUE_NODE]
+def _blue_positions(node_map: Mapping[Hashable, Node]) -> list[tuple[int, int]]:
+    """The rotation: the blue nodes in the order of `node_map`, which is the order of the CSV."""
+    return [node.minimap_position for node in node_map.values() if node.nodetype == BLUE_NODE]
+
+
+def _safe_spot_now(spot: tuple[int, int] | None, node_map: Mapping[Hashable, Node]) -> tuple[int, int] | None:
+    """`spot` on the changed map. When no node of the map's file stands there any more and exactly one stands at the
+    same x at most RESTAMP_RISE_PX above or below, that one; else `spot`. A node Helix added does not count."""
+    if spot is None:
+        return None
+    outlined = {node.minimap_position for node in node_map.values() if not node.added}
+    near = [(x, y) for x, y in outlined if x == spot[0] and abs(y - spot[1]) <= RESTAMP_RISE_PX]
+    return near[0] if spot not in outlined and len(near) == 1 else spot
+
+
+def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Node], rise_px: int = 0) -> list[str]:
+    """What differs between the plan's stops and the map's blue nodes. A blue node at a stop's x and at most `rise_px`
+    above or below it is no difference."""
+    blue = _blue_positions(node_map)
     differences: list[str] = []
     if len(stops) != len(blue):
         differences.append(f"the farm file has {len(stops)} stops, the map has {len(blue)}")
@@ -426,7 +446,7 @@ def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Nod
         else:
             if stop.index != index:
                 differences.append(f"stop {index + 1} has index {stop.index}; in the file it must be {index}")
-            if stop.pos != pos:
+            if stop.pos[0] != pos[0] or abs(stop.pos[1] - pos[1]) > rise_px:
                 differences.append(f"stop {index + 1} is {stop.pos} here and {pos} in the map")
     return differences
 
@@ -475,7 +495,7 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
         return [Problem("the route", (
             f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
             "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
-            f"node) in the map editor and save the map, then make the farm file again with {remake}."))]
+            f"node) in the map editor and save the map. Then make the farm file again with {remake}."))]
     blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
     data = CLASS_TABLE[plan.class_key]
     problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
@@ -563,14 +583,15 @@ def _up_moves_at_portals(portals: Sequence[tuple[int, int]], rg: RouteGraph) -> 
 
 
 def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
-    """The portals must be on the minimap and the safe spot, where there is one, on a node."""
+    """The portals must be on the minimap and the safe spot, where there is one, on a node of the map's file: a node
+    Helix added can be gone with another class or version."""
     width, height = plan.minimap_size
     problems = [Problem(_FARM_FILE, f"The portal at {(x, y)} is outside the minimap ({width} x {height}). Correct it "
                                     "in the farm file.")
                 for x, y in plan.portals if not (0 <= x < width and 0 <= y < height)]
-    if plan.safe_spot is not None and all(node.minimap_position != plan.safe_spot for node in rg.graph):
-        problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a node of the map. Use the position "
-                                            "of a node, or null."))
+    if plan.safe_spot is not None and all(node.added or node.minimap_position != plan.safe_spot for node in rg.graph):
+        problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a point of the map file. Use the "
+                                            "position of a point that is in the file, or null."))
     return problems
 
 

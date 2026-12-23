@@ -139,6 +139,8 @@ def test_the_measured_height_is_said_once_per_rune(rg, monkeypatch):
         rig.stop.clear()
         rig.watch.add(rig.clock.now, sighting(rune, high))
         rig.trip.run(sighting(rune, high), 1, 2)
+        if "rune 4 is rune 3 again (same place)" in lines:  # the number is new, the rune is not (DES-B5b 2.2)
+            lines.remove("rune 4 is rune 3 again (same place)")
         assert len(lines) == said, lines
     assert lines[0] == ("rune 3 at (90, 51): the character stands close enough sideways, but not in height, so the "
                         "interact key is not pressed. Its dot on the minimap is at y 57, 6 px below the centre of the "

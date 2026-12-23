@@ -126,7 +126,7 @@ def _too_few(n: int) -> Problem:
     return Problem("the route", (
         f"The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that "
         "its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor "
-        f"and save the map, then make the farm file again with {REMAKE}."))
+        f"and save the map. Then make the farm file again with {REMAKE}."))
 
 
 @pytest.mark.parametrize("count", [0, 1])
@@ -260,10 +260,17 @@ def test_a_portal_on_the_last_pixel_is_on_the_map():
 
 
 def test_a_safe_spot_that_is_no_node_is_a_problem():
-    assert _check(_plan(safe_spot=(49, 61))) == [Problem("the farm file", (
-        "The safe spot (49, 61) is not a node of the map. Use the position of a node, or null."))]
+    def no_node(x: int, y: int) -> list[Problem]:
+        return [Problem("the farm file", (
+            f"The safe spot ({x}, {y}) is not a point of the map file. Use the position of a point that is in the file, or null."))]
+
+    assert _check(_plan(safe_spot=(49, 61))) == no_node(49, 61)
     assert _check(_plan(safe_spot=(48, 61))) == []
-    assert _check(_plan(safe_spot=(65, 60))) == []
+    rg = _graph()
+    assert _check(_plan(safe_spot=(65, 60)), rg) == []
+    # a point Helix put into an outlined map can be gone with another class or version
+    next(node for node in rg.graph if node.minimap_position == (65, 60)).added = True
+    assert _check(_plan(safe_spot=(65, 60)), rg) == no_node(65, 60)
 
 
 # --- place -----------------------------------------------------------------------------------------------------------

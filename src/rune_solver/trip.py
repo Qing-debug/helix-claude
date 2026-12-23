@@ -28,10 +28,10 @@ reach and not on a rope gets the route check before the approach (rule 3a; a rea
 that ends `NO_ROUTE` first sends one plain line through `log` (rule 4: the rune's icon point and its ground point,
 the read when there is one, and "no key was pressed for this rune" while no trip of this rune number in the run has
 made a `walk_leg` or an attempt, Ruling RUNE248-NOKEY-D1 = B); the run stops (C19, C20). Every other `UNREACHED`
-that is not lost is retried with no limit (DC5, orch240-3), `unreached_wait_s` after the round (H193). A trip that
-ends `SOLVED` or `RUNE_GONE` walks back first when its trip graph added the rune's own node (`added`) and its last read
-is one the map's own graph places by neither `attach` nor `attach_standing`: one `walk_leg` to `back_node`, no record,
-no line, the result unchanged; no walk when `back_node` finds no map node (rule 6).
+that is not lost is retried with no limit but a visit's (DC5, orch240-3), `unreached_wait_s` after the round (H193). A
+trip that does not end the run walks back first when its trip graph added the rune's own node (`added`) and its last
+read is one the map's own graph places by neither `attach` nor `attach_standing`: one `walk_leg` to `back_node`, no
+record, no line, the result unchanged; no walk when `back_node` finds no map node (rule 6).
 
 Build unit U22 made the cycle and the rope parts of steps 3 and 4 (a fresh read on a rope goes to the approach,
 RUNE225-F1R-D1 = A; a Space that opened no panel on a rope gets the walker's rope order, RUNE225-U05-ADJ-D1 = A; its
@@ -40,12 +40,17 @@ stop or link down is told as `Approach.run` tells it, RUNE236-U22R2-D1 = A). Bui
 (`RuneTrip._save`; `t` counts the `RuneTrip`'s trips of that rune from 1, so a second trip of a rune never meets the
 first one's folders, RUNE246-U23aR-D1 = A); a save that fails is told in the record's `detail` and the trip goes on.
 Build unit U23b added the trip number and the rune's failed answers (DC9, PC201): every attempt gets as `avoid` the
-`(read, pressed)` of each earlier attempt of the same trip that sent its keys and did not end SOLVED; a new trip
-starts with none. H154: an attempt whose arrow keys were refused (`ARROWS_IGNORED`, nothing pressed) or played only in
+`(read, pressed)` of each earlier attempt that sent its keys and did not end SOLVED. H154: an attempt whose arrow keys were refused (`ARROWS_IGNORED`, nothing pressed) or played only in
 part (`arrows_cut`) rules out no answer.
 DES-B5a 1.3 (U4a): one cycle without its retry wait is `RuneTrip._round`, which writes the cycle's record and gives a
 `RoundResult`; `run` is the loop around it and alone waits, keeps the failed answers, counts `TripResult.tries` and
-ends the trip, so another loop can be put around the same round.
+ends the trip.
+DES-B5b 2.2 and 2.3 (V2): with a `VisitLimit` a trip is a farm's visit, which also ends when its tries or its time are
+used up. A round that has begun is finished; no new one begins after the time, and there is no wait for one that could
+not. The farm walks on after a visit however it ended, so `_finish` first waits until no rune panel is open and brings
+her back onto the map, for every end that is not in `ENDS_THE_RUN` and not lost. The failed answers belong to the rune,
+not to the trip: they are in the `RuneBook`, so the next trip of the same rune, also under a new watch number, avoids
+them, and an answer judged SOLVED joins them once the rune is seen again (`RuneTrip.see`).
 DES-B5a 2.6 and 2.7 (U4b): the wait before a round is `_wait_s` of the round before (2 s after an interact key that went
 out, 0.5 s after none did, H193). A round whose interact key opened no panel makes the next ones press at the rune's
 exact spot (`_Trip.exact`, `exact_px`), until a panel opens: both the trip's own test and `Approach.run` take that
@@ -58,8 +63,8 @@ DES-B5a 2.1 (U5): a farm gives its wishes as `RuneHooks` (`RuneTrip.set_hooks`).
 key, guard and `panel_seen`. Without hooks a round makes the same calls as before.
 DES-B5a 2.5, point 2 (U6a): a round can end with the rune panel open (its arrows not read, the guard's no, arrow keys
 refused, an answer just typed), and Left and Right are walking keys and panel answers. `_Trip.panel` says so, and
-`_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses, and in `run`
-when the trip ends `RUNE_GONE` in the wait between rounds, before the walk back and the rotation's next leg.
+`_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses, and in
+`_finish` before the walk back and the rotation's next leg.
 DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
 the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
 its place (`_look`, `solve.judge_look`). With a `save_dir` the pictures it went by are saved as an outcome case (`_save`),
@@ -93,6 +98,8 @@ from src.route.route_graph import RouteGraph
 from src.rune_solver.attempt_log import AttemptOutcome, RuneAttempt, RuneSink
 from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.hooks import RuneHooks
+from src.rune_solver.policy import VisitLimit
+from src.rune_solver.rune_book import RuneBook, RuneEntry
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
 from src.rune_solver.saved_frames import save_frames, save_outcome_case
@@ -645,12 +652,12 @@ class Approach:
 
 # ---- The trip (C18) ----
 
-# Step 7: the outcomes of a round that end the trip (BAD_MINIMAP and NO_ROUTE end the run too, H150, H157); so does
-# UNREACHED with `lost`
-_TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE, AttemptOutcome.STOPPED,
-                        AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP, AttemptOutcome.NO_ROUTE})
-# C18b rule 6: the trip's ends after which the run goes on, so the trip walks back onto the map from ground it lacks
-_WALK_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE})
+# The trip outcomes that end the run too: the caller stops the walker (R10; BAD_MINIMAP H150, NO_ROUTE H157)
+ENDS_THE_RUN = frozenset({AttemptOutcome.STOPPED, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
+                          AttemptOutcome.NO_ROUTE})
+# Step 7: the outcomes of a round that end the trip; so does UNREACHED with `lost`
+_TRIP_ENDS = ENDS_THE_RUN | {AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE}
+_HELD = frozenset({AttemptOutcome.GUARDED, AttemptOutcome.NO_PANEL})  # with no interact key sent: she stood at the rune
 _CLOSED_POLL_S = 0.2  # `_wait_panel_closed`: from the start of one look for the panel to the next
 _CLOSED_PICTURES = 2  # and how many pictures in a row without a box say that it is closed
 _EDGE_PX = 2  # `_step_clear` stays this far from the end of a platform line
@@ -682,7 +689,7 @@ class TripResult:
 
     rune: int
     attempts: int  # the records written, one per cycle
-    outcome: AttemptOutcome  # the last record's outcome
+    outcome: AttemptOutcome  # the last record's outcome; STOPPED also for a stop that came after it, in `_finish`
     end_pos: tuple[int, int] | None  # the last position read in the trip
     lost: str | None = None  # RUNE224-U04-D1 = A: the ending approach's lost_source ("no_position", "off_graph" or
     #   "off_map") when the trip ended UNREACHED with `lost` (N4 B6); None on every other end
@@ -702,8 +709,13 @@ class _Trip:
     #   until the first round has built them
     end_pos: tuple[int, int] | None = None  # the last position read in the trip
     sink_failed: bool = False  # a sink Failure was printed (once per trip)
-    failed: frozenset[Answer] = frozenset()  # DC9: the trip's failed answers, every later attempt's `avoid`; `run`
-    #   adds them, `_round` only reads them; one _Trip per trip, so a new trip starts with none
+    failed: frozenset[Answer] = frozenset()  # DC9: the rune's failed answers, every later attempt's `avoid`; a copy of
+    #   `RuneEntry.failed`, so a new trip starts with those of the trips before; `run` adds them, `_round` only reads them
+    tries: int = 0  # the rounds so far with `is_try`,
+    panels: int = 0  # with `panel_opened`,
+    sent: int = 0  # with `interact_sent`,
+    held: int = 0  # and those at the rune whose interact key the guard or the board refused; `run` counts all four
+    visit_start_ns: int | None = None  # when the visit began; None: a trip without a limit
     exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
     panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
@@ -713,6 +725,24 @@ class _Trip:
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
+
+
+def _visit_line(trip: _Trip, outcome: AttemptOutcome, took_s: float) -> str:
+    """The console line after a visit that did not solve its rune (DES-B5b 2.3)."""
+    if outcome is AttemptOutcome.RUNE_GONE:
+        return f"rune {trip.rune} is gone"
+    rounds = "1 round" if trip.n == 1 else f"{trip.n} rounds"
+    if trip.panels:
+        tries = "1 try" if trip.tries == 1 else f"{trip.tries} tries"
+        return f"rune {trip.rune}: not solved in this visit ({tries} in {rounds}, {took_s:.0f} s)"
+    if trip.sent:
+        return (f"rune {trip.rune}: no rune window was seen in this visit ({rounds}, {took_s:.0f} s): wrong place, wrong "
+                "interact key, or no usable picture of the game; the reader was never asked")
+    if trip.held:
+        return (f"rune {trip.rune}: the character stood at the rune, but the interact key was not pressed in this visit "
+                f"({rounds}, {took_s:.0f} s): the safety check before the key said no, or the board refused the key; the "
+                "attempt lines of this rune say which")
+    return f"rune {trip.rune}: not reached in this visit ({rounds}, {took_s:.0f} s)"
 
 
 class RuneTrip:
@@ -731,7 +761,8 @@ class RuneTrip:
     that count, so a second trip of the same rune (C19's test 9) saves beside the first and overwrites nothing
     (U23b, RUNE246-U23aR-D1 = A). Rule 4's no-key flag is kept per rune number too: once a trip of a rune number has
     made a walk_leg or an attempt, no later trip of that number says "no key was pressed for this rune" (Ruling
-    RUNE248-NOKEY-D1 = B)."""
+    RUNE248-NOKEY-D1 = B). `book` is the run's `RuneBook` (DES-B5b 2.2; None: one of its own): the trip alone writes its
+    `failed` and `solved`."""
 
     def __init__(self, trip_map: TripMap, layer: InputLayer, positions: PositionSource,
                  frames: FrameSource, watch: RuneWatch, shared, locator: RuneLocator,
@@ -739,7 +770,8 @@ class RuneTrip:
                  clock: Clock, sink: RuneSink, stop: threading.Event, params: RuneParams = RuneParams(),
                  use_stimulus: bool = True, save_dir: Path | None = None,
                  ropes: RopeZones = RopeZones.EMPTY, log: Callable[[str], None] = _print_error,
-                 dot: Callable[[np.ndarray], tuple[int, int] | None] | None = None) -> None:
+                 dot: Callable[[np.ndarray], tuple[int, int] | None] | None = None,
+                 book: RuneBook | None = None) -> None:
         self._trip_map = trip_map  # the run's map (R9b), read, never changed
         self._layer = layer
         self._positions = positions
@@ -765,39 +797,91 @@ class RuneTrip:
         self._dot = dot  # the centre of her dot on an RGB minimap picture, minimap px, for `_look`; None: not looked
         #   for, so no answer is ever SOLVED
         self._hooks: RuneHooks | None = None  # the farm's wishes (`set_hooks`); None: a run without a farm
+        self._book = RuneBook() if book is None else book
+        self._again_said: set[int] = set()  # the watch numbers `see` has told to be a rune known before
 
     def set_hooks(self, hooks: RuneHooks | None) -> None:
         """The farm's wishes for every later round (DES-B5a 2.1), set before the first one; None: as without a farm."""
         self._hooks = hooks
 
-    def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult:
+    def see(self, sighting: RuneSighting) -> RuneEntry:
+        """The book's entry of the rune `sighting` shows (`RuneBook.see`). Says once per watch number when that number is
+        a rune known before: every line and record of a trip has the watch's number, a farm's view the rune's first."""
+        entry = self._book.see(sighting)
+        if entry.rune != sighting.rune and sighting.rune not in self._again_said:
+            self._again_said.add(sighting.rune)
+            self._log(f"rune {sighting.rune} is rune {entry.rune} again (same place)")
+        return entry
+
+    def run(self, sighting: RuneSighting, lap: int, leg: int, limit: VisitLimit | None = None) -> TripResult:
         """The trip of `sighting`'s rune (C18): rounds (`_round`) with the retry wait between them until one ends the
         trip (step 7, R9). `lap` and `leg` are the rotation leg that just ended, for the approach's `walk_leg` labels
-        only. Never raises, as `_round`. A trip that ends SOLVED or RUNE_GONE on ground the map lacks walks back onto
-        the map first (`_back_onto_the_map`, C18b rule 6)."""
+        only. Never raises, as `_round`.
+
+        With a `limit` the trip is a farm's visit (DES-B5b 2.3): it also ends after `max_tries` rounds with `is_try`, and
+        no round begins later than `max_s` after the visit did, the first walk to the rune included. A round that has
+        begun is finished. None: the supervised run, which goes on until the rune is solved or gone."""
+        clock = self._clock
         trip_no = self._trips.get(sighting.rune, 0) + 1  # this rune's trip number, for step 5's folders
         self._trips[sighting.rune] = trip_no
-        trip = _Trip(sighting.rune, sighting.pos, trip_no=trip_no, no_key_yet=sighting.rune not in self._keyed)
-        tries = 0
+        entry = self.see(sighting)
+        if entry.rune in self._keyed:  # keys were pressed for this rune under another watch number
+            self._keyed.add(sighting.rune)
+        trip = _Trip(sighting.rune, sighting.pos, trip_no=trip_no, failed=entry.failed,
+                     no_key_yet=sighting.rune not in self._keyed)
+        until_ns: int | None = None  # with a limit: no round begins at this time or later
+        if limit is not None:
+            trip.visit_start_ns = clock.now_ns()
+            until_ns = trip.visit_start_ns + round(limit.max_s * _NS_PER_S)
         last: RoundResult | None = None
         while True:
             trip.n += 1
-            # Step 1: the retry wait (DC5, H193), from the second cycle on.
-            ended = None if last is None else self._retry_wait(trip, last.end_ns, self._wait_s(last))
-            if ended is not None:  # STOPPED or RUNE_GONE
-                last = ended
-                break
+            if last is not None:  # Step 1: the retry wait (DC5, H193), from the second cycle on.
+                ended = self._retry_wait(trip, last.end_ns, self._wait_s(last))
+                if ended is not None:  # STOPPED or RUNE_GONE
+                    last = ended
+                    break
+                if until_ns is not None and clock.now_ns() >= until_ns:  # the wait took longer than it had to
+                    trip.n -= 1  # this round never began, so it has no record
+                    break
             last = self._round(trip, lap, leg)  # steps 2 to 6
-            tries += last.is_try
-            if last.answer is not None and last.outcome is not AttemptOutcome.SOLVED:
-                trip.failed |= {last.answer}  # every later attempt of this trip gets it in `avoid` (DC9, PC201)
+            trip.tries += last.is_try
+            trip.panels += last.panel_opened
+            trip.sent += last.interact_sent
+            trip.held += last.outcome in _HELD and not last.interact_sent
+            if last.outcome is AttemptOutcome.SOLVED:
+                entry.solved = (last.answer, last.end_ns)  # wrong after all if the rune is seen later (`RuneBook.see`)
+            elif last.answer is not None:  # every later attempt at this rune gets it in `avoid` (DC9, PC201)
+                entry.failed |= {last.answer}
+                trip.failed = entry.failed
             # Step 7: the end, or the next cycle.
             if last.outcome in _TRIP_ENDS or last.lost is not None:
                 break
-        if last.outcome in _WALK_BACK:  # the run goes on, and she walks next: here, or on the rotation's next leg
-            self._wait_panel_closed(trip)  # a stop ends it too; the walkers see it at their first check
-        result = TripResult(trip.rune, trip.n, last.outcome, trip.end_pos, last.lost, tries)
-        return self._back_onto_the_map(result, trip.built, lap, leg)
+            if limit is not None and until_ns is not None and (
+                    trip.tries >= limit.max_tries
+                    or last.end_ns + round(self._wait_s(last) * _NS_PER_S) >= until_ns):  # no wait for a round too late
+                break
+        if last.interact_sent and trip.panel is None and last.outcome in (AttemptOutcome.NO_PANEL, AttemptOutcome.BAD_READ):
+            trip.panel = last.end_ns  # none was seen, but one can open late, or the camera or the model gave no answer.
+            #   Only a visit's limit ends a trip here, and the farm walks at once, without the retry wait
+        if sighting.rune in self._keyed:  # `_round` keeps the watch's number; the next trip may have another
+            self._keyed.add(entry.rune)
+        return self._finish(trip, last.outcome, last.lost, lap, leg)
+
+    def _finish(self, trip: _Trip, outcome: AttemptOutcome, lost: str | None, lap: int, leg: int) -> TripResult:
+        """The trip's end (DES-B5b 2.3). An end of the run, or a lost character: nothing more is sent. After every other
+        end she walks next, here or on the rotation's next leg, so a panel that may still be open is waited for first,
+        because the walk's arrow keys would be typed into it; a stop in that wait is the trip's outcome. Then the walk
+        back onto the map (`_back_onto_the_map`), and after a visit that did not solve the rune one line."""
+        if outcome not in ENDS_THE_RUN and lost is None:
+            if self._wait_panel_closed(trip) is not None:
+                outcome = AttemptOutcome.STOPPED
+            else:
+                self._back_onto_the_map(trip, lap, leg)
+                if trip.visit_start_ns is not None and outcome is not AttemptOutcome.SOLVED:
+                    took_s = (self._clock.now_ns() - trip.visit_start_ns) / _NS_PER_S
+                    self._log(_visit_line(trip, outcome, took_s))
+        return TripResult(trip.rune, trip.n, outcome, trip.end_pos, lost, trip.tries)
 
     def _round(self, trip: _Trip, lap: int, leg: int) -> RoundResult:
         """One whole round of the trip, C18's steps 2 to 6 (DES-B5a 1.3): from the stop and gone checks to its one
@@ -999,27 +1083,25 @@ class RuneTrip:
                             self._use_stimulus, self._ropes, self._log)
         return walker, approach
 
-    def _back_onto_the_map(self, result: TripResult, built: tuple[TripWalker, Approach] | None, lap: int,
-                           leg: int) -> TripResult:
-        """C18b rule 6: `result` unchanged, after one `walk_leg` of the trip walker to `back_node` (the map node the
-        trip graph reaches most cheaply from the rune's node) when all hold: the trip ends SOLVED or RUNE_GONE (the run
-        goes on), its trip graph has the rune's own node (`added`), its last read (`result.end_pos`) exists, and the
-        map's own graph places that read by neither `attach` nor `attach_standing` (the two tests the rotation walker
-        will apply, H85). `back_node` None: no walk. The walk writes no record and no line, and its outcome changes
-        nothing (a stop is seen by the rotation walker too; a failed walk back leaves the next rotation leg to H85,
-        H149 and H153). Every other end returns `result` with no walk: the run ends."""
-        if result.outcome not in _WALK_BACK or built is None:
-            return result
-        walker = built[0]
-        pos = result.end_pos
+    def _back_onto_the_map(self, trip: _Trip, lap: int, leg: int) -> None:
+        """C18b rule 6, for a trip after which the run goes on (`_finish`): one `walk_leg` of the trip walker to
+        `back_node` (the map node the trip graph reaches most cheaply from the rune's node) when all hold: the trip graph
+        has the rune's own node (`added`), the last read (`trip.end_pos`) exists, and the map's own graph places that
+        read by neither `attach` nor `attach_standing` (the two tests the rotation walker will apply, H85: it would end
+        the run off the map, also after a visit that only failed). `back_node` None: no walk. The walk writes no record
+        and no line, and its outcome changes nothing (a stop is seen by the rotation walker too; a failed walk back
+        leaves the next rotation leg to H85, H149 and H153)."""
+        if trip.built is None:
+            return
+        walker = trip.built[0]
+        pos = trip.end_pos
         rg = self._trip_map.rg  # the map's own graph, not the trip graph
         if (not walker.tg.added or pos is None  # not None here (a built trip has read); narrows the type
                 or is_successful(attach(rg, pos)) or is_successful(attach_standing(rg, pos))):
-            return result
+            return
         node = back_node(walker.tg, self._trip_map)
         if node is not None:
             walker.walk_leg(lap, leg, None, node)
-        return result
 
     def _wait_panel_closed(self, trip: _Trip) -> AttemptOutcome | None:
         """DES-B5a 2.5, point 2: wait until the rune panel an earlier round left open is closed (`trip.panel`, which this

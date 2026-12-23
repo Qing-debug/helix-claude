@@ -27,6 +27,7 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `summary.py` (DES-B9 2.2 to 2.5): `read_run`, `summarize_run`, `checks_for`, `exp_curve`, `gained`. Pure reading of a run folder; `write_summary` is its one file.
 - `measure/report.py`: `python -m src.farm.measure.report <run folder> [--all]` (exit 0 no bad check, 1 a bad one, 2 unreadable; at most 60 lines). It builds and writes a missing or unreadable summary with no end report, so such a run always has `ended_as_planned` bad.
 - `measure/compare.py` (DES-B9 2.12, 2.13): `python -m src.farm.measure.compare --a RUN ... --b RUN ...` (EXP an hour of two versions, M12) or `--rune-wait RUN ... [--peek]` (two values of `after_rune_wait_s` by the minute after each solve, M16); exit 0 compared, 2 refused with the reason. It writes nothing. A run needs 29 minutes, not 30: `minutes` starts at the first cast, a `--minutes 30` limit at the start of the walk. All runs one map and class; M12 also `ended_as_planned` ok, a yardstick, levels at most one apart. M16 prints no difference before 26 solved runes of each wait: that rule was fixed before the first run, so never lower it, and `--peek` is no result. Its t tables are typed in (`scipy` is a test tool only).
+- `measure/false_alarms.py` (DES-B6a 2.9): `python -m src.farm.measure.false_alarms --set <set.json> --class-key K --hours H [--moving-hours M] [--jobs N]` plays recordings through `HudWatch.step` and `WatchRules` and counts every stop, unclear final look and refused start; format of `set.json` in its docstring; exit 0 passed, 1 not, 2 wrong use. Never "passed" until the covered-window test (unit 5b) is in. Look at the picture of every alarm: a right one goes into `true_events` (judged again at once, from `played.json`), a wrong one is the reader's fault. An entry must not begin while a window is open: the finder takes it for scenery. `--jobs` starts new processes, so a replaced `make_watch` needs `--jobs 1`.
 
 ## Seams
 
@@ -57,7 +58,7 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 ## Farm file
 
 - A run calls `load_farm_file` (file, map hash, stops). `read_farm_file` skips the map and is only for `restamp`'s callers.
-- `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`.
+- `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`. It gives each stop the y of its blue node (same x, up to 6 px: `RESTAMP_RISE_PX`), so a caller that wants to say which stops moved compares the old plan with the new one. A safe spot is never a node with `added` (`outline.py`).
 - `save_farm_file` runs the reader's value checks, refuses a path whose name is not the plan's own, and writes nothing on a problem. It fsyncs before the replace.
 - `BLUE_NODE` and `MAX_LISTED_PROBLEMS` are copies of `map_format`'s (`src/farm` imports only `src.controller.node`); `tests/farm/test_plan.py` compares them.
 

@@ -253,7 +253,7 @@ _LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
 
 def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
     """The `error` text of stop.json for a run that ended because the minimap picture changed size (CAPRST241-D2). The
-    Route tab reads both sizes back out of it (`route_tab.endedText`, STATUS262-T1), so the two share this one wording."""
+    Route tab reads both sizes back out of it (`run_texts.endedText`, STATUS262-T1), so the two share this one wording."""
     return ("the minimap picture changed size during the run: "
             f"it was {was[0]}x{was[1]} pixels, it is now {now[0]}x{now[1]}")
 

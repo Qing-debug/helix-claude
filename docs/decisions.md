@@ -4380,3 +4380,19 @@ Built in `src/farm/engine.py` (`_SPENT`), spec b2a. Cost if wrong: a text. Undo:
 Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, until the finder's fix unit (B1b-U2a-3) is built, reviewed and merged. Maps whose camera stands still are not affected. The start checks enforce it (`_may_scroll` in `src/farm/start.py`, ruling B6b-3-D1): a start with nobody at the PC, measuring runs and runs an agent watches included, is refused with exit 5 and the reason `camera_scrolls` when the map is larger than the game's picture. The map's size comes from the scale in the farm file (`game_px_per_minimap_px`), so a scale that is too small lets a scrolling map through: whoever writes that number must measure it. Reason: it only makes the bot more careful.
 
 Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.
+
+## H241 (2026-12-23): "Nobody watching" in H240 means nobody at the PC; an agent that looks at pictures does not count (ruled by the orchestrator)
+
+`notes/B6b-3.md` (B6b-3-D1). H240 did not say whether a measuring run, or a run an agent watches, needs somebody too.
+
+Ruling: every start with nobody at the PC is refused on a map larger than the game's picture (1366x768), measuring runs and runs an agent watches included: exit 5, `stop.json` reason `camera_scrolls`. A farm file without `game_px_per_minimap_px` is refused the same way, because the map's size is then unknown. Reason: this is the strict reading of H240, and an agent that looks every few seconds can't stop a key in time. Both of his maps are larger than the picture, so until the window finder is mended there is no farm run without a person there.
+
+Built in `src/farm/start.py` (`_may_scroll`). It ends by itself: when the finder's fix unit (B1b-U2a-3) is reviewed and merged, H240 is lifted and `_may_scroll`, its call and its tests go out with that merge. Cost if wrong: farm runs started from the command line wait for that merge. Undo: remove `_may_scroll` with its call and tests. He may overturn it.
+
+## H242 (2026-12-23): After a floor is corrected, a portal still belongs to the floor within 6 px of it (ruled by the orchestrator, as Hong)
+
+`notes/ADJ292.md` part 1, `notes/O5-B6a5aR.md`. When a floor of a map is corrected by a few pixels, the farm points move with it (`restamp`), but the portals written in the farm file stay. A review asked whether the check that keeps her from pressing Up beside a portal should then look 12 px up and down instead of 6.
+
+Ruling: it stays at 6 px. `tools/map_setup.py restamp` lists the portals and says: check that each lies on the row of its floor, about 4 px below the middle of its green rings. It does not say "correct the portal too", because that would make a portal marked on its icon worse. Reason: a mark on the icon lies 3.5 to 4.5 px above its floor (four portals, two maps) and keeps the check after a right correction; 12 px changes no start on his two maps, and it would refuse points that Helix itself adds.
+
+Built in `src/farm/plan.py` (`validate_farm`, unchanged) and `tools/map_setup.py` (`_moved`). Cost if wrong: with a portal marked 7 px or more off its floor she may press Up next to it, land on another map, and the rest of that run is lost. Undo: look 12 px up and down in `validate_farm` and in `outline._at_portal`. He may overturn it.

@@ -132,15 +132,16 @@ while True:
 
 **`_finish(trip, outcome, lost)`**, in this order:
 1. `outcome in ENDS_THE_RUN` or `lost` → result at once, no more key.
-2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait, before the next round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
+2. **A panel may still be open** (`trip.panel` set: last round `BAD_READ`, `GUARDED` before the arrows, `ARROWS_IGNORED`; also when `RUNE_GONE` came in the retry wait, before the next round's own panel wait) → `_wait_panel_closed(trip)`, until two pictures in a row show no panel, at most 10.5 s after it was first seen (B5a §2.5); `STOPPED` from it → result at once with `STOPPED`. Also when the last round pressed the interact key and saw no panel (`NO_PANEL`, or `BAD_READ` because the panel model failed): one can open late, or the camera gave no picture. Two pictures without a panel are then enough, about 0.2 s and two looks of the model. **Reason: the next thing after the visit is farming, and its Left, Right, Up and Down would be typed into the open panel as answers.** Without a limit this could not happen; with one it does.
 3. `_back_onto_the_map`, now for every outcome that comes this far, in place of `_WALK_BACK = {SOLVED, RUNE_GONE}`. **Reason: a visit can now end `FAILED`, `NO_PANEL`, `UNREACHED` and so on, and farming goes on. When the rune lies on ground that only the trip graph has, the rotation walker cannot place her and would end the run `off_map` after a plain failed visit.** The conditions inside (own node added, map does not place the last read, `back_node` exists) stay.
 4. With a limit and not `SOLVED`: one line through `log`:
 
 | Counted | Line |
 |---|---|
 | `panels > 0` | `rune 2: not solved in this visit (4 tries in 5 rounds, 64 s)` |
-| `panels == 0`, `sent > 0` | `rune 2: the rune window never opened in this visit (9 rounds, 121 s): wrong place or wrong interact key; the reader was never asked` |
-| `sent == 0` | `rune 2: not reached in this visit (3 rounds, 121 s)` |
+| `panels == 0`, `sent > 0` | `rune 2: no rune window was seen in this visit (9 rounds, 121 s): wrong place, wrong interact key, or no usable picture of the game; the reader was never asked` |
+| `sent == 0`, in a round she stood at the rune (`GUARDED`, or the key refused) | `rune 2: the character stood at the rune, but the interact key was not pressed in this visit (9 rounds, 121 s): the safety check before the key said no, or the board refused the key; the attempt lines of this rune say which` |
+| `sent == 0`, all other | `rune 2: not reached in this visit (3 rounds, 121 s)` |
 
 `RUNE_GONE`: `rune 2 is gone`.
 

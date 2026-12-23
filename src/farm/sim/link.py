@@ -58,6 +58,8 @@ class FarmLink(SimLink):
             return
         self.farm.before(keys, t_end)
         in_air = self.world.position_at(t_end) != self.world.pos
+        if in_air and keys in ((Key.LEFT,), (Key.RIGHT,)):
+            return  # it only turns her: `SimWorld.walk` would begin where her fall ends, and land her at once
         super()._apply(presses, t_end)
         if in_air and self.world.effects[-1].kind == "none":
             self.world.effects.pop()  # a key that moves her nowhere does not end her fall: `SimLink` would land her at once

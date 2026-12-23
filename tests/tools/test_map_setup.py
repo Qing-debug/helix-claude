@@ -255,3 +255,24 @@ def test_look_reads_the_recording_of_a_run_folder_and_not_its_one_picture(
 
 def test_the_tool_names_no_class_and_no_move() -> None:
     assert not re.search("kanna|teleport", (REPO / "tools" / "map_setup.py").read_text(encoding="utf-8"), re.IGNORECASE)
+
+
+@pytest.mark.parametrize("floor, by, safe, said", [
+    (50, 3, [93, 50], ["stop 5 moved from (114, 50) to (114, 53) with the floor",
+                       "stop 6 moved from (64, 50) to (64, 53) with the floor",
+                       "the safe spot moved from (93, 50) to (93, 53) with the floor"]),
+    (13, -7, [82, 13], ["the safe spot (82, 13) is no node of the map any more: no run starts until it is set anew"]),
+])
+def test_restamp_says_what_moved_and_what_it_cannot_follow(tmp_path, capsys, floor, by, safe, said):
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    csv = tmp_path / "wild_boar_land.csv"
+    csv.write_text((fixtures / csv.name).read_text(encoding="utf-8").replace(f", {floor})", f", {floor + by})"), encoding="utf-8")
+    farm = tmp_path / "wild_boar_land.kanna.farm.json"
+    farm.write_text(json.dumps({**json.loads((fixtures / farm.name).read_text(encoding="utf-8")), "safe_spot": safe}),
+                    encoding="utf-8")
+
+    assert m.restamp_file(csv, "kanna") == 0
+
+    assert capsys.readouterr().out.splitlines()[1:] == [*said, (
+        "the portals stay at (5, 19), (157, 46): check that each lies on the row of its floor (about 4 px below the "
+        "middle of its green rings), else Helix may press Up next to it")]
