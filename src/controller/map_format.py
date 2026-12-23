@@ -44,6 +44,11 @@ WALK_LINK_PX = 19
 # can make a link is decided where it is priced (`route_graph._edge_cost`, `down_options`).
 VERTICAL_LINK_PX = 23
 
+# The run folder's copy of every node the run's graph was built from, the points Helix added included (OUTLINE spec 1).
+# Its first line says how many of the last rows are added.
+MAP_USED = "map_used.csv"
+ADDED_COMMENT = "# helix_added="
+
 TRUE = "TRUE"
 FALSE = "FALSE"
 BOOL_CELLS = (TRUE, FALSE)
@@ -70,6 +75,36 @@ def is_pos(value: object) -> TypeGuard[tuple[int, int]]:
 
 def pos_to_cell(pos: tuple[int, int]) -> str:
     return f"({pos[0]}, {pos[1]})"
+
+
+class _RunNode(Protocol):
+    """A runtime `Node`, as far as `write_used_map` reads it."""
+    nodetype: str
+    minimap_position: tuple[int, int]
+    can_fall: bool
+    fall_dist_exceeds_vertical_tp: bool
+    is_left_platform_edge: bool
+    is_right_platform_edge: bool
+    added: bool
+
+
+def write_used_map(path: Path, nodes: Iterable[_RunNode]) -> None:
+    """Write `map_used.csv`: the rows in the order of `nodes`, added ones last. Raises `OSError`."""
+    ordered = sorted(nodes, key=lambda node: node.added)  # stable: the order holds, and the last N rows are the added
+    with open(path, "w", newline="") as file:
+        file.write(f"{ADDED_COMMENT}{sum(node.added for node in ordered)}\r\n")
+        writer = csv.writer(file)
+        writer.writerow(HEADER)
+        for node in ordered:
+            flags = (node.can_fall, node.fall_dist_exceeds_vertical_tp, node.is_left_platform_edge,
+                     node.is_right_platform_edge)
+            writer.writerow((node.nodetype, pos_to_cell(node.minimap_position), *map(bool_to_cell, flags)))
+
+
+def read_helix_added(lines: Iterable[str]) -> int | None:
+    """N of the `# helix_added=N` first line of a `map_used.csv`; None: the first line is not that."""
+    found = re.fullmatch(re.escape(ADDED_COMMENT) + r"(\d+)", next(iter(lines), "").strip())
+    return None if found is None else int(found[1])
 
 
 class _HasNodetype(Protocol):

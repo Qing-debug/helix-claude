@@ -15,13 +15,16 @@ import pytest
 from returns.pipeline import is_successful
 from returns.result import Failure
 from view_runs import (
-    FF2, G, G_PARAMS, GIT_HEAD, REPO_ROOT, default_header, event_lines, make_folder, make_legs_folder, ns,
+    FF2, G, G_PARAMS, GIT_HEAD, REPO_ROOT, default_header, event_lines, make_folder, make_legs_folder,
+    make_outline_run, ns,
 )
 
+from src.classes.classes import Kanna
 from src.input.protocol import Key
 from src.route.params import MovementParams
 from src.route.planner import Move, MoveKind
 from src.route.route_preview import preview
+from src.route.session import _load_route
 from src.route.step_log import STEPS_FILE, StepEvent, header_line, read_run
 from src.route_view import model as model_words
 from src.route_view.model import (
@@ -968,3 +971,26 @@ def test_the_words_of_the_four_moves_are_as_before():
     assert [(model_words._move_text(m), model_words._move_keys(m)) for m in moves] == [
         ("walk right 1.4 s", "hold Right"), ("teleport up", "Up+E"), ("jump off left", "Left+Alt"),
         ("drop", "Down+Alt")]
+
+
+def _links(rg) -> set:
+    return {(u.minimap_position, v.minimap_position, kind) for u, v, kind in rg.graph.edges(data="kind")}
+
+
+@pytest.mark.parametrize("copy,shown", [("as written", True), ("from before", False), ("damaged", False)])
+def test_t13_a_replay_of_an_outlined_map_uses_the_runs_copy_of_the_nodes(tmp_path, copy, shown):
+    path, folder = make_outline_run(tmp_path)
+    if copy == "from before":
+        (folder / "map_used.csv").unlink()
+    elif copy == "damaged":
+        (folder / "map_used.csv").write_bytes((folder / "map_used.csv").read_bytes() + b"orange_node,nonsense\r\n")
+    model = _load(folder, git_head=None)
+    assert model.warnings == ()  # the hash check is on map.csv
+    assert [mark.label for mark in model.nodes if not mark.added] == ["#1", "#2", "o1", "o2"]
+    added = {mark.pos for mark in model.nodes if mark.added}
+    if not shown:
+        assert added == set() and len(model.rg.graph) == 4
+        return
+    rg, _rotation, _ropes = _load_route(path, Kanna()).unwrap()  # the run's own graph
+    assert added and _links(model.rg) == _links(rg)
+    assert all(model.label(pos) == f"({pos[0]}, {pos[1]})" for pos in added)

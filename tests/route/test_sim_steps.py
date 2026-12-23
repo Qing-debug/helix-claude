@@ -306,7 +306,7 @@ def test_9_a_folder_that_has_steps_jsonl_is_refused_and_left_untouched(tmp_path,
     out = tmp_path / "run"
     _run(laps=1, out_dir=out)
     before = _files(out)
-    assert set(before) == {STEPS_FILE, MAP_COPY, "legs.jsonl", "laps.jsonl"}
+    assert set(before) == {STEPS_FILE, MAP_COPY, "map_used.csv", "legs.jsonl", "laps.jsonl"}
     capsys.readouterr()
 
     def no_leg_log(*args, **kwargs):

@@ -40,6 +40,9 @@ def _errors(env) -> list[str]:
     return [text for text, error in env.lines if error]
 
 
+MORE = ("error: No way from stop ", "error: Helix does not know ")  # what a refusal says after the legs
+
+
 def _never(*args, **kwargs):
     pytest.fail("the refused run went on")
 
@@ -59,8 +62,9 @@ def test_a_map_with_no_way_is_refused_before_capture_and_link(env, as_class):
     assert _json(env.out / "stop.json") == {"reason": "no_way", "error": THIRD, "trigger_ns": None,
                                             "trigger_source": None}
     assert [path.name for path in env.out.iterdir()] == ["stop.json"]
-    assert _errors(env) == [f"error: {THIRD}",
-                            "error: Walker cannot get from stop 4 at (58, 46) to stop 5 at (49, 28) on this map"]
+    assert _errors(env)[:2] == [f"error: {THIRD}",
+                                "error: Walker cannot get from stop 4 at (58, 46) to stop 5 at (49, 28) on this map"]
+    assert all(line.startswith(MORE) for line in _errors(env)[2:])  # OUTLINE spec 5: where, and what is still open
     assert env.lines[-1] == ("stopped: no_way", False)
     assert env.log == [] and env.walks == 0
 
@@ -93,7 +97,7 @@ def test_a_rune_run_is_refused_the_same_way(env, as_class, tmp_path):
     written = _json(env.out / "stop.json")
     assert (written["reason"], written["error"]) == ("no_way", THIRD)
     assert written["rune_trips"] == [] and written["rune_ended_by"] is None
-    assert not [line for line in _errors(env) if not line.startswith("error: Walker cannot get")]
+    assert not [line for line in _errors(env) if not line.startswith(("error: Walker cannot get", *MORE))]
 
 
 # ---- the moves of the run --------------------------------------------------------------------------------------------

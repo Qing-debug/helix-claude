@@ -60,6 +60,7 @@ from returns.result import Failure, Result, Success
 from src.classes.table import CLASS_TABLE
 from src.controller.controller import BuildOutcome, MapleAgent
 from src.controller.map_csv import read_editor_nodes
+from src.controller.map_format import MAP_USED, read_helix_added
 from src.controller.node import Node
 from src.input.protocol import Key, Step, transitions
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -98,6 +99,7 @@ class NodeMark:
     pos: Pos
     blue: bool
     label: str  # "#1".."#n" blue nodes in rotation order (= file order); "o1".."om" orange nodes in file order
+    added: bool = False  # a point Helix added to an outlined map for this run: its label is its place, not drawn
 
 
 @dataclass(frozen=True)
@@ -307,6 +309,24 @@ def _build_graph(map_path: Path, header: RunHeader) -> Result[tuple[RouteGraph, 
     return Success((built.unwrap(), agent))
 
 
+def _build_used(folder: Path, header: RunHeader) -> tuple[RouteGraph, MapleAgent, int] | None:
+    """The graph from the run folder's `map_used.csv` (every node the run had; nothing is filled again) and how many of
+    its last nodes Helix added; None: there is none (a run from before) or it cannot be read."""
+    used = folder / MAP_USED
+    try:
+        with open(used, newline="") as f:
+            added = read_helix_added(f)
+    except (OSError, UnicodeDecodeError):
+        return None
+    if added is None:
+        return None
+    built = _build_graph(used, header)
+    if not is_successful(built):
+        return None
+    rg, agent = built.unwrap()
+    return (rg, agent, added) if added <= len(agent.node_map) else None
+
+
 class RunModel:
     folder: Path
     header: RunHeader
@@ -380,16 +400,20 @@ class RunModel:
         marks: list[NodeMark] = []
         node_at: dict[Pos, Node] = {}
         if problem is None:
-            built = _build_graph(map_path, header)
+            used = _build_used(folder, header)
+            built = _build_graph(map_path, header) if used is None else Success(used[:2])
             if is_successful(built):
                 rg, agent = built.unwrap()
                 blue = {id(node) for node in agent.map_rotation_order}
                 nodes = list(agent.node_map.values())
-                blues = [node for node in nodes if id(node) in blue]
-                oranges = [node for node in nodes if id(node) not in blue]
+                own = nodes[:len(nodes) - (0 if used is None else used[2])]
+                added = nodes[len(own):]
+                blues = [node for node in own if id(node) in blue]
+                oranges = [node for node in own if id(node) not in blue]
                 marks = [NodeMark(n.minimap_position, True, f"#{i}") for i, n in enumerate(blues, 1)]
                 marks += [NodeMark(n.minimap_position, False, f"o{i}") for i, n in enumerate(oranges, 1)]
-                for node in blues + oranges:
+                marks += [NodeMark(n.minimap_position, False, _xy(n.minimap_position), added=True) for n in added]
+                for node in blues + oranges + added:
                     node_at.setdefault(node.minimap_position, node)
             else:
                 problem = built.failure()
