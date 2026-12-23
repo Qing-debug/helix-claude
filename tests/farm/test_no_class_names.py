@@ -6,7 +6,7 @@ import pytest
 from src.classes.table import CLASS_TABLE
 
 FARM = Path(__file__).resolve().parents[2] / "src" / "farm"
-FILES = ("engine", "choose", "cooldowns", "pace", "drinks", "exp_clock", "status")
+FILES = tuple(sorted(path.relative_to(FARM).with_suffix("").as_posix() for path in FARM.rglob("*.py")))
 
 
 @pytest.mark.parametrize("name", FILES)

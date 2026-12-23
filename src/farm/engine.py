@@ -308,7 +308,7 @@ class FarmEngine:
         """The skills for a visit, the visit and its line, and after a solve the way to stop 1 with the wait there."""
         rune, view = self._p.rune, self._view
         assert rune is not None and view.rune is not None and view.first_seen_ns is not None  # or `decide` gives no GO
-        at = replace(at, attacks_left=0, loot=False, visits=False)
+        at = replace(at, attacks_left=0, casts=True, loot=False, visits=False)  # also when the stop's time is used up
         while (seen := self._next(replace(at, before_rune=True))) is not None and seen.action is not None:
             self._act(at, seen, seen.action, ev.record.end_ns)
         self._exp_line(at, self._clock.now_ns() - round(EXP_LINE_S * 1e9))
@@ -362,6 +362,7 @@ class FarmEngine:
                 self._hud_to_log(state, at, always=True)
                 return
             after_ns = state.t_ns
+            self._hold_and_drink(replace(at, mode=Mode.RUNE))  # nobody has looked at HP since the visit's last try
 
     def _rune_step(self, now: int) -> RuneStep:
         view = self._view

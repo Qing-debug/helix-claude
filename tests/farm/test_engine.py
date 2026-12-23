@@ -784,6 +784,15 @@ def test_exp_is_in_the_log_right_before_and_right_after_a_visit():
     assert [at for at in stamps if end < at <= end + S]
 
 
+@pytest.mark.parametrize("outcome", [AttemptOutcome.FAILED, SOLVED])
+def test_a_potion_after_a_visit_does_not_wait_for_a_readable_exp(outcome):
+    rig, rune = _rune_rig(outcomes=(outcome,))
+    rig.hud.shows = lambda t: {"exp_points": None, "hp": 0.3 if rune.log and not rig.keys else 0.9}
+    rig.turn(1, 1)
+    drink, = rig.of(DrinkRecord)
+    assert rune.log[0][2] < drink.t_ns <= rune.log[0][2] + 2 * PERIOD_S * S
+
+
 def test_a_whole_round_between_two_visits():
     rig, rune = _rune_rig(outcomes=(AttemptOutcome.FAILED,) * 3)
     visited = list[tuple[int, int]]()
