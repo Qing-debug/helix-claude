@@ -26,7 +26,7 @@ from src.screen.types import ExpReading
 MIN_MINUTES = 29.0
 ROUND_S = 930 + 180     # one rune round as seconds of plain farming: 15.5 minutes between solves, 180 s of double EXP
 AFTER_S = 60            # what is compared: the EXP of the minute after a solved visit
-BORDER_S = 5            # an EXP reading older than this says nothing about a border of that minute
+BORDER_S = 5            # an EXP reading further away than this says nothing about a border of that minute
 RUNES = 26              # of each setting; no difference is printed before (the stop rule, fixed before the first run)
 GIVE_UP = 50
 _Z975, _Z80 = 1.959964, 0.841621
@@ -179,8 +179,11 @@ def _spoiled(run: RunFiles, visit: Line, legs: Sequence[Line], wait_s: float) ->
         return "she died"
     if run.span is None or end > run.span[1]:
         return "the run ended less than 60 s after it"
-    if any(other is not visit and start <= other["t_ns"] < end for other in run.of("runevisit")):
+    later = [other for other in run.of("runevisit") if other is not visit and other["t_ns"] >= start]
+    if any(other["t_ns"] < end for other in later):
         return "another rune visit in the 60 s"
+    if any(other["rune"] == visit["rune"] for other in later):  # wrongly judged solved (DES-B5b 2.6): no double EXP
+        return "the rune was still there afterwards"
     if any(hold["t_ns"] < end and hold["end_ns"] > start for hold in run.of("hold")):
         return "a hold in the 60 s"
     if wait_s > 0:
@@ -190,6 +193,14 @@ def _spoiled(run: RunFiles, visit: Line, legs: Sequence[Line], wait_s: float) ->
         if leg is None or leg["leg"] != 0 or leg["start_ns"] - start < wait_s * NS:
             return "stop 1 was not reached, so she did not wait"
     return None
+
+
+def _nearest(stamps: Sequence[int], t_ns: int) -> int | None:
+    """The index of the reading nearest to a border, at most `BORDER_S` from it. On either side: nobody looks at the
+    bars from the interact key to the end of a visit, about 8 s, so the last reading before it is always old."""
+    i = bisect_right(stamps, t_ns)
+    near = min((j for j in (i - 1, i) if 0 <= j < len(stamps)), key=lambda j: abs(stamps[j] - t_ns), default=None)
+    return near if near is not None and abs(stamps[near] - t_ns) <= BORDER_S * NS else None
 
 
 def rune_values(run: RunFiles, rate: float, wait_s: float) -> tuple[list[float], list[str]]:
@@ -205,11 +216,9 @@ def rune_values(run: RunFiles, rate: float, wait_s: float) -> tuple[list[float],
             continue
         start, end = visit["end_ns"], visit["end_ns"] + AFTER_S * NS
         why = _spoiled(run, visit, legs, wait_s)
-        # from the last reading at or before the one border to the last at or before the other
-        window = points[max(0, bisect_right(stamps, start) - 1):bisect_right(stamps, end)]
-        total = gained(window)
-        if why is None and not (window and 0 <= start - window[0].t_ns <= BORDER_S * NS
-                                and end - window[-1].t_ns <= BORDER_S * NS):
+        first, last = _nearest(stamps, start), _nearest(stamps, end)
+        total = None if first is None or last is None else gained(points[first:last + 1])
+        if why is None and (first is None or last is None):
             why = "no EXP reading at a border of the 60 s"
         if why is None and total is None:
             why = "the gain cannot be counted"
@@ -241,9 +250,12 @@ def compare_rune_wait(folders: Sequence[Path], peek: bool) -> Result[list[str], 
         named = ", ".join(f"{wait:g}" for wait in sorted(by_wait))
         return Failure(f"more than two values of after_rune_wait_s: {named}")
     waits = sorted(by_wait)
+    enough = min(map(len, by_wait.values())) >= RUNES
     for wait in waits:
         values = by_wait[wait]
-        value = f", on average {mean(values):.2%} of a rune round in the minute after" if values else ""
+        # two averages are the difference, so they wait for the stop rule as it does
+        value = (f", on average {mean(values):.2%} of a rune round in the minute after"
+                 if values and (len(waits) < 2 or enough or peek) else "")
         lines.append(f"all runs, wait {wait:g} s: runes used: {len(values)}{value}")
     spread_of = [values for values in by_wait.values() if len(values) >= 2]
     sd = pooled_sd(spread_of) if spread_of else None
@@ -258,7 +270,6 @@ def compare_rune_wait(folders: Sequence[Path], peek: bool) -> Result[list[str], 
     if len(waits) < 2 or not all(by_wait.values()):
         return Success([*lines, "a difference takes solved runes with two values of after_rune_wait_s", *warnings])
     less, more = by_wait[waits[0]], by_wait[waits[1]]
-    enough = min(len(less), len(more)) >= RUNES
     if not enough:
         lines.append(f"runes so far: {len(less)} and {len(more)}; the difference is printed from {RUNES} of each")
         if sd is not None:
@@ -273,7 +284,8 @@ def compare_rune_wait(folders: Sequence[Path], peek: bool) -> Result[list[str], 
         if enough:
             lines.append(f"report it to Hong: a rune round brings more with {waits[1] if low > 0 else waits[0]:g} s"
                          if low > 0 or high < 0 else
-                         f"no difference of 1 % or more seen: the {waits[1]:g} s stay")
+                         f"no difference of 1 % or more seen (so many runes could show one of about "
+                         f"{detectable(pooled_sd([less, more]), len(less), len(more)):.1%}): the {waits[1]:g} s stay")
     return Success([*lines, *warnings])
 
 

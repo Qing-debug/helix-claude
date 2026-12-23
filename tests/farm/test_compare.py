@@ -166,9 +166,9 @@ VALUE = 1500 / (10 * 1110)
     ({"next_leg": (6, 0)}, 7, "stop 1 was not reached"),     # no time for the wait
     ({"next_leg": (15, 3)}, 7, "stop 1 was not reached"),    # the lap went on
     ({"next_leg": (1, 3)}, 0, None),                         # with no wait there is no restart
-    ({"unread": range(96, 101)}, 7, None),
-    ({"unread": range(95, 101)}, 7, "no EXP reading"),
-    ({"unread": range(155, 161)}, 7, "no EXP reading"),
+    ({"extra": [visit(300, 310, outcome="given_up")]}, 7, "still there"),  # the same rune: not solved after all
+    ({"unread": range(95, 106)}, 7, "no EXP reading"),
+    ({"unread": range(155, 166)}, 7, "no EXP reading"),
 ])
 def test_which_solved_runes_count(tmp_path, changes, wait, why):
     out = write_run(tmp_path / "run", _rune_run(**changes))
@@ -177,6 +177,12 @@ def test_which_solved_runes_count(tmp_path, changes, wait, why):
         assert left_out == [] and values == [pytest.approx(VALUE)]
     else:
         assert values == [] and len(left_out) == 1 and why in left_out[0]
+
+
+def test_no_reading_during_the_visit(tmp_path):
+    """Nobody looks at the bars from the interact key to the end of the visit: the first reading after it counts."""
+    out = write_run(tmp_path / "run", _rune_run(unread=range(91, 101)))
+    assert compare.rune_values(summary.read_run(out).unwrap(), 10.0, 7) == ([pytest.approx(1475 / 11100)], [])
 
 
 def test_the_value_of_a_made_up_run(tmp_path, capsys, base):
@@ -203,8 +209,10 @@ def _values(n: int, mean: float, apart: float = 0.01) -> list[float]:
 @pytest.mark.parametrize(("zero", "seven", "peek", "said", "not_said"), [
     (_values(26, 0.11), _values(26, 0.14), False, ["7 s against 0 s: +3.0 %", "more with 7 s"], ["NOT A RESULT"]),
     (_values(26, 0.14), _values(26, 0.11), False, ["-3.0 %", "more with 0 s"], []),
-    (_values(26, 0.11), _values(26, 0.11), False, ["no difference of 1 % or more seen: the 7 s stay"], ["Hong"]),
-    (_values(25, 0.11), _values(30, 0.14), False, ["runes so far: 25 and 30", "could show now"], ["against"]),
+    (_values(26, 0.11), _values(26, 0.11), False,
+     ["no difference of 1 % or more seen (so many runes could show one of about 0.8%): the 7 s stay"], ["Hong"]),
+    (_values(25, 0.11), _values(30, 0.14), False, ["runes so far: 25 and 30", "could show now"],
+     ["against", "average"]),
     (_values(25, 0.11), _values(30, 0.14), True, ["NOT A RESULT", "7 s against 0 s"], ["Hong", "seen"]),
     (_values(12, 0.11, 0.1), _values(12, 0.14, 0.1), False, ["give M16 up"], ["against"]),
 ])
