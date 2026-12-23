@@ -67,7 +67,8 @@ def test_cancelled_and_not_started_read_as_one_sentence(text, walk, auto):
     (1, "link_down", "The keyboard board stopped answering.",
      "Check that the board has power and that Windows shows it as connected, then press Start."),
     (5, "no_way", "This class cannot walk every leg of the map.",
-     "Move the two stops in the map editor, or choose another map."),
+     "Open the map in the map editor. It marks the place without a way, and every place where it needs an answer "
+     "from you."),
     (5, "farm_file", "The farm points of this map cannot be used.", "Ask Claude to correct the farm points of this map."),
     (6, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),
     (7, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),

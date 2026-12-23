@@ -1,5 +1,8 @@
-"""A walk on a map drawn as platform outlines (OUTLINE spec 1): the route is built on the filled map, and a farm run's
-portals reach the fill."""
+"""A walk on a map drawn as platform outlines (OUTLINE spec 1): the route is built on the filled map, a farm run's
+portals reach the fill, and the run says what was filled and what is open (spec 5) and, at its end, which floor is drawn
+too high or too low (spec 3)."""
+from pathlib import Path
+
 import pytest
 import test_session
 from returns.result import Failure
@@ -92,3 +95,64 @@ def test_a_refused_run_says_where_and_what_is_still_open(env, tmp_path, rows, po
         assert any(line.startswith(NO_ROOM) and "portal" in line for line in lines[3:])
     else:
         assert lines[2:] == [first, *rest]
+
+
+# the floor of the two stops, and beyond a stretch nobody has answered a second piece of it
+OPEN_ROWS = ('blue_node,"(10, 40)",TRUE,FALSE,TRUE,FALSE', 'blue_node,"(28, 40)",TRUE,FALSE,FALSE,FALSE',
+             'orange_node,"(58, 40)",TRUE,FALSE,FALSE,FALSE', 'orange_node,"(76, 40)",TRUE,FALSE,FALSE,TRUE')
+ASKED = ("Helix does not know whether there is floor between (28, 40) and (58, 40), so this run takes it as a gap. Open "
+         "the map in the map editor to answer.")
+UNREADABLE = ('Helix can\'t read the "# outline_gaps=" line of this map, so this run takes every stretch without points '
+              "as a gap. Open the map in the map editor: it says what is wrong with the line.")
+
+
+def start_lines_of(env, path, *comments, rows):  # noqa: F811
+    """The lines of a run on this map that it prints before the countdown's line."""
+    env.map_csv = path
+    path.write_text("\n".join((*comments, ",".join(HEADER), *rows)) + "\n")
+    env.lines = []
+    env.run()
+    texts = [text for text, _ in env.lines]
+    start = next(i for i, text in enumerate(texts) if text.startswith("Focus the game window."))
+    return texts[:start]
+
+
+def test_the_run_says_how_many_points_it_added(env, tmp_path):  # noqa: F811
+    before = start_lines_of(env, tmp_path / "outline.csv", rows=ROWS)
+    added = int((env.out / "map_used.csv").read_text().splitlines()[0].removeprefix("# helix_added="))
+    assert before[-1] == (f"Helix added {added} points to the map for Kanna, for this run only. Your map file is "
+                          "unchanged.")
+
+
+@pytest.mark.parametrize("comments,line", [((), ASKED), (("# outline_gaps=(28, 40)",), UNREADABLE)])
+def test_the_run_names_the_places_it_takes_as_gaps(env, tmp_path, comments, line):  # noqa: F811
+    assert start_lines_of(env, tmp_path / "outline.csv", *comments, rows=OPEN_ROWS)[-1] == line
+
+
+class LowerReads:
+    """The sim's positions, every read 3 px lower than she stands: a floor drawn 3 px too high."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    def read(self):
+        return self.inner.read().map(lambda pos: (pos[0], pos[1] + 3))
+
+
+def test_the_hint_about_a_floor_comes_last_after_the_link_is_closed(env, monkeypatch):  # noqa: F811
+    env.lines, env.positions = [], LowerReads(env.positions)
+    close = env.link.close
+    monkeypatch.setattr(env.link, "close", lambda: (env.lines.append(("<link closed>", False)), close())[1])
+    env.run()
+    texts = [text for text, _ in env.lines]
+    hints = [i for i, text in enumerate(texts) if " she stood 3 px lower than the map says. " in text]
+    assert hints and hints == list(range(len(texts) - len(hints), len(texts)))
+    assert texts.index("<link closed>") < hints[0]
+
+
+def test_a_map_without_an_outline_runs_without_any_of_these_lines(env):  # noqa: F811
+    env.map_csv = Path(test_session.FIXTURE).with_name("ff2_marked.csv")  # FF2 as it is walked now: every end marked
+    env.lines = []
+    assert env.run() == 0
+    said = " ".join(text for text, _ in env.lines)
+    assert [words for words in ("Helix added", "whether there is floor", "she stood", "# outline_gaps") if words in said] == []

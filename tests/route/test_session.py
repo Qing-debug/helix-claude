@@ -1684,7 +1684,7 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
         "cleanup:after_keys", "cleanup:after_logs",  # asked while the cleanup builds its list
         "release_all", "step:after_keys", "stop_keys", "step:after_logs", "link.close", "stop.close"]
     assert cleaned == [["release_all", "extras.after_keys", "record", "stop.json", "step_log", "leg_log",
-                        "extras.after_logs", "link.close", "extras.ended", "stop.close"]]
+                        "extras.after_logs", "link.close", "extras.ended", "stop.close", "standing_hints"]]
     assert at == {"prepare": ["make_positions"],
                   "open": (["make_positions", "start_capture", "wait_first_frame"], True),
                   "stop_keys": False}  # called in the stop.json step, before the file is written

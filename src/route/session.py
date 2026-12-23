@@ -7,6 +7,12 @@ down, records the minimap, then runs the walker. One `finally` does the cleanup 
 release_all, recorder, watcher, stop.json, step log, leg log, link.close, stop control close); a failing step prints
 `cleanup failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
 
+What a run says about its map (OUTLINE spec 3 and 5), as ordinary lines, never beside "Running." (H160): before the
+countdown, how many points were added to an outlined map and which places without an answer it takes as gaps
+(`start_lines`; no line for a map with neither); as the very last cleanup step, after the link is closed, one line per
+floor on which `legs.jsonl` shows her mostly 3 px or more above or below the map's line (`standing_hints`; only a run
+that had a leg log, and no line when the file cannot be read).
+
 Watching for other players (Feature D plan Task 6; PD194-D2 and PD194-D3 made provisionally): with a `make_watcher`
 (walk.py passes `src.watch.watcher.Watcher`; the simulator and `tools/route_tab_sim.py` pass none) the
 watcher is built and started right after the recorder thread, and closed by the cleanup step `watch` right after
@@ -143,6 +149,7 @@ are for it, and two keywords of `RunSession`, both off by default. A rune run's 
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -175,7 +182,7 @@ from src.controller.map_format import MAP_USED, write_used_map
 from src.controller.node import Node
 from src.controller.outline import Completion
 from src.controller.path_graph import PathGraph
-from src.controller.rope_file import read_ropes, rope_file_for
+from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
 from src.input.input_layer import InputError, InputLayer, Link
 from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink, SendReport
 from src.input.protocol import MoveKeys, Step
@@ -184,7 +191,7 @@ from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_check import check_legs
-from src.route.outline_notes import drawn_platforms, fill_numbers, refusal_lines
+from src.route.outline_notes import drawn_platforms, fill_numbers, refusal_lines, standing_hints, start_lines
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -634,6 +641,7 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
     completion: Completion | None  # what the fill of an outlined map found
     platforms: Sequence[Sequence[Node]]  # `completion.platforms` as nodes
     gaps_read: bool  # False: the map's `# outline_gaps=` line could not be read
+    rope_marks: Sequence[RopeMark]  # the rope file's marks, for the hint at the end of the run
 
     def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, agent: MapleAgent) -> "_Route":
         route = super().__new__(cls, (rg, rotation, ropes))
@@ -642,6 +650,7 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
         route.completion = agent.completion
         route.platforms = drawn_platforms(agent.completion, list(agent.outlined_nodes.values()))
         route.gaps_read = agent.outline_gaps is not None
+        route.rope_marks = agent.ropes
         return route
 
 
@@ -1057,6 +1066,7 @@ class RunSession:
         connected = stop_started = False
         stop_payload: dict | None = None
         run_log: tuple[StepLog, Clock] | None = None  # the step log and its clock, once step 1 started it
+        read_hints: Callable[[], list[str]] | None = None  # the end hint's lines, once the run has a leg log
         raised = False  # an exception is leaving run() (not one its caller is handling: sys.exc_info() would see that)
         try:
             # A stop() before StopControl.start() (the cancel flag) is checked after each step; it ends the run with
@@ -1148,6 +1158,8 @@ class RunSession:
                 refused = 2
                 return refused
             log = opened.unwrap()
+            read_hints = functools.partial(standing_hints, out / LEGS_FILE, rg.terrain.platforms, loaded.rope_marks,
+                                           rg.params.standing_band_px)
             if extras is not None:  # C20a step 2
                 opened_extras = extras.open(out)
                 if not is_successful(opened_extras):
@@ -1233,6 +1245,8 @@ class RunSession:
             _write_json(out / _SESSION, walk_keys)
             if extras is not None:  # C20a step 7
                 extras.before_countdown()
+            for line in start_lines(loaded.completion, loaded.gaps_read, data.name):
+                self._log(line, False)
             if self._gate_sends and s.countdown_s == 0:  # the farm run brings the game to the front itself, in ready()
                 self._log("Bringing the game to the front. F12 stops.", False)
             else:
@@ -1430,6 +1444,11 @@ class RunSession:
                 steps.append(("extras.ended", end_farm))
             if stop_started and stop is not None:
                 steps.append(("stop.close", stop.close))
+            if read_hints is not None:  # last: it reads the whole leg log, after no key can be sent any more
+                def say_hints(read: Callable[[], list[str]] = read_hints) -> None:
+                    for line in read():
+                        self._log(line, False)
+                steps.append(("standing_hints", say_hints))
             try:  # run_cleanup re-raises a held KeyboardInterrupt after every step ran (plan B19 cleanup)
                 runtime.run_cleanup(steps, log=self._error_line)
             finally:  # last, after link.close (its "disconnect failed" still gets a line), also when that re-raises
