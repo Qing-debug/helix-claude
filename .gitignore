@@ -25,8 +25,12 @@ env/
 # Local map CSVs produced by the map editor
 maps/
 
+# Local profiles of characters: keys, level, limits (src/profile)
+profiles/
+
 # Internal — everything except what runs the project (2026-07-06 reorg)
 data/
+!tests/screen/data/
 scripts/
 debugging_scripts/
 modeltraining/

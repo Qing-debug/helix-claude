@@ -43,6 +43,11 @@ class AttemptOutcome(StrEnum):
     # H157 (C18b rule 4): the trip graph has no route from a read it places to the rune's node, or could not be built;
     # ends the run (exit 14)
     NO_ROUTE = "no_route"
+    # H154: the board refused the four arrow keys, so nothing was pressed: no try, no answer ruled out; the trip goes on
+    ARROWS_IGNORED = "arrow_input_ignored"
+    # H154, C6: the farm's guard (`RuneHooks.may_press`) said no before the interact key or before the arrow keys, and
+    # that key was not sent (`detail` says which): no try, no answer ruled out; the trip goes on
+    GUARDED = "guarded"
 
 
 @dataclass(frozen=True)

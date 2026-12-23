@@ -2338,6 +2338,8 @@ Undo: Hong says so.
 
 Pointer: `.superpowers/orchestrator/2026-10-21-phase1/ledger-QA.md:118`; Q&A set `C:/Users/Qing_programming/.claude/orchestrator/qa-page/jobs/helix-p1/sets/RVT94.json` (RVT94-1); `.superpowers/orchestrator/2026-10-21-phase1/notes/RVT94.md` sections 2-3; question bank QB126.
 
+Amended by H199 (2026-12-22): for farm runs with automatic focus, the stop-on-focus rule rests until the run says `running`; see there.
+
 ## H65 (2026-10-31): Tk's own foreground query is accepted outside a run (the app triggers none today); no new window, style or icon change during a run (RVT94-2, QB127)
 
 Question: is it OK that the window toolkit (Tk) itself asks Windows which window is in front in some window operations, which none of the RVT94-1 options causes during a run as long as no window opens or changes style then? Options: A fine as it is; B fine, but always open Helix (and the map editor) before MapleStory; C not OK, find a way to stop Tk doing it.
@@ -3099,7 +3101,7 @@ Undo: Hong says so.
 
 Pointer: ledger `Desktop/helix-share/.superpowers/sdd/2026-11-15-share/progress.md:78` (chat) and `:95-99` (pd192); question bank QB330 to QB333; orchestrator notes `PDSCOPE192.md`, `PD194-REPLAN.md`.
 
-Amended by H164 (2026-12-14): another player who joins the map ends the walk and no more keys are sent, instead of "Show it in the Route tab and keep walking" (pd192-4). Built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121); the paragraphs above are the first design.
+Amended by H164 (2026-12-14): another player who joins the map ends the walk and the keys are let go (one move already waiting can still start and is cut off), instead of "Show it in the Route tab and keep walking" (pd192-4). Built on `p2-bot` on 2026-12-22 (0eb71fc and b5ee121); the paragraphs above are the first design.
 
 ## H110 (2026-11-17): H4's merge rule is changed for Feature D only (Hong's pd192-5)
 
@@ -3905,6 +3907,8 @@ Ruling: none of the three can stop at the first human input, so agents do those 
 
 What follows: agents press no key in the game until the farm command and its checks exist. Cost: tests run later. Undo: delete this rule.
 
+Amended by H212 (2026-12-22): for night tests agents run walks and `measure_moves.py` with nobody at the PC, behind the night guard; see there.
+
 ## H188 (2026-12-22): False alarms are shown to be rare from recordings and from short runs an agent watches, with nothing asked of Hong (ruled by the orchestrator under H176)
 
 Adjudicated in `notes/ADJ268.md` (DES-A-F2-D1).
@@ -3912,6 +3916,8 @@ Adjudicated in `notes/ADJ268.md` (DES-A-F2-D1).
 Before the first unattended key: the covered-window test, the Alt+Tab and title bar tests, and no false alarm in the existing full-screen recordings and in 1 hour recorded with no key on an idle PC. Then sessions of 3 minutes (10 minutes after five clean ones in a row), with an agent looking about every 15 s, which never stands in for a rule. The first phase passes with 2.5 hours of pictures with no false alarm, 1 hour of it moving. Hong is asked for no play and no watching.
 
 Reason: he does not want to be involved, and a false alarm only stops the keys. Cost: more false stops early on. Undo: the numbers in section 7 of the system design.
+
+Amended by H212 (2026-12-22): night tests behind the night guard may send keys with nobody at the PC before these conditions are met; see there.
 
 ## H189 (2026-12-22): An agent stops a run with a stop file, never with Ctrl+C (ruled by the orchestrator under H176)
 
@@ -3993,3 +3999,128 @@ Second message, verbatim: "we only have kanna to test currently so we wont be ab
 
 In plain words (the orchestrator's reading): in the app Hong picks a character and changes its settings, and one shared main flow runs by those settings. Whatever differs between classes is data that a class brings; no part of the engine, routes, runes, safety, app or files may assume Kanna. Only Kanna is filled in and tested in this run; a test of another class needs that character on his account. It amends H168. Undo: Hong says so.
 
+## H199 (2026-12-22): In a farm run with automatic focus, "Helix got the keyboard, so stop" rests until the run says `running` (ruled by the orchestrator, as Hong, under H176)
+
+DES-B7-D1, adjudicated in `notes/ADJ270.md` item 1. It amends H64 (for farm runs with automatic focus only).
+
+Ruling: H64 is amended for farm runs with automatic focus: until the run says `running`, a click is caught by the watch for a person instead (H184). If Helix has the keyboard when the tab reads `running`, the tab stops the run at once (`app_focus`). Why: the Alt+Tab of the focus step may land on Helix itself, and the watch for a person sees every click meanwhile. Walks, and `focus = "manual"`, keep H64 as it is.
+
+Cost if wrong: a click of his on Helix during a start is not noticed as such (the only keys at risk then are Alt, Tab and arrows). Undo: `focus = "manual"` in the profile, or one condition in the tab (`docs/superpowers/specs/2026-12-22-full-bot-b7-app.md` 2.4).
+
+## H200 (2026-12-22): "Only walk the route" stays in the new tab, and a needs-a-look block stops it too (ruled by the orchestrator, as Hong, under H176)
+
+DES-B7-D2, adjudicated in `notes/ADJ270.md` item 2.
+
+Ruling: the plain walk stays in the main tab as "Only walk the route", but while the needs-a-look file stands it does not start either, because H186 says that until Hong answers no key is sent in the game, and a plain walk sends keys and sees fewer dangers than a farm run.
+
+Cost if wrong: one click more for him. Undo: `docs/superpowers/specs/2026-12-22-full-bot-b7-app.md` 2.3 and 2.5.
+
+## H201 (2026-12-22): Hong's staged input counts for the phase 1 gate only with two proofs, and every start shows that the watch hears the board (ruled by the orchestrator, as Hong, under H176)
+
+DES-B6b shared change 7, adjudicated in `notes/ADJ270.md` item 3. It changes what "passed" means for the phase 1 gate of the full-bot design (section 7).
+
+Ruling: the staged human input (measured with the game closed) counts for the gate only if `m1.json` holds the part with a person, made with administrator rights, and every start proves that the watch hears the board's own keys while the game has the keyboard (only a count is kept), else the start ends with exit 29 before any farm key. The new gate sentence is in `docs/superpowers/specs/2026-12-22-full-bot-b6b-focus.md`, "Proposed shared changes" 7. Why: nobody has seen a raw-input event yet, and a watch that hears nothing looks the same as a board that is not a person. A real mouse with the game in front stays untested until Hong touches it.
+
+Cost if wrong: a start is refused. Undo: take the check `DEAF` out (`docs/superpowers/specs/2026-12-22-full-bot-b6b-focus.md`, "Proposed shared changes" 7).
+
+## H202 (2026-12-22): The final look passes over one bad picture only if two good ones follow it (ruled by the orchestrator, as Hong, under H176)
+
+DES-B6R-D1, adjudicated in `notes/ADJ270.md` item 4. It loosens the design's condition that every picture of the final look is good (full-bot design 4.6).
+
+Ruling: one single unreadable picture is passed over if it is the only one and at least two good pictures follow it; a picture that shows her dead is never passed over. Why: with every picture required to be good, 87% of clean sets would fail at one misread in 20,000 (computed, the real rate is not known).
+
+Cost if wrong: a cover that flickers is missed. Undo: allow no bad picture (`docs/superpowers/specs/2026-12-22-full-bot-b6a-safety.md`, fix R2 of that spec's review).
+
+## H203 (2026-12-22): An agent never presses the app's Start in the game to test the new tab (ruled by the orchestrator, as Hong, under H176)
+
+ADJ270-D1, adjudicated in `notes/ADJ270.md`. It applies H187 to the build of the one-tab screen.
+
+Ruling: agents never press the app's Start in the game; they show the tab working in the simulator, and the first start from the app in the game is Hong's. Why: H187 stands.
+
+Cost if wrong: the app's start is untested in the game until then. Undo: text in `docs/superpowers/specs/2026-12-22-full-bot-b7-app.md`.
+
+## H204 (2026-12-22): A change to the code that watches for a person voids the proof made with Hong's touch (ruled by the orchestrator)
+
+DES-B6R2-D1.
+
+Ruling: the file that holds the proof made with Hong's touch (`m1.json`, part `person`) carries a checksum of `src/farm/human_input.py`; a change to that file voids the proof and an unattended start asks for it again. Why: the stop at his first touch (H169) rests on that code, and it follows from H201.
+
+Cost if wrong: after such a change he has to give his half minute with the game closed again. Undo: drop the `person` checksum (`docs/superpowers/specs/2026-12-22-full-bot-b6b-focus.md` 2.7).
+
+## H205 (2026-12-22): How fast the window finder must notice a window: the Lie Detector within 1.5 s, others within a looser bar when the picture is moving (ruled by the orchestrator, as Hong, under H176)
+
+DES-B1R2-D1, adjudicated in `notes/ADJ273.md` item 1. It replaces the design's one number, 1.5 s for every window.
+
+Ruling: the finder also looks for the title "LIE DETECTOR" in every picture. Bars: the Lie Detector is always noticed within 1.5 s; any other window of the tested sizes (200x150, 400x300, 767x597) that opens in a clear view within 1.5 s; any other small window (200x150, 400x300) in 8 of 10 cases within 10 s while she walks. An unknown window as big as the Lie Detector's test (767x597) that does not open in a clear view has no bar, because it is mostly missed. The covered-window test of the false-alarm command uses the first two bars; the third is measured only in the missed-windows test of the window finder (B1b, unit U5). Why: 1.5 s for every window cannot be reached and would block every unattended run for ever.
+
+Cost if wrong: her keys go on for some seconds under a small window, and while she stands still until she walks again. Not proved on Hong's own client: the title comes from two third-party screenshots. If it looks different there, the Lie Detector is not noticed and her keys can go on through the whole test, also in a run that nobody watches. Undo: put the old rows back in `docs/superpowers/specs/2026-12-22-full-bot-b1b-windows.md` and `docs/superpowers/specs/2026-12-22-full-bot-b6a-safety.md`.
+
+## H206 (2026-12-22): "Opened in a clear view" means clear until the window stands at full strength (ruled by the orchestrator, as Hong, under H176)
+
+DES-B1R3-D1, a detail of H205; weighed and confirmed in `notes/DES-B1-F4.md`.
+
+Ruling: a window that is still fading in when the camera jumps (or the picture scrolls in a way the finder cannot follow) does not count as opened in a clear view; a small one falls under 8 of 10 within 10 s while she walks, one as big as 767x597 has no bar (H205). Why: there is then nothing left to compare it with, and the Lie Detector is found by its title.
+
+Cost if wrong: keys go on for some seconds under such a window. Undo: one sentence in `docs/superpowers/specs/2026-12-22-full-bot-b1b-windows.md`.
+
+## H207 (2026-12-22): Farm points are edited in their own window, not in the map editor (ruled by the orchestrator, as Hong, under H176)
+
+TEXT272d-D1, adjudicated in `notes/ADJ273.md` item 2. It changes feature F17 of the full-bot design ("P2: in the map editor").
+
+Ruling: farm points get their own window, opened from the main tab (design unit B7 E2), with four additions: the column "Monsters near" (`spawn_points`), one line with the expected kills, farm points kept when only other nodes changed, and "Start again from the map" keeping the stops that did not move. The panel in the map editor (B8 U6) is dropped, because it needs the game open, rewrites the map file on every save and would put class values into the shared editor. Phase 2.
+
+Cost if wrong: about 20k tokens of building and one more window for Hong. Undo: free before phase 2.
+
+## H208 (2026-12-22): The sentences after another player was seen say what happened and what to do (ruled by the orchestrator)
+
+OTHERSTOP-R findings M1 and M2, adjudicated in `notes/ADJ273.md` item 3 (it changes no ruling; H164 did not fix the wording, and the "Amended by H164" line under H109 is corrected with it).
+
+Ruling: the status line reads "Ended: Helix saw another player on this map{ at HH:MM:SS}, so it stopped the walk and let go of the keys. Press Start again when you are alone on the map, or change the channel first. If it was a member of your party, untick "Also count party members as other players" before you press Start. Details: the console box on the Setup tab." The console line after "Another player is on this map: ..." reads "Helix ends the walk when another player is on this map, and lets go of the keys." Why: the old sentence was false in one stop of four (one more move can start and be cut off) and did not say what to do.
+
+Not built yet. Cost if wrong: words only. Undo: put the two old constants back.
+
+## H209 (2026-12-22): A farm file whose `map_csv` names another map is refused (ruled by the orchestrator)
+
+B8-U1-D1, from the standing fact "Bad map files must be obvious, with how to fix them".
+
+Ruling: the reader of a farm file refuses one that is named for one map while its `map_csv` names another.
+
+Cost if wrong: one more refusal message. Undo: the `normcase` check at the end of `read_farm_file` and its test (branch `p2-b8`).
+
+## H210 (2026-12-22): The app too keeps no farm points when the minimap size of a saved map differs (ruled by the orchestrator, as Hong, under H176)
+
+SPECS274b-D1 = A. Reason: his standing fact "Bad map files must be obvious, with how to fix them".
+
+Ruling: when the app takes over farm points by itself after a map was saved again (design B7 E2), it makes the same check of the minimap size as the `restamp` command of the farm-file tool (design B8). When the sizes differ the points count as not usable.
+
+Phase 2, not built yet. Cost if wrong: one more message. Undo: one sentence in B7.
+
+## H211 (2026-12-22): Every check that needs the game is done at night (Hong, in chat)
+
+Page question orch274-1 (QB478).
+
+Decision (Hong), verbatim: "i'd rather you do all the things that require maplestory to be on overnight. That way you have constant access overnight to test everything you need"
+
+The orchestrator's reading (not Hong's words): every check that needs the game is batched into the night, and he gets no daytime request for the game. H169, H187, H203 and H56 stay as they are (10 minutes without input, the walk command line only, stop at the first input). Before the first night he must hear what to set up, and he says when the game is ready. It amends no ruling. Undo: Hong says so.
+
+## H212 (2026-12-22): Night tests may run with nobody at the PC, behind a guard that stops at a person's first input (Hong, in chat)
+
+NIGHTPLAN-D1 (QB479), put to him: may the walk run tonight while he sleeps, an agent watching and a guard script stopping it at the first touch? Option B: five walks of 3 minutes, then two of 10 minutes. The risk named: a Lie Detector nobody answers.
+
+Decision (Hong), verbatim: "we'll do B, but is that really enough to test out everything you need to test? Im giving oyu full access to testEVERYTHING you need to test"
+
+A second message, verbatim: "you may take control over the PC, using the keyobard and mouse as you wish"
+
+The orchestrator's reading of the first message, told to him (not Hong's words): option B with the guard built and reviewed first (`scripts/full-bot/night/night_walk.py` in the main checkout, gitignored). After its clean walks agents may go on the same night, and on later nights, with whatever else needs testing (measuring her moves with `measure_moves.py`, longer walks, later attacks, buffs, runes, whole farm runs) without asking again each time, step by step from short to long; one bad end stops the keys for that night. Unchanged: H56, stop at a person's first input, nobody at the PC, the Lie Detector is never answered, H15 (flash, probe, soak only with the game closed), no rune run before B5a U7a.
+
+The orchestrator's reading of the second, told to him (not Hong's words): agents may use the PC's keyboard and mouse for things outside the game (Windows settings, terminals), for example to pause Windows updates themselves. Never into the game or its window, because key presses and clicks made by software are what the anti-cheat can recognise (H56, H169: keys only through the board), and never during a test, because it would look like a person's input to the guard.
+
+It amends H187 and H188, for night tests. Undo: Hong says so.
+
+## H213 (2026-12-22): People outline the platforms with nodes, and the program handles the distances between them (Hong, in chat)
+
+Decision (Hong), verbatim: "for spacing sideways and spacing up and down, you cant reliably expect people to place nodes such that certain distant measurements fit. you expect them to just fully outline the map with nodes and leave it at that"
+
+The orchestrator's reading (not Hong's words): the person outlines every platform with nodes; the program, not the person, handles the distances between the nodes, sideways and up and down. How it does that is being designed (OUTLINE277).
+
+Undo: Hong says so.

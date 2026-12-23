@@ -9,7 +9,11 @@ One look (`look`, the thread's loop body), after `src/route/position.py`'s `Mini
      `clock.now_ns()`, the moment the watch looked; the frame's own stamp is not read.
   2. `locator.locate_all` on the copy, after the lock is released, so the capture thread never waits on matching.
      A `Failure` (a bad frame) is not a look either; it is logged once per distinct text.
-  3. No match is an absent look: the current sighting, if any, becomes `present=False`, `looks_absent + 1`.
+  3. No match is an absent look: the current sighting, if any, becomes `present=False`, `looks_absent + 1`. But with a
+     `dot` (the character's dot centre on the same copy; None: not found) a rune that is present or recent
+     (`looks_absent < absent_looks`) is "hidden, not gone" (DES-B5a 2.6): her dot covers the icon while she stands on
+     it, so the look counts only when the dot is found at least `clear_px` from the rune on x or on y. Otherwise it is
+     not a look. `dot=None` turns the rule off.
   4. A match is a present look at the strongest match. It starts a new rune (the next number, from 1) when there is
      no current sighting, or the current one has `looks_absent >= absent_looks`, or the match is more than `moved_px`
      from the current position on either axis (a rune does not move: a new place is a new rune, DC2); otherwise it
@@ -25,8 +29,9 @@ src.vision; `Clock` is the walker's protocol, imported for the annotation only.
 Where the plan is silent:
 - `look` is called by one thread at a time: the watch's own thread, or a test that has not started it. Only the
   current sighting and the `sightings()` list are read from other threads, under the watch's own lock.
-- A look that is not a look (no frame, a frozen frame, a locator `Failure`) neither ends a run of multi-match looks
-  nor counts as the previous look for `prev_look_ns`.
+- A look that is not a look (no frame, a frozen frame, a locator `Failure`, a hidden rune) neither ends a run of
+  multi-match looks nor counts as the previous look for `prev_look_ns`.
+- `dot` is called only for a look without a match while a rune is present or recent, outside both locks.
 - `start()` after a `stop()` that came first starts a thread that ends at once: the stop event stays set.
 - `stop()` joins for at most 5 s; a thread still inside the locator after that is left to end on its own (a daemon).
 """
@@ -38,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+import numpy as np
 from returns.pipeline import is_successful
 
 from src.rune_solver.spawn import RuneLocator, RuneMatch
@@ -55,8 +61,8 @@ class RuneSighting:
     pos: tuple[int, int]  # the icon's centre at the latest present look, minimap pixels
     first_seen_ns: int  # the look that started this rune number
     last_seen_ns: int  # the latest present look
-    present: bool  # the latest look found it
-    looks_absent: int  # consecutive absent looks since last_seen_ns
+    present: bool  # the latest look that counted found it (a hidden rune keeps its value: step 3)
+    looks_absent: int  # consecutive absent looks since last_seen_ns, hidden looks not counted
     prev_look_ns: int | None  # the watch's look before first_seen_ns; None: first_seen_ns was its first look
 
 
@@ -71,9 +77,13 @@ def _is_int(value: object) -> bool:
 
 class RuneWatch:
     def __init__(self, shared, locator: RuneLocator, clock: "Clock", period_s: float = 1.0,
-                 absent_looks: int = 3, moved_px: int = 4, log: Callable[[str], None] | None = None) -> None:
+                 absent_looks: int = 3, moved_px: int = 4, log: Callable[[str], None] | None = None,
+                 dot: Callable[[np.ndarray], tuple[int, int] | None] | None = None, clear_px: int = 9) -> None:
         """`shared` has `minimap_frame_lock` (a lock) and `minimap_frame` (an RGB uint8 H x W x 3 array, or None).
-        `period_s`: wall time between looks. Raises ValueError for arguments that cannot work (programmer error)."""
+        `period_s`: wall time between looks. `dot`: the character's dot on a minimap frame (step 3; minimap px), run on
+        the watch's thread, so it must not share mutable state with another thread's locator; `clear_px`: how far from
+        the rune it must be for a look without a match to count. Raises ValueError for arguments that cannot work
+        (programmer error)."""
         if not (isinstance(period_s, numbers.Real) and not isinstance(period_s, bool)
                 and 0.0 < float(period_s) < float("inf")):
             raise ValueError("period_s must be a finite number > 0")
@@ -81,6 +91,8 @@ class RuneWatch:
             raise ValueError("absent_looks must be an int >= 1")
         if not (_is_int(moved_px) and moved_px >= 0):
             raise ValueError("moved_px must be an int >= 0")
+        if not (_is_int(clear_px) and clear_px >= 0):
+            raise ValueError("clear_px must be an int >= 0")
         self._shared = shared
         self._locator = locator
         self._clock = clock
@@ -88,6 +100,8 @@ class RuneWatch:
         self._absent_looks = int(absent_looks)
         self._moved_px = int(moved_px)
         self._log = log if log is not None else _print_error
+        self._dot = dot
+        self._clear_px = int(clear_px)
         # Guards the two values other threads read: the current sighting, replaced whole, and the first sightings.
         self._lock = threading.Lock()
         self._current: RuneSighting | None = None
@@ -146,6 +160,8 @@ class RuneWatch:
             self._log_once(f"rune watch: {found.failure()}")
             return self.latest()
         matches: tuple[RuneMatch, ...] = found.unwrap()
+        if not matches and self._hidden(copy):  # not a look
+            return self.latest()
         self._note_multi(matches)
         with self._lock:
             current = self._current
@@ -165,6 +181,17 @@ class RuneWatch:
                     self._current = replace(current, pos=pos, last_seen_ns=t_ns, present=True, looks_absent=0)
             self._prev_look_ns = t_ns
             return self._current
+
+    def _hidden(self, frame: np.ndarray) -> bool:
+        """True when a look without a match says nothing about the current rune (step 3): it is present or recent and
+        her dot is not found at least `clear_px` from it. Only `look` writes the current sighting, so reading it here
+        needs no lock."""
+        current = self._current
+        if self._dot is None or current is None or current.looks_absent >= self._absent_looks:
+            return False
+        at = self._dot(frame)
+        return at is None or (abs(at[0] - current.pos[0]) < self._clear_px
+                              and abs(at[1] - current.pos[1]) < self._clear_px)
 
     def _note_multi(self, matches: tuple[RuneMatch, ...]) -> None:
         if len(matches) < 2:

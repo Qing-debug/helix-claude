@@ -210,3 +210,21 @@ def test_a_frame_the_finder_rejects_shows_its_reason(make_gui):
 
     assert "Character not found on the minimap (bad frame: 5 x 5 is smaller than the" in _console(gui)
     _nothing_drawn(gui)
+
+
+@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter"])
+@pytest.mark.parametrize("cut, drawn", [(3, True), (6, False)])
+def test_a_cut_icon_gets_a_dot_only_while_its_centre_is_on_the_picture(make_gui, button, cut, drawn):
+    frame = _blank()
+    on = ICON_ON[:, cut:]
+    frame[20:20 + ICON_H, :ICON_W - cut][on] = ICON_RGB[:, cut:][on]  # `cut` columns are past the left edge
+    gui, _ = _window(make_gui, frame)
+
+    getattr(gui, button)()
+
+    if drawn:
+        assert f"Character Position: ({ICON_W // 2 - cut},{20 + ICON_H // 2})" in _console(gui)
+        assert gui.node_count == 1
+    else:
+        assert MISS_TEXT in _console(gui)
+        _nothing_drawn(gui)

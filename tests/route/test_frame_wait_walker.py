@@ -113,7 +113,7 @@ def test_every_holder_has_the_condition_on_its_own_lock():
 
     tree = ast.parse((Path(runtime.__file__).parents[1] / "main.py").read_text(encoding="utf-8"))
     shared_info = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SharedInfo")
-    namespace: dict[str, object] = {"threading": threading, "queue": queue}
+    namespace: dict[str, object] = {"threading": threading, "queue": queue, "SCREEN_PERIOD_S": None}
     exec(compile(ast.Module([shared_info], []), "src/main.py:SharedInfo", "exec"), namespace)
 
     for holder in (namespace["SharedInfo"](), runtime.SharedFrame(), record_minimap._Shared()):  # type: ignore[operator]

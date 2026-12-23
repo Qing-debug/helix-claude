@@ -27,11 +27,12 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from returns.result import Failure, Result, Success
-from rune_fakes import (FakeArrowDetector, FakeFrames, FakeLocator, FakePanelDetector, FakeShared, FakeWatch,
-                        ScriptedAttempts)
+from rune_fakes import (FakeArrowDetector, FakeClock, FakeFrames, FakeLocator, FakePanelDetector, FakeShared,
+                        FakeWatch, ScriptedAttempts)
 
 from src.classes.classes import Kanna
 from src.input import input_layer
@@ -51,6 +52,7 @@ from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import PrintingRuneSink
+from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.trip import RuneTrip, ground_point, in_reach
 from src.rune_solver.trip_graph import TripWalker
 from src.rune_solver.watch import RuneSighting
@@ -62,6 +64,8 @@ STAMP = "2026-12-14T120000Z"
 MAIN_TIMEOUT_S = 30.0
 OUT_NAMES = session.OUT_FILES + (attempt_log.ATTEMPTS_FILE,)  # the nine names an --out must not hold
 REAL_LOAD_DETECTORS = run._load_detectors  # before any test patches it
+REAL_WARM_UP = run._warm_up
+MODEL_LINES = (("rune models ready", False), ("warning: slow", True))  # a stand-in for `_warm_up`'s console lines
 RUNE_SESSION_KEYS = {"rune_params", "rune_param_overrides", "spinning_method", "accuracy_unverified", "rune_min_score",
                      "trips_dir"}
 RUNE_STOP_KEYS = {"rune_trips", "rune_sightings", "rune_ended_by", "watch_started_ns", "watch_period_s", "run_end_ns"}
@@ -122,6 +126,10 @@ def rig(monkeypatch, tmp_path):
         env.calls.append("load_locator")
         return Success(object())
 
+    def load_character():
+        env.calls.append("load_character")
+        return Success(object())
+
     def load_detectors():
         env.calls.append("load_detectors")
         return Success((object(), object()))
@@ -133,7 +141,9 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "_countdown_s", 0)
     monkeypatch.setattr(run, "_make_positions", make_positions)
     monkeypatch.setattr(run, "_load_locator", load_locator)
+    monkeypatch.setattr(run, "_load_character", load_character)
     monkeypatch.setattr(run, "_load_detectors", load_detectors)
+    monkeypatch.setattr(run, "_warm_up", lambda panel, arrow: Success(()))
     for name in ("_wait_first_frame", "_make_link", "_make_clock", "_make_stop_control"):
         monkeypatch.setattr(run, name, must_not_run(name.lstrip("_")))
     monkeypatch.setattr(run.RuneRunExtras, "start_capture", lambda self, shared: must_not_run("start_capture")())
@@ -157,14 +167,19 @@ REFUSED = [  # (id, extra arguments, --supervised given, text the error line mus
     ("seed_negative", ["--seed", "-1"], True, "--seed"),
     ("param_not_a_number", ["--param", "reach_px=x"], True, "reach_px"),
     ("param_unknown_name", ["--param", "nope=1"], True, "nope"),
-    ("param_int_field_given_a_float", ["--param", "reach_px=2.5"], True, "reach_px"),
+    ("param_int_field_given_a_float", ["--param", "same_platform_px=2.5"], True, "same_platform_px"),
     ("param_nan", ["--param", "panel_wait_s=nan"], True, "panel_wait_s"),
     ("param_inf", ["--param", "burst_s=inf"], True, "burst_s"),
     ("param_zero_where_above_zero", ["--param", "burst_s=0"], True, "burst_s"),
     ("param_zero_walks", ["--param", "approach_walks=0"], True, "approach_walks"),
     ("param_negative_distance", ["--param", "reach_px=-1"], True, "reach_px"),
-    ("param_retry_wait_s_is_the_specs", ["--param", "retry_wait_s=8"], True, "retry_wait_s"),
+    ("param_retry_wait_s_is_the_specs", ["--param", "retry_wait_s=2"], True, "retry_wait_s"),
     ("param_retry_wait_s_any_value", ["--param", "retry_wait_s=9"], True, "retry_wait_s"),
+    ("param_exact_px_zero", ["--param", "exact_px=0"], True, "exact_px"),
+    ("param_clear_px_zero", ["--param", "clear_px=0"], True, "clear_px"),
+    ("param_clear_look_s_zero", ["--param", "clear_look_s=0"], True, "clear_look_s"),
+    ("param_look_limit_s_zero", ["--param", "look_limit_s=0"], True, "look_limit_s"),
+    ("param_panel_life_s_zero", ["--param", "panel_life_s=0"], True, "panel_life_s"),
     ("param_name_twice", ["--param", "reach_px=5", "--param", "reach_px=6"], True, "reach_px"),
     ("param_without_equals", ["--param", "reach_px"], True, "must be NAME=VALUE"),
 ]
@@ -241,11 +256,18 @@ def test_5_the_trips_refusal_says_the_ruled_words(rig, capsys):  # RUNE250-U27-D
                                        "(the folder is named after the second the run starts)\n")
 
 
-@pytest.mark.parametrize("value", ["8", "9"])
+@pytest.mark.parametrize("value", ["2", "9"])
 def test_5_the_retry_wait_refusal_says_the_ruled_words(rig, capsys, value):  # RUNE250-U27-D1
     assert rig.main("--param", f"retry_wait_s={value}") == 2
     assert capsys.readouterr().err == ("error: --param retry_wait_s cannot be changed: "
-                                       "the rune design fixes the wait after a failed solve at 8 s\n")
+                                       "the rune design fixes the wait after a failed solve at 2 s\n")
+
+
+@pytest.mark.parametrize("value", ["0.5", "3"])
+def test_params_refuse_unreached_wait_s(rig, capsys, value):  # Hong's number too (H193)
+    assert rig.main("--param", f"unreached_wait_s={value}") == 2
+    assert capsys.readouterr().err == ("error: --param unreached_wait_s cannot be changed: the rune design fixes the "
+                                       "wait after a rune that was not reached at 0.5 s\n")
 
 
 def test_5_an_argparse_error_returns_2_and_never_raises(rig, capsys):
@@ -262,7 +284,11 @@ ACCEPTED = [  # every one of these passes the usage checks, so a run that is not
     pytest.param(["--param", "reach_px=0", "--param", "same_platform_px=0", "--param", "outcome_spot_px=0"],
                  id="distances_take_zero"),
     pytest.param(["--param", "reach_px=5", "--param", "burst_s=2", "--param", "panel_wait_s=1e-3",
-                  "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3"], id="int_and_float_fields"),
+                  "--param", "approach_walks=2", "--param", "bad_minimap_stop_s=3", "--param", "exact_px=1"],
+                 id="int_and_float_fields"),
+    pytest.param(["--param", "reach_px=6.5"], id="reach_px_takes_a_decimal"),
+    pytest.param(["--param", "clear_px=10", "--param", "clear_look_s=2", "--param", "look_limit_s=5.5",
+                  "--param", "panel_life_s=11"], id="the_judgings_numbers"),
     pytest.param(["--param", f"gone_frames={10 ** 400}"], id="a_huge_whole_number_is_not_a_float_overflow"),
     pytest.param(["--laps", "1", "--minutes", "0.5", "--seed", "7", "--class", "kanna", "--record"],
                  id="the_walks_own_options"),
@@ -318,6 +344,19 @@ def test_6_a_rune_icon_that_cannot_load_exits_5_naming_it(rig, monkeypatch, caps
     assert not rig.out.exists() and not rig.trips.exists()
 
 
+def test_6_a_character_icon_for_the_watch_that_cannot_load_exits_5_naming_it(rig, monkeypatch, capsys):
+    def load_character():
+        rig.calls.append("load_character")
+        return Failure("cannot read the icon image chr.png")
+
+    monkeypatch.setattr(run, "_load_character", load_character)
+    assert rig.main() == 5
+    assert "error: character icon: cannot read the icon image chr.png" in capsys.readouterr().err
+    assert rig.calls == ["make_positions", "load_locator", "load_character"]  # before the models
+    assert not _connected(rig)
+    assert not rig.out.exists() and not rig.trips.exists()
+
+
 @pytest.mark.parametrize(("panel_fails", "text"), [(True, "panel weights: no such file panel.pt"),
                                                     (False, "arrow weights: no such file arrow.pt")],
                          ids=["panel", "arrow"])
@@ -337,7 +376,7 @@ def test_6_weights_that_cannot_load_exit_5_naming_the_model(rig, monkeypatch, ca
     monkeypatch.setattr(ArrowDetector, "load", classmethod(load_arrow))
     assert rig.main() == 5
     assert f"error: {text}" in capsys.readouterr().err
-    assert rig.calls == ["make_positions", "load_locator"]
+    assert rig.calls == ["make_positions", "load_locator", "load_character"]
     assert loads == (["panel"] if panel_fails else ["panel", "arrow"])  # the panel model first, then the arrow model
     assert not _connected(rig)
     assert not rig.out.exists() and not rig.trips.exists()
@@ -345,17 +384,71 @@ def test_6_weights_that_cannot_load_exit_5_naming_the_model(rig, monkeypatch, ca
 
 # ---- this piece's own: `prepare` on its own, and the --param values reaching the extras ---------------------------------
 
-def test_6b_prepare_loads_the_icon_then_both_models_and_the_shipped_solver(rig):
-    locator, panel, arrow = object(), object(), object()
+def test_6b_prepare_loads_both_icons_then_both_models_and_the_shipped_solver(rig):
+    locator, character, panel, arrow = object(), object(), object(), object()
     loads = []
     extras = run.RuneRunExtras(
         RuneParams(), {}, rig.trips,
         load_locator=lambda: loads.append("icon") or Success(locator),
-        load_detectors=lambda: loads.append("models") or Success((panel, arrow)), **UNUSED_SEAMS, watch_period_s=1.0)
+        load_character=lambda: loads.append("character") or Success(character),
+        load_detectors=lambda: loads.append("models") or Success((panel, arrow)),
+        **UNUSED_SEAMS | {"warm_up": lambda *models: loads.append(models) or Success(MODEL_LINES)}, watch_period_s=1.0)
     assert extras.prepare() == Success(None)
-    assert loads == ["icon", "models"]
-    assert (extras._locator, extras._panel, extras._arrow) == (locator, panel, arrow)
+    assert loads == ["icon", "character", "models", (panel, arrow)]
+    assert (extras._locator, extras._character, extras._panel, extras._arrow) == (locator, character, panel, arrow)
     assert extras._spin is spinning.shipped_solver()
+
+
+class _TimedModels:
+    """Both detectors in one: each call takes the next of `took` seconds; the shapes they were given are in `shapes`."""
+
+    def __init__(self, took, answers=()) -> None:
+        self.now, self._took, self._answers = 0.0, list(took), list(answers)
+        self.shapes: list = []
+
+    def _run(self, name: str, picture: np.ndarray):
+        assert not picture.any()
+        self.shapes.append((name, picture.shape))
+        self.now += self._took.pop(0)
+        return self._answers.pop(0) if self._answers else Success(None)
+
+    def find(self, picture):
+        return self._run("panel", picture)
+
+    def boxes(self, picture):
+        return self._run("arrow", picture)
+
+
+@pytest.mark.parametrize(("second", "warned"), [((0.29, 0.50), False), ((0.31, 0.10), True)])
+def test_warm_up_runs_each_model_twice_and_warns_when_the_panel_model_is_slow(second, warned):
+    """The first run of a model is slow and must not be the one that reads a rune's panel; what counts for the farm's
+    0.7 s is the panel model's second run, 0.3 s: the farm is told before the arrow model runs (DES-B5a 2.4)."""
+    models = _TimedModels((1.5, 0.5, *second))
+    lines = REAL_WARM_UP(models, models, now_s=lambda: models.now).unwrap()  # type: ignore[arg-type]
+    assert models.shapes == [("panel", (1080, 1920, 3)), ("arrow", (1080, 1920, 3))] * 2
+    assert lines[0] == (f"rune models ready: first run 1.50 s (panel) and 0.50 s (arrows), second run {second[0]:.2f} s "
+                        f"and {second[1]:.2f} s", False)
+    assert [is_error for _, is_error in lines[1:]] == ([True] if warned else [])
+    if warned:
+        assert lines[1][0] == ("warning: looking for the rune panel takes 0.31 s a picture on this PC (more than 0.3 s), "
+                               "so a farm run may take the panel for an unknown window and stop")
+
+
+@pytest.mark.parametrize(("answers", "text"), [((Failure("no memory"),), "panel model: no memory"),
+                                               ((Success(None), Failure("no memory")), "arrow model: no memory")])
+def test_6_a_model_that_cannot_run_exits_5_naming_it(rig, monkeypatch, capsys, answers, text):
+    models = _TimedModels((0.1,) * 4, answers)
+    monkeypatch.setattr(run, "_load_detectors", lambda: Success((models, models)))
+    monkeypatch.setattr(run, "_warm_up", REAL_WARM_UP)
+    assert rig.main() == 5
+    assert f"error: {text}" in capsys.readouterr().err
+    assert not _connected(rig) and not rig.out.exists() and not rig.trips.exists()
+
+
+@pytest.mark.slow
+def test_warm_up_on_the_shipped_models():
+    lines = REAL_WARM_UP(*REAL_LOAD_DETECTORS().unwrap()).unwrap()
+    assert lines[0][0].startswith("rune models ready: first run ")
 
 
 def test_6c_the_param_values_are_the_extras_params_and_overrides_with_the_stamped_trips_folder(rig, monkeypatch):
@@ -374,7 +467,7 @@ def test_6c_the_param_values_are_the_extras_params_and_overrides_with_the_stampe
     assert rig.main("--param", "reach_px=5", "--param", "panel_wait_s=1.5", "--param", "rune_dy_px=-4") == 5
     [(params, overrides, trips)] = built
     assert overrides == {"reach_px": 5, "panel_wait_s": 1.5, "rune_dy_px": -4}
-    assert [type(v) for v in overrides.values()] == [int, float, int]
+    assert [type(v) for v in overrides.values()] == [float, float, int]
     assert params == RuneParams(reach_px=5, panel_wait_s=1.5, rune_dy_px=-4)
     assert trips == rig.trips
 
@@ -418,7 +511,8 @@ def test_main_hands_the_session_its_extras_the_seams_and_the_settings(rig, monke
                           ("make_link", "_make_link"), ("make_clock", "_make_clock"),
                           ("make_stop", "_make_stop_control")):
         assert kwargs[keyword] is getattr(run, seam)
-    for name in ("_load_locator", "_load_detectors", "_make_camera", "_start_capture", "_make_frames", "_make_watch"):
+    for name in ("_load_locator", "_load_character", "_load_detectors", "_warm_up", "_make_camera", "_start_capture",
+                 "_make_frames", "_make_watch"):
         assert getattr(extras, name) is getattr(run, name)  # the module's seams as main read them (piece d)
     assert extras._watch_period_s == 2.5  # stop.json's watch_period_s: _WATCH_PERIOD_S as main read it (piece e)
     assert extras.stop_keys()["watch_period_s"] == 2.5  # the key the file gets, not the default 1.0 (U29R m1, K14)
@@ -430,7 +524,7 @@ def _must_not_be_called(*args, **kwargs):
     raise AssertionError("this seam must not be reached")
 
 
-UNUSED_SEAMS = dict(make_camera=_must_not_be_called, start_capture=_must_not_be_called,
+UNUSED_SEAMS = dict(warm_up=_must_not_be_called, make_camera=_must_not_be_called, start_capture=_must_not_be_called,
                     make_frames=_must_not_be_called, make_watch=_must_not_be_called)
 
 
@@ -519,8 +613,9 @@ def sim(monkeypatch, tmp_path):
     (113, 60), one SimClock everywhere, `SimLink`, `SimPositionSource`, the `FakeStop`, `_is_elevated` -> True,
     `_countdown_s` -> 0), plus the rune seams: `_make_camera` gives a new sentinel object each call (kept in `cameras`),
     `_start_capture` and `_make_frames` record the camera they get (`captured`, `framed`), `_load_locator` ->
-    `FakeLocator`, `_load_detectors` -> (`FakePanelDetector`, `FakeArrowDetector`), `_make_watch` -> a `FakeWatch` on
-    the SimClock showing `script` (kept in `watches`, its start and stop in `log`), `_RUNS_ROOT` and `_TRIPS_ROOT` under
+    `FakeLocator`, `_load_character` -> the sentinel `character`, `_load_detectors` -> (`FakePanelDetector`,
+    `FakeArrowDetector`), `_make_watch` -> a `FakeWatch` on the SimClock showing `script` (kept in `watches`, its start
+    and stop in `log`; the character it got in `characters`), `_RUNS_ROOT` and `_TRIPS_ROOT` under
     `tmp_path`, one fixed stamp. `extras` and `parts` keep each `RuneRunExtras` built and the `RunParts` it got."""
     monkeypatch.setenv("HELIX_NO_ELEVATE", "1")
     rg, rotation, _ropes = session._load_route(FIXTURE, Kanna()).unwrap()
@@ -531,6 +626,7 @@ def sim(monkeypatch, tmp_path):
     env = SimpleNamespace(log=[], stops=[], out=tmp_path / "run", clock=clock, world=world, rotation=rotation,
                           stop_start=Success(None), stop_calls_on_stop=False, first_frame=Success(None),
                           cameras=[], captured=[], framed=[], watches=[], extras=[], parts=[], script=[],
+                          character=object(), characters=[],
                           watch_stop_raises=None, trips_root=tmp_path / "trips")
     env.trips = env.trips_root / STAMP
     env.link = LinkWrap(SimLink(world, clock, params), env.log)
@@ -541,7 +637,8 @@ def sim(monkeypatch, tmp_path):
         env.cameras.append(object())
         return env.cameras[-1]
 
-    def make_watch(shared, locator, clk):
+    def make_watch(shared, locator, clk, character):
+        env.characters.append(character)
         watch = FakeWatch(_ClockNow(clk), env.script)
         watch.events = env.log
         watch.stop_raises = env.watch_stop_raises
@@ -570,8 +667,10 @@ def sim(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "_make_frames", lambda camera: env.framed.append(camera) or env.frames)
     monkeypatch.setattr(run, "_make_watch", make_watch)
     monkeypatch.setattr(run, "_load_locator", lambda: Success(FakeLocator(FakeShared())))
+    monkeypatch.setattr(run, "_load_character", lambda: Success(env.character))
     monkeypatch.setattr(run, "_load_detectors",
                         lambda: Success((FakePanelDetector([None]), FakeArrowDetector([()]))))
+    monkeypatch.setattr(run, "_warm_up", lambda panel, arrow: Success(MODEL_LINES))
     monkeypatch.setattr(run, "_wait_first_frame", lambda shared, timeout_s: env.first_frame)
     monkeypatch.setattr(run, "_make_positions", lambda shared: env.positions)
     monkeypatch.setattr(run, "_make_link", lambda: env.link)
@@ -687,6 +786,43 @@ def _walk_run(monkeypatch, sim, tmp_path, frame: np.ndarray, *extra: str) -> Pat
     return out
 
 
+def test_attach_gives_the_watch_the_character_locator_that_prepare_loaded(sim):
+    assert sim.main("--laps", "1") == 0
+    assert sim.characters == [sim.character]
+
+
+def test_the_watch_the_seam_makes_finds_the_dot_with_the_character_locator():
+    """DES-B5a 2.6 through the real seams and the real character icon: a look without a match counts only when the
+    locator finds her dot at least 9 px from the rune."""
+    character = run._load_character().unwrap()
+    icon = cv2.cvtColor(cv2.imread(str(REPO / "assets" / "chr" / "chr.png")), cv2.COLOR_BGR2RGB)
+    mask = cv2.imread(str(REPO / "assets" / "chr" / "chr_mask.png"), cv2.IMREAD_GRAYSCALE) > 0
+    height, width = mask.shape
+
+    def frame(dot: tuple[int, int] | None) -> np.ndarray:
+        grey = np.random.default_rng(0).integers(20, 60, size=(60, 160, 1), dtype=np.uint8)
+        picture = np.repeat(grey, 3, axis=2)
+        if dot is not None:
+            left, top = dot[0] - width // 2, dot[1] - height // 2
+            picture[top:top + height, left:left + width][mask] = icon[mask]
+        return picture
+
+    shared = FakeShared()
+    locator = FakeLocator(shared, [Success((RuneMatch((80, 30), 0.9),)), Success(())])
+    watch = run._make_watch(shared, locator, FakeClock(), character)
+
+    def look(dot: tuple[int, int] | None):
+        shared.minimap_frame = frame(dot)
+        return watch.look()
+
+    first = look(None)
+    assert first is not None and first.present
+    assert look((86, 30)) == first  # her dot covers the rune's place
+    assert look(None) == first  # the dot not found
+    absent = look((120, 30))
+    assert absent is not None and (absent.present, absent.looks_absent) == (False, 1)
+
+
 def test_8_no_rune_one_lap_writes_what_a_walk_writes_plus_the_rune_keys(sim, monkeypatch, capsys, tmp_path):
     """Plan test 8: no rune (`FakeWatch` always None), `--laps 1` -> 0. `legs.jsonl`, `laps.jsonl`, the step log's steps,
     `map.csv` and `minimap.png` are what `walk.main` writes for the same command and seed; `rune_attempts.jsonl` is
@@ -735,6 +871,7 @@ def test_9_one_camera_for_the_capture_and_the_trips_frames(sim, capsys):
     assert sim.log.index("watch.start") < sim.log.index("watch.stop")
     out = capsys.readouterr().out
     assert f"spinning arrows: {spinning.METHOD_NAME}, accuracy unverified" in out
+    assert "rune models ready" in out
     assert out.index("spinning arrows:") < out.index("Focus the game window.")
     assert _json(sim.out / "stop.json")["reason"] == "max_laps"
     assert (sim.out / attempt_log.ATTEMPTS_FILE).read_text(encoding="utf-8") == ""
@@ -870,8 +1007,8 @@ def test_17_importing_run_and_runtime_loads_no_capture_model_or_vision_module():
 # `stop.json` rune keys (`rune_trips`, `rune_ended_by`, `run_end_ns`) are piece e's (RUNE252-U29a; Ruling [local]
 # RUNE251-U28-D2KEYS).
 
-FAR_RUNES = ((90, 57), (120, 57), (70, 57))  # floor icons (test_trip.py's FLOOR_RUNE first): ground 3 px below each
-UNLINKED_RUNE = (150, 10)  # test_trip.py's T1 rune: ground (150, 13), a point no link of the FF2 map reaches
+FAR_RUNES = ((90, 56), (120, 56), (70, 56))  # floor icons (test_trip.py's FLOOR_RUNE first): ground 4 px below each
+UNLINKED_RUNE = (150, 9)  # test_trip.py's T1 rune: ground (150, 13), a point no link of the FF2 map reaches
 
 
 def _xy(pos) -> str:
@@ -880,7 +1017,7 @@ def _xy(pos) -> str:
 
 def _show_rune(monkeypatch, sim, where: tuple[int, int], place=None, then=None) -> list:
     """Rune 1 shows (present, first seen now) at the hook after leg `where` = (lap, leg), just before the rotation looks:
-    at `place(read)`, `read` being where the walker would read the character then, or at `read` itself (in reach: |dy|
+    at `place(read)`, `read` being where the walker would read the character then, or 1 px above `read` (in reach: |dy|
     3 from its ground point, the `same_platform_px` edge, as test_trip.py's IN). `then()` runs after it is added.
     Returns `[(pos, read, plays)]`: the rune's position, that read and the link's play count at that moment."""
     original = RuneRotation.__call__
@@ -890,7 +1027,7 @@ def _show_rune(monkeypatch, sim, where: tuple[int, int], place=None, then=None) 
         if (ev.lap, ev.leg) == where and not shown:
             now = sim.clock.now_ns()
             read = read_of(sim.world.position_at(now), sim.world.params)  # no rng draw, unlike the source's read
-            pos = read if place is None else place(read)
+            pos = (read[0], read[1] - 1) if place is None else place(read)  # ground 4 px below: |dy| 3
             shown.append((pos, read, sim.link.plays))
             sim.watches[0].add(now, RuneSighting(1, pos, now, now, True, 0, None))
             if then is not None:
@@ -939,7 +1076,7 @@ def _stopped_after(legs: list[dict], where: tuple[int, int]) -> None:
 
 def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeypatch, capsys):
     """Plan test 8b (PC201-FIX I1, PC202-FIX I-A): rune 1 shows in reach where the last leg of `--laps 1` ends (T, the
-    last hook) and rune 2, at another place, from T + 3 s, inside the trip's 8 s retry wait after attempt 1 failed;
+    last hook) and rune 2, at another place, from T + 1 s, inside the trip's 2 s retry wait after attempt 1 failed;
     the wait finds rune 2, a new rune number, so rune 1 is gone (R9) and the script's SOLVED is never asked for. No
     hook follows, so rune 2 is never tripped: `rune_trips` holds rune 1 only, `rune_sightings` both, rune 2 first seen
     no later than `run_end_ns`; exit 0, `rune_ended_by` and `trigger_ns` null."""
@@ -948,7 +1085,7 @@ def test_8b_a_rune_the_walker_never_trips_is_in_rune_sightings_only(sim, monkeyp
 
     def rune_2() -> None:
         [(pos, read, plays)] = shown
-        t_ns = sim.clock.now_ns() + 3_000_000_000
+        t_ns = sim.clock.now_ns() + 1_000_000_000
         added.append((next(p for p in FAR_RUNES if p != tuple(pos)), t_ns))
         sim.watches[0].add(t_ns, RuneSighting(2, added[0][0], t_ns, t_ns, True, 0, t_ns - 1_000_000_000))
 
@@ -1252,8 +1389,8 @@ def test_13d_a_trips_no_route_after_the_last_leg_of_laps_1_exits_14_not_0(sim, m
     legs = _lines(sim.out / "legs.jsonl")
     assert (legs[-1]["lap"], legs[-1]["leg"]) == (1, last)
     out = capsys.readouterr().out
-    [plain] = [line for line in out.splitlines() if line.startswith("[err] rune 1 at (150, 10): the map has no route")]
-    _in_order(out, [f"rune 1 at (150, 10): trip starts after leg (1, {last})", plain,
+    [plain] = [line for line in out.splitlines() if line.startswith("[err] rune 1 at (150, 9): the map has no route")]
+    _in_order(out, [f"rune 1 at (150, 9): trip starts after leg (1, {last})", plain,
                     f"rune 1 attempt 1: no_route (no path from {_xy(read)} to (150, 13))", "stopped: no_route"])
 
 
@@ -1310,7 +1447,8 @@ def test_13e_a_trips_bad_minimap_exits_12(sim, monkeypatch, capsys, text, last):
 
 def _bare_extras() -> run.RuneRunExtras:
     return run.RuneRunExtras(RuneParams(), {}, Path("unused"), load_locator=_must_not_be_called,
-                             load_detectors=_must_not_be_called, **UNUSED_SEAMS, watch_period_s=1.0)
+                             load_character=_must_not_be_called, load_detectors=_must_not_be_called, **UNUSED_SEAMS,
+                             watch_period_s=1.0)
 
 
 @pytest.mark.parametrize(("ended_by", "reason", "last_lost", "expected"), [
@@ -1382,7 +1520,9 @@ def test_attach_before_prepare_start_capture_and_open_raises_before_it_builds_an
              "open": lambda extras: extras.open(tmp_path)}
     extras = run.RuneRunExtras(
         RuneParams(), {}, tmp_path / "trips", load_locator=lambda: Success(object()),
-        load_detectors=lambda: Success((object(), object())), make_camera=object,
+        load_character=lambda: Success(object()),
+        load_detectors=lambda: Success((object(), object())), warm_up=lambda panel, arrow: Success(()),
+        make_camera=object,
         start_capture=lambda shared, camera: None, make_frames=_must_not_be_called, make_watch=_must_not_be_called,
         watch_period_s=1.0)
     try:
@@ -1452,8 +1592,8 @@ def test_before_countdown_stamps_the_watch_start_before_it_starts_the_watch():
 
 def test_session_keys_are_the_six_rune_keys_with_the_runs_values(tmp_path):
     extras = run.RuneRunExtras(RuneParams(reach_px=5, panel_wait_s=1.5), {"reach_px": 5, "panel_wait_s": 1.5},
-                               tmp_path / "trips", load_locator=_must_not_be_called, load_detectors=_must_not_be_called,
-                               **UNUSED_SEAMS, watch_period_s=1.0)
+                               tmp_path / "trips", load_locator=_must_not_be_called, load_character=_must_not_be_called,
+                               load_detectors=_must_not_be_called, **UNUSED_SEAMS, watch_period_s=1.0)
     keys = extras.session_keys()  # before prepare too: it reads only the run's own values
     assert keys == {"rune_params": dataclasses.asdict(RuneParams(reach_px=5, panel_wait_s=1.5)),
                     "rune_param_overrides": {"reach_px": 5, "panel_wait_s": 1.5},

@@ -137,6 +137,7 @@ class NoHookStopControl(runtime.StopControl):
 class SimSetup:
     reach_h: int
     reach_v: int
+    reach_down: int
     terrain: SimTerrain
 
 
@@ -152,7 +153,7 @@ def load_sim() -> Result[SimSetup, str]:
     if not is_successful(terrain):
         return Failure(f"terrain {TERRAIN}: {terrain.failure()}")
     rg, _rotation, _ropes = route.unwrap()
-    return Success(SimSetup(rg.reach_h, rg.reach_v, terrain.unwrap()))
+    return Success(SimSetup(rg.reach_h, rg.reach_v, rg.down_px, terrain.unwrap()))
 
 
 def sim_factory(setup: SimSetup, *, app_focus: bool) -> SessionFactory:
@@ -165,7 +166,7 @@ def sim_factory(setup: SimSetup, *, app_focus: bool) -> SessionFactory:
         clock = RealTimeSimClock()
         params = SimParams()
         world = SimWorld(setup.terrain, setup.reach_h, setup.reach_v, params, NoiseConfig.off(),
-                         np.random.default_rng(0), START)
+                         np.random.default_rng(0), START, reach_down=setup.reach_down)
         link = SimRunLink(SimLink(world, clock, params))
         positions = SimPositionSource(world, clock, 0.0, np.random.default_rng(1))
         return RunSession(dataclasses.replace(settings, seed=SEED), shared, on_event=on_event,

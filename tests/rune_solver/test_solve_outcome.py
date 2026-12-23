@@ -7,7 +7,7 @@ The rig: `FakeClock`; `TimedShared` with a new minimap every 30 ms from the keys
 `RecordingPanelDetector`; and a real `RuneLocator` on test_spawn.py's synthetic icon pasted on its seeded-noise
 minimaps (ruling RUNE221-PLAN-D3 = A, as C14 test 12), behind `_Spy`, which records each call and can fail chosen
 ones. `RuneParams()` defaults: `gone_frames=5`, `outcome_window_s=3`, `outcome_poll_s=0.02`, `outcome_spot_px=4`.
-`MIN_SCORE` is the 0.9 placeholder, so nothing here says anything about the real icon.
+The icon is made up, so nothing here says anything about the real one.
 
 Tests 1-11 are the plan's numbered tests (4b included). Test 5 follows the plan's test text where it and step 3
 disagree (a frozen minimap is matched once and reads "no new minimap frame"; DECISION NEEDED RUNE232-U19-D1).
@@ -268,8 +268,8 @@ def test_4b_the_character_icon_beside_the_rune_does_not_read_as_solved():
     # The chr icon's centre at the in-reach offset (reach_px on x, rune_dy_px on y) from the rune's centre covers more
     # than 10% of the rune's mask pixels, so it moves out along x until it covers at most 10% (as C13 test 4).
     ch, cw = CHR_ON.shape
-    dx, dy = PARAMS.reach_px, PARAMS.rune_dy_px
-    assert (dx, dy) == (3, 0)
+    dx, dy = int(PARAMS.reach_px), PARAMS.rune_dy_px
+    assert (dx, dy) == (7, 1)
 
     def chr_tl(dx: int) -> tuple[int, int]:
         return RUNE_POS[0] + dx - cw // 2, RUNE_POS[1] + dy - ch // 2

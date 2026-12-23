@@ -4,17 +4,21 @@ minimap frame about once a second, numbers the runes it sees and keeps the lates
 `look()` is driven directly (no thread) unless the test is about the thread. The fakes are `rune_fakes.py`'s:
 `FakeShared` (the frame and its lock), `FakeLocator` (scripted `locate_all` results) and `FakeClock`. Test 12 uses
 one real `RuneLocator` on a synthetic icon built with its constructor (ruling RUNE221-PLAN-D3 = A; the icon is
-test_spawn.py's design), so `MIN_SCORE` is the 0.9 placeholder and nothing here says anything about the real icon.
+test_spawn.py's design), so nothing here says anything about the real icon.
 
 Tests 1-14 are the plan's numbered tests; 15-17 pin what the plan's text states but no numbered test does: `log=None`
 prints to stderr, a move on the y axis counts as a move, and a look that is not a look (a frozen frame or a locator
 failure) neither ends a run of multi-match looks nor counts as the previous look.
+
+The tests after them, named without a number, are DES-B5a 2.6's watch rule "hidden is not gone": the character's dot
+(`dot`) covers the icon while she stands on a rune, so a look without a match then says nothing about the rune.
 """
 import inspect
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -298,6 +302,7 @@ def test_10_an_exception_in_a_look_is_logged_once_and_the_thread_goes_on(watches
     {"period_s": 0}, {"period_s": -1.0}, {"period_s": float("nan")}, {"period_s": float("inf")}, {"period_s": "1"},
     {"absent_looks": 0}, {"absent_looks": 1.5}, {"absent_looks": True},
     {"moved_px": -1}, {"moved_px": 2.5}, {"moved_px": False},
+    {"clear_px": -1}, {"clear_px": 2.5}, {"clear_px": True},
 ])
 def test_11_constructor_rejects_arguments_that_cannot_work(kwargs):
     shared = FakeShared()
@@ -308,7 +313,7 @@ def test_11_constructor_rejects_arguments_that_cannot_work(kwargs):
 def test_11b_defaults_and_the_read_only_absent_looks():
     defaults = {name: p.default for name, p in inspect.signature(RuneWatch).parameters.items()
                 if p.default is not inspect.Parameter.empty}
-    assert defaults == {"period_s": 1.0, "absent_looks": 3, "moved_px": 4, "log": None}
+    assert defaults == {"period_s": 1.0, "absent_looks": 3, "moved_px": 4, "log": None, "dot": None, "clear_px": 9}
     shared = FakeShared()
     watch = RuneWatch(shared, FakeLocator(shared), FakeClock(), absent_looks=5)
     assert watch.absent_looks == 5
@@ -426,3 +431,127 @@ def test_17_a_look_that_is_not_a_look_ends_no_run_and_is_not_the_previous_look()
     rig.look()  # the failure
     sighting = rig.look()
     assert sighting is not None and sighting.prev_look_ns == t_absent
+
+
+class _Dot:
+    """A `dot` for the watch: says `at` (set it between looks) and keeps each frame it was asked about, with whether
+    the frame lock and the watch's own lock were held then."""
+
+    def __init__(self, at: tuple[int, int] | None = None, rig: "_Rig | None" = None) -> None:
+        self.at = at
+        self.rig = rig
+        self.frames: list[np.ndarray] = []
+        self.locked: list[tuple[bool, bool]] = []
+
+    def __call__(self, frame: np.ndarray) -> tuple[int, int] | None:
+        self.frames.append(frame)
+        if self.rig is not None:
+            self.locked.append((self.rig.shared.minimap_frame_lock.locked(), self.rig.watch._lock.locked()))
+        return self.at
+
+
+def test_hidden_under_the_dot_keeps_number_and_present():
+    rig = _Rig([_at(50, 40)] + [NONE] * 30 + [_at(50, 40)], dot=_Dot((50, 40)))  # she stands on the rune
+    first = rig.look()
+    assert first is not None and first.present
+    for _ in range(30):  # without the dot the third of these loses the rune, and it comes back as rune 2
+        assert rig.look() == first
+    assert rig.look() == replace(first, last_seen_ns=rig.t)
+    assert rig.watch.sightings() == (first,)
+
+
+@pytest.mark.parametrize(("at", "absent"), [
+    ((50, 40), False), ((58, 40), False), ((42, 40), False), ((50, 48), False), ((50, 32), False), ((58, 48), False),
+    ((59, 40), True), ((41, 40), True), ((50, 49), True), ((50, 31), True), ((59, 48), True), ((300, 40), True),
+])
+def test_absent_counts_from_9_px(at, absent):
+    """A look without a match is an absent look only with the dot at least `clear_px` (9) from the rune on x or y."""
+    rig = _Rig([_at(50, 40), NONE], dot=_Dot(at))
+    first = rig.look()
+    assert first is not None
+    sighting = rig.look()
+    assert sighting == (replace(first, present=False, looks_absent=1) if absent else first)
+
+
+def test_clear_px_is_the_distance_that_counts():
+    rig = _Rig([_at(50, 40), NONE, NONE], dot=_Dot((53, 40)), clear_px=3)
+    first = rig.look()
+    assert first is not None
+    assert rig.look() == replace(first, present=False, looks_absent=1)
+    rig = _Rig([_at(50, 40), NONE], dot=_Dot((52, 42)), clear_px=3)
+    first = rig.look()
+    assert rig.look() == first
+
+
+def test_no_dot_is_no_look():
+    """The dot not found: no look, so present, looks_absent, last_seen_ns and prev_look_ns keep their values."""
+    rig = _Rig([_at(50, 40), NONE, NONE, NONE, NONE, _at(80, 20)], dot=_Dot(None))
+    first = rig.look()
+    assert first is not None
+    t_first = rig.t
+    for _ in range(4):
+        assert rig.look() == first
+    second = rig.look()  # another place: a new rune, whose look before it is the last look that counted
+    assert second == RuneSighting(2, (80, 20), rig.t, rig.t, True, 0, t_first)
+
+
+def test_without_dot_as_before():
+    rig = _Rig([_at(50, 40), NONE, NONE, NONE, _at(50, 40)], dot=None)
+    first = rig.look()
+    assert first is not None
+    for count in (1, 2, 3):
+        absent = rig.look()
+        assert absent == replace(first, present=False, looks_absent=count)
+    t_before = rig.t
+    assert rig.look() == RuneSighting(2, (50, 40), rig.t, rig.t, True, 0, t_before)
+
+
+def test_a_recent_rune_keeps_its_count_while_the_dot_hides_its_place():
+    """The rule holds for a rune that is present or recent (fewer than `absent_looks` absent looks): the count neither
+    grows nor resets while she covers the place, and goes on once she is clear."""
+    dot = _Dot((80, 40))
+    rig = _Rig([_at(50, 40), NONE], dot=dot)
+    first = rig.look()
+    assert first is not None
+    one = replace(first, present=False, looks_absent=1)
+    assert rig.look() == one
+    dot.at = (50, 40)
+    assert [rig.look(), rig.look(), rig.look()] == [one, one, one]
+    dot.at = (80, 40)
+    assert rig.look() == replace(one, looks_absent=2)
+
+
+def test_a_gone_rune_is_not_hidden():
+    """After `absent_looks` absent looks the rune is gone: a look without a match counts again wherever the dot is."""
+    dot = _Dot((100, 40))
+    rig = _Rig([_at(50, 40), NONE, NONE, NONE, NONE, _at(20, 30)], dot=dot)
+    rig.look()
+    for _ in range(3):
+        rig.look()
+    dot.at = None
+    gone = rig.look()
+    assert gone is not None and (gone.present, gone.looks_absent) == (False, 4)
+    t_gone = rig.t
+    second = rig.look()
+    assert second is not None and (second.rune, second.prev_look_ns) == (2, t_gone)
+
+
+def test_a_hidden_look_ends_no_run_of_multi_match_looks():
+    two = Success((RuneMatch((50, 40), 0.93), RuneMatch((80, 20), 0.71)))
+    rig = _Rig([two, NONE, two], dot=_Dot((50, 40)))
+    for _ in range(3):
+        rig.look()
+    assert rig.lines == ["rune watch: 2 matches (50, 40) s=0.93, (80, 20) s=0.71; using the strongest"]
+
+
+def test_the_dot_is_looked_for_on_the_matched_copy_outside_both_locks():
+    rig = _Rig([_at(50, 40), NONE])
+    dot = _Dot((90, 40), rig)
+    rig.watch = RuneWatch(rig.shared, rig.locator, rig.clock, log=rig.lines.append, dot=dot)
+    frame = _CopyProbe.of(np.full((8, 8, 3), 7, np.uint8), rig.shared.minimap_frame_lock)
+    rig.shared.minimap_frame = frame
+    rig.watch.look()
+    assert dot.frames == []  # a match needs no dot
+    rig.look()
+    assert len(dot.frames) == 1 and dot.frames[0] is rig.locator.frames[1]  # the matcher's copy
+    assert dot.locked == [(False, False)]

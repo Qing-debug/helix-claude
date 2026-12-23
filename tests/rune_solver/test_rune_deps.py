@@ -53,11 +53,11 @@ def test_import_linter_contracts_g_and_h():
         "name": "g route not rune_solver",
         "type": "forbidden",
         "source_modules": ["src.route"],
-        "forbidden_modules": ["src.rune_solver"],
+        "forbidden_modules": ["src.rune_solver", "src.profile", "src.farm"],
     }
     assert by_name["h rune_solver not gui/main"] == {
         "name": "h rune_solver not gui/main",
         "type": "forbidden",
         "source_modules": ["src.rune_solver"],
-        "forbidden_modules": ["src.gui", "src.main"],
+        "forbidden_modules": ["src.gui", "src.profile", "src.farm", "src.main"],
     }

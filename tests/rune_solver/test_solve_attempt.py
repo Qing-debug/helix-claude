@@ -289,7 +289,7 @@ def test_space_write_failed_and_no_panel_ends_no_panel_with_space_failed():
     rig = _rig(tap=InputError.WRITE_FAILED, panels=(None,))
     res = rig.run()
     assert res.outcome is AttemptOutcome.NO_PANEL and res.space_failed is True and rig.sent("sequence") == []
-    assert res.detail == "Space: WRITE_FAILED; no panel within 2 s"
+    assert res.detail == "interact key: WRITE_FAILED; no panel within 2 s"
 
 
 def test_sequence_aborted_ends_stopped_with_pressed_filled():
@@ -308,6 +308,43 @@ def test_sequence_write_failed_leaves_the_outcome_to_c17_and_names_the_error():
     res = _rig(sequence=InputError.WRITE_FAILED).run()
     assert res.outcome is None and res.detail == "arrow keys: WRITE_FAILED" and res.space_failed is False
     assert res.t_keys_done_ns is not None
+
+
+# ---- H154: a key list the board refused is not a key press (DES-B5a 2.2) ----
+
+REFUSED = [InputError.REJECTED, InputError.TOO_LONG]
+
+
+@pytest.mark.parametrize("error", REFUSED)
+def test_refused_arrow_keys_are_arrows_ignored(error):
+    res = _rig(sequence=error).run()
+    assert res.outcome is AttemptOutcome.ARROWS_IGNORED and res.pressed is None and res.arrows_cut is False
+    assert res.detail == f"arrow keys: {error}; chose UP LEFT DOWN RIGHT"
+    assert res.read == _names(STATIC)
+
+
+@pytest.mark.parametrize("error", [InputError.NOTIFY_FAILED, InputError.WRITE_FAILED, InputError.ACK_TIMEOUT])
+def test_uncertain_arrow_errors_still_read_the_outcome(error):
+    res = _rig(sequence=error).run()
+    assert res.outcome is None and res.pressed == _names(STATIC_KEYS) and res.detail == f"arrow keys: {error}"
+    assert res.t_keys_done_ns is not None
+
+
+@pytest.mark.parametrize("error", list(InputError))
+def test_arrows_played_in_part_are_marked(error):
+    """Only NOTIFY_FAILED means the board played part of the list: any other error is not known to."""
+    res = _rig(sequence=error).run()
+    assert res.arrows_cut is (error is InputError.NOTIFY_FAILED)
+
+
+@pytest.mark.parametrize("error", REFUSED)
+def test_refused_interact_key_ends_at_once(error):
+    rig = _rig(tap=error, panels=(None,))
+    res = rig.run()
+    assert res.outcome is AttemptOutcome.NO_PANEL and res.detail == f"interact key refused: {error}"
+    assert rig.frames.calls == 0 and rig.sent("sequence") == [] and res.pressed is None
+    # nothing went out: no stamp of a sent key, and no rope key after it (the trip reads space_failed)
+    assert res.t_space_ns is None and res.space_failed is True
 
 
 # ---- Test 9: a real InputLayer over a recording link ----
@@ -491,7 +528,12 @@ CASES = {
     "keys not connected": ({"sequence": InputError.NOT_CONNECTED}, AttemptOutcome.LINK_DOWN,
                            (SPACE, PANEL_T, READ, KEYS)),
     "keys write failed": ({"sequence": InputError.WRITE_FAILED}, None, (SPACE, PANEL_T, READ, KEYS)),
-    "keys too long": ({"sequence": InputError.TOO_LONG}, None, (SPACE, PANEL_T, READ, KEYS)),
+    "keys too long": ({"sequence": InputError.TOO_LONG}, AttemptOutcome.ARROWS_IGNORED,
+                      (SPACE, PANEL_T, READ, KEYS)),
+    "keys rejected": ({"sequence": InputError.REJECTED}, AttemptOutcome.ARROWS_IGNORED,
+                      (SPACE, PANEL_T, READ, KEYS)),
+    "keys played in part": ({"sequence": InputError.NOTIFY_FAILED}, None, (SPACE, PANEL_T, READ, KEYS)),
+    "Space refused": ({"tap": InputError.REJECTED}, AttemptOutcome.NO_PANEL, ()),
     "spinning solved": (SPINNY, None, (SPACE, PANEL_T, READ, KEYS)),
 }
 
@@ -506,8 +548,8 @@ def test_every_path_returns_an_attempt_result_with_the_stamps_of_the_steps_that_
     assert isinstance(res, AttemptResult) and res.outcome == outcome
     assert {key for key in (SPACE, PANEL_T, READ, KEYS) if getattr(res, key) is not None} == set(stamped)
     taps, sequences = rig.sent("tap"), rig.sent("sequence")
-    assert len(taps) == (SPACE in stamped) and len(sequences) == (KEYS in stamped)
-    assert (res.pressed is not None) == (KEYS in stamped)
+    assert len(taps) == (SPACE in stamped or name == "Space refused") and len(sequences) == (KEYS in stamped)
+    assert (res.pressed is not None) == (KEYS in stamped and outcome is not AttemptOutcome.ARROWS_IGNORED)
     if SPACE in stamped:
         assert res.t_space_ns == rig.layer.times[0] + 1_000
     if PANEL_T in stamped:
@@ -525,3 +567,26 @@ def test_importing_solve_imports_no_model_capture_or_vision_module():
     done = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+# ---- DES-B5a U6a: when the panel was first seen ----
+
+
+@pytest.mark.parametrize("kwargs, first", [
+    pytest.param({"panels": (None, PANEL)}, 1, id="read_at_once"),
+    pytest.param({"panels": (None, PANEL), "boxes": (_boxes(*STATIC)[:3], _boxes(*STATIC))}, 1, id="read_later"),
+    pytest.param({"boxes": (_boxes(*STATIC)[:3],)}, 0, id="wrong_count"),
+    pytest.param({"panels": (None, PANEL), "boxes": ("out of memory",)}, 1, id="arrow_model_fails"),
+    pytest.param({"panels": (PANEL, None), "boxes": (_boxes(*STATIC)[:3],)}, 0, id="seen_once"),
+])
+def test_the_panels_first_picture_is_kept_whatever_the_arrows_are(kwargs, first):
+    """From it the game's 10 s run, so the trip knows how long a panel can stay open. `t_panel_ns` is another picture:
+    the one that was read."""
+    rig = _rig(**kwargs)
+    res = rig.run()
+    assert res.t_panel_first_ns == rig.frames.stamps[first]
+
+
+def test_no_box_gives_no_first_picture():
+    assert _rig(panels=(None,)).run().t_panel_first_ns is None
+    assert _rig(tap=InputError.REJECTED).run().t_panel_first_ns is None

@@ -331,7 +331,7 @@ def load_corpus(set_dirs: Sequence[Path], repo_root: Path) -> Result[Corpus, str
 
 def load_kit() -> Result[Kit, str]:
     """The shipped locator from `spawn.RUNE_ICON` and `RUNE_MASK`, and the low-threshold one on the same icon."""
-    shipped = RuneLocator.from_files(spawn.RUNE_ICON, spawn.RUNE_MASK)
+    shipped = RuneLocator.from_files(spawn.RUNE_ICON, spawn.RUNE_MASK, colour=spawn.ICON_RGB)
     if not is_successful(shipped):
         return Failure(shipped.failure())
     icon_bgr = cv2.imread(str(spawn.RUNE_ICON), cv2.IMREAD_COLOR)   # the arrays `from_files` just used, for the probe
@@ -340,7 +340,7 @@ def load_kit() -> Result[Kit, str]:
         return Failure(f"cannot read the icon {spawn.RUNE_ICON} or the mask {spawn.RUNE_MASK}")
     icon = cv2.cvtColor(icon_bgr, cv2.COLOR_BGR2GRAY)
     try:
-        probe = RuneLocator(icon, mask, min_score=PROBE_MIN_SCORE, max_matches=PROBE_MATCHES)
+        probe = RuneLocator(icon, mask, min_score=PROBE_MIN_SCORE, max_matches=PROBE_MATCHES)  # shape only: the scores
     except ValueError as error:
         return Failure(str(error))
     return Success(Kit(shipped.unwrap(), probe, int(max(icon.shape)), spawn.MIN_SCORE))

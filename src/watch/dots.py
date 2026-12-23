@@ -2,7 +2,8 @@
 
 A pure function over the shared frame (an RGB uint8 H x W x 3 array, `SharedInfo.minimap_frame`): no thread, no clock, no
 key. `find_dots` turns the frame to HSV, takes each colour class's pixels, groups them into 8-connected blobs and keeps
-the blobs that have the shape of one dot. `counted` then keeps the classes that count as another player.
+the blobs that have the shape of one dot and the frame the game draws round its markers (`_is_framed`), which map art of
+the same colour and size does not have. `counted` then keeps the classes that count as another player.
 
 Colour classes (spec "Dot colours measured"; Task 1 found no Helix capture of another player yet, so these are the
 screenshots' values, which Task 3 Step 6 may re-tune): a stranger's dot is red, a party member's is orange. The player's
@@ -17,6 +18,7 @@ Where the plan is silent:
 - A frame with no blob of a class is not an error: the result is an empty list.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -59,6 +61,24 @@ OWN_MIN_AREA = 12
 OWN_NEAR_PX = 2
 OWN_MARKER_CLASSES: frozenset[str] = frozenset({"party"})
 
+# The marker frame (DOTS275): the game draws every marker over the map as a colour core, a dark outline, then a light grey
+# ring. Map art in a dot's colour has no such frame: lit orange rock breaks up into dot-sized party blobs with more rock
+# round them. `_is_framed` looks outward from the blob's centre in FRAME_RAYS directions, up to FRAME_REACH px past the
+# blob's last pixel. A direction is framed when it meets ring grey before a bright saturated pixel (more map art, or the
+# orange diamond's yellow rim). Where another marker covers part of the dot, that marker's own ring is met. A direction
+# that leaves the picture first is no evidence either way.
+# The share of framed directions: at least 0.69 on the real dots measured (covered ones included), at most 0.47 on map art
+# and pieces of the diamond. The share that also crosses the dark outline: at least 0.22 on those dots; it is what tells a
+# dot from orange or red art on pale ground.
+FRAME_RAYS = 32
+FRAME_REACH = 5
+MIN_FRAMED = 0.56
+MIN_OUTLINED = 0.12
+RING_MAX_S = 90
+RING_MIN_V = 125  # at or above it a pixel of low saturation is ring grey, below it any pixel is outline
+ART_MIN_S = 150
+ART_MIN_V = 180
+
 # Which classes count as another player (PD194-D1, Hong's decision H124): the default avoids anyone, so both the red
 # "stranger" dots and the orange "party" dots count. A stranger always counts; the party class is the one the user can
 # turn off (the Route tab's "Also count party members as other players"), through `counted_classes(count_party)`.
@@ -77,6 +97,15 @@ class Dot:
     area: int
 
 
+_STEP = 0.5  # px between two looks along a direction
+_REACH_STEPS = round(FRAME_REACH / _STEP)
+# From the centre of the largest blob to its corner and the reach beyond it.
+_OUT = np.arange(math.ceil(MAX_SIDE * math.sqrt(2) / _STEP) + _REACH_STEPS + 1) * _STEP
+_ANGLES = 2 * np.pi * np.arange(FRAME_RAYS) / FRAME_RAYS
+_RAY_X = np.outer(np.cos(_ANGLES), _OUT)
+_RAY_Y = np.outer(np.sin(_ANGLES), _OUT)
+
+
 class _Blob(NamedTuple):
     x: int
     y: int
@@ -85,27 +114,52 @@ class _Blob(NamedTuple):
     area: int
     cx: float
     cy: float
+    label: int
 
 
-def _blobs(hsv: np.ndarray, ranges: Sequence[HsvRange]) -> list[_Blob]:
-    """The 8-connected blobs of the pixels that are inside any of `ranges`."""
+def _blobs(hsv: np.ndarray, ranges: Sequence[HsvRange]) -> tuple[list[_Blob], np.ndarray]:
+    """The 8-connected blobs of the pixels that are inside any of `ranges`, and the picture of their labels."""
     mask = None
     for lo, hi in ranges:
         part = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
         mask = part if mask is None else cv2.bitwise_or(mask, part)
     if mask is None:
-        return []
-    count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        return [], np.zeros(hsv.shape[:2], np.int32)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
     blobs = []
     for i in range(1, count):  # label 0 is the background
         x, y, w, h, area = (int(v) for v in stats[i])  # columns: left, top, width, height, area
-        blobs.append(_Blob(x, y, w, h, area, float(centroids[i][0]), float(centroids[i][1])))
-    return blobs
+        blobs.append(_Blob(x, y, w, h, area, float(centroids[i][0]), float(centroids[i][1]), i))
+    return blobs, labels
 
 
 def _is_one_dot(blob: _Blob) -> bool:
     short, long = min(blob.w, blob.h), max(blob.w, blob.h)
     return short >= MIN_SIDE and long <= MAX_SIDE and long / short <= MAX_ASPECT and blob.area >= MIN_AREA
+
+
+def _is_framed(hsv: np.ndarray, labels: np.ndarray, blob: _Blob) -> bool:
+    """Whether the blob has the outline and ring of a game marker round it (the constants above say how)."""
+    height, width = labels.shape
+    x = np.floor(blob.cx + _RAY_X + 0.5).astype(np.intp)
+    y = np.floor(blob.cy + _RAY_Y + 0.5).astype(np.intp)
+    inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)
+    x, y = np.clip(x, 0, width - 1), np.clip(y, 0, height - 1)
+    of_blob = inside & (labels[y, x] == blob.label)
+    steps = np.arange(len(_OUT))
+    last = np.where(of_blob, steps, 0).max(axis=1, keepdims=True)
+    looked_at = (steps > last) & (steps <= last + _REACH_STEPS)
+    s, v = hsv[y, x, 1], hsv[y, x, 2]
+    ring = looked_at & inside & (s <= RING_MAX_S) & (v >= RING_MIN_V)
+    art = looked_at & inside & (s >= ART_MIN_S) & (v >= ART_MIN_V)
+    left = looked_at & ~inside
+    stop = ring | art | left
+    first = np.where(stop.any(axis=1), stop.argmax(axis=1), len(_OUT))  # the step each direction ends at
+    ends_at = steps == first[:, None]
+    framed = (ring & ends_at).any(axis=1)
+    outlined = framed & (looked_at & (steps < first[:, None]) & (v < RING_MIN_V)).any(axis=1)
+    seen = FRAME_RAYS - int((left & ends_at).any(axis=1).sum())
+    return seen > 0 and framed.sum() >= MIN_FRAMED * seen and outlined.sum() >= MIN_OUTLINED * seen
 
 
 def _gap(a: _Blob, b: _Blob) -> int:
@@ -118,7 +172,7 @@ def _gap(a: _Blob, b: _Blob) -> int:
 def _own_blobs(hsv: np.ndarray) -> list[_Blob]:
     """The own dot's yellow, own-dot-sized blobs only (a smaller yellow blob, such as the shaded rim of a party dot or a
     speck of title text, is not the own dot)."""
-    return [b for b in _blobs(hsv, (OWN_RANGE,)) if min(b.w, b.h) >= OWN_MIN_SIDE and b.area >= OWN_MIN_AREA]
+    return [b for b in _blobs(hsv, (OWN_RANGE,))[0] if min(b.w, b.h) >= OWN_MIN_SIDE and b.area >= OWN_MIN_AREA]
 
 
 def find_dots(rgb: np.ndarray, classes: Sequence[DotClass] = DOT_CLASSES) -> list[Dot]:
@@ -133,7 +187,8 @@ def find_dots(rgb: np.ndarray, classes: Sequence[DotClass] = DOT_CLASSES) -> lis
     found: list[Dot] = []
     own: list[_Blob] | None = None
     for cls in classes:
-        blobs = [b for b in _blobs(hsv, cls.ranges) if _is_one_dot(b)]
+        blobs, labels = _blobs(hsv, cls.ranges)
+        blobs = [b for b in blobs if _is_one_dot(b) and _is_framed(hsv, labels, b)]
         if blobs and cls.name in OWN_MARKER_CLASSES:
             if own is None:
                 own = _own_blobs(hsv)

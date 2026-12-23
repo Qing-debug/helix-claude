@@ -1,10 +1,14 @@
 """One rune solve attempt (plan contract R7, `AttemptResult` and `attempt`; plan task C16, build unit U17).
 
-`attempt` presses Space, waits for the rune panel, reads its four arrows, works out the spinning ones from one burst
+`attempt` presses the interact key (Space), waits for the rune panel, reads its four arrows, works out the spinning ones from one burst
 and presses the arrow keys in one `InputLayer.sequence`, one tap per arrow, left to right (Hong, QB91). Every way it
 can fail comes back as an `AttemptResult` whose `outcome` names it; it never raises, and it needs no `try`, because
 every call it makes returns a `Result`. A stop seen at any step before the arrow keys ends it `STOPPED` with nothing
 more sent. `outcome is None` means the arrow keys were sent and C17 reads what happened.
+
+Refused is not sent (H154): a list the board surely did not play (`_REFUSED`) is no key press. The arrow keys end
+`ARROWS_IGNORED` with `pressed` None (the chosen answer is in `detail`); Space ends `NO_PANEL` at once, with no panel
+wait. A list the board played only in part (`NOTIFY_FAILED`) is still a try, marked `arrows_cut`.
 
 No repeated failed answer (DC9, PC201; build unit U18): `avoid` holds the rune's `(read, pressed)` pairs that already
 failed (C18 passes them). When a read with a spinning arrow would press one of them again, the next methods of
@@ -15,6 +19,12 @@ ignores `avoid`.
 The stimuli are DC6's: Space carries `t_arrived_ns`, the arrow keys the stamp of the frame the panel was read on, or of
 the last burst frame when an arrow spun. `clock` must be the clock of those stamps (perf_counter_ns) at runtime. The
 attempt never calls `release_all` and sleeps only in the panel wait.
+
+With a farm (DES-B5a 2.1, 2.4; `hooks.RuneHooks`), three keywords: `interact_key` replaces Space; `may_press` is asked
+right before the interact key (with that key's stimulus) and right before the arrow keys (with theirs, so its pictures
+are newer than the burst), and a no ends the attempt `GUARDED` without that key; `panel_seen` hears where the panel is
+the moment Stage A gives its first box. The guard may take 1 s, so the stop event is looked at again after it. None of
+them is caught: a hook that raises is a bug in the farm, and it ends the run (2.4).
 
 The outcome part (contract R7's `PANEL_SAME_IOU`, `OutcomeRead` and `read_outcome`; plan task C17, build unit U19)
 reads what the arrow keys did, by DC4's rule: the rune icon gone from the minimap for `gone_frames` frames in a row
@@ -29,11 +39,16 @@ window. Where the plan is silent or says two things:
 - A locator `Failure` takes the frame (it is not matched again) but is no look: it neither adds to nor ends a run of
   absent looks.
 - `panel_frame` is kept whenever the panel check's `full_frame` succeeded, a `find` failure too.
+
+`read_outcome` is wrong whenever she stands within 5 px of the icon, because her dot hides it: every wrong answer then
+reads as `SOLVED`. DES-B5a 2.5 replaces it. `wait_outcome` and `judge_look` (U6a) are the two parts that walk nowhere;
+the step away between them, and their use by the trip, are U6b's, and `read_outcome` goes in U7a.
 """
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 from returns.pipeline import is_successful
@@ -54,27 +69,37 @@ from src.rune_solver.spinning import SpinSolver
 
 _NS_PER_S = 1_000_000_000
 _LINK_DOWN = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})  # as trip.py's and the walker's
+_REFUSED = frozenset({InputError.REJECTED, InputError.TOO_LONG})  # H154: the key list surely did not play (the board
+#   answered so, or the PC never sent it)
+PANEL_EXPECT_S = 12.0  # how long after its picture a panel's box counts as expected: the game's 10 s and the outcome
+PANEL_MOVED_IOU = 0.9  # a box that overlaps the last reported one less than this is reported again (a panel that is
+#   still opening gives a small first box)
 _NO_NEW_ANSWER = "no retry method gives a new answer: pressed the shipped answer again"
 
 
 @dataclass(frozen=True)
 class AttemptResult:
     outcome: AttemptOutcome | None  # None: the arrow keys were sent and C17 reads the result; else NO_PANEL,
-    #   BAD_READ, STOPPED or LINK_DOWN (SOLVED / FAILED / UNKNOWN are C17's)
+    #   BAD_READ, ARROWS_IGNORED, GUARDED, STOPPED or LINK_DOWN (SOLVED / FAILED / UNKNOWN are C17's)
     read: tuple[str, ...] | None  # Arrow names of the last read that found a panel (a WRONG_COUNT read too)
-    pressed: tuple[str, ...] | None  # Key names passed to sequence; None if sequence was not called
+    pressed: tuple[str, ...] | None  # Key names passed to sequence; None if nothing was sent (not called, the guard
+    #   said no, or the list was refused, H154)
     detail: str  # "" or the reason; an input error that did not end the attempt is named here
     spinning_method: str | None  # spin.name when any arrow read SPINNING
     accuracy_unverified: bool  # False when no arrow spun; else not (spin.name == METHOD_NAME and not ACCURACY_UNVERIFIED)
     panel_xyxy: tuple[int, int, int, int] | None  # full-frame px of the panel read (C17's "panel gone" check)
     burst: tuple[tuple[np.ndarray, int], ...]  # the burst frames, () when none was taken (C18 saves them)
     burst_region: tuple[int, int, int, int] | None
-    t_space_ns: int | None  # clock time when the Space tap returned
+    t_space_ns: int | None  # clock time when the Space tap returned; None when nothing went out (not called, refused)
     t_panel_ns: int | None  # the stamp of the frame read_panel succeeded on (C22 measures panel_wait_s, N4 B21)
     t_read_ns: int | None  # the arrows' stimulus (DC6): the panel frame's stamp, or the last burst frame's
     t_keys_done_ns: int | None  # clock time when sequence returned: C17's outcome window starts here
-    space_failed: bool = False  # the Space tap returned an error that did not end the attempt (C16 step 2): the key may
-    #   never have reached the game, so C18 step 4 sends no rope key after it (RUNE225-F1R-m1)
+    space_failed: bool = False  # the Space tap was refused, or returned an error that did not end the attempt (C16
+    #   step 2): the key may never have reached the game, so C18 step 4 sends no rope key after it (RUNE225-F1R-m1)
+    arrows_cut: bool = False  # NOTIFY_FAILED on the arrow keys: the board played only part of the list, so the answer
+    #   was never fully typed and C18 rules it out for no later attempt (H154)
+    t_panel_first_ns: int | None = None  # the stamp of this attempt's first picture with a panel box, whatever the
+    #   arrow model then said of it; None: no box. The game closes the panel about 10 s after it (DES-B5a 2.5)
 
 
 @dataclass
@@ -93,6 +118,8 @@ class _Progress:
     t_read_ns: int | None = None
     t_keys_done_ns: int | None = None
     space_failed: bool = False
+    arrows_cut: bool = False
+    t_panel_first_ns: int | None = None
 
     def end(self, outcome: AttemptOutcome | None, detail: str = "") -> AttemptResult:
         spun = self.read is not None and Arrow.SPINNING.name in self.read
@@ -104,7 +131,7 @@ class _Progress:
             spinning_method=self.spin_name if spun else None, accuracy_unverified=spun and not verified,
             panel_xyxy=self.panel_xyxy, burst=self.burst, burst_region=self.burst_region, t_space_ns=self.t_space_ns,
             t_panel_ns=self.t_panel_ns, t_read_ns=self.t_read_ns, t_keys_done_ns=self.t_keys_done_ns,
-            space_failed=self.space_failed)
+            space_failed=self.space_failed, arrows_cut=self.arrows_cut, t_panel_first_ns=self.t_panel_first_ns)
 
 
 def _names(boxes: tuple[ArrowBox, ...]) -> tuple[str, ...]:
@@ -123,32 +150,41 @@ def _key_names(keys: Sequence[Key]) -> tuple[str, ...]:
 
 def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDetector, spin: SpinSolver,
             clock: Clock, stop: threading.Event, params: RuneParams, t_arrived_ns: int,
-            avoid: frozenset[tuple[tuple[str, ...], tuple[str, ...]]] = frozenset()) -> AttemptResult:
-    """One solve attempt from the moment the character stands at the rune (C16 steps 1-7). Never raises.
+            avoid: frozenset[tuple[tuple[str, ...], tuple[str, ...]]] = frozenset(),
+            interact_key: Key = Key.SPACE, may_press: Callable[[int], bool] | None = None,
+            panel_seen: Callable[[tuple[int, int, int, int], int], None] | None = None) -> AttemptResult:
+    """One solve attempt from the moment the character stands at the rune (C16 steps 1-7). Never raises, unless a hook
+    does. The last three keywords are the farm's (`hooks.RuneHooks`); left out, the key is Space and nobody is asked.
 
     `avoid`: this rune's failed `(read, pressed)` pairs from C18; an answer that would repeat one takes the next method
     of `spinning.RETRY_ORDER` whose answer is new, named in `detail` (DC9, PC201)."""
     progress = _Progress(spin.name)
     # 1. A stop before anything is sent
     if stop.is_set():
-        return progress.end(AttemptOutcome.STOPPED, "stopped before Space")
+        return progress.end(AttemptOutcome.STOPPED, "stopped before the interact key")
+    refused = _guard(progress, may_press, t_arrived_ns, stop, "before the interact key")
+    if refused is not None:
+        return refused
 
-    # 2. Space, with the read that put the character in reach as its stimulus (DC6)
-    tapped = layer.tap(Key.SPACE, stimulus_ns=t_arrived_ns)
+    # 2. The interact key, with the read that put the character in reach as its stimulus (DC6)
+    tapped = layer.tap(interact_key, stimulus_ns=t_arrived_ns)
+    if not is_successful(tapped) and tapped.failure() in _REFUSED:
+        progress.space_failed = True  # H154: nothing went out, so no panel wait and no rope key after it
+        return progress.end(AttemptOutcome.NO_PANEL, f"interact key refused: {tapped.failure()}")
     progress.t_space_ns = clock.now_ns()
     if not is_successful(tapped):
         error = tapped.failure()
         if error is InputError.ABORTED:
-            return progress.end(AttemptOutcome.STOPPED, f"Space: {error}")
+            return progress.end(AttemptOutcome.STOPPED, f"interact key: {error}")
         if error in _LINK_DOWN:
-            return progress.end(AttemptOutcome.LINK_DOWN, f"Space: {error}")
+            return progress.end(AttemptOutcome.LINK_DOWN, f"interact key: {error}")
         # The key may have reached the game (after an uncertain error InputLayer has already released the keys,
-        # input_layer.py:98-102); if it did not, the panel wait ends NO_PANEL.
-        progress.details.append(f"Space: {error}")
+        # InputLayer._play, _UNCERTAIN); if it did not, the panel wait ends NO_PANEL.
+        progress.details.append(f"interact key: {error}")
         progress.space_failed = True
 
     # 3. The panel wait
-    waited = _wait_for_panel(progress, frames, a, b, clock, stop, params)
+    waited = _wait_for_panel(progress, frames, a, b, clock, stop, params, _PanelReport(progress, panel_seen))
     if isinstance(waited, AttemptResult):
         return waited
     panel, frame_wh = waited
@@ -197,9 +233,13 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
     # 6. A stop before the arrow keys (the burst is kept)
     if stop.is_set():
         return progress.end(AttemptOutcome.STOPPED, "stopped before the arrow keys")
+    names = _key_names(chosen)
+    refused = _guard(progress, may_press, progress.t_read_ns, stop, "before the arrow keys", f"chose {' '.join(names)}")
+    if refused is not None:
+        return refused
 
     # 7. The arrow keys: one sequence, the read as its stimulus (DC6)
-    progress.pressed = _key_names(chosen)
+    progress.pressed = names
     sent = layer.sequence(chosen, stimulus_ns=progress.t_read_ns)
     progress.t_keys_done_ns = clock.now_ns()
     if not is_successful(sent):
@@ -208,8 +248,51 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
             return progress.end(AttemptOutcome.STOPPED, f"arrow keys: {error}")
         if error in _LINK_DOWN:
             return progress.end(AttemptOutcome.LINK_DOWN, f"arrow keys: {error}")
+        if error in _REFUSED:  # H154: nothing was pressed, so no outcome to read and no answer to rule out
+            progress.pressed = None
+            return progress.end(AttemptOutcome.ARROWS_IGNORED, f"arrow keys: {error}; chose {' '.join(names)}")
+        progress.arrows_cut = error is InputError.NOTIFY_FAILED
         return progress.end(None, f"arrow keys: {error}")  # the keys may have reached the game: C17 reads it
     return progress.end(None)
+
+
+def _guard(progress: _Progress, may_press: Callable[[int], bool] | None, after_ns: int, stop: threading.Event,
+           place: str, chose: str = "") -> AttemptResult | None:
+    """The farm's guard before a key (DES-B5a 2.1, steps 5 and 8): None when the key may go out, else the attempt's end.
+    A stop that came during the question wins over its answer, because the run is ending. `chose` is the answer that is
+    now not typed."""
+    if may_press is None:
+        return None
+    allowed = may_press(after_ns)
+    if stop.is_set():
+        return progress.end(AttemptOutcome.STOPPED, f"stopped {place}")
+    if not allowed:
+        return progress.end(AttemptOutcome.GUARDED, "; ".join(text for text in (place, chose) if text))
+    return None
+
+
+class _PanelReport:
+    """Hears of every panel box before its arrows are read. It keeps the stamp of the attempt's first one, from which the
+    trip knows how long the panel can stay open (DES-B5a 2.5). And it tells the farm, when there is one, where the panel
+    is (2.4): on the first box, and again on a box that overlaps the last reported one less than `PANEL_MOVED_IOU`. A
+    panel nobody announced is an unknown window, which ends the run after 1 s."""
+
+    def __init__(self, progress: _Progress,
+                 panel_seen: Callable[[tuple[int, int, int, int], int], None] | None) -> None:
+        self._progress = progress
+        self._panel_seen = panel_seen
+        self._reported: tuple[int, int, int, int] | None = None
+
+    def box(self, t_ns: int, box: tuple[int, int, int, int]) -> None:
+        """`box` was seen in the picture taken at `t_ns`."""
+        if self._progress.t_panel_first_ns is None:
+            self._progress.t_panel_first_ns = t_ns
+        if self._panel_seen is None:
+            return
+        if self._reported is not None and _iou(box, self._reported) >= PANEL_MOVED_IOU:
+            return
+        self._reported = box
+        self._panel_seen(box, t_ns + round(PANEL_EXPECT_S * _NS_PER_S))
 
 
 def _retry(spin_name: str, read: tuple[str, ...] | None, directions: Sequence[Arrow],
@@ -241,8 +324,10 @@ def _retry(spin_name: str, read: tuple[str, ...] | None, directions: Sequence[Ar
 
 
 def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, b: ArrowDetector, clock: Clock,
-                    stop: threading.Event, params: RuneParams) -> tuple[PanelRead, tuple[int, int]] | AttemptResult:
-    """C16 step 3: read frames until a panel with four arrows shows or `panel_wait_s` has passed since Space.
+                    stop: threading.Event, params: RuneParams, report: _PanelReport
+                    ) -> tuple[PanelRead, tuple[int, int]] | AttemptResult:
+    """C16 step 3: read frames until a panel with four arrows shows or `panel_wait_s` has passed since the interact
+    key; `report` hears of each box before its arrows are read.
 
     Returns the read and the (width, height) of its frame, or the attempt's end."""
     assert progress.t_space_ns is not None  # step 2 set it
@@ -258,7 +343,7 @@ def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, 
             clock.sleep(params.panel_poll_s)
             continue
         frame, t_ns = grabbed.unwrap()
-        read = read_panel(frame, t_ns, a, b)
+        read = read_panel(frame, t_ns, a, b, partial(report.box, t_ns))
         if is_successful(read):
             panel = read.unwrap()
             progress.read, progress.panel_xyxy, progress.t_panel_ns = _names(panel.arrows), panel.panel_xyxy, t_ns
@@ -389,3 +474,78 @@ def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDete
         return window.end(AttemptOutcome.FAILED, "rune still shown, panel gone", panel_gone=True,
                           panel_frame=panel_frame)
     return window.end(AttemptOutcome.UNKNOWN, "panel still shown", panel_gone=False, panel_frame=panel_frame)
+
+
+# ---- The new judging (DES-B5a 2.5, U6a): the two parts of it that walk nowhere. The trip joins them from U6b on ----
+
+@dataclass(frozen=True)
+class WindowRead:
+    """What `wait_outcome` saw after the arrow keys; it judges nothing."""
+
+    minimaps: tuple[tuple[np.ndarray, int], ...]  # each new RGB minimap picture of the window, a copy, with its clock stamp
+    panel_frame: tuple[np.ndarray, int] | None  # the BGR full frame taken when the window was over, with its stamp; None:
+    #   the grab failed, or a stop came
+    stopped: bool  # a stop ended the window
+
+
+@dataclass(frozen=True)
+class Look:
+    """One new minimap picture, taken after she stepped clear of the rune."""
+
+    t_ns: int
+    dot: tuple[int, int] | None  # the centre of her dot, minimap px, as `CharacterLocator` gives it (not the walker's
+    #   point 3 px below it); None: not found
+    icon: bool  # a rune icon was matched within `outcome_spot_px` of the rune
+
+
+def wait_outcome(shared, frames: FrameSource, t_keys_done_ns: int, clock: Clock, stop: threading.Event,
+                 params: RuneParams) -> WindowRead:
+    """Lets the game show what the arrow keys did: keeps every new minimap picture until `outcome_window_s` after
+    `t_keys_done_ns`, then takes one full frame. It judges nothing, because she still stands on the icon and hides it,
+    whether the answer was right or not. `shared` as in `read_outcome`, and a new picture by the same rule (a frame
+    object not taken before), so the first one may be older than the keys. Never raises."""
+    minimaps: list[tuple[np.ndarray, int]] = []
+    end_ns = t_keys_done_ns + round(params.outcome_window_s * _NS_PER_S)
+    last_frame = None  # a reference, not an id() (as in read_outcome)
+    while clock.now_ns() <= end_ns and not stop.is_set():
+        with shared.minimap_frame_lock:
+            frame = shared.minimap_frame
+            if frame is not None and frame is not last_frame:
+                minimaps.append((frame.copy(), clock.now_ns()))
+                last_frame = frame
+        clock.sleep(params.outcome_poll_s)
+    if stop.is_set():
+        return WindowRead(tuple(minimaps), None, stopped=True)
+    return WindowRead(tuple(minimaps), frames.full_frame().value_or(None), stopped=False)
+
+
+def judge_look(looks: Sequence[Look], rune_pos: tuple[int, int], params: RuneParams) -> tuple[AttemptOutcome, str]:
+    """Is the rune at `rune_pos` (its icon's centre, minimap px) still there? The outcome and its text, from the pictures
+    since she stood clear of it, in time order. Pure, so a saved case replays to the same answer.
+
+    - The icon seen on one picture: `FAILED`, wherever her dot is. A solved rune's icon is long gone by now.
+    - Not seen for `clear_look_s` on at least `gone_frames` pictures in a row: `SOLVED`. A picture counts for this only
+      with her dot at least `clear_px` from the rune, on x or on y (the watch's rule, `RuneWatch._hidden`): nearer, or
+      with no dot found, it says nothing, and the time starts again at the next one that counts.
+    - Neither within `look_limit_s` of the first picture: `UNKNOWN`. So `UNKNOWN` on the pictures so far means "take
+      another one" until that time has passed, which only the caller's clock can tell when no new picture comes."""
+    limit_ns = round(params.look_limit_s * _NS_PER_S)
+    clear_ns = round(params.clear_look_s * _NS_PER_S)
+    absent = 0  # the pictures in a row that count and show no icon, and the time of the first of them
+    since_ns = 0
+    for look in looks:
+        if look.t_ns - looks[0].t_ns > limit_ns:
+            break
+        if look.icon:
+            return AttemptOutcome.FAILED, "rune still shown"
+        if look.dot is None or (abs(look.dot[0] - rune_pos[0]) < params.clear_px
+                                and abs(look.dot[1] - rune_pos[1]) < params.clear_px):
+            absent = 0
+            continue
+        if absent == 0:
+            since_ns = look.t_ns
+        absent += 1
+        away_ns = look.t_ns - since_ns
+        if absent >= params.gone_frames and away_ns >= clear_ns:
+            return AttemptOutcome.SOLVED, f"rune absent on {absent} pictures in {away_ns / _NS_PER_S:.1f} s"
+    return AttemptOutcome.UNKNOWN, "no clear look at the rune"

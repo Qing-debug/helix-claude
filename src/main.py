@@ -5,6 +5,7 @@ from src.vision.vision import capture_with_restarts #using to V2; the capture lo
 from src.gui.gui import MapleGUI
 from src.controller.controller import Controller
 from src.route import runtime
+from src.screen.types import SCREEN_PERIOD_S, ScreenFrame
 from src.vision.minimap_follow import SEARCH_LINES
 
 
@@ -14,6 +15,10 @@ class SharedInfo:
         self.minimap_frame = None #note: numpy array storing data in RGB format (vision converts BGR to RGB before storing it, `LostTracker.publish`, src/vision/minimap_follow.py).
         self.minimap_frame_ns = None #note: stamp of minimap_frame, time.perf_counter_ns() when Windows handed the picture over (QB283 2d). Written with minimap_frame under minimap_frame_lock, by LostTracker.publish only; None until the first picture.
         self.minimap_frame_new = threading.Condition(self.minimap_frame_lock) #note: notified by LostTracker.publish after every new minimap_frame, with minimap_frame_lock held (QB283 2a); the position source waits on it for the next picture. It shares minimap_frame_lock, so every `with minimap_frame_lock:` reader is unchanged.
+        self.screen_lock = threading.Lock() #note: guards screen alone. Never take it while holding minimap_frame_lock, nor the other way round, and hold it only to read the reference (DES-B1a 2.1).
+        self.screen: ScreenFrame | None = None #note: the newest picture of the whole monitor (BGR), its stamp and the minimap's place in it. Written by LostTracker.publish_screen only (the capture thread); nobody writes into its array. None before the first one and while screen_period_s is None. In memory only: it can show other windows.
+        self.screen_new = threading.Condition(self.screen_lock) #note: notified after every new screen.
+        self.screen_period_s = SCREEN_PERIOD_S #note: seconds between two of them, None = off. Whoever needs them sets it (a farm run, record_game); the capture reads it every turn.
         self.minimap_lost = False #note: True while the capture has lost a minimap it had found (VIS162-FIX). Written with minimap_frame under minimap_frame_lock, by the vision thread only; minimap_frame keeps its last picture meanwhile, so the walker reads "no new frame".
         self.capture_down = None #note: None while the screen capture works; else the error text ("<ErrorType>: <message>") of the break that stopped it, until it delivers a picture again (CAPRST241, H156). Written under minimap_frame_lock by LostTracker only (src/vision/minimap_follow.py); readers use getattr(..., None).
         self.capture_gave_up = False #note: True once the capture's restarts ran out (4 tries, src/vision/capture_restart.py); never cleared, the capture thread has ended. Same writer and lock; readers use getattr(..., False).

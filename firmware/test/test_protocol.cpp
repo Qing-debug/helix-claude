@@ -153,13 +153,16 @@ static void check_command(const std::string& name, const std::vector<uint8_t>& b
     const Json& steps = ex.at("steps");
     CHECK(c.n == num(ex, "n") && (size_t)c.n == steps.arr.size(), "%s: n %u, want %lld", name.c_str(), c.n,
           num(ex, "n"));
+    const Json& reports = ex.at("reports");   // the HID report after each step, as the board sends it
+    CHECK(reports.arr.size() == steps.arr.size(), "%s: vector reports != steps", name.c_str());
+    if (reports.arr.size() != steps.arr.size()) return;
     uint32_t t = 0;
     for (size_t k = 0; k < steps.arr.size() && k < (size_t)c.n; ++k) {
         t += (uint32_t)steps.arr[k].arr[0].num * 100u;  // delta is in 100 us units; Step.t_us is absolute
-        uint8_t mask = (uint8_t)steps.arr[k].arr[1].num;
+        const std::string got = to_hex(c.steps[k].report, sizeof c.steps[k].report);
         CHECK(c.steps[k].t_us == t, "%s: step %zu t_us %u, want %u", name.c_str(), k, c.steps[k].t_us, t);
-        CHECK(c.steps[k].mask == mask, "%s: step %zu mask 0x%02x, want 0x%02x", name.c_str(), k, c.steps[k].mask,
-              mask);
+        CHECK(got == reports.arr[k].str, "%s: step %zu report %s, want %s", name.c_str(), k, got.c_str(),
+              reports.arr[k].str.c_str());
     }
 }
 
@@ -201,30 +204,36 @@ static void check_notification(const std::string& name, const std::vector<uint8_
     CHECK(out[len] == 0xEE, "%s: encoder wrote past its returned length", name.c_str());
 }
 
-// ---- C2 table: proto::mask_to_report ----
-static void check_mask_to_report() {
-    struct Case { uint8_t mask; uint8_t report[8]; };
+// ---- apply_event refuses an event at once and changes nothing. Checked one by one, because a parser that let such an
+// event pass would refuse most whole schedules too, only later (a key left down, or its up refused). ----
+static void check_refused_events() {
+    struct Case { const char* what; uint8_t report[8]; uint8_t event; };
     const Case cases[] = {
-        {0x00, {0x00, 0, 0, 0, 0, 0, 0, 0}},
-        {0x01, {0x00, 0, 0x50, 0, 0, 0, 0, 0}},  // LEFT
-        {0x02, {0x00, 0, 0x4F, 0, 0, 0, 0, 0}},  // RIGHT
-        {0x04, {0x00, 0, 0x52, 0, 0, 0, 0, 0}},  // UP
-        {0x08, {0x00, 0, 0x51, 0, 0, 0, 0, 0}},  // DOWN
-        {0x10, {0x00, 0, 0x08, 0, 0, 0, 0, 0}},  // E
-        {0x20, {0x04, 0, 0, 0, 0, 0, 0, 0}},     // ALT -> modifiers (left Alt)
-        {0x40, {0x00, 0, 0x2C, 0, 0, 0, 0, 0}},  // SPACE
-        {0x11, {0x00, 0, 0x50, 0x08, 0, 0, 0, 0}},        // LEFT|E (teleport chord)
-        {0x28, {0x04, 0, 0x51, 0, 0, 0, 0, 0}},           // DOWN|ALT (drop chord)
-        {0x50, {0x00, 0, 0x08, 0x2C, 0, 0, 0, 0}},        // E|SPACE in mask-bit order
-        {0x7F, {0x04, 0, 0x50, 0x4F, 0x52, 0x51, 0x08, 0x2C}},  // every key
+        {"a seventh key", {0x01, 0, 4, 5, 6, 7, 8, 9}, 0x80 | 10},
+        {"the up of a key that is up, six others down", {0x01, 0, 4, 5, 6, 7, 8, 9}, 10},
+        {"the down of a key that is down", {0x04, 0, 0x50, 8, 0, 0, 0, 0}, 0x80 | 8},
+        {"the up of a key that is up", {0x04, 0, 0x50, 0, 0, 0, 0, 0}, 8},
+        {"the down of a modifier that is down", {0x04, 0, 0x50, 0, 0, 0, 0, 0}, 0x80 | 0x7A},
+        {"the up of a modifier that is up", {0x04, 0, 0x50, 0, 0, 0, 0, 0}, 0x78},
+        {"code 0", {0, 0, 0x50, 0, 0, 0, 0, 0}, 0x80},
     };
     for (const Case& cs : cases) {
         uint8_t r[8];
-        std::memset(r, 0xEE, sizeof r);
-        proto::mask_to_report(cs.mask, r);
-        std::string got = to_hex(r, 8), want = to_hex(cs.report, 8);
-        CHECK(got == want, "mask_to_report(0x%02x) = %s, want %s", cs.mask, got.c_str(), want.c_str());
+        std::memcpy(r, cs.report, sizeof r);
+        const bool passed = proto::apply_event(r, cs.event);
+        CHECK(!passed && std::memcmp(r, cs.report, sizeof r) == 0, "%s: apply_event %s, report %s", cs.what,
+              passed ? "passed it" : "refused it", to_hex(r, sizeof r).c_str());
     }
+}
+
+// ---- identity::pnp_id ----
+static void check_pnp_id() {
+    uint8_t id[8];
+    std::memset(id, 0xEE, sizeof id);
+    identity::pnp_id(id);
+    const std::string got = to_hex(id, 7);   // source, then vendor, product, version, each u16 little-endian
+    CHECK(got == "01e50200000002", "pnp_id = %s, want 01e50200000002", got.c_str());
+    CHECK(id[7] == 0xEE, "pnp_id wrote past its 7 bytes");
 }
 
 static std::string default_vectors_path() {
@@ -254,7 +263,8 @@ int main(int argc, char** argv) {
         else if (ex.has("op") || ex.has("reject")) { check_command(name, bytes, ex); ++commands; }
         else CHECK(false, "%s: expect has neither kind, op nor reject", name.c_str());
     }
-    check_mask_to_report();
+    check_refused_events();
+    check_pnp_id();
 
     std::printf("%d command vectors, %d notification vectors, %d pc_only skipped, %d checks\n", commands,
                 notifications, skipped, g_checks);

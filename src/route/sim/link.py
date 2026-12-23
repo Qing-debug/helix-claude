@@ -1,32 +1,53 @@
 """Simulated link, clock and position source (plan task B10, contract C11).
 
 `SimLink` duck-types `BleLink` for a real `InputLayer` (DC7): it decodes each key schedule into one `SimWorld` move
-and advances a virtual `SimClock` by the link latency plus the schedule's total. `SimPositionSource` reads the
-world's position at the clock's time, rounded to minimap pixels, and misses with a set probability. It draws the dot's
-centre, `SimParams.dot_above_foot_px` above the foot the world tracks, and reports it through `position.foot_from_dot`,
-as the live source does (OFFP141): with the default offset of `position.DOT_TO_FOOT_PX` the read is the rounded foot.
-`SimLink` decodes Alt with one of Left/Right, the arrow down first, as `SimWorld.jump_off` (the way off a rope, H88).
+(or none) and advances a virtual `SimClock` by the link latency plus the schedule's total. `SimPositionSource` reads
+the world's position at the clock's time, rounded to minimap pixels, and misses with a set probability. It draws the
+dot's centre, `SimParams.dot_above_foot_px` above the foot the world tracks, and reports it through
+`position.foot_from_dot`, as the live source does (OFFP141): with the default offset of `position.DOT_TO_FOOT_PX` the
+read is the rounded foot.
+
+The decoding is by presses, the keys in the order they go down (B4 spec 2.9). J, T and U are `keys.jump`,
+`keys.teleport` and `keys.up` of the class; an entry that is None matches nothing. `SimLink` must get the same
+`MoveKeys` as the `InputLayer` in front of it.
+- one arrow: `walk`;
+- one arrow, T while the arrow is down: `teleport`;
+- Down, J while Down is down: `drop`;
+- Left or Right, J while it is down: `jump_off` (the way off a rope, H88);
+- J alone: nothing, a jump on the spot lands where it started;
+- anything else with J, T or U in it: `UnknownMove`, so that a new move (the air jump) is never read as an old one;
+- anything else without them (a cast, a potion, a rune's arrows): nothing, then `on_other(keys, t_end_ns)` if given.
 
 Where the plan is silent: a play that fails from `fail_next` advances no time and uses no seq; `play` and
 `release_all` share one seq counter (as `BleLink` does); a read draws one `rng.random()` every call, even with
 `miss_p = 0`; a read rounds with Python's `round()`, so a half goes to the even integer (42.5 reads as 42), and
 subtracts the dot offset after rounding, so that adding it back gives exactly the plain rounded y; two keys
-that go down at the same tick are ordered by their step order, as the board applies them; a key never released counts
-as released at the schedule's end.
+that go down at the same tick are ordered by their step order, as the board applies them; a schedule `BleLink` does not
+send (`validate_schedule`) gets the same `Failure` here, and no time passes.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 
 import numpy as np
+from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.input.link import InputError, SendReport
-from src.input.protocol import Accepted, Done, DoneStatus, Key, Step
+from src.input.protocol import (
+    MAX_STEP_DELTA, MAX_STEPS, MAX_TOTAL_DELTA, Accepted, Done, DoneStatus, Key, MoveKeys, Step, key_name, transitions,
+    validate_schedule,
+)
 from src.route.position import foot_from_dot
 from src.route.sim.world import SimParams, SimWorld
 
 _ARROWS = frozenset({Key.LEFT, Key.RIGHT, Key.UP, Key.DOWN})
 _NS_PER_100US = 100_000
+
+
+class UnknownMove(Exception):
+    """A schedule with a move key of the class in a shape the simulator has no move for. It is raised, not returned: a
+    `Failure` would look like a link fault and the walker would try again."""
 
 
 class SimClock:
@@ -47,31 +68,41 @@ class SimClock:
         self._now_ns += int(ns)
 
 
-def _key_times(steps: Sequence[Step]) -> tuple[dict[Key, tuple[int, int]], dict[Key, int], int]:
-    """Each key's first down as (100 us tick from the schedule's start, step index), its last up, and the total."""
-    first_down: dict[Key, tuple[int, int]] = {}
-    last_up: dict[Key, int] = {}
-    t, prev = 0, 0
-    for index, step in enumerate(steps):
-        t += step.delta_100us
-        mask = int(step.mask)
-        for key in Key:
-            bit = int(key)
-            if mask & bit and not prev & bit:
-                first_down.setdefault(key, (t, index))
-            elif prev & bit and not mask & bit:
-                last_up[key] = t
-        prev = mask
-    return first_down, last_up, t
+@dataclass(frozen=True)
+class _Press:
+    """One press of one key. `down_at` and `up_at` number the schedule's key changes (one per step), so that they order
+    two changes at one tick."""
+    key: Key
+    down_100us: int
+    down_at: int
+    up_100us: int
+    up_at: int
+
+
+def _presses(steps: Sequence[Step]) -> list[_Press]:
+    """The presses of a valid schedule, in the order their keys go down."""
+    presses: list[_Press] = []
+    held: dict[Key, int] = {}  # key -> index of its press that is not lifted yet
+    for at, (t, key, is_down) in enumerate(transitions(steps)):
+        if is_down:
+            held[key] = len(presses)
+            presses.append(_Press(key, t, at, t, at))  # its up is filled in below
+        else:
+            index = held.pop(key)
+            presses[index] = replace(presses[index], up_100us=t, up_at=at)
+    return presses
 
 
 class SimLink:
     """Satisfies the `Link` protocol in `src/input/input_layer.py` (`play` / `release_all`) for `InputLayer` (G16)."""
 
-    def __init__(self, world: SimWorld, clock: SimClock, params: SimParams) -> None:
+    def __init__(self, world: SimWorld, clock: SimClock, params: SimParams, keys: MoveKeys = MoveKeys(),
+                 on_other: Callable[[tuple[Key, ...], int], None] | None = None) -> None:
         self.world = world
         self.clock = clock
         self.params = params
+        self.keys = keys
+        self.on_other = on_other  # keys in press order, the schedule's end on the simulator's clock
         self.fail_next: list[InputError] = []  # tests push errors; play pops one and fails without moving
         self.plays = 0                          # every play call, failed ones included
         self._seq = 0
@@ -84,42 +115,48 @@ class SimLink:
         self.plays += 1
         if self.fail_next:
             return Failure(self.fail_next.pop(0))
+        deltas = [step.delta_100us for step in steps]  # `BleLink._play`'s two checks, in its order
+        if len(steps) > MAX_STEPS or sum(deltas) > MAX_TOTAL_DELTA or any(d > MAX_STEP_DELTA for d in deltas):
+            return Failure(InputError.TOO_LONG)
+        if not is_successful(validate_schedule(steps)):
+            return Failure(InputError.REJECTED)
         seq = self._next_seq()
         sent_ns = self.clock.now_ns()
         self.clock.advance(round(self.params.link_latency_s * 1e9))
         written_ns = self.clock.now_ns()
-        first_down, last_up, total_100us = _key_times(steps)
-        self.clock.advance(total_100us * _NS_PER_100US)
+        self.clock.advance(sum(deltas) * _NS_PER_100US)
         t_end = self.clock.now_ns()
-        self._apply(first_down, last_up, total_100us, t_end)
+        self._apply(_presses(steps), t_end)
         return Success(SendReport(seq, sent_ns, written_ns, written_ns, t_end, Accepted(seq, 0),
                                   Done(seq, DoneStatus.OK, None, 0, 0, ())))
 
-    def _apply(self, first_down: dict[Key, tuple[int, int]], last_up: dict[Key, int], total_100us: int,
-               t_end: int) -> None:
-        """Decode the keys pressed into one world move."""
-        pressed = set(first_down)
-        arrows = pressed & _ARROWS
-        others = pressed - _ARROWS
-        if len(arrows) == 1 and others == {Key.E}:
-            (arrow,) = arrows
-            if first_down[arrow] < first_down[Key.E]:
+    def _apply(self, presses: list[_Press], t_end: int) -> None:
+        """Decode the presses into one world move; the rows of the module's docstring, in its order."""
+        pressed = tuple(press.key for press in presses)
+        jump, teleport = self.keys.jump, self.keys.teleport
+        if len(presses) == 1 and pressed[0] in _ARROWS:
+            (only,) = presses
+            self.world.walk(only.key, (only.up_100us - only.down_100us) / 10, t_end)
+            return
+        if len(presses) == 2 and pressed[0] in _ARROWS and presses[1].down_at < presses[0].up_at:
+            arrow, second = pressed  # the second key went down inside the arrow's press
+            if second == teleport:
                 self.world.teleport(arrow, t_end)
                 return
-        elif pressed == {Key.DOWN, Key.ALT} and first_down[Key.DOWN] < first_down[Key.ALT]:
-            self.world.drop(t_end)
-            return
-        elif len(arrows) == 1 and others == {Key.ALT} and arrows <= {Key.LEFT, Key.RIGHT}:
-            (arrow,) = arrows
-            if first_down[arrow] < first_down[Key.ALT]:
+            if second == jump and arrow == Key.DOWN:
+                self.world.drop(t_end)
+                return
+            if second == jump and arrow in (Key.LEFT, Key.RIGHT):
                 self.world.jump_off(arrow, t_end)
                 return
-        elif len(arrows) == 1 and not others:
-            (arrow,) = arrows
-            held_ms = (last_up.get(arrow, total_100us) - first_down[arrow][0]) / 10
-            self.world.walk(arrow, held_ms, t_end)
+        if pressed == (jump,):
+            self.world.nothing(t_end)
             return
+        if {jump, teleport, self.keys.up} & set(pressed):
+            raise UnknownMove("no simulated move for the keys " + ", ".join(map(key_name, pressed)))
         self.world.nothing(t_end)
+        if self.on_other is not None:
+            self.on_other(pressed, t_end)
 
     def release_all(self) -> Result[SendReport, InputError]:
         seq = self._next_seq()

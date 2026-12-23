@@ -360,10 +360,16 @@ def test_4b_cut_replaces_only_with_replace_and_writes_nothing_otherwise(tmp_path
     assert run([*CUT, "--replace"], repo_root=tmp_path) == 0 and _tree(out) == before
 
 
+def test_5a_cut_takes_boxes_on_two_maps(tmp_path):
+    """Only two maps show the rune's icon uncovered (DES-B5a 2.3), so two are enough."""
+    _icon_set(tmp_path, maps=["A", "A", "A", "B", "B"])
+    assert run(CUT, repo_root=tmp_path) == 0
+
+
 def test_5_cut_refuses_each_bad_set_and_writes_nothing(tmp_path, capsys):
     cases = {
         "4 boxes": (dict(boxes=_boxes(only=[0, 1, 2, 3])), "at least 5 boxes"),
-        "5 boxes on 2 maps": (dict(maps=["A", "A", "A", "B", "B"]), "3 maps"),
+        "5 boxes on 1 map": (dict(maps=["A", "A", "A", "A", "A"]), "2 maps"),
         "two box sizes": (dict(boxes=_boxes(sizes={3: (9, 10)})), "one size"),
         "a box outside its crop": (dict(boxes=_boxes(offsets={1: (40, 0)})), "outside"),
         "cuts that do not agree": (dict(boxes={f"{i:05d}": [2, 2, 11, 11] for i in range(5)}), "do not agree"),

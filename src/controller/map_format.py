@@ -36,6 +36,13 @@ BLUE_NODE = "blue_node"      # a rotation stop, in file order
 ORANGE_NODE = "orange_node"  # an intermediary
 NODETYPES = frozenset({BLUE_NODE, ORANGE_NODE})
 
+# How maps are drawn, so the same for every character class: two level nodes at most this far apart are one floor, and
+# a character this far past a platform's last node is still on it.
+WALK_LINK_PX = 19
+# The path graph looks at least this far up and down for every class, because a drop needs no reach. Whether the class
+# can make a link is decided where it is priced (`route_graph._edge_cost`, `down_options`).
+VERTICAL_LINK_PX = 23
+
 TRUE = "TRUE"
 FALSE = "FALSE"
 BOOL_CELLS = (TRUE, FALSE)

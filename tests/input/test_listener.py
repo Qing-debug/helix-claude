@@ -34,7 +34,8 @@ VK_LCONTROL, VK_F10 = 0xA2, 0x79
 
 def test_vk_table_matches_c2():
     # Values from C2, confirmed against learn.microsoft.com virtual-key-codes (2026-10-22).
-    assert VK_BY_KEY == {
+    # The bot's first seven keys; test_vk_codes.py pins the whole table.
+    old = {
         Key.LEFT: VK_LEFT,
         Key.RIGHT: VK_RIGHT,
         Key.UP: VK_UP,
@@ -43,6 +44,7 @@ def test_vk_table_matches_c2():
         Key.ALT: VK_LMENU,
         Key.SPACE: VK_SPACE,
     }
+    assert {k: VK_BY_KEY[k] for k in old} == old
     assert BOT_VKS == frozenset({VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_E, VK_LMENU, VK_SPACE})
 
 

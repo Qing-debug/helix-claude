@@ -1,0 +1,450 @@
+"""The farm file of a map (DES-B8 §2.1): `<map stem>.<class_key>.farm.json` beside the map CSV, saying what is done at
+each stop (the map's blue nodes, in the order of the CSV) for one class. Types, reader, writer, the default plan and the
+map's hash.
+
+Format, version 1: `{"format": "helix-farm", "version": 1, "map_csv", "map_sha256", "minimap_size", "class_key",
+"stops": [{"index", "pos", "attacks", "face", "place", "spawn_points", "move_attack"}], "safe_spot", "portals",
+"game_px_per_minimap_px"}`. `safe_spot`, `game_px_per_minimap_px` and `face` may be absent and then mean null; every
+other key is required, and an unknown one or one written twice is refused, so that a typing error is not ignored.
+Positions are minimap pixels. Stops are counted from 0 in the file and from 1 in every sentence for the user.
+
+Every refusal is one message that names the file and says how to fix it. `load_farm_file` is for a run: it also checks
+that the map CSV beside the file is the one the plan was made for and that the plan's stops are the map's blue nodes.
+`read_farm_file` checks the file alone and is for `restamp`'s callers only."""
+import hashlib
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from itertools import zip_longest
+from pathlib import Path
+from typing import Any, Literal, TypeGuard
+
+from returns.pipeline import is_successful
+from returns.result import Failure, Result, Success
+
+from src.controller.node import Node
+
+FORMAT = "helix-farm"
+VERSION = 1
+FARM_SUFFIX = ".farm.json"
+BLUE_NODE = "blue_node"   # map_format.BLUE_NODE: src/farm may import only src.controller.node (a test compares them)
+MAX_LISTED_PROBLEMS = 20  # map_format.MAX_LISTED_PROBLEMS, for the same reason
+MAX_SHOWN_VALUE = 60      # characters of a bad value in a message
+MAX_ATTACKS = 20          # attacks at one stop [first value]
+DEFAULT_ATTACKS = 2       # of a default plan [first value]
+
+
+@dataclass(frozen=True)
+class StopPlan:
+    index: int                              # place in the rotation, from 0, in the order of the map CSV
+    pos: tuple[int, int]                    # equals the blue node there
+    attacks: int                            # attacks at this stop, 0 = none
+    face: Literal["left", "right"] | None   # turn there before the first attack; None = as she arrives
+    place: tuple[str, ...]                  # skill ids that are cast only at this stop
+    spawn_points: int                       # monsters' spawn points in reach
+    move_attack: float                      # 0 to 1: chance of an attack before each move on the way TO this stop
+
+
+@dataclass(frozen=True)
+class FarmPlan:
+    map_csv: str                            # the map's file name, beside the farm file
+    map_sha256: str                         # csv_sha256 of that file
+    minimap_size: tuple[int, int]
+    class_key: str                          # the class it was made for
+    stops: tuple[StopPlan, ...]             # one per blue node
+    safe_spot: tuple[int, int] | None       # a node of the map
+    portals: tuple[tuple[int, int], ...]
+    game_px_per_minimap_px: float | None    # None = not measured
+
+    def stop_for(self, lap: int, leg: int) -> StopPlan:
+        """The stop a leg walks TO. Lap 0 is the walk to the first stop; leg i of a later lap ends at stop i + 1."""
+        return self.stops[0 if lap == 0 else (leg + 1) % len(self.stops)]
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One reason why a plan may not be run: `where` names the place, `text` is a sentence for the user."""
+    where: str
+    text: str
+
+
+def farm_path_for(map_csv: Path, class_key: str) -> Path:
+    return map_csv.with_name(f"{map_csv.stem}.{class_key}{FARM_SUFFIX}")
+
+
+def csv_sha256(path: Path) -> str:
+    """SHA-256 of the file with CRLF read as LF, so that a changed line ending is no change of the map. Raises OSError."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]:
+    """The file alone, without the map: it can be read and decoded, it is for this class and every entry is in range."""
+    name = _name_parts(path.name)
+    remake = _command("farm", path.parent / f"{name[0] if name else '<map>'}.csv", class_key)
+    repair = f"correct it in a text editor, or move it away and make a new one with {remake}"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return Failure(f"{path}: no farm file for this map and class.\nHow to fix it: make one with {remake}.")
+    except OSError as error:
+        return _refused(path, [f"it could not be read: {_reason(error)}"],
+                        "make the file readable (permissions, or a program holding it open)")
+    damaged = "the file is damaged or half written: it cannot be read as a farm file"
+    try:
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_each_key_once)
+    except json.JSONDecodeError as error:
+        return _refused(path, [f"{damaged} (line {error.lineno}, column {error.colno}: {error.msg})"], repair)
+    except _KeyTwice as error:
+        return _refused(path, [f'the key "{error}" is written twice'], repair)
+    except (ValueError, RecursionError):
+        return _refused(path, [damaged], repair)
+    if not isinstance(data, dict) or data.get("format") != FORMAT:
+        return _refused(path, ["the file is not a farm file"], repair)
+    version = data.get("version")
+    if not _is_whole(version) or version < 1:
+        return _refused(path, [f'"version" must be the whole number {VERSION}'], repair)
+    if version > VERSION:
+        return _refused(path, [f"version {version} is newer than this Helix"],
+                        f"update Helix, which reads farm files of version {VERSION}")
+
+    made_for = data.get("class_key")
+    other_class = f"use the farm file of this class, or make one with {remake}"
+    if isinstance(made_for, str) and made_for and made_for != class_key:
+        return _refused(path, [f"made for {made_for}, but the profile is a {class_key}"], other_class)
+    if name is None:
+        return _refused(path, [f"its name must be <map>.<class>{FARM_SUFFIX}"], other_class)
+    stem, named_for = name
+    if named_for != class_key:
+        return _refused(path, [f"its name says it is for {named_for}, but the profile is a {class_key}"], other_class)
+
+    problems: list[str] = []
+    plan = _plan_of(data, problems)
+    if plan is None:
+        return _refused(path, problems, repair)
+    # load_farm_file hashes the CSV the file names, so a farm file under another map's name would vouch for that one
+    if os.path.normcase(Path(plan.map_csv).stem) != os.path.normcase(stem):
+        return _refused(path, [f"it says it belongs to {plan.map_csv}, but its name says {stem}.csv"], repair)
+    return Success(plan)
+
+
+def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str) -> Result[FarmPlan, str]:
+    """`read_farm_file`, then the two checks against the map: the CSV beside the farm file is the one the plan was made
+    for, and the plan's stops are the blue nodes of `node_map` (the map as loaded), in its order."""
+    read = read_farm_file(path, class_key)
+    if not is_successful(read):
+        return read
+    plan = read.unwrap()
+    map_csv = path.parent / plan.map_csv
+    remake = _command("farm", map_csv, class_key)
+    try:
+        sha = csv_sha256(map_csv)
+    except (OSError, ValueError) as error:
+        return _refused(path, [f"its map file {plan.map_csv} could not be read: {_reason(error)}"],
+                        f"put the map file into the folder of the farm file, or make a new farm file with {remake}")
+    if sha != plan.map_sha256:
+        return _refused(path, [f"the map file {plan.map_csv} has changed since this farm file was made"],
+                        f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was moved, "
+                        f"added or removed, else make the file again with {remake}")
+    differences = _stop_differences(plan.stops, node_map)
+    if differences:
+        return _refused(path, differences, f"make the farm file again with {remake}")
+    return Success(plan)
+
+
+def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]:
+    """Writes the file to `path.with_suffix(".tmp")` and replaces `path` with it, so a failed write leaves the old file.
+    A plan with a value the reader refuses is not written. The new bytes are forced to the disk before the replace, else
+    a power cut just after a save can leave the new name with no bytes."""
+    data = {"format": FORMAT, "version": VERSION, **asdict(plan)}
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    problems: list[str] = []
+    if _plan_of(json.loads(text), problems) is None:
+        return _refused(path, problems, "nothing was written; correct these values and save again")
+    own_name = farm_path_for(path.with_name(plan.map_csv), plan.class_key).name
+    if os.path.normcase(path.name) != os.path.normcase(own_name):
+        return _refused(path, [f"the plan is for {own_name}"], "nothing was written; save it under that name")
+    content = text.encode("utf-8")
+    tmp = path.with_suffix(".tmp")
+    try:
+        with open(tmp, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, path)
+    except OSError as error:
+        _remove_quietly(tmp)
+        return Failure(f"{path} could not be written: {_reason(error)}. Nothing was changed.\nHow to fix it: check that "
+                       "the folder exists, the disk has room and no program holds the file open, then save again.")
+    return Success(None)
+
+
+def restamp(plan: FarmPlan, node_map: Mapping[Hashable, Node], sha: str) -> Result[FarmPlan, str]:
+    """The plan with the hash of the changed map, when its stops are still the map's blue nodes; so a moved orange node
+    does not cost the farm points, and a moved stop does not silently keep them."""
+    differences = _stop_differences(plan.stops, node_map)
+    if differences:
+        remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
+        return _refused(f"The farm points of {plan.map_csv}", differences, f"make the farm file again with {remake}")
+    return Success(replace(plan, map_sha256=sha))
+
+
+def default_plan(map_csv: str, sha: str, size: tuple[int, int], class_key: str, stops: Sequence[tuple[int, int]],
+                 spawn_points: Sequence[int] | None = None,
+                 portals: Sequence[tuple[int, int]] = ()) -> FarmPlan:
+    """A first plan for a map: two attacks at every stop, nothing placed and nothing measured. `spawn_points` has one
+    number per stop (ValueError otherwise); None means 1 each."""
+    counts = [1] * len(stops) if spawn_points is None else spawn_points
+    return FarmPlan(
+        map_csv=map_csv, map_sha256=sha, minimap_size=size, class_key=class_key,
+        stops=tuple(StopPlan(index, (x, y), DEFAULT_ATTACKS, None, (), count, 0.0)
+                    for index, ((x, y), count) in enumerate(zip(stops, counts, strict=True))),
+        safe_spot=None, portals=tuple((x, y) for x, y in portals), game_px_per_minimap_px=None)
+
+
+# --- the checks of single values: each answers the value as the plan holds it, or raises ValueError ------------------
+# (with no message the caller says "<key> must be <rule>, not <value>")
+
+def _is_whole(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> TypeGuard[float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _file_name(value: object) -> str:
+    if (not isinstance(value, str) or value in ("", ".", "..") or "/" in value or "\\" in value
+            or Path(value).name != value):
+        raise ValueError
+    return value
+
+
+def _sha256(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-fA-F]{64}", value):
+        raise ValueError
+    return value.lower()
+
+
+def _class_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError
+    return value
+
+
+def _list(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise ValueError
+    return value
+
+
+def _point(value: object) -> tuple[int, int]:
+    if not isinstance(value, list) or len(value) != 2 or not _is_whole(value[0]) or not _is_whole(value[1]):
+        raise ValueError
+    return (value[0], value[1])
+
+
+def _optional_point(value: object) -> tuple[int, int] | None:
+    return None if value is None else _point(value)
+
+
+def _points(value: object) -> tuple[tuple[int, int], ...]:
+    return tuple(_point(item) for item in _list(value))
+
+
+def _size(value: object) -> tuple[int, int]:
+    width, height = _point(value)
+    if width <= 0 or height <= 0:
+        raise ValueError
+    return (width, height)
+
+
+def _scale(value: object) -> float | None:
+    if value is None:
+        return None
+    if not _is_number(value) or not 0 < value <= sys.float_info.max:   # no NaN, infinity or number past a float
+        raise ValueError
+    return float(value)
+
+
+def _whole_from_0(value: object) -> int:
+    if not _is_whole(value) or value < 0:
+        raise ValueError
+    return value
+
+
+def _attacks(value: object) -> int:
+    if not _is_whole(value) or not 0 <= value <= MAX_ATTACKS:
+        raise ValueError
+    return value
+
+
+def _chance(value: object) -> float:
+    if not _is_number(value) or not 0 <= value <= 1:
+        raise ValueError
+    return float(value)
+
+
+def _face(value: object) -> str | None:
+    if value not in (None, "left", "right"):
+        raise ValueError
+    return value
+
+
+def _skill_ids(value: object) -> tuple[str, ...]:
+    ids: list[str] = []
+    for item in _list(value):
+        if not isinstance(item, str) or not item:
+            raise ValueError
+        if item in ids:
+            raise ValueError(f'place names "{item}" twice')
+        ids.append(item)
+    return tuple(ids)
+
+
+class _KeyTwice(ValueError):
+    """An object of the file has one key twice; json.loads alone keeps the last one and says nothing."""
+
+
+def _each_key_once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data: dict[str, object] = {}
+    for key, value in pairs:
+        if key in data:
+            raise _KeyTwice(key)
+        data[key] = value
+    return data
+
+
+def _shown(value: object) -> str:
+    """A bad value as the file writes it, cut so that it does not fill the message."""
+    try:
+        text = json.dumps(value)
+    except RecursionError:   # a value nested some 10,000 deep
+        return "a value nested too deep"
+    return text if len(text) <= MAX_SHOWN_VALUE else text[:MAX_SHOWN_VALUE] + "..."
+
+
+# key: its check and the rule in words. The keys are the field names of FarmPlan and StopPlan.
+_Fields = Mapping[str, tuple[Callable[[object], object], str]]
+_FILE_FIELDS: _Fields = {
+    "map_csv": (_file_name, "a file name without a folder"),
+    "map_sha256": (_sha256, "the 64 letters and digits Helix wrote there"),
+    "minimap_size": (_size, "two whole numbers above 0, like [162, 82]"),
+    "class_key": (_class_name, "the name of a class"),
+    "stops": (_list, "a list of stops"),
+    "safe_spot": (_optional_point, "two whole numbers like [81, 40], or null"),
+    "portals": (_points, "a list of positions, like [[5, 19], [157, 46]]"),
+    "game_px_per_minimap_px": (_scale, "a number above 0, or null"),
+}
+_STOP_FIELDS: _Fields = {
+    "index": (_whole_from_0, "a whole number of 0 or more"),
+    "pos": (_point, "two whole numbers, like [81, 40]"),
+    "attacks": (_attacks, f"a whole number from 0 to {MAX_ATTACKS}"),
+    "face": (_face, '"left", "right" or null'),
+    "place": (_skill_ids, "a list of skill ids"),
+    "spawn_points": (_whole_from_0, "a whole number of 0 or more"),
+    "move_attack": (_chance, "a number from 0 to 1"),
+}
+
+
+def _read_fields(data: Mapping[str, object], fields: _Fields, optional: tuple[str, ...], where: str,
+                 problems: list[str], already_read: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The checked values of one object of the file; an absent optional key reads as None. Every unknown, missing or
+    bad key is appended to `problems` (and left out of the answer), with `where` in front."""
+    problems.extend(f'{where}unknown key "{key}"' for key in data if key not in fields and key not in already_read)
+    values: dict[str, Any] = {}
+    for key, (check, rule) in fields.items():
+        if key not in data:
+            if key in optional:
+                values[key] = None
+            else:
+                problems.append(f'{where}"{key}" is missing')
+            continue
+        try:
+            values[key] = check(data[key])
+        except ValueError as error:
+            problems.append(f"{where}{error}" if error.args
+                            else f"{where}{key} must be {rule}, not {_shown(data[key])}")
+    return values
+
+
+def _plan_of(data: Mapping[str, object], problems: list[str]) -> FarmPlan | None:
+    """The plan of a decoded file whose format and version are checked; None, with every reason in `problems`, when a key
+    or a value is not as the format says. For the reader and, before it writes, the writer."""
+    values = _read_fields(data, _FILE_FIELDS, ("safe_spot", "game_px_per_minimap_px"), "", problems,
+                          already_read=("format", "version"))
+    stops = [_read_stop(number, entry, problems) for number, entry in enumerate(values.get("stops", []), start=1)]
+    return None if problems else FarmPlan(**{**values, "stops": tuple(stops)})
+
+
+def _read_stop(number: int, entry: object, problems: list[str]) -> StopPlan | None:
+    if not isinstance(entry, dict):
+        problems.append(f"stop {number}: this entry of stops is not an object")
+        return None
+    try:
+        where = f"stop {number} at {_point(entry.get('pos'))}: "
+    except ValueError:
+        where = f"stop {number}: "
+    before = len(problems)
+    values = _read_fields(entry, _STOP_FIELDS, ("face",), where, problems)
+    return StopPlan(**values) if len(problems) == before else None
+
+
+# --- the stops against the map, and the messages --------------------------------------------------------------------
+
+def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Node]) -> list[str]:
+    """What differs between the plan's stops and the map's blue nodes, which in the order of `node_map` (the order of
+    the CSV) are the rotation."""
+    blue = [node.minimap_position for node in node_map.values() if node.nodetype == BLUE_NODE]
+    differences: list[str] = []
+    if len(stops) != len(blue):
+        differences.append(f"the farm file has {len(stops)} stops, the map has {len(blue)}")
+    for index, (stop, pos) in enumerate(zip_longest(stops, blue)):
+        if stop is None:
+            differences.append(f"stop {index + 1} at {pos} is only in the map")
+        elif pos is None:
+            differences.append(f"stop {index + 1} at {stop.pos} is only in the farm file")
+        else:
+            if stop.index != index:
+                differences.append(f"stop {index + 1} has index {stop.index}; in the file it must be {index}")
+            if stop.pos != pos:
+                differences.append(f"stop {index + 1} is {stop.pos} here and {pos} in the map")
+    return differences
+
+
+def _name_parts(file_name: str) -> tuple[str, str] | None:
+    """`<map stem>.<class_key>.farm.json` as (map stem, class_key); None for any other name."""
+    if not file_name.endswith(FARM_SUFFIX):
+        return None
+    stem, _, class_key = file_name.removesuffix(FARM_SUFFIX).rpartition(".")
+    return (stem, class_key) if stem and class_key else None
+
+
+def _command(action: str, map_csv: Path | str, class_key: str) -> str:
+    """The `tools/map_setup.py` command of a repair, ready to paste."""
+    path = str(map_csv)
+    if not re.fullmatch(r"[\w.:\\/~-]+", path):   # a space, (, &, ; and others split or end the command in PowerShell
+        path = f'"{path}"'
+    return f"python tools/map_setup.py {action} --map {path} --class {class_key}"
+
+
+def _refused(subject: object, problems: list[str], fix: str) -> Failure[str]:
+    shown = problems[:MAX_LISTED_PROBLEMS]
+    if len(problems) > len(shown):
+        shown = shown + [f"... and {len(problems) - len(shown)} more"]
+    lines = [f"{subject} cannot be used:"] + [f"  - {problem}" for problem in shown]
+    lines.append(f"How to fix it: {fix}.")
+    return Failure("\n".join(lines))
+
+
+def _reason(error: OSError | ValueError) -> str:
+    return getattr(error, "strerror", None) or str(error)
+
+
+def _remove_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass

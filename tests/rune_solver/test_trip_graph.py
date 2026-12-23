@@ -45,7 +45,7 @@ TERRAIN = FIXTURES / "ff2_terrain.json"
 
 # C15's synthetic rune icon centres (tests/rune_solver/test_trip_approach.py): floor, mid-left, top, mid-right, beyond
 # the floor's first node, over a node.
-RUNE_POSITIONS = ((90, 57), (52, 42), (95, 21), (110, 39), (34, 57), (65, 57))
+RUNE_POSITIONS = ((90, 56), (52, 41), (95, 20), (110, 38), (34, 56), (65, 56))
 ON_LINE = (90, 60)  # on the floor's line, between the map nodes (82, 60) and (99, 60)
 UNLINKED = (150, 13)  # a point no link reaches (the plan's G2 and G5)
 MAP_NODE = (65, 60)  # a map node's own position (G3)

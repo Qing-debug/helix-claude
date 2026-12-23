@@ -25,19 +25,19 @@ root_package = "src"
 name = "a input independent"
 type = "forbidden"
 source_modules = ["src.input"]
-forbidden_modules = ["src.controller", "src.gui", "src.vision", "src.route", "src.classes", "src.main"]
+forbidden_modules = ["src.controller", "src.gui", "src.vision", "src.route", "src.classes", "src.profile", "src.farm", "src.screen", "src.watch", "src.main"]
 
 [[tool.importlinter.contracts]]
 name = "b classes leaf"
 type = "forbidden"
 source_modules = ["src.classes"]
-forbidden_modules = ["src.controller", "src.gui", "src.vision", "src.route", "src.input", "src.main"]
+forbidden_modules = ["src.controller", "src.gui", "src.vision", "src.route", "src.input", "src.profile", "src.farm", "src.screen", "src.watch", "src.main"]
 
 [[tool.importlinter.contracts]]
 name = "c controller"
 type = "forbidden"
 source_modules = ["src.controller"]
-forbidden_modules = ["src.gui", "src.vision", "src.route", "src.input", "src.main"]
+forbidden_modules = ["src.gui", "src.vision", "src.route", "src.input", "src.profile", "src.farm", "src.screen", "src.watch", "src.main"]
 
 [[tool.importlinter.contracts]]
 name = "d route not gui/main"
@@ -63,10 +63,10 @@ layers = [
     "src.route.session | src.route.sim",
     "src.route.position",
     "src.route.walker",
-    "src.route.moves | src.route.route_preview",
+    "src.route.moves | src.route.route_preview | src.route.leg_check",
     "src.route.planner",
     "src.route.locate",
-    "src.route.route_graph",
+    "src.route.route_graph : src.route.side_rule",
     "src.route.terrain | src.route.ropes",
     "src.route.params | src.route.leg_log | src.route.character | src.route.step_log | src.route.bad_picture",
 ]
@@ -75,13 +75,13 @@ layers = [
 name = "g route not rune_solver"
 type = "forbidden"
 source_modules = ["src.route"]
-forbidden_modules = ["src.rune_solver"]
+forbidden_modules = ["src.rune_solver", "src.profile", "src.farm"]
 
 [[tool.importlinter.contracts]]
 name = "h rune_solver not gui/main"
 type = "forbidden"
 source_modules = ["src.rune_solver"]
-forbidden_modules = ["src.gui", "src.main"]
+forbidden_modules = ["src.gui", "src.profile", "src.farm", "src.main"]
 
 [[tool.importlinter.contracts]]
 name = "i watch is low"
@@ -89,8 +89,60 @@ type = "forbidden"
 source_modules = ["src.watch"]
 forbidden_modules = [
     "src.input", "src.route", "src.gui", "src.vision", "src.controller", "src.route_view", "src.rune_solver",
-    "src.main",
+    "src.profile", "src.farm", "src.screen", "src.classes", "src.main",
 ]
+
+[[tool.importlinter.contracts]]
+name = "j screen is a leaf"
+type = "forbidden"
+source_modules = ["src.screen"]
+forbidden_modules = [
+    "src.input", "src.route", "src.gui", "src.vision", "src.controller", "src.route_view", "src.rune_solver",
+    "src.watch", "src.classes", "src.profile", "src.farm", "src.main",
+]
+
+[[tool.importlinter.contracts]]
+name = "k profile is low"
+type = "forbidden"
+source_modules = ["src.profile"]
+# of src.input only `protocol` (the keys); src.classes is the one other package it may use
+forbidden_modules = [
+    "src.controller", "src.gui", "src.vision", "src.route", "src.route_view", "src.rune_solver", "src.watch",
+    "src.screen", "src.farm", "src.main",
+    "src.input.actions", "src.input.harness", "src.input.input_layer", "src.input.link", "src.input.timing",
+]
+
+[[tool.importlinter.contracts]]
+name = "m vision reaches only src.screen.types"
+type = "forbidden"
+source_modules = ["src.vision"]
+forbidden_modules = ["src.screen", "src.profile", "src.farm"]  # src.screen.types imports nothing of ours, so these two imports are the end of the chain
+ignore_imports = [
+    "src.vision.vision -> src.screen.types",
+    "src.vision.minimap_follow -> src.screen.types",
+]
+
+[[tool.importlinter.contracts]]
+name = "l farm not gui/main/vision"
+type = "forbidden"
+source_modules = ["src.farm"]
+forbidden_modules = ["src.gui", "src.main", "src.vision", "src.route_view", "src.controller"]
+ignore_imports = ["src.farm.plan -> src.controller.node"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "n route not screen"
+type = "forbidden"
+source_modules = ["src.route"]
+forbidden_modules = ["src.screen"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "o rune_solver not screen/watch"
+type = "forbidden"
+source_modules = ["src.rune_solver"]
+forbidden_modules = ["src.screen", "src.watch"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "route_view boundaries"
@@ -106,7 +158,7 @@ forbidden_modules = [
 name = "route_view is a leaf"
 type = "forbidden"
 source_modules = [
-    "src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver",
+    "src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver", "src.profile",
 ]
 forbidden_modules = ["src.route_view"]
 # src.gui and src.main are not sources: the Route tab (src/gui/route_tab.py) hosts the route view (spec 5.9).

@@ -148,7 +148,8 @@ def _landing_horizontal(
     sign = 1 if move.direction == Key.RIGHT else -1
     lp: int | None = None  # the platform a teleport lands on, by the planner's own rule (`side_landing`, QB282)
     if move.kind == MoveKind.TELEPORT:
-        lx, lp = (px + sign * rg.reach_h, None) if platform is None else rg.side_landing(platform, px, sign)
+        landing = (px + sign * rg.reach_h, None) if platform is None else rg.side_landing(platform, px, sign)
+        lx, lp = landing or (aim.x, None)  # no landing: not for a side move the planner chose
     elif 1000 * abs(aim.x - px) / p.walk_px_per_s <= p.max_walk_ms:
         lx = aim.x
     else:

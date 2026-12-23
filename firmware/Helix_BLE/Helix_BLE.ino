@@ -51,7 +51,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
-#include "protocol.h"   // wire protocol v1 (Plan A C1)
+#include "protocol.h"   // wire protocol, version 2
 #include "notify_retry.h"   // bounded retry of a refused reply notify (A-M6fix)
 
 #define SERVICE_UUID        "a723b49a-2b53-46a6-a2db-02bb9e9a577c"
@@ -245,14 +245,14 @@ static void sendDone(uint16_t handle, uint16_t seq, uint8_t status, uint8_t fail
   notifyPeer(handle, buf, proto::encode_done(buf, seq, status, failStep, rc, t0us, n, late), true);
 }
 
+static const uint8_t ALL_UP[8] = {0};   // the HID report that lifts every key, whatever was down
+
 // One HID keyboard report to one peer. Returns 0 or the NimBLE rc; -1 without a NimBLE call if the lookup failed.
 // Same calls as NimBLECharacteristic::sendValue's custom-value branch (NimBLECharacteristic.cpp:276-289), made here
 // so the rc reaches DONE (notify() returns only a bool).
-static int sendKeyReport(uint16_t handle, uint8_t mask) {
+static int sendKeyReport(uint16_t handle, const uint8_t report[8]) {
   if (inputReport == nullptr) return -1;
-  uint8_t report[8];
-  proto::mask_to_report(mask, report);
-  os_mbuf* om = ble_hs_mbuf_from_flat(report, sizeof(report));
+  os_mbuf* om = ble_hs_mbuf_from_flat(report, 8);   // not sizeof(report): a pointer here
   if (om == nullptr) return BLE_HS_ENOMEM;
   return ble_gattc_notify_custom(handle, inputReport->getHandle(), om);
 }
@@ -261,7 +261,7 @@ static int sendKeyReport(uint16_t handle, uint8_t mask) {
 // notify_retry::WINDOW_US like a loop-task reply (notify_retry::send_all_up), so NOTIFY_FAILED's DONE can come up to
 // ~31 ms later than before. Returns the last attempt's rc.
 static int sendAllUp(uint16_t handle) {
-  return notify_retry::send_all_up([&] { return sendKeyReport(handle, 0); }, [&] { return linkConnected(handle); },
+  return notify_retry::send_all_up([&] { return sendKeyReport(handle, ALL_UP); }, [&] { return linkConnected(handle); },
                                    [] { return (int64_t)esp_timer_get_time(); }, [] { vTaskDelay(1); });
 }
 
@@ -366,6 +366,19 @@ class HelixBLEKeyboard : public BleKeyboard {
       Serial.println("HID input report found");
       inputReport->setCallbacks(new HidSubscribeCallbacks());   // not `this`: it is the output report's callbacks
     }
+
+    // The library wrote the PnP ID just before this call, always with source 2 (a USB vendor number); ours is source 1
+    // (a Bluetooth company id). Windows reads it when it pairs. Not found: setup()'s numbers stay, under source 2.
+    NimBLEService* infoSvc = pServer->getServiceByUUID(NimBLEUUID((uint16_t)0x180A));
+    NimBLECharacteristic* pnpChar =
+        infoSvc == nullptr ? nullptr : infoSvc->getCharacteristic(NimBLEUUID((uint16_t)0x2A50));
+    if (pnpChar == nullptr) {
+      Serial.println("ERROR PnP ID not found");
+    } else {
+      uint8_t pnp[7];
+      identity::pnp_id(pnp);
+      pnpChar->setValue(pnp, sizeof(pnp));
+    }
    };
 
    virtual void onConnect(NimBLEServer* pServer, NimBLEConnInfo &connInfo) override{
@@ -413,11 +426,14 @@ void setup() {
   // At 0, a line that does not fit the TX ring is dropped instead (HWCDC.cpp:544, :590).
   Serial.setTxTimeoutMs(0);
   while (!Serial && millis() < 3000) { delay(10); }  // host wait (PA-rev I9)
-  Serial.println("Starting NimBLE work!");
+  Serial.printf("Starting NimBLE work! wire=%u\n", proto::VER);
   linksInit();
   cmdQueue = xQueueCreate(4, sizeof(QueueItem));
   bleKeyboard.setName("Guiness");
   bleKeyboard.setDelay(0);
+  bleKeyboard.set_vendor_id(identity::PNP_VENDOR);   // instead of the library's own, which are Apple's; see onStarted
+  bleKeyboard.set_product_id(identity::PNP_PRODUCT);
+  bleKeyboard.set_version(identity::PNP_VERSION);
   bleKeyboard.begin();
   Serial.printf("BONDS=%d\n", NimBLEDevice::getNumBonds());
 }
@@ -449,12 +465,12 @@ static void runPlay(uint16_t handle, const proto::Command& cmd) {
   notifyPeer(handle, buf, proto::encode_accepted(buf, cmd.seq, t0us), true);
 
   uint16_t late[proto::MAX_STEPS];
-  uint8_t sent = 0, down = 0;
+  uint8_t sent = 0;
   for (uint8_t i = 0; i < cmd.n; ++i) {
     const int64_t due = t0 + cmd.steps[i].t_us;
     if (!waitUntil(due, handle)) break;
     late[i] = lateUs(esp_timer_get_time(), due);
-    const int rc = sendKeyReport(handle, cmd.steps[i].mask);
+    const int rc = sendKeyReport(handle, cmd.steps[i].report);
     if (rc != 0) {
       sendAllUp(handle);
       sendDone(handle, cmd.seq, proto::NOTIFY_FAILED, i, (int16_t)rc, t0us, i + 1, late);
@@ -462,7 +478,6 @@ static void runPlay(uint16_t handle, const proto::Command& cmd) {
                     (unsigned long)t0us, cmd.seq, i, rc, i + 1);
       return;
     }
-    down = cmd.steps[i].mask;
     sent = i + 1;
   }
   if (sent == cmd.n) {
@@ -480,7 +495,7 @@ static void runPlay(uint16_t handle, const proto::Command& cmd) {
   }
   // Aborted by RELEASE_ALL: all-up if a key is down. One attempt on purpose, not sendAllUp: the queued RELEASE_ALL's
   // runReleaseAll follows at once and retries its own all-up (A-FC1-R m1).
-  if (down != 0) sendKeyReport(handle, 0);
+  if (sent > 0 && !proto::all_up(cmd.steps[sent - 1].report)) sendKeyReport(handle, ALL_UP);
   sendDone(handle, cmd.seq, proto::ABORTED, 0xFF, 0, t0us, sent, late);
   Serial.printf("ACCEPTED seq=%u t0_us=%lu\nDONE seq=%u status=3 n=%u\n", cmd.seq, (unsigned long)t0us, cmd.seq,
                 sent);

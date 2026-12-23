@@ -9,7 +9,7 @@ the trip on its own trip graph: `RuneTrip(trip_map, ...)`, the rune's node as th
 not be built ends the trip with one `no_route` record. The numbers are the plans' (2026-10-27-p1c-runes.md, Tasks C18
 and C18b).
 
-Rune 3 sits at (90, 60) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
+Rune 3 sits at (90, 59) on Fossil Foundry 2's floor: its ground point is (90, 63), 3 px below the floor line y 60, so
 the floor read (90, 60) is in reach at the `same_platform_px` edge (RUNE223-C3). The trip builds its own trip graph
 from the real FF2 map (`ff2_trip_map`) and its own `Approach` on it, over rune_fakes' `FakeWalker` (which `make` puts in
 place of the trip's `TripWalker`), `ScriptedPositions` and `SpyLayer`; `ScriptedAttempts` stands
@@ -83,11 +83,12 @@ ROPES = REPO / "tests" / "fixtures" / "fossil_foundry_2.ropes.json"
 TERRAIN = REPO / "tests" / "fixtures" / "ff2_terrain.json"
 
 RUNE = 3
-RUNE_POS = (90, 60)  # ground (90, 63): the rune's node on the trip graph
+RUNE_POS = (90, 59)  # ground (90, 63): the rune's node on the trip graph
 IN = (90, 60)  # |dx| 0, |dy| 3: in reach at the same_platform_px edge
 OUT = (70, 60)  # on the floor, 20 px left of the ground point: out of reach
 POLL_NS = int(MovementParams().poll_s * S)
 WAIT_NS = int(RuneParams().retry_wait_s * S)
+UNREACHED_NS = int(RuneParams().unreached_wait_s * S)
 TICK_NS = 1_000  # FakeClock moves on 1 µs at every now_ns() read
 
 O = AttemptOutcome
@@ -308,7 +309,7 @@ def test_retries_after_retry_wait(rg, monkeypatch, first):
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
     assert rig.clock.sleeps and all(s <= MovementParams().poll_s for s in rig.clock.sleeps)
     gap = records[1].start_ns - records[0].end_ns
-    assert WAIT_NS <= gap < WAIT_NS + POLL_NS  # "8 s ± clock tick"
+    assert WAIT_NS <= gap < WAIT_NS + POLL_NS  # "2 s ± clock tick"
     sent = first in (O.FAILED, O.UNKNOWN)
     assert (records[0].read, records[0].pressed) == ((SENT_KEYS, SENT_KEYS) if sent else (None, None))
     assert len(rig.attempts.outcomes) == (2 if sent else 1)
@@ -370,17 +371,17 @@ def test_rune_position_follows_the_watch(rg, monkeypatch):
     approached = []
     real_run = trip_module.Approach.run
 
-    def spy(self, rune_pos, lap, leg):
+    def spy(self, rune_pos, lap, leg, reach=None):
         approached.append(rune_pos)
-        return real_run(self, rune_pos, lap, leg)
+        return real_run(self, rune_pos, lap, leg, reach)
 
     monkeypatch.setattr(trip_module.Approach, "run", spy)
     rig = make(rg, monkeypatch, [IN, OUT, IN], [O.FAILED, O.SOLVED])
-    rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=(91, 60)))  # pyright: ignore
+    rig.sink.on_write = lambda rec: rig.watch.add(rec.end_ns, sighting(pos=(91, 59)))  # pyright: ignore
     _, records = run(rig, RUNE_POS)
-    assert records[0].rune_pos == RUNE_POS and records[1].rune_pos == (91, 60)
-    assert rig.attempts.outcomes[1]["rune_pos"] == (91, 60)
-    assert approached == [(91, 60)] and len(rig.walker.calls) == 1
+    assert records[0].rune_pos == RUNE_POS and records[1].rune_pos == (91, 59)
+    assert rig.attempts.outcomes[1]["rune_pos"] == (91, 59)
+    assert approached == [(91, 59)] and len(rig.walker.calls) == 1
 
 
 # ---- Test 4: gone in the wait ----
@@ -390,7 +391,7 @@ def test_gone_in_the_wait(rg, monkeypatch):
 
     def on_write(rec):
         if rec.attempt == 1:
-            gone_at.append(rec.end_ns + 3 * S)
+            gone_at.append(rec.end_ns + S)
             rig.watch.add(gone_at[0], sighting(present=False, looks_absent=rig.watch.absent_looks))
 
     rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
@@ -406,7 +407,7 @@ def test_gone_in_the_wait(rg, monkeypatch):
 
 def test_new_rune_number_in_the_wait_is_gone(rg, monkeypatch):
     def on_write(rec):
-        rig.watch.add(rec.end_ns + 3 * S, sighting(rune=RUNE + 1, pos=(52, 42)))
+        rig.watch.add(rec.end_ns + S, sighting(rune=RUNE + 1, pos=(52, 42)))
 
     rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
     result, records = run(rig)
@@ -417,7 +418,7 @@ def test_new_rune_number_in_the_wait_is_gone(rg, monkeypatch):
 def test_absent_but_not_long_enough_is_not_gone(rg, monkeypatch):
     def on_write(rec):
         if rec.attempt == 1:
-            rig.watch.add(rec.end_ns + 3 * S, sighting(present=False, looks_absent=rig.watch.absent_looks - 1))
+            rig.watch.add(rec.end_ns + S, sighting(present=False, looks_absent=rig.watch.absent_looks - 1))
 
     rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
     result, records = run(rig)
@@ -447,7 +448,7 @@ def test_gone_before_the_first_cycle(rg, monkeypatch, script):
 def test_stop_in_the_retry_wait(rg, monkeypatch):
     def on_write(rec):
         if rec.attempt == 1:
-            rig.clock.alarm_ns = rec.end_ns + 2 * S
+            rig.clock.alarm_ns = rec.end_ns + S
 
     rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
     result, records = run(rig)
@@ -464,8 +465,8 @@ def test_stop_and_gone_before_the_same_retry_slice_is_stopped(rg, monkeypatch):
     """The stop is checked before the gone rune (C18 step 1's order; review RUNE235-U22R1 m2)."""
     def on_write(rec):
         if rec.attempt == 1:
-            rig.clock.alarm_ns = rec.end_ns + 2 * S
-            rig.watch.add(rec.end_ns + 2 * S, sighting(present=False, looks_absent=rig.watch.absent_looks))
+            rig.clock.alarm_ns = rec.end_ns + S
+            rig.watch.add(rec.end_ns + S, sighting(present=False, looks_absent=rig.watch.absent_looks))
 
     rig = make(rg, monkeypatch, [IN], [O.FAILED, O.SOLVED], on_write=on_write)
     result, records = run(rig)
@@ -508,10 +509,10 @@ def test_approach_stopped(rg, monkeypatch):
 
 
 def test_attempt_stopped_reads_no_outcome(rg, monkeypatch):
-    rig = make(rg, monkeypatch, [IN], [attempt_result(O.STOPPED, detail="stopped before Space")])
+    rig = make(rg, monkeypatch, [IN], [attempt_result(O.STOPPED, detail="stopped before the interact key")])
     result, records = run(rig)
     assert result == TripResult(RUNE, 1, O.STOPPED, IN)
-    assert records[0].detail == "stopped before Space"
+    assert records[0].detail == "stopped before the interact key"
     assert rig.attempts.outcomes == []
 
 
@@ -541,8 +542,8 @@ def test_attempt_link_down_ends_the_trip(rg, monkeypatch):
 
 # ---- Test 8: UNREACHED; C18b piece B2: a trip graph that cannot be built, and a NO_ROUTE ends the trip ----
 
-MOVED = (91, 60)  # RUNE_POS moved 1 px by the watch (inside moved_px, R8): ground (91, 63); IN is in reach of it
-UNLINKED_RUNE = (150, 10)  # ground (150, 13): a point no link of the FF2 map reaches (tests G2 and G5)
+MOVED = (91, 59)  # RUNE_POS moved 1 px by the watch (inside moved_px, R8): ground (91, 63); IN is in reach of it
+UNLINKED_RUNE = (150, 9)  # ground (150, 13): a point no link of the FF2 map reaches (tests G2 and G5)
 
 
 def build_spy(fail_at: int = 0):
@@ -573,7 +574,7 @@ def logging_sink() -> tuple[HookSink, list[tuple[str, int]], Callable[[str], Non
     return sink, logged, lambda line: logged.append((line, len(sink.attempts)))
 
 
-def line_4ab(rune_pos: tuple[int, int], ground: tuple[int, int], read: tuple[int, int], dy: int = 0, *,
+def line_4ab(rune_pos: tuple[int, int], ground: tuple[int, int], read: tuple[int, int], dy: int = 1, *,
              no_key: bool) -> str:
     """C18b rule 4's line a (`no_key`) or b, word for word as the plan writes it."""
     return (f"rune 3 at {rune_pos}: the map has no route from where the character stands, {read}, to the rune's "
@@ -671,11 +672,11 @@ def test_no_route_before_any_key(rg, monkeypatch):
     assert result == TripResult(RUNE, 1, O.NO_ROUTE, OUT)
     # the rune's number, both points named, the read, "no route", the no-key clause, the map editor, rune_dy_px's value;
     # before the record
-    assert logged == [("rune 3 at (150, 10): the map has no route from where the character stands, (70, 60), to the "
+    assert logged == [("rune 3 at (150, 9): the map has no route from where the character stands, (70, 60), to the "
                        "rune's ground point, (150, 13), so the bot cannot go to it; the run stops here, and no key was "
-                       "pressed for this rune. (150, 10) is the centre of the rune's icon on the minimap. (150, 13) is "
+                       "pressed for this rune. (150, 9) is the centre of the rune's icon on the minimap. (150, 13) is "
                        "where the bot takes the rune to stand. If that point is on the platform under the rune, add a "
-                       "node near it in the map editor; if not, the rune's height offset (rune_dy_px, now 0) is wrong "
+                       "node near it in the map editor; if not, the rune's height offset (rune_dy_px, now 1) is wrong "
                        "and has to be measured.", 0)]
     assert logged[0][0] == line_4ab(UNLINKED_RUNE, (150, 13), OUT, no_key=True)  # the helper the other tests use
     (rec,) = records
@@ -928,8 +929,8 @@ def _ledge() -> tuple[tuple[int, int], tuple[int, int]]:
 
 
 def _icon(ground: tuple[int, int]) -> tuple[int, int]:
-    """The rune whose ground point is `ground` (rune_dy_px 0)."""
-    return ground[0], ground[1] - DOT_TO_FOOT_PX
+    """The rune whose ground point is `ground`."""
+    return ground[0], ground[1] - DOT_TO_FOOT_PX - RuneParams().rune_dy_px
 
 
 BACK, NODE = "back_node", "the rune's node"  # where a walk_leg went: rule 6's walk back, or the approach's walk
@@ -950,7 +951,7 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
     lost end, for a rune whose ground point is a map node (`added` False), or when `back_node` finds no map node."""
     ledge, floor = _ledge()
     lx, ly = ledge
-    off_map = (lx - RuneParams().reach_px, ly)  # in reach of the ledge rune, at the reach_px edge
+    off_map = (lx - int(RuneParams().reach_px), ly)  # in reach of the ledge rune, at the reach_px edge
     beyond_end = (lx - 1, ly - 3)
     for read, by_attach, by_standing in ((off_map, False, False), (ledge, False, True), (beyond_end, True, False)):
         assert in_reach(read, _icon(ledge), RuneParams())
@@ -974,8 +975,8 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
         "stopped_in_the_retry_wait": (ledge, [off_map], [O.FAILED, O.SOLVED], {}, "stop",
                                       (2, O.STOPPED, off_map, None), []),
         "link_down": (ledge, [off_map], [O.LINK_DOWN, O.SOLVED], {}, None, (1, O.LINK_DOWN, off_map, None), []),
-        "no_route": (ledge, [OUT, off_map], [O.SOLVED], {**timed_out, "no_route": [None, "no path"]}, None,
-                     (1, O.NO_ROUTE, off_map, None), [NODE]),
+        "no_route": (ledge, [OUT, (lx - 8, ly)], [O.SOLVED], {**timed_out, "no_route": [None, "no path"]}, None,
+                     (1, O.NO_ROUTE, (lx - 8, ly), None), [NODE]),  # 1 px out of reach: in reach needs no route
         "lost": (ledge, [OUT, off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
                  (1, O.UNREACHED, off_map, "no_position"), [NODE]),
         "walk_back_timed_out": (ledge, [off_map], [O.SOLVED], {"legs": (LegOutcome.TIMED_OUT,)}, None,
@@ -988,19 +989,19 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
     rune = _icon(ground)
     sink, logged, log = logging_sink()
 
-    def on_write(rec):  # 2 s into the retry wait after cycle 1: the rune goes, or the stop comes
+    def on_write(rec):  # 0.25 s into the retry wait after cycle 1: the rune goes, or the stop comes
         if rec.attempt == 1 and then == "gone":
-            rig.watch.add(rec.end_ns + 2 * S, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
+            rig.watch.add(rec.end_ns + S // 4, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
         elif rec.attempt == 1 and then == "stop":
-            rig.clock.alarm_ns = rec.end_ns + 2 * S
+            rig.clock.alarm_ns = rec.end_ns + S
 
     sink.on_write = on_write
     rig = make(rg, monkeypatch, reads, attempts, rune_pos=rune, sink=sink, log=log, **kwargs)
     if then == "gone_after_the_wait":  # the retry wait ends with the rune still there; step 2's look finds it gone
         wait = rig.trip._retry_wait
 
-        def wait_then_gone(trip, prev_end_ns):
-            ended = wait(trip, prev_end_ns)
+        def wait_then_gone(trip, prev_end_ns, wait_s):
+            ended = wait(trip, prev_end_ns, wait_s)
             if ended is None:
                 rig.watch.add(rig.clock.now, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
             return ended
@@ -1024,7 +1025,7 @@ def test_walk_back_onto_the_map(rg, monkeypatch, case):
     want = [back if walk == BACK else tg.node for walk in walks]
     assert [call[:3] for call in rig.walker.calls] == [(1, 2, None)] * len(want)
     assert len(rig.walker.calls) == len(want) and all(call[3] is node for call, node in zip(rig.walker.calls, want))
-    assert [line for line, _ in logged] == ([line_4ab(rune, ground, off_map, no_key=False)] if case == "no_route"
+    assert [line for line, _ in logged] == ([line_4ab(rune, ground, result.end_pos, no_key=False)] if case == "no_route"
                                             else [])  # no line of the walk back's own
 
 
@@ -1033,18 +1034,18 @@ def test_unreached_with_a_target_retries(rg, monkeypatch):
     result, records = run(rig)
     assert [rec.outcome for rec in records] == [O.UNREACHED, O.SOLVED]
     assert records[0].detail == "walk to (90, 63) timed out" and records[0].read is None
-    assert WAIT_NS <= records[1].start_ns - records[0].end_ns < WAIT_NS + POLL_NS
+    assert UNREACHED_NS <= records[1].start_ns - records[0].end_ns < UNREACHED_NS + POLL_NS
     assert result == TripResult(RUNE, 2, O.SOLVED, IN)
 
 
 def test_unreached_is_retried_with_no_limit(rg, monkeypatch):
-    """C18b test T5 (DC5, orch240-3: "Keep trying every 8 seconds with no limit"): every walk_leg times out after a
+    """C18b test T5 (DC5, orch240-3: "Keep trying every 8 seconds with no limit"; H193 made the 8 s 0.5 s): every walk_leg times out after a
     move and every read is OUT, which the route check passes (rule 3c), so each cycle ends UNREACHED, not lost. Twelve
-    such records, 8 s apart, and the trip still runs: record 12's write sets the alarm, so cycle 13's retry wait is
+    such records, 0.5 s apart, and the trip still runs: record 12's write sets the alarm, so cycle 13's retry wait is
     the one that ends it, STOPPED. Read cap: a stop at read 40 (the 12 cycles read 24 times)."""
     def on_write(rec):
         if rec.attempt == 12:
-            rig.clock.alarm_ns = rec.end_ns + 2 * S
+            rig.clock.alarm_ns = rec.end_ns + S // 4
 
     rig = make(rg, monkeypatch, [OUT], [O.SOLVED], legs=(LegOutcome.TIMED_OUT,), leg_moves=1, on_write=on_write)
     rig.positions.on_read = lambda k: rig.stop.set() if k == 40 else None
@@ -1054,9 +1055,9 @@ def test_unreached_is_retried_with_no_limit(rg, monkeypatch):
     assert [(rec.outcome, rec.detail, rec.char_pos, rec.read) for rec in unreached] == (
         [(O.UNREACHED, "walk to (90, 63) timed out", OUT, None)] * 12)
     for before, after in zip(unreached, unreached[1:]):
-        assert WAIT_NS <= after.start_ns - before.end_ns < WAIT_NS + POLL_NS
+        assert UNREACHED_NS <= after.start_ns - before.end_ns < UNREACHED_NS + POLL_NS
     assert (last.outcome, last.detail) == (O.STOPPED, "stopped in the retry wait")
-    assert rig.clock.alarm_ns == unreached[-1].end_ns + 2 * S <= last.start_ns  # in cycle 13's wait, before its 8 s
+    assert rig.clock.alarm_ns == unreached[-1].end_ns + S // 4 <= last.start_ns < unreached[-1].end_ns + UNREACHED_NS  # in cycle 13's wait
     assert result == TripResult(RUNE, 13, O.STOPPED, OUT)
     assert len(rig.walker.calls) == 12 and all(call[3] is rig.walker.tg.node for call in rig.walker.calls)
     assert rig.walker.route_checks == [OUT] * 24  # the fresh read (3a) and the read after the timed-out walk (3c)
@@ -1090,7 +1091,7 @@ def test_bad_pictures_in_the_approach_end_the_trip_bad_minimap_at_10_s(rg, monke
     assert result == TripResult(RUNE, 1, O.BAD_MINIMAP, OUT)
     (rec,) = records
     assert rec.outcome is O.BAD_MINIMAP and [rec.detail] == logged
-    assert "while the bot was walking to the rune at (90, 60) on the minimap" in rec.detail
+    assert "while the bot was walking to the rune at (90, 59) on the minimap" in rec.detail
     assert rig.attempts.attempts == [] and len(rig.walker.calls) == 1
     assert 10 * S <= rig.positions.times[-1] - rig.walker.times[0] < 10 * S + POLL_NS
 
@@ -1107,7 +1108,7 @@ def test_bad_pictures_at_the_fresh_read_end_the_trip_bad_minimap_at_10_s(rg, mon
     (rec,) = records
     assert (rec.outcome, rec.char_pos) == (O.BAD_MINIMAP, None) and [rec.detail] == logged
     assert rec.detail.startswith("minimap problem: the minimap picture was bad for 10 s in a row while the bot was "
-                                 "walking to the rune at (90, 60) on the minimap")
+                                 "walking to the rune at (90, 59) on the minimap")
     assert rig.walker.calls == [] and rig.attempts.attempts == [] and rig.layer.calls == []
     assert 10 * S <= rig.positions.times[-1] - rec.start_ns < 10 * S + POLL_NS
 
@@ -1116,10 +1117,10 @@ def test_bad_pictures_at_the_fresh_read_end_the_trip_bad_minimap_at_10_s(rg, mon
 def test_a_stale_fresh_read_after_an_attempt_and_the_retry_wait_does_not_stop_the_trip(rg, monkeypatch, n_stale,
                                                                                       min_span_s):
     """BADPIC235 PLANR C1 (PLANRR m-e): the fresh read starts a new wait. Cycle 2's first read is STALE after the
-    attempt (panel_wait_s 2 s + burst_s 1.2 s + outcome_window_s 3 s here) and the 8 s retry wait, 14.2 s with no
-    approach read: it adds microseconds, not those 14.2 s, and the good read after it goes on. The second case keeps
+    attempt (panel_wait_s 2 s + burst_s 1.2 s + outcome_window_s 3 s here) and the 2 s retry wait, 8.2 s with no
+    approach read: it adds microseconds, not those 8.2 s, and the good read after it goes on. The second case keeps
     the picture STALE for 3 s after the retry wait (BADPIC245-R2b1R m1): the restart must come at step 3's read, not
-    before the retry wait, which would count the wait's 8 s and stop these reads at 10 s, 2 s in."""
+    before the retry wait, which would count the wait's 2 s too."""
     logged: list[str] = []
     p = RuneParams()
     rig = make(rg, monkeypatch, [IN, *[STALE] * n_stale, IN], [O.FAILED, O.SOLVED], log=logged.append)
@@ -1414,6 +1415,51 @@ def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
         frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
 
 
+# ---- H154: arrows the board refused, or played in part, rule out no answer (DES-B5a 2.2) ----
+
+
+def refused_parts(clock):
+    """As `real_parts`, but the rune stays on the minimap for 3 s, then new frames without it every 30 ms: the first
+    attempt's keys are refused, so the second attempt (after the retry wait) is the one whose outcome is read."""
+    frames, _, locator, a, b, spin = real_parts(clock)
+    timeline = [(0, np.ones((8, 8, 3), np.uint8))]
+    timeline += [(4 * S + k * 30_000_000, np.zeros((8, 8, 3), np.uint8)) for k in range(400)]
+    return frames, TimedShared(clock, timeline), locator, a, b, spin
+
+
+@pytest.mark.parametrize("error", [InputError.REJECTED, InputError.TOO_LONG])
+def test_refused_arrows_rule_out_no_answer_and_save_no_case(rg, monkeypatch, tmp_path, error):
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "runes"
+    rig = make(rg, monkeypatch, [IN], parts=refused_parts, save_dir=save_dir)
+    real = trip_module.attempt
+    avoids: list[frozenset] = []
+
+    def spy(*args, **kwargs):
+        avoids.append(kwargs["avoid"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(trip_module, "attempt", spy)
+    rig.layer.fail_next["sequence"] = [error]
+    result, records = run(rig)
+    assert result.outcome is O.SOLVED
+    assert [rec.outcome for rec in records] == [O.ARROWS_IGNORED, O.SOLVED]
+    assert records[0].pressed is None and records[0].detail.startswith(f"arrow keys: {error}; chose ")
+    assert avoids == [frozenset(), frozenset()]  # a refused send rules out no answer
+    assert [case.name for case in load_outcome_cases(save_dir).unwrap()] == ["rune003_trip01_attempt002/outcome"]
+
+
+def test_arrows_played_in_part_rule_out_no_answer(rg, monkeypatch):
+    """NOTIFY_FAILED: the board played part of the list, so it is a try (the outcome is read) but the whole answer was
+    never typed and stays allowed."""
+    cut = attempt_result(read=READ_1, pressed=KEYS_1, arrows_cut=True)
+    rig = make(rg, monkeypatch, [IN], [(cut, outcome_read(O.FAILED)), tried(READ_1, KEYS_2, O.SOLVED)])
+    result, records = run(rig)
+    assert [rec.outcome for rec in records] == [O.FAILED, O.SOLVED] and result.outcome is O.SOLVED
+    assert records[0].pressed == KEYS_1
+    assert [call["avoid"] for call in rig.attempts.attempts] == [frozenset(), frozenset()]
+
+
 # ---- Test 10: the sink ----
 
 def test_failing_sink_prints_once_per_trip(rg, monkeypatch, capsys):
@@ -1461,7 +1507,7 @@ def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
     text = "minimap problem: the minimap picture was bad for 10 s in a row; the run stops here"
     calls = []
 
-    def bad_minimap(self, rune_pos, lap, leg):
+    def bad_minimap(self, rune_pos, lap, leg, reach=None):
         calls.append(rune_pos)
         return ApproachResult(O.BAD_MINIMAP, OUT, (90, 63), 1, 1, None, text, False, None)
 
@@ -1476,12 +1522,12 @@ def test_approach_bad_minimap_ends_the_trip(rg, monkeypatch):
 
 # ---- Test 15: a Space that opened no panel on a rope (RUNE225-U05-ADJ-D1 = A) ----
 
-ROPE_RUNE = (108, 39)  # ground (108, 42) on mid-right: the rune's node, right of the rope at x 107
+ROPE_RUNE = (108, 38)  # ground (108, 42) on mid-right: the rune's node, right of the rope at x 107
 HANGING = (106, 45)  # placed, inside the zone of the rope at x 107; |dx| 2, |dy| 3 from the ground point: in reach
 UP_THERE = (106, 42)  # on mid-right's line after the teleport up: |dx| 2, |dy| 0
 ROPE_STILL_NS = int(MovementParams().rope_still_s * S)
 MIN_SETTLE_NS = int(MovementParams().min_settle_s * S)
-NO_PANEL = attempt_result(O.NO_PANEL, detail="no panel")  # Space sent (space_failed False), no panel came
+NO_PANEL = attempt_result(O.NO_PANEL, detail="no panel", t_space_ns=0)  # Space sent (space_failed False), no panel came
 
 
 def rope_trip(rg, monkeypatch, zones, first=NO_PANEL, **kwargs) -> Rig:
@@ -1541,10 +1587,10 @@ def test_a_space_on_a_rope_not_triggered(rg, monkeypatch, zones, case):
     outside every zone; RopeZones.EMPTY; a FAILED attempt; a NO_PANEL whose Space tap failed (RUNE225-F1R-m1). (The
     case of a rune with no target node went with C18b: the rune's node always exists.)"""
     first = {"failed": attempt_result(detail="arrow 2: spun"),
-             "space_failed": attempt_result(O.NO_PANEL, detail="no panel", space_failed=True)}.get(case, NO_PANEL)
+             "space_failed": attempt_result(O.NO_PANEL, detail="no panel", t_space_ns=0, space_failed=True)}.get(case, NO_PANEL)
     if case == "failed":
         first = (first, outcome_read(O.FAILED, "panel gone, rune still there"))
-    rune, read = ((90, 57), (90, 60)) if case == "floor" else (ROPE_RUNE, HANGING)
+    rune, read = ((90, 56), (90, 60)) if case == "floor" else (ROPE_RUNE, HANGING)
     rig = make(rg, monkeypatch, [read], [first, O.SOLVED], rune_pos=rune,
                ropes=RopeZones.EMPTY if case == "no_zones" else zones)
     if case == "moved":
@@ -1688,7 +1734,7 @@ def test_stale_reads_after_a_long_attempt_on_a_rope_do_not_stop_the_trip(rg, mon
 
 @pytest.mark.parametrize("with_zones", [True, False], ids=["zones", "no_zones"])
 def test_a_fresh_read_on_a_rope_goes_to_the_approach(rg, monkeypatch, zones, with_zones):
-    rune = (108, 40)  # ground (108, 43) beside mid-right: the rune's node
+    rune = (108, 39)  # ground (108, 43) beside mid-right: the rune's node
     hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
     rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune,
                ropes=zones if with_zones else RopeZones.EMPTY, no_route=["no path from (106, 46) to (108, 43)"])
@@ -1717,7 +1763,7 @@ def test_rope_branch_aims_at_the_rune_node(rg, monkeypatch, zones):
     right of the rope, finds every read unchanged; the rope rule's last key, the jump off, goes right, toward the rune's
     node (the map's node (105, 42) is left of the rope), and then the leg ends OFF_MAP, which ends the trip lost
     `off_map` (H149), with the walker's own line in the trip's log. Read cap: a stop at read 400."""
-    rune = (108, 40)  # ground (108, 43) beside mid-right: the rune's node
+    rune = (108, 39)  # ground (108, 43) beside mid-right: the rune's node
     hanging = (106, 46)  # not placed (3.92 px off mid-right), inside the x-107 zone; in reach: |dx| 2, |dy| 3
     logged: list[str] = []
     rig = make(rg, monkeypatch, [hanging], [O.SOLVED], rune_pos=rune, ropes=zones, log=logged.append)
@@ -1790,7 +1836,7 @@ def test_end_to_end_with_the_real_attempt_and_outcome_read(rg, monkeypatch):
 
 # ---- Test 13: the sim, the rig of C15's sim tests: a knock-off between the attempts ----
 
-FLOOR_RUNE = (90, 57)  # C15's floor rune: ground (90, 60) on the floor line, the rune's node
+FLOOR_RUNE = (90, 56)  # C15's floor rune: ground (90, 60) on the floor line, the rune's node
 TOP = (101.0, 24.0)  # on the top platform (C15 test 5 starts there)
 
 

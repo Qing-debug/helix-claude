@@ -92,9 +92,12 @@ _CAPTURE_BROKEN_TEXT = ("Ended: Helix's screen capture stopped working{error} an
 _SIZE_CHANGED_TEXT = ("Ended: the minimap picture changed size during the run (it was {was_w}x{was_h} pixels, it is now "
                       f"{{now_w}}x{{now_h}}), so the run stopped. Details: {_CONSOLE_BOX}.")
 _SIZE_ERROR_RE = re.compile(r"it was (\d+)x(\d+) pixels, it is now (\d+)x(\d+)")
+COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # H164: another player was seen and the walk ended (reason `other_player`, exit 15). `{when}` is " at HH:MM:SS" (local)
-# when the run folder's players.jsonl has the time, else empty (`_otherPlayerWhen`).
-_OTHER_PLAYER_TEXT = ("Ended: Helix saw another player on this map{when}, so the walk stopped. No more keys were sent. "
+# when the run folder's players.jsonl has the time, else empty (`_otherPlayerWhen`). The wording is H208's.
+_OTHER_PLAYER_TEXT = ("Ended: Helix saw another player on this map{when}, so it stopped the walk and let go of the keys. "
+                      "Press Start again when you are alone on the map, or change the channel first. If it was a member "
+                      f'of your party, untick "{COUNT_PARTY_TEXT}" before you press Start. '
                       f"Details: {_CONSOLE_BOX}.")
 _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever the exit code (so the rune run gets them too)
     "bad_minimap": _BAD_MINIMAP_TEXT,
@@ -103,6 +106,7 @@ _REASON_TEXTS = {  # stop.json reasons that get their own end sentence whatever 
     "no_route": ("Ended: the map has no route to a rune, so the bot could not go to it and the run stopped. Add a node "
                  "near the rune in the map editor, or the rune's height offset (rune_dy_px) may be wrong and need "
                  f"measuring. Details: {_CONSOLE_BOX}."),  # H157: a rune trip's NO_ROUTE (the rune run only)
+    session.NO_WAY: "Could not start: this class cannot walk every leg of the map. The console box names the two stops.",
     session.OTHER_PLAYER: _OTHER_PLAYER_TEXT.format(when=""),  # endedText adds the time when the folder has it
 }
 _STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
@@ -215,12 +219,12 @@ def endedText(code: int | None, text: str, folder: Path | None) -> str:
     " Replay is open." went with H68, RT-8c). `code` and `text` are the `ended` event's: with a code, `text` is
     `f"{reason}/{source}"` (`reason` is stop.json's, or "none" with no stop.json; `source` is the first stop trigger,
     "" for none), and a non-zero code is read before `text`, except that the reasons in `_REASON_TEXTS` (`bad_minimap`,
-    `unreached`, `capture_broken`, `no_route`, `other_player`; BADPIC240-U3, H156, H157, H164) are read first, whatever
-    the code. `capture_broken`'s sentence also carries the break's error, read from the run folder's stop.json (the
-    `ended` event has no room for it, CAPRST241 ADJ), `bad_minimap`'s becomes the size-change sentence naming both sizes
-    when stop.json's `error` has them (H162), and `other_player`'s carries the time the player was seen, read from the run
-    folder's players.jsonl. With no code `text` is the exception text. `folder` is the
-    run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
+    `unreached`, `capture_broken`, `no_route`, `no_way`, `other_player`; BADPIC240-U3, H156, H157, DES-B10, H164) are
+    read first, whatever the code. `capture_broken`'s sentence also carries the break's error, read from the run
+    folder's stop.json (the `ended` event has no room for it, CAPRST241 ADJ), `bad_minimap`'s becomes the size-change
+    sentence naming both sizes when stop.json's `error` has them (H162), and `other_player`'s carries the time the
+    player was seen, read from the run folder's players.jsonl. With no code `text` is the exception text. `folder` is
+    the run folder: only the 5.5 texts that name it use it (codes 6 and 7, and the "stopped unexpectedly" text when the
     folder exists); every other text stands alone, with no folder name (ruling orch 110)."""
     if code is None:
         if folder is not None and folder.exists():
@@ -395,7 +399,6 @@ NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
-COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
 RUNNING_TEXT = "Running. F12 or Stop ends the run. Clicking this app also stops it."

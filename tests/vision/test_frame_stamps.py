@@ -2,7 +2,6 @@
 Windows handed the desktop image over (`frame_wait.grab_new_frame_stamped`), and the capture loop publishes the stamp
 with the picture (`LostTracker.publish`). The fake camera and the loop's synthetic screen are the ones in
 `test_frame_wait.py` and `test_minimap_follow.py`. Windows only, as `frame_wait` loads bettercam at module level."""
-import itertools
 import sys
 import threading
 
@@ -132,7 +131,6 @@ def test_capture_loop_publishes_the_grab_stamp(monkeypatch):
     shared = new_shared()
     shared.minimap_frame_ns = None
     rows = []  # the (frame, stamp) pair `shared` holds before every grab
-    stamps = itertools.count(1)
 
     def script(screen):
         with shared.minimap_frame_lock:
@@ -141,9 +139,8 @@ def test_capture_loop_publishes_the_grab_stamp(monkeypatch):
 
     screen = FakeScreen(gray.copy(), script, max_grabs=12, noise=0)
     checked_grab = refuse_under_the_lock(shared, screen.grab)  # both the search and the minimap grabs go through it
-    camera = stand_in_camera(checked_grab)  # grab_frame is the whole-screen search: no stamp
+    camera = stand_in_camera(checked_grab)  # stamps every grab with its number, the search's too
     monkeypatch.setattr(vision_mod, "get_camera", stand_in_get_camera(camera))
-    monkeypatch.setattr(vision_mod, "_grab_stamped", lambda camera, region: (checked_grab(camera, region), next(stamps)))
     monkeypatch.setattr(vision_mod.time, "sleep", lambda _s: None)
     with pytest.raises(Stop):
         vision_mod.capture_and_process_minimap(shared)
@@ -152,6 +149,6 @@ def test_capture_loop_publishes_the_grab_stamp(monkeypatch):
     for frame, stamp in rows:
         if frame is not None and (not pairs or frame is not pairs[-1][0]):
             pairs.append((frame, stamp))
-    assert [stamp for _, stamp in pairs] == list(range(1, len(pairs) + 1)) and len(pairs) >= 8
-    for frame, stamp in pairs:  # grab 1 was the search, so the grab stamped k showed number k + 1
-        assert int(frame[frame.shape[0] // 2, frame.shape[1] // 2, 0]) == 31 + stamp
+    assert [stamp for _, stamp in pairs] == list(range(2, len(pairs) + 2)) and len(pairs) >= 8  # grab 1 was the search
+    for frame, stamp in pairs:  # the grab stamped k showed number k
+        assert int(frame[frame.shape[0] // 2, frame.shape[1] // 2, 0]) == 30 + stamp

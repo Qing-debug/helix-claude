@@ -87,7 +87,8 @@ def _replay_moves(rg: RouteGraph, rotation: Sequence[Node], terrain: SimTerrain,
     rng_timing, rng_planner, rng_world, rng_positions = _rngs(number)
     off = NoiseConfig.off()
     try:
-        world = SimWorld(terrain, rg.reach_h, rg.reach_v, sim_params, off, rng_world, start, ropes)
+        world = SimWorld(terrain, rg.reach_h, rg.reach_v, sim_params, off, rng_world, start, ropes,
+                         reach_down=rg.down_px)
     except ValueError:    # the only one the constructor raises: start is not on a platform surface
         return None
     clock = SimClock()

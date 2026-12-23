@@ -1,0 +1,39 @@
+# src/farm: the farm run
+
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file, the record types of `farm.jsonl`, a map's draft and a plan's score.
+
+- `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
+- `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
+- `plan_score.py` (§2.6 B): `score_plan` ranks plans for one map and class. Move attacks cost time and count no kill. `moves_to` = mean moves on the way to each stop; None = one each.
+- `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. `validate_farm`, `farm_notes`: not built yet (U2).
+- `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
+
+## Seams
+
+- `STATE_DIR` = `data/farm` of the **main checkout**, whatever worktree or folder the code runs from (`_main_checkout` reads the worktree's `.git` file; one that cannot be read stops the import, because a guess could name a folder without the block). Every function takes `state_dir` last; the simulator and every test must pass their own.
+- The run: `mark_running` (last step before a run; a Failure = no start) → `complete_needs_look` (the end needs a look) or `remove_needs_look` (only when the end may restart). Both give `Failure(OTHER_RUN)` and change nothing when the note names another run folder.
+- After the look: `clear_after_person_looked` only from a person's click; `clear_after_agent_look` for agents, through the command. Both leave a copy `needs_look_cleared.json` in the run folder; a later copy, or one for a note without a run folder (then in `state_dir`), has a time stamp in its name. No copy is ever overwritten.
+- `stop_asked`, `remove_stop_file`: the file `stop_now`. An agent makes it only while the note says "running": `mark_running` removes an older one.
+
+## Farm file
+
+- A run calls `load_farm_file` (file, map hash, stops). `read_farm_file` skips the map and is only for `restamp`'s callers.
+- `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`.
+- `save_farm_file` runs the reader's value checks, refuses a path whose name is not the plan's own, and writes nothing on a problem. It fsyncs before the replace.
+- `BLUE_NODE` and `MAX_LISTED_PROBLEMS` are copies of `map_format`'s (`src/farm` imports only `src.controller.node`); `tests/farm/test_plan.py` compares them.
+
+## The rule behind every branch
+
+Doubt blocks. `read_needs_look` gives `None` only when there is no file; one that is damaged or cannot be opened comes back as "running" with `run_folder == ""` and the error in `detail` (`run_folder == ""` is how the other functions tell a damaged note).
+
+## Traps
+
+- Windows refuses to replace or remove a file that anybody has open (WinError 5, 32), and the app reads this one: 10 tries, 50 ms apart (`_tries`), and 40 for an end (`_END_TRIES`, 2 s), because the one who has the lock may be removing this run's note: an end that gave up first would be lost and the next start allowed. So never read the note in a fast loop.
+- Between a run's look at the note and its writing, a person may clear it and start the next run, in another process. So whoever starts a run or changes the note holds `_locked(state_dir)` from the look to the change: Windows' own lock on the empty file `needs_look.lock`, which is free again when its holder dies (never delete the file to "free" it). A new function that changes the note needs it too. Taken anew for each try, so a later try must read the note again. Without it four processes lost 20 of 454 ends, with it 0 of 474.
+- After a Failure of `complete_needs_look` caused by a reader, `needs_look.json.tmp` holds the end. When the lock was busy or the note could not be opened nothing is written, and the end is only in the log and `stop.json`.
+- `_seems_live` asks each file with `os.stat`. `DirEntry.stat()` is wrong here: Windows brings a folder's list up to date only when the file is closed, so a log that is being written looks old (3 s behind after 3 s, measured).
+- `Path("")` is the current folder: a note with an empty `run_folder` counts as damaged.
+
+## Tests
+
+`python -m pytest tests/farm -q`. `tests/farm/conftest.py` fails a test that opens, writes, lists or removes anything in the real `STATE_DIR` (an audit hook, so in any module and on any thread; a bare `exists()` is not seen).

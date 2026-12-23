@@ -27,7 +27,7 @@ from src.route.planner import rope_move
 from src.route.ropes import RopeZones
 import src.route.sim.recovery as sim_recovery
 import src.route.sim.run as sim_run
-from src.route.sim.link import SimClock, SimLink, SimPositionSource, read_of
+from src.route.sim.link import SimClock, SimLink, SimPositionSource, UnknownMove, read_of
 from src.route.sim.run import REAL_GROUND_NOISE, REAL_GROUND_SIM, judge, run_sim
 from src.route.sim.world import (
     InjectedError, MoveEffect, NoiseConfig, SimParams, SimTerrain, SimWorld, load_terrain,
@@ -353,23 +353,27 @@ def test_link_still_reads_a_drop_as_before():
 
 def _press(first: Key, second: Key) -> list[Step]:
     """`first` down, then `second` joins it, then both up: the two keys' first downs are in that order."""
-    return [Step(10, first), Step(10, first | second), Step(10, Key(0))]
+    return [Step(10, first), Step(10, first | second), Step(10, first), Step(10, Key(0))]
 
 
 @pytest.mark.parametrize("steps, kind", [
     (_press(Key.RIGHT, Key.ALT), "jump_off"),     # the control: the arrow first is a jump off
-    (_press(Key.ALT, Key.RIGHT), "none"),         # ROPE153-R5 m2: Alt first is not
-    (_press(Key.ALT, Key.LEFT), "none"),
-    (_press(Key.UP, Key.ALT), "none"),            # Up+Alt is not a jump off, in either order
-    (_press(Key.ALT, Key.UP), "none"),
+    (_press(Key.ALT, Key.RIGHT), None),           # ROPE153-R5 m2: Alt first is not; None: no move at all, refused
+    (_press(Key.ALT, Key.LEFT), None),
+    (_press(Key.UP, Key.ALT), None),              # Up+Alt is not a jump off, in either order
+    (_press(Key.ALT, Key.UP), None),
 ], ids=["right-then-alt", "alt-then-right", "alt-then-left", "up-then-alt", "alt-then-up"])
 def test_link_reads_only_an_arrow_then_alt_as_a_jump_off(steps, kind):
     terrain = _terrain(DEFAULT_TERRAIN)
     world = _above_rope(terrain)
     before = world.pos
     link = SimLink(world, SimClock(), SimParams())
-    assert is_successful(link.play(steps))
-    assert [e.kind for e in world.effects] == [kind]
+    if kind is None:
+        with pytest.raises(UnknownMove):
+            link.play(steps)
+    else:
+        assert is_successful(link.play(steps))
+    assert [e.kind for e in world.effects] == ([] if kind is None else [kind])
     assert (world.pos != before) == (kind == "jump_off") and world.on_rope is None
 
 

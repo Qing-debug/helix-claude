@@ -55,8 +55,8 @@ def _bad_position(node: Node) -> bool:
 def _walk_links(
     nodes: Sequence[Node], align_px: int, reach_h: int, params: MovementParams
 ) -> list[tuple[int, int, LinkKind]]:
-    """R1. Returns (src index, dst index, kind) in emission order. The nearest walkable node on a side is chosen as
-    ever, and then the link is dropped when `a`'s end on that side or `b`'s end facing it carries a platform-end mark
+    """R1. Returns (src index, dst index, kind) in emission order; `reach_h` is the longest walk link. The nearest walkable
+    node on a side is chosen as ever, and then the link is dropped when `a`'s end on that side or `b`'s end facing it carries a platform-end mark
     (QB282: the platform ends there, so it is not walked across); it never links past the nearest to a farther node."""
     out = []
     for i, a in enumerate(nodes):
@@ -140,8 +140,10 @@ def _vertical_links(
     params: MovementParams,
     platforms: list[list[int]],
     platform_of: dict[int, int],
+    reach_down: int,
 ) -> list[Link]:
-    """R3. Near-aligned UP/DOWN links in emission order (per node: UP, then DOWN)."""
+    """R3. Near-aligned UP/DOWN links in emission order (per node: UP, then DOWN): up to `reach_v` up, and down as far
+    as `reach_down` or, from a node with `can_fall`, any distance."""
     vertical: list[Link] = []
     for i, a in enumerate(nodes):
         ax, ay = a.minimap_position
@@ -156,7 +158,7 @@ def _vertical_links(
                 if kind == LinkKind.UP:
                     ok = by < ay and abs(by - ay) <= reach_v
                 else:
-                    ok = by > ay and (abs(by - ay) <= reach_v or a.can_fall)
+                    ok = by > ay and (abs(by - ay) <= reach_down or a.can_fall)
                 if not ok:
                     continue
                 key = (abs(by - ay), abs(bx - ax))
@@ -176,9 +178,12 @@ def _vertical_links(
 
 
 def infer_terrain(
-    nodes: Sequence[Node], align_px: int, reach_h: int, reach_v: int, params: MovementParams
+    nodes: Sequence[Node], align_px: int, reach_h: int, reach_v: int, params: MovementParams,
+    reach_down: int | None = None,
 ) -> Result[Terrain, str]:
-    """Infer walk links (R1), platforms (R2) and vertical links (R3). Failure for no nodes or a bad position."""
+    """Infer walk links (R1), platforms (R2) and vertical links (R3). Failure for no nodes or a bad position. `reach_h`
+    is the longest walk link, a number of the map and not of the class (`map_format.WALK_LINK_PX`); `reach_down` None =
+    `reach_v`."""
     if len(nodes) == 0:
         return Failure("nodes is empty")
     for n in nodes:
@@ -188,7 +193,8 @@ def infer_terrain(
     walk = _walk_links(nodes, align_px, reach_h, params)
     platforms = _platforms(nodes, walk)
     platform_of = {k: pi for pi, members in enumerate(platforms) for k in members}
-    vertical = _vertical_links(nodes, reach_v, params, platforms, platform_of)
+    vertical = _vertical_links(nodes, reach_v, params, platforms, platform_of,
+                               reach_v if reach_down is None else reach_down)
 
     links = tuple(Link(nodes[i], nodes[j], kind) for i, j, kind in walk) + tuple(vertical)
     return Success(Terrain(links, tuple(tuple(nodes[k] for k in members) for members in platforms)))

@@ -1,0 +1,14 @@
+body{background:#777;font:12px 'Segoe UI',sans-serif;margin:16px}
+.win{width:1120px;min-height:760px;background:#f0f0f0;margin:auto;border:1px solid #333}
+.title{background:#fff;padding:6px 10px;border-bottom:1px solid #ccc}
+.row{padding:5px 10px;display:flex;gap:10px;align-items:center}.grow{flex:1}
+button,select,input{font:12px 'Segoe UI',sans-serif}input[type=text]{width:48px}
+.status{background:#fff;border:1px solid #bbb;padding:5px 8px;flex:1}
+.nums{background:#e6eef6;padding:6px 10px;margin:0 10px}.old{color:#999}
+.panel{border:2px solid #b05a00;background:#fff4e5;margin:8px 10px;padding:10px;display:flex;gap:14px}
+.pic{width:480px;height:270px;background:#345;color:#cde;display:flex;align-items:center;justify-content:center;flex:none}
+.map{height:300px;margin:8px 10px;background:#223;color:#cde;position:relative;display:flex;align-items:center;justify-content:center}
+.list{margin:4px 10px 10px;border:1px solid #bbb;background:#fff;height:110px;overflow:auto;padding:4px;white-space:pre-wrap}
+.msgs{height:200px;font-family:Consolas,monospace}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:3px 6px;text-align:left}
+.off{color:#999}.note{max-width:1120px;margin:10px auto;color:#fff}.note a{color:#fff}h3{margin:0 0 6px}

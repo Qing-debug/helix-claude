@@ -5,6 +5,7 @@ stands on as the start, follows the minimum-cost path, and turns its first stret
 teleport or a drop. It plans one move at a time; the walker re-plans from the measured position after each settle.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -13,6 +14,7 @@ import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
+from src.classes.moves import SideKind, UpKind
 from src.controller.node import Node
 from src.controller.rope_file import RopeMark
 from src.input.protocol import Key
@@ -25,6 +27,12 @@ class MoveKind(StrEnum):
     TELEPORT = "teleport"
     DROP = "drop"
     JUMP_OFF = "jump_off"
+
+
+# The move of each kind a class can have (DES-B10). Kind `none` is in neither: such a class gets no landing and no launch
+# (`side_rule.NoSideRule`) and no UP edge. A teleport down is `MoveKind.TELEPORT` for every class.
+_SIDE_MOVES: Mapping[SideKind, MoveKind] = {SideKind.TELEPORT: MoveKind.TELEPORT}
+_UP_MOVES: Mapping[UpKind, MoveKind] = {UpKind.TELEPORT: MoveKind.TELEPORT}
 
 
 @dataclass(frozen=True)
@@ -82,11 +90,10 @@ def _starts(rg: RouteGraph, pos: tuple[int, int], anchor: Anchor, on_slope: bool
             # QB282: the last hop onto an end that stops a teleport is a teleport, but only when one from `pos` stops
             # there (review m1: one that carries onto the next platform is not a stop on the end)
             sign = 1 if end.minimap_position[0] > pos[0] else -1
-            to_end = (
-                rg.is_stop_end(end, sign)
-                and anchor.platform is not None
-                and rg.side_landing(anchor.platform, pos[0], sign)[1] == anchor.platform
-            )
+            to_end = False
+            if rg.is_stop_end(end, sign) and anchor.platform is not None:
+                landing = rg.side_landing(anchor.platform, pos[0], sign)
+                to_end = landing is not None and landing[1] == anchor.platform
             approach = horizontal_cost_s(d, rg.reach_h, rg.params, to_end=to_end)
         starts.append((end, approach))
     return starts
@@ -102,7 +109,9 @@ def _walk(rg: RouteGraph, px: int, goal_x: int) -> Move:
 
 
 def _run(rg: RouteGraph, px: int, goal_x: int, platform: int | None) -> Move:
-    """P4's off-slope rule for the character on `platform` (None: on none, so the teleport's landing is the full reach).
+    """P4's off-slope rule for the character on `platform` (None: on none, so the teleport's landing is the full reach, and
+    a class whose side move is no teleport walks). "Teleport" stands for the side move of the class (`_SIDE_MOVES`); where
+    it has no landing, she walks.
 
     The landing is where `rg.side_landing` says a teleport from `px` stops (Hong, QB282). (1) Teleport when it stops
     exactly on the platform's end node, an end that stops teleports (a mark, or a gap's split end), within `arrive_px`
@@ -115,9 +124,14 @@ def _run(rg: RouteGraph, px: int, goal_x: int, platform: int | None) -> Move:
     sign = 1 if goal_x > px else -1
     p = rg.params
     if platform is None:
+        if p.side_kind != SideKind.TELEPORT:
+            return _walk(rg, px, goal_x)
         land_x, land_p = px + sign * rg.reach_h, None
     else:
-        land_x, land_p = rg.side_landing(platform, px, sign)
+        landing = rg.side_landing(platform, px, sign)
+        if landing is None:
+            return _walk(rg, px, goal_x)
+        land_x, land_p = landing
         nodes = rg.terrain.platforms[platform]
         end = nodes[-1] if sign > 0 else nodes[0]
         if (
@@ -126,11 +140,11 @@ def _run(rg: RouteGraph, px: int, goal_x: int, platform: int | None) -> Move:
             and land_x == end.minimap_position[0]
             and abs(land_x - goal_x) <= p.arrive_px
         ):
-            return Move(MoveKind.TELEPORT, _direction(px, goal_x), None)
+            return Move(_SIDE_MOVES[p.side_kind], _direction(px, goal_x), None)
     if d < p.walk_under_px:
         return _walk(rg, px, goal_x)
-    if land_p == platform and p.teleport_s + abs(land_x - goal_x) / p.walk_px_per_s < d / p.walk_px_per_s:
-        return Move(MoveKind.TELEPORT, _direction(px, goal_x), None)
+    if land_p == platform and p.side_time_s + abs(land_x - goal_x) / p.walk_px_per_s < d / p.walk_px_per_s:
+        return Move(_SIDE_MOVES[p.side_kind], _direction(px, goal_x), None)
     return _walk(rg, px, goal_x)
 
 
@@ -217,7 +231,7 @@ def _go_down(rg: RouteGraph, g: Node, h: Node, rng: np.random.Generator) -> Move
     """P5's DOWN edge (H87): teleport down whenever a teleport reaches the target platform; drop only when it cannot.
     Nothing is drawn from `rng`, which stays in the signature for `plan_move`'s callers. `_offered` and the graph
     cost have already left out an edge with no option, so a move that is not a teleport here is a drop."""
-    options = down_options(abs(h.minimap_position[1] - g.minimap_position[1]), bool(g.can_fall), rg.reach_v, rg.params)
+    options = down_options(abs(h.minimap_position[1] - g.minimap_position[1]), bool(g.can_fall), rg.down_px, rg.params)
     if "teleport" in options:
         return Move(MoveKind.TELEPORT, Key.DOWN, None)
     return Move(MoveKind.DROP, None, None)
@@ -343,16 +357,17 @@ def plan_move(
     if kind == EdgeKind.UP:
         if detail is not None:
             detail.append(PlanDetail(candidates, start, path, None, g, anchor.platform))
-        return Success(Decision(Move(MoveKind.TELEPORT, Key.UP, None), total, h))
+        return Success(Decision(Move(_UP_MOVES[rg.params.up_kind], Key.UP, None), total, h))
     if kind == EdgeKind.GAP:
-        # a sideways teleport across the gap, only when the planner's own landing rule carries it onto h's platform from
-        # here (review I2: P4 counts the character lined up within `arrive_px` of the launch, from 1-2 px short of it
-        # a teleport may stop at the end); otherwise walk to the launch x
+        # the side move across the gap, only when the planner's own landing rule carries it onto h's platform from here
+        # (review I2: P4 counts the character lined up within `arrive_px` of the launch, from 1-2 px short of it a
+        # teleport may stop at the end); otherwise walk to the launch x
         sign = 1 if h.minimap_position[0] > px else -1
-        if anchor.platform is not None and rg.side_landing(anchor.platform, px, sign)[1] == rg.terrain.platform_index(h):
+        landing = None if anchor.platform is None else rg.side_landing(anchor.platform, px, sign)
+        if landing is not None and landing[1] == rg.terrain.platform_index(h):
             if detail is not None:
                 detail.append(PlanDetail(candidates, start, path, h.minimap_position[0], h, anchor.platform))
-            return Success(Decision(Move(MoveKind.TELEPORT, Key.RIGHT if sign > 0 else Key.LEFT, None), total, h))
+            return Success(Decision(Move(_SIDE_MOVES[rg.params.side_kind], Key.RIGHT if sign > 0 else Key.LEFT, None), total, h))
         launch_x = rg.gap_launch(g, h)  # never None: `_edge_cost` added no GAP edge without a launch
         if detail is not None:
             aim_x = g.minimap_position[0] if launch_x is None else launch_x

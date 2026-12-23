@@ -168,24 +168,34 @@ class HookSlot:
         hook(ev)
 
 
+_SAME_LINE_S = 60.0  # how long `PrintingRuneSink` keeps a repeated line back
+
+
 class PrintingRuneSink:
     """A `RuneSink` (R3) that forwards each record to `inner`, then logs one line for it (R11).
 
     The line is `rune <rune> attempt <n>: <outcome>`, plus ` (<detail>)` when the detail is not empty, with the error
     flag false. It is logged whatever `inner` returns, and `inner`'s result is returned unchanged: the record is the
-    log's, the line only lets the supervised session see each attempt as it happens.
+    log's, the line only lets the supervised session see each attempt as it happens. A round in which no arrow key was
+    pressed and that says the same as the last line of its rune is logged again only `_SAME_LINE_S` later: a rune she
+    cannot reach is tried again every 1 to 2 s with no limit (H193), and its lines would push every other line, the
+    one with the measured height too, off the console. Every round is in the log file.
     """
 
     def __init__(self, inner: "RuneSink", log: Callable[[str, bool], None]) -> None:
         self._inner = inner
         self._log = log
+        self._said: tuple[int, str] | None = None  # the rune and the text of the last logged line
+        self._said_ns = 0  # that round's end
 
     def write_attempt(self, rec: "RuneAttempt") -> Result[None, str]:
         written = self._inner.write_attempt(rec)
-        line = f"rune {rec.rune} attempt {rec.attempt}: {rec.outcome.value}"
-        if rec.detail:
-            line += f" ({rec.detail})"
-        self._log(line, False)
+        text = rec.outcome.value + (f" ({rec.detail})" if rec.detail else "")
+        if (rec.pressed is None and self._said == (rec.rune, text)
+                and rec.end_ns - self._said_ns < _SAME_LINE_S * 1_000_000_000):
+            return written
+        self._said, self._said_ns = (rec.rune, text), rec.end_ns
+        self._log(f"rune {rec.rune} attempt {rec.attempt}: {text}", False)
         return written
 
 

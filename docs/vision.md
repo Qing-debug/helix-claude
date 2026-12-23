@@ -47,7 +47,7 @@ The bot, on that map:
 2. Knows how far each movement skill travels. Kanna's main movement ability (teleport) is already measured by the user: 19 px horizontal, 23 px vertical on the minimap (`src/classes/classes.py`) (not measured on FF2; see docs/decisions.md H3). A calibration step is only needed for any other movement skills Phase 1 ends up using.
 3. Walks the map's route (the blue-node rotation from a map-editor CSV) reliably, using the character's movement abilities. No attacking yet.
 4. Notices a rune has spawned and, **once it finishes the node it is currently travelling to** (the "good stopping point"), goes to the rune, interacts with it, reads it (static and spinning arrows), and inputs the answer.
-5. Notices from the minimap that another player is on the current map (a dot that is not the character's own, seen for 2 seconds, including one already there at Start; a stranger's red dot always counts, and a party member's orange dot counts too unless the Route tab's "Also count party members as other players" box is unticked, H124), shows it in the Route tab and ends the walk, so that no more keys are sent (H164). Changing channel when that happens is the next step, not part of this item (Phase 3 lists it). Watching for the lie detector and whispers is parked (H109; spec `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`).
+5. Notices from the minimap that another player is on the current map (a dot that is not the character's own, seen for 2 seconds, including one already there at Start; a stranger's red dot always counts, and a party member's orange dot counts too unless the Route tab's "Also count party members as other players" box is unticked, H124), shows it in the Route tab and ends the walk, so that the keys are let go (one move already waiting can still start and is cut off) (H164). Changing channel when that happens is the next step, not part of this item (Phase 3 lists it). Watching for the lie detector and whispers is parked (H109; spec `docs/superpowers/specs/2026-11-17-p1d-detect-design.md`).
 
 ### Phase 2 — combat and routines: kill mobs well
 
@@ -100,11 +100,11 @@ Decided by the user 2026-10-21. The user will see the aftermath when they get ba
 |---|---|
 | Lie detector appears | Save a screenshot + log entry, then stop all input (go AFK). |
 | Any whisper (GM or not) / white room | Save a screenshot + log entry, then stop all input (go AFK). |
-| Rune solve fails | Wait 8 seconds, then retry. |
+| Rune solve fails | Wait 2 seconds (0.5 seconds when the rune was not reached), then retry. |
 | Stuck, character dies, connection drops | Nothing special in Phase 1. The user deals with it when back; Phase 3 adds recovery. |
 
 **Claude's calls (check these):**
-- Rune retries repeat every 8 s until the rune is solved or disappears, each attempt logged.
+- Rune retries repeat 2 s after a failed try (0.5 s when the rune was not reached, H193) until the rune is solved or disappears, each attempt logged.
 - Every session writes to one predictable place: a session log plus an incident folder per event (screenshot, timestamp, what the bot was doing), and a rolling set of recent screenshots. Even for the "do nothing" cases (stuck, death, disconnect), that trail shows the user what led up to it.
 - Since a lie detector means the account is already flagged (see Phase 4), going AFK means the check is failed and the Truth Booth timeout applies. This is the accepted cost until Phase 4.
 
