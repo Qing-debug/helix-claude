@@ -4348,3 +4348,19 @@ He may overturn each.
 Ruling: the points that Helix fills in never make an up move possible that starts within 10 px of a portal. So none stands beside a portal under another point, and none stands over a point that is beside a portal. Where no place is left, that floor gets no points and a note says so (`hole`: "a rope or a portal is too near"). Reason: the farm run's check refuses a map with such an up move and tells him to move the point, which he can't do with a point Helix added. Of 750 invented maps with portals the check refused 51 only because of the filled-in points, and none with this rule.
 
 Built in `src/controller/outline.py` (`_lifts_at_a_portal`). No program uses that file yet, and the editor does not know the portals: the rule works once the farm run passes them. Cost if wrong: she can't cross a floor beside a portal where his points above it stand 11 px or less apart, until he deletes one of them. Undo: take `and not self._lifts_at_a_portal(seat)` out of `_free`, with its tests; no map file changes. He may overturn it.
+
+## H237 (2026-12-23): `tools/map_setup.py install --replace` keeps a copy of every map file it replaces (ruled by the orchestrator)
+
+`notes/B8-U4R.md`, finding I4: the tool's `build` could write over his map CSV and rope file without asking.
+
+Ruling: `install` never writes over a different file in `maps/` without `--replace`, and with it the old file stays beside the new one as `<name>.old1`, `.old2` and so on; no copy is ever overwritten. `build` keeps a copy in the same way. Reason: it protects what he drew by hand; `maps/` is not in git.
+
+Built in `tools/map_setup.py` (`_keep_copy`). Cost if wrong: extra files beside his maps, which he can delete. Undo: the calls of `_keep_copy`, with their tests. He may overturn it.
+
+## H238 (2026-12-23): Outlined maps: a platform she can't get onto, or not back from, is named with the nearest places (ruled by the orchestrator)
+
+`notes/O2R.md` (O2-2-D1). The spec's sentence gives a height ("it is N px above the nearest floor she can reach"), which is false where the platform is not too high but, for example, too far to the side or below her.
+
+Ruling: the height is named only where it is the reason. Else the sentence is "Kanna can't get onto this platform." or "Kanna can't get from this platform back to a stop.", and then the two nearest places and how far apart they are. Reason: these are the spec's own words, and they are true in every case.
+
+Built in `src/route/outline_notes.py` (`platform_notes`); so far only the simulator prints it. Cost if wrong: a text. Undo: `platform_notes`, with its tests. He may overturn it.
