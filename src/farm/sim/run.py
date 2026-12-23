@@ -185,7 +185,7 @@ class SimFarm:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m src.farm.sim.run", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(prog="python -m src.farm.sim.run", description="A whole farm run on virtual time.")
     parser.add_argument("--map", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--minutes", type=float, default=None, help="simulated minutes (30, or the script's own)")

@@ -12,6 +12,7 @@ from returns.result import Result, Success
 
 from src.farm.sim.world import FarmWorld
 from src.route.session import RunParts
+from src.route.sim.world import MoveEffect
 from src.route.walker import BetweenLegs
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.hooks import RuneHooks
@@ -127,5 +128,9 @@ class SimRune:
         if self._stopped:
             return AttemptOutcome.STOPPED
         under = self._world.sim.terrain.surface_below(pos[0], pos[1] - 3)
-        self._world.sim.pos = (float(pos[0]), float(pos[1]) if under is None else under[1])
+        sim = self._world.sim
+        there = (float(pos[0]), float(pos[1]) if under is None else under[1])
+        # `position_at` reads the newest effect, not `pos`: without this line she would stand at two places
+        sim.effects.append(MoveEffect("walk", sim.pos, there, self._parts.clock.now_ns(), 0.0, ()))
+        sim.pos = there
         return None

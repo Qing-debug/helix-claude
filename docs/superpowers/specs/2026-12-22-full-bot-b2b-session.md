@@ -304,6 +304,8 @@ A whole `RunSession` from `make_farm_session` on virtual time, no board, no key,
 | e. ends | one script per cause and per other end of B2a §2.9: exit code, `stop.json`, needs-a-look file; 0 schedules that start after the stop; one `release` line with the right source and `after_ms` of 0 or more when a trigger ended the run after `ready()` began, else none |
 | f. order | potion before rune before cast at one decision point where all three are due; a rune at least one whole round after the last visit |
 
+As built (F5, F6): a picture's state reaches the farm 60 ms after the picture; `SimPlayers` says "joined" only after the player was seen for 2 s, so that stop comes 2 to 2.5 s after `other_player = True`. Check a leaves out the stops whose `face` is `None`; check e counts a schedule with `sent_ns >= trigger_ns`. `SimLink` cannot play Alt+Tab, so the script `no_focus` uses `focus="manual"`. The command has `--terrain` and `--out` too.
+
 It cannot show: real locks, reaches, EXP, picture reading, Alt+Tab. Those are M1, M2, M6, M7, M9 to M12.
 
 ### 2.9 Import contracts

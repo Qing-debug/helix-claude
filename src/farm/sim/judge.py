@@ -5,7 +5,7 @@ A check that finds nothing to count is a FAIL: an engine that casts nothing also
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
@@ -76,7 +76,7 @@ def read_lines(path: Path) -> list[dict[str, Any]]:
 
 def judge_ordinary(facts: Facts) -> list[Verdict]:
     """Checks 0 and a to d, for a run without a script."""
-    return [check(facts) for check in (_farmed, _landed, _kept_up, _nothing_wasted, _waves)]
+    return [check(facts) for check in (_farmed, judge_landed, _kept_up, judge_waste, _waves)]
 
 
 def _verdict(check: str, faults: Sequence[str], good: str) -> Verdict:
@@ -144,7 +144,7 @@ def _farmed(facts: Facts) -> Verdict:
     return _verdict("0", faults, f"she farmed {farmed_s / 60:.1f} min: {len(reached)} stops, {did}")
 
 
-def _landed(facts: Facts) -> Verdict:
+def judge_landed(facts: Facts) -> Verdict:
     if not _attacks(facts):
         return Verdict("a", "not asked", "no attack in this kit")
     faults = [f"{facts.lost} schedules were sent before a lock had ended"] if facts.lost else []
@@ -178,7 +178,7 @@ def _kept_up(facts: Facts) -> Verdict:
     return _verdict("b", faults, "; ".join(good))
 
 
-def _nothing_wasted(facts: Facts) -> Verdict:
+def judge_waste(facts: Facts) -> Verdict:
     if not facts.kit.skills:
         return Verdict("c", "not asked", "no skill in this kit")
     wasted = [f"{cast.skill_id} ({cast.wasted})" for cast in facts.casts if cast.wasted is not None]
@@ -255,6 +255,3 @@ def judge_order(facts: Facts) -> Verdict:
     if not again:
         faults.append("no rune was visited twice")
     return _verdict("f", faults, f"{len(visits)} visits, {all_three} with a potion first, {again} second ones after a whole round")
-
-
-JUDGES: dict[str, Callable[[Facts], Verdict]] = {"f": judge_order}  # what a script may ask beside its end

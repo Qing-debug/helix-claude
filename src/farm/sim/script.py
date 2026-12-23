@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from src.farm.sim.judge import End, Facts, Verdict, judge_order
+from src.farm.sim.judge import End, Facts, Verdict, judge_landed, judge_order, judge_waste
 from src.input.link import InputError
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.screen.types import HudState, Overlay
@@ -99,6 +99,10 @@ def _storm(farm: "SimFarm") -> None:
         farm.at(farm.clock.now_ns() / 1e9 + for_s, lambda: setattr(world, "edit", lambda state: state))
 
     def pass_by() -> None:
+        now_ns = farm.clock.now_ns()
+        if passed and now_ns - passed[-1] < 5_000_000_000:
+            return  # two in a row would be one who stays, and that ends the run
+        passed.append(now_ns)
         world.other_player = True
         farm.at(farm.clock.now_ns() / 1e9 + 1.2, lambda: setattr(world, "other_player", False))
 
@@ -110,6 +114,7 @@ def _storm(farm: "SimFarm") -> None:
         blink(window, 0.6)
 
     began = [0]
+    passed: list[int] = []
     events: tuple[Callable[[], None], ...] = (
         lambda: blink(lambda state: None, float(rng.uniform(0.3, 4.0))),
         lambda: blink(lambda state: replace(state, hp=None), float(rng.uniform(0.2, 4.0))),
@@ -173,5 +178,6 @@ SCRIPTS: dict[str, Script] = {
     "rune_watch_dies": Script("nobody looks for runes any more", _rune_watch_dies, _TIMER, also=(_judge_rune_watch,)),
     "order": Script("a potion, a rune and an attack are due at one stop", _order, _TIMER, minutes=5, potions=True,
                     also=(judge_order,)),
-    "storm": Script("many short troubles, none of which may end the run", _storm, _TIMER, minutes=20, potions=True),
+    "storm": Script("many short troubles, none of which may end the run", _storm, _TIMER, minutes=20, potions=True,
+                    also=(judge_landed, judge_waste)),
 }
