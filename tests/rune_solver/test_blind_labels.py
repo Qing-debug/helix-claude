@@ -72,7 +72,7 @@ def test_export_holds_no_answer(tmp_path, capsys):
 @pytest.mark.parametrize("read_as, first, second, expected, arrows, waits", [
     ("solved", (KEYS, True), None, "solved", KEYS, False),
     ("failed", (OTHER, True), None, None, None, True),
-    ("failed", (KEYS, True), None, None, KEYS, True),
+    ("failed", (KEYS, True), None, None, None, True),
     ("failed", (OTHER, True), (OTHER, False), "failed", OTHER, False),
     ("solved", (OTHER, False), (KEYS, False), "failed", KEYS, False),
     ("solved", (OTHER, False), (THIRD, None), None, None, False),
@@ -101,7 +101,7 @@ def test_score_writes_expected_and_lists_differences(tmp_path, capsys, read_as, 
 
 
 def test_differing_case_without_a_second_label_is_open(tmp_path, capsys):
-    """Two cases: the one that agrees is written, the other is listed, and exit 1 keeps the sign-off from being run."""
+    """Two cases, one of them open: nothing is written, or a sign-off run too early would pass on the one that agrees."""
     trips = tmp_path / "trips"
     cases = [save_case(trips, f"rune00{n}_trip01_attempt001", "solved") for n in (1, 2)]
     assert main(["export", "--trips", str(trips), "--out", str(tmp_path / "blind")]) == 0
@@ -117,9 +117,10 @@ def test_differing_case_without_a_second_label_is_open(tmp_path, capsys):
     assert (f"{bad} (rune002_trip01_attempt001/outcome), arrows: the label says UP LEFT RIGHT UP, the solver UP LEFT RIGHT "
             "DOWN; a second label is needed") in out
     assert "arrows: 4 of 4 read right; solves: 2 of 2 judged right; 2 cases" in out
-    assert [sorted(p.name for p in case.glob("*.txt")) for case in cases] == [["arrows.txt", "expected.txt"], ["expected.txt"]]
+    assert [sorted(p.name for p in case.glob("*.txt")) for case in cases] == [[], []]
     second.write_text(json.dumps({bad: entries[bad]}), encoding="utf-8")
     assert main([*command, "--second", str(second)]) == 0
+    assert [sorted(p.name for p in case.glob("*.txt")) for case in cases] == [["arrows.txt", "expected.txt"]] * 2
     assert "arrows: 7 of 8 read right" in capsys.readouterr().out
 
 
@@ -272,6 +273,10 @@ def _comes_back(play):
     play.sights.insert(1, {"rune": 21, "pos": [13, 57], "first": 1260 + 500, "prev": 1260 + 499, "last": 1260 + 500})
 
 
+def _case_not_saved(play):
+    del play.at(2)["case"]
+
+
 def _another_round(play):
     play.rounds.insert(1, {"rune": 1, "start": 1262, "end": 1270, "outcome": "no_panel"})
 
@@ -329,6 +334,8 @@ def _side_numbers(play):
     (10, _no_label, 1, "against it: no labelled case in any of the runs"),
     (10, _label_says_solved, 1, "rune001_trip01_attempt009/outcome: the label says solved, the solver failed"),
     (10, _label_on_unknown, 1, "against it: no labelled case in any of the runs"),
+    (10, None, 0, "no label: p rune002_trip01_attempt001/outcome (the solver: solved)\n"),
+    (10, _case_not_saved, 0, "no label: p rune 2, a round whose pictures were not saved (the solver: solved)\n"),
     (11, _wrong_solve, 1, "against it: p rune 2: not solved"),
     (11, _comes_back, 1, "against it: p rune 1 = 21: not solved"),
     (11, _another_round, 1, "against it: p rune 1: not solved"),

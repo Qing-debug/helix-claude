@@ -16,24 +16,28 @@ number would give its judgement away.
 The agent writes one JSON file, `{"c0412": {"arrows": ["UP", "LEFT", "RIGHT", "DOWN"] or null, "solved": true, false or
 null, "note": ""}, ...}`; null means that the pictures do not show it.
 
-**score** compares the labels with the solver: the arrows with the keys it pressed (`pressed` in the round's `panel.json`),
-`solved` with its judgement (`read_as` in `case.json`). It lists the cases where the two differ; those go to a second agent
-under the same rules, whose file is `--second`. Then two against one decides, and with three different answers the case stays
-without a label. What is settled is written into the case, as `expected.txt` (`solved` or `failed`) and `arrows.txt` (the four
-names); a file that says something else is never overwritten. A judgement that is neither `solved` nor `failed` (`unknown`, a
-stop) is no judgement: it is not compared and gets no `expected.txt`. Exit 0: no case waits for a second label; 1: some do.
+**score** compares the labels with the solver: the arrows with the keys it pressed (`pressed` in the round's
+`panel.json`), `solved` with its judgement (`read_as` in `case.json`). It lists the cases where the two differ; those go
+to a second agent under the same rules, whose file is `--second`. Then two against one decides, and with three different
+answers the case stays without a label. Once no case waits for a second label, what is settled is written into the case,
+as `expected.txt` (`solved` or `failed`) and `arrows.txt` (the four names); a file that says something else is never
+overwritten. A judgement that is neither `solved` nor `failed` (`unknown`, a stop) is no judgement: it is not compared
+and gets no `expected.txt`. Exit 0: no case waits for a second label; 1: some do.
 
-**signoff** asks whether the solver is good enough, over whole run folders: one line per rune, then the verdict. Watch numbers
-of one run are put together to runes as `RuneBook` does. A rune is solved by its first `solved` round that no label calls
-wrong and after which it had no further round (`rune_gone` aside) and was not seen again. Each rune is one of:
+**signoff** asks whether the solver is good enough, over whole run folders: one line per rune, then the verdict. Give it
+every sign-off run and no other: a practice run and a supervised `rune_solver.run` never count (H158), and it cannot
+tell them apart. Watch numbers of one run are put together to runes as `RuneBook` does. A rune is solved by its first
+`solved` round that no label calls wrong and after which it had no further round (`rune_gone` aside) and was not seen
+again. Each rune is one of:
 - *timed*: from the last look without it (`prev_look_ns`) to the end of that round at most 120 s;
 - *there at the start*: it was there at the watch's first look, so its age is unknown. It must be solved;
 - *not counted*: first seen less than 120 s before the run's end (`trigger_ns`, or `run_end_ns` when that is null);
 - *ruled out*: Hong said so, in `ruled_out.json` in the run folder: `[{"rune": 3, "words": "<his words>"}]`.
-Exit 0 (passed): at least 10 timed runes, all of them in time, every one that was there at the start solved, at least one
-labelled case, and every labelled case agrees with the solver's judgement. A run without a labelled case is left out of the
-label check only. Printed beside it, without deciding: the median time, the tries per rune (H126 allows 4) and how often the
-board refused the arrows. Exit 1: not passed. It changes nothing: `ACCURACY_UNVERIFIED` stays until Hong takes it off (H126).
+Exit 0 (passed): at least 10 timed runes, all of them in time, every one that was there at the start solved, at least
+one labelled case, and every labelled case agrees with the solver's judgement. A run without a labelled case is left out
+of the label check only. Printed beside it, without deciding: the median time, the tries per rune (H126 allows 4) and
+how often the board refused the arrows, and each judged round without a label. Exit 1: not passed. It changes nothing:
+`ACCURACY_UNVERIFIED` stays until Hong takes it off (H126).
 
 Exit 2 for all three: a file is missing, not readable or in the way; stderr names it.
 """
@@ -249,12 +253,13 @@ def _score(labels_path: Path, second_path: Path | None, key_path: Path) -> int:
         if path.exists() and path.read_text(encoding="utf-8") != text:
             raise _CannotRun(f"{path} says {path.read_text(encoding='utf-8').strip()!r}, the labels {text.strip()!r}: "
                              "nothing was written; settle by hand which one is right")
-    for path, text in texts.items():
+    for path, text in ({} if still_open else texts).items():  # with a case open nothing is written, else `signoff` would pass
+        #   on the cases that agree
         path.write_text(text, encoding="utf-8", newline="\n")
     print(f"arrows: {arrows_right} of {arrows_all} read right; solves: {solves_right} of {solves_all} judged right; "
           f"{len(names)} cases")
     if still_open:
-        print(f"a second agent has to label: {', '.join(still_open)}")
+        print(f"nothing was written; a second agent has to label: {', '.join(still_open)}")
     return 1 if still_open else 0
 
 
@@ -280,7 +285,8 @@ class _Round:
     end_ns: int
     outcome: str
     is_try: bool  # four arrow keys were typed
-    label: str | None = None  # the `expected.txt` of its case
+    case: str | None = None  # the name of its outcome case
+    label: str | None = None  # the `expected.txt` of that case
 
 
 @dataclass
@@ -312,7 +318,7 @@ class _Run:
     ruled_out: set[int]
     ignored: int  # rounds whose arrow keys the board refused
     labelled: list[tuple[str, str, str]] = field(default_factory=list)  # case, label, judgement; only where both are
-    unlabelled: int = 0
+    unlabelled: list[str] = field(default_factory=list)  # each judged round without a label
 
 
 def _group(numbers: Sequence[_Number], rounds: Sequence[_Round]) -> list[_Rune]:
@@ -388,11 +394,11 @@ def _add_labels(run: _Run, folder: Path, rounds: Sequence[_Round]) -> None:
         done = next((r for r in rounds if r.rune == rune and r.start_ns <= case.t_keys_done_ns <= r.end_ns), None)
         if done is None:
             raise _CannotRun(f"{trips / case.name}: no record in {folder / ATTEMPTS_FILE} holds this case's time")
-        done.label = case.expected
-        if case.expected is None:
-            run.unlabelled += 1
-        elif case.read_as in _JUDGED:
+        done.case, done.label = case.name, case.expected
+        if case.expected is not None and case.read_as in _JUDGED:
             run.labelled.append((case.name, case.expected, case.read_as))
+    run.unlabelled = [f"{r.case or f'rune {r.rune}, a round whose pictures were not saved'} (the solver: {r.outcome})"
+                      for r in rounds if r.outcome in _JUDGED and r.label is None]
 
 
 def _signoff(folders: Sequence[Path]) -> int:
@@ -444,7 +450,10 @@ def _signoff(folders: Sequence[Path]) -> int:
           + (f"median {median(times):.1f} s from the first sight to the solve; " if times else "")
           + (f"tries per rune: median {median(tries):g}, most {max(tries)} (H126 allows 4); " if tries else "")
           + f"arrows refused by the board: {sum(run.ignored for run in runs)}; "
-          f"cases with a label: {labelled}, without one: {sum(run.unlabelled for run in runs)}")
+          f"cases with a label: {labelled}, without one: {sum(len(run.unlabelled) for run in runs)}")
+    for run in runs:
+        for text in run.unlabelled:
+            print(f"no label: {run.name} {text}")
     for failure in failures:
         print(f"against it: {failure}")
     print("NOT PASSED" if failures else "PASSED")
