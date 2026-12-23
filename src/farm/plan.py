@@ -448,3 +448,11 @@ def _remove_quietly(path: Path) -> None:
         path.unlink()
     except OSError:
         pass
+
+
+def validate_farm(plan: FarmPlan, rg: object, ropes: object, kit: object) -> list[Problem]:
+    return []
+
+
+def farm_notes(plan: FarmPlan, rg: object, kit: object) -> list[str]:
+    return []
