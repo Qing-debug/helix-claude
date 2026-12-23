@@ -7,6 +7,7 @@ from PIL import Image, ImageTk
 import networkx as nx
 import matplotlib.pyplot as plt
 from returns.pipeline import is_successful
+from returns.result import Failure
 import tkinter.ttk as ttk
 from src.gui.minimap_lost import (CAPTURE_GAVE_UP_TEXT, REFUSAL_TEXTS, capture_gave_up_line, clear_lost, read_minimap,
                                   show_lost)
@@ -344,6 +345,11 @@ class MapleGUI:
         with shared.minimap_frame_lock:
             frame = shared.minimap_frame
         found = self._character_locator.locate(frame)
+        if is_successful(found):
+            x, y = found.unwrap()
+            height, width = frame.shape[:2]
+            if not (0 <= x < width and 0 <= y < height):  # an icon the edge cuts: a node there would be off the picture
+                found = Failure("miss")
         if not is_successful(found):
             reason = found.failure()
             self._printToGUIConsole(CHARACTER_NOT_FOUND_MESSAGE.format(
