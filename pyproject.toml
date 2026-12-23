@@ -145,6 +145,19 @@ forbidden_modules = ["src.screen", "src.watch"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
+name = "p gui reaches farm only through three modules"
+type = "forbidden"
+source_modules = ["src.gui"]
+# every module of src.farm but `session`, `plan` and `needs_look`: tests/test_farm_import_lists.py compares it with the folder
+forbidden_modules = [
+    "src.farm.choose", "src.farm.cooldowns", "src.farm.drinks", "src.farm.engine", "src.farm.exp_clock",
+    "src.farm.extras", "src.farm.farm_log", "src.farm.focus", "src.farm.human_input", "src.farm.map_draft",
+    "src.farm.measure", "src.farm.pace", "src.farm.plan_score", "src.farm.records", "src.farm.run_end",
+    "src.farm.safety", "src.farm.status", "src.farm.summary",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "route_view boundaries"
 type = "forbidden"
 source_modules = ["src.route_view"]
@@ -152,6 +165,7 @@ forbidden_modules = [
     "src.gui", "src.main", "src.vision", "src.rune_solver",
     "src.input.input_layer", "src.input.link", "src.input.actions", "src.input.timing", "src.input.harness",
     "src.route.walker", "src.route.walk", "src.route.session", "src.route.moves", "src.route.runtime", "src.route.sim",
+    "src.screen", "src.watch", "src.profile", "src.farm",
 ]
 
 [[tool.importlinter.contracts]]
@@ -159,6 +173,7 @@ name = "route_view is a leaf"
 type = "forbidden"
 source_modules = [
     "src.route", "src.controller", "src.vision", "src.input", "src.classes", "src.rune_solver", "src.profile",
+    "src.screen", "src.watch", "src.farm",
 ]
 forbidden_modules = ["src.route_view"]
 # src.gui and src.main are not sources: the Route tab (src/gui/route_tab.py) hosts the route view (spec 5.9).
