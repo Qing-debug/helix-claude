@@ -416,11 +416,15 @@ class FarmMembers(Protocol):
         ...
 
     def ready(self) -> Result[None, StopReport]:
-        """After the countdown, before `may_walk`; not called once a stop has been asked for. It may send keys."""
+        """After the countdown, before `may_walk`; not called once a stop has been asked for. It may send keys. A stop
+        meanwhile releases no key by itself (no walker has been handed over): from `on_stop()` until this returns the
+        extras repeat `layer.release_all()`, and this returns soon."""
         ...
 
     def body(self) -> Callable[[], None] | None:
-        """What runs in place of `walker.run()` (a measurement plan), or None for the walk."""
+        """What runs in place of `walker.run()` (a measurement plan), or None for the walk. The callable also runs when a
+        stop came after the countdown's last check. As in `ready()`, the extras release the keys after a stop, until it
+        has returned."""
         ...
 
     def stop_report(self, trigger_source: str | None) -> StopReport | None:
