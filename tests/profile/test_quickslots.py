@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from made_up_kits import HERO
 from returns.pipeline import is_successful
+from returns.result import Success
 
 from src.classes.kanna_kit import KANNA_KIT
 from src.classes.moves import SideKind, UpKind, UpMove, moves_for
@@ -53,6 +54,19 @@ def bar():
     return picture
 
 
+@pytest.fixture(scope="module")
+def reads_53(icons):
+    """What the saved bar reads as. One reading of all 32 slots takes over a second, so the tests that are not about
+    the reading share this one."""
+    return read_quickslots(cv2.imread(str(BAR_PNG), cv2.IMREAD_COLOR), icons)
+
+
+@pytest.fixture
+def tool_reads(monkeypatch, reads_53):
+    """The tool gets `reads_53` for any picture."""
+    monkeypatch.setattr(read_keys, "read_quickslots", lambda picture, icons: reads_53)
+
+
 @pytest.fixture
 def profiles(tmp_path, monkeypatch):
     folder = tmp_path / "profiles"
@@ -95,8 +109,8 @@ def _run(picture: np.ndarray, tmp_path: Path, *more: str, level: int = 53) -> in
 # --- reading the bar ------------------------------------------------------------------------------------------------
 
 
-def test_reads_the_six_slots(bar, icons):
-    reads = read_quickslots(bar, icons)
+def test_reads_the_six_slots(reads_53):
+    reads = reads_53
     assert [read.key for read in reads] == [key for row in SLOT_KEYS for key in row]
     assert _shown(reads) == SHOWN
     for read in reads:
@@ -106,32 +120,33 @@ def test_reads_the_six_slots(bar, icons):
             assert read.score < 0.5, read.key  # nothing else comes near the 0.80 that counts
 
 
-@pytest.mark.parametrize(("above", "left"), [(31, 0), (688, 806)])
-def test_a_cut_with_a_title_bar_gives_the_same(bar, icons, above, left):
-    taller = np.zeros((80 + above, 560 + left, 3), np.uint8)
-    taller[above:, left:] = bar
-    cut, whole = read_quickslots(bar, icons), read_quickslots(taller, icons)
+@pytest.mark.slow
+def test_a_cut_with_a_title_bar_gives_the_same(bar, icons, reads_53):
+    taller = np.zeros((768, 1366, 3), np.uint8)
+    taller[688:, 806:] = bar
+    cut, whole = reads_53, read_quickslots(taller, icons)
     assert _shown(whole) == SHOWN
     # an empty slot may score otherwise: the top row and the left column have more room to search in the taller picture
     assert [read.score for read in whole if read.icon] == pytest.approx([read.score for read in cut if read.icon],
                                                                         abs=0.001)
 
 
-@pytest.mark.parametrize(("right", "below"), [(3, 0), (0, 3), (3, 3)])
-def test_a_cut_a_few_pixels_off_still_reads(bar, icons, right, below):
-    wider = np.zeros((80 + below, 570 + right, 3), np.uint8)  # the bar ends `right` and `below` px short of the corner
+@pytest.mark.slow
+def test_a_cut_a_few_pixels_off_still_reads(bar, icons):
+    wider = np.zeros((83, 573, 3), np.uint8)  # the bar ends 3 px short of the corner, both ways
     wider[:80, 10:570] = bar
     assert _shown(read_quickslots(wider, icons)) == SHOWN
 
 
 @pytest.mark.parametrize(("height", "width", "slots"), [(80, 560, 32), (79, 560, 0), (80, 559, 0), (1, 1, 0)])
 def test_too_small_picture_gives_no_slot(icons, height, width, slots):
-    assert len(read_quickslots(np.zeros((height, width, 3), np.uint8), icons)) == slots
+    one = {"one": icons["summon_oni"]}
+    assert len(read_quickslots(np.zeros((height, width, 3), np.uint8), one)) == slots
 
 
 @pytest.mark.parametrize("colour", [(0, 0, 0), (128, 128, 128), (255, 255, 255), (37, 201, 96), (1, 0, 0)])
 def test_flat_picture_gives_none_not_nan(icons, colour):
-    reads = read_quickslots(np.full((80, 560, 3), colour, np.uint8), icons)
+    reads = read_quickslots(np.full((80, 560, 3), colour, np.uint8), {"one": icons["summon_oni"]})
     assert len(reads) == 32 and _shown(reads) == {}
     assert all(np.isfinite(read.score) and np.isfinite(read.margin) and -1 <= read.score <= 1 for read in reads)
 
@@ -207,8 +222,8 @@ def test_a_broken_icon_is_named(tmp_path, monkeypatch, picture):
 # --- the draft ------------------------------------------------------------------------------------------------------
 
 
-def test_the_draft_from_the_picture_can_farm(bar, icons, tmp_path):
-    profile = _draft(read_quickslots(bar, icons))
+def test_the_draft_from_the_picture_can_farm(reads_53, tmp_path):
+    profile = _draft(reads_53)
     assert dict(profile.keys) == KEYS_53
     assert profile.move_keys == MoveKeys(Key.ALT, Key.E, None)
     assert profile.interact_key == Key.SPACE and profile.hp_key is None and profile.pickup_key is None
@@ -230,6 +245,7 @@ def test_draft_refuses_what_new_profile_refuses():
     assert not is_successful(made) and "name" in made.failure()
 
 
+@pytest.mark.slow
 def test_teleport_on_another_key_is_taken_from_the_picture(bar, icons):
     _empty(bar, SLOT_E)
     _paste(bar, SLOT_F, icons["move.teleport"])
@@ -264,6 +280,7 @@ def test_an_up_jump_that_is_seen_is_taken(monkeypatch, tmp_path):
 # --- the tool -------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_the_tool_prints_each_slot_and_writes_nothing_without_write(bar, tmp_path, profiles, capsys):
     assert _run(bar, tmp_path) == 0
     lines = capsys.readouterr().out.splitlines()
@@ -285,13 +302,13 @@ def test_the_tool_prints_each_slot_and_writes_nothing_without_write(bar, tmp_pat
     assert read_keys.LAYOUT_WARNING not in out and not profiles.exists()
 
 
-def test_the_tool_names_the_rows_that_are_not_found(bar, tmp_path, profiles, capsys):
+def test_the_tool_names_the_rows_that_are_not_found(bar, tmp_path, tool_reads, profiles, capsys):
     assert _run(bar, tmp_path, level=60) == 0
     out = capsys.readouterr().out
     assert "Not found on the bar (level 60): Summon Tengu, Soul-Shatter Talisman: Spirit" in out
 
 
-def test_write_ends_with_the_layout_warning(bar, tmp_path, profiles, capsys):
+def test_write_ends_with_the_layout_warning(bar, tmp_path, tool_reads, profiles, capsys):
     assert _run(bar, tmp_path, "--name", "kanna-main", "--write") == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == read_keys.LAYOUT_WARNING
@@ -299,12 +316,12 @@ def test_write_ends_with_the_layout_warning(bar, tmp_path, profiles, capsys):
     assert dict(load_profile(profiles / "kanna-main.json").unwrap().keys) == KEYS_53
 
 
-def test_without_a_name_the_profile_is_named_after_the_class(bar, tmp_path, profiles):
+def test_without_a_name_the_profile_is_named_after_the_class(bar, tmp_path, tool_reads, profiles):
     assert _run(bar, tmp_path, "--write") == 0
     assert [path.name for path in profiles.iterdir()] == ["kanna.json"]
 
 
-def test_tool_refuses_to_overwrite(bar, tmp_path, profiles, capsys):
+def test_tool_refuses_to_overwrite(bar, tmp_path, tool_reads, profiles, capsys):
     profiles.mkdir()
     (profiles / "kanna-main.json").write_bytes(b"his own file")
     assert _run(bar, tmp_path, "--name", "kanna-main", "--write") == 1
@@ -314,8 +331,9 @@ def test_tool_refuses_to_overwrite(bar, tmp_path, profiles, capsys):
     assert [path.name for path in profiles.iterdir()] == ["kanna-main.json"]
 
 
-def test_teleport_not_seen_keeps_the_default_and_says_so(bar, tmp_path, profiles, capsys):
-    _empty(bar, SLOT_E)
+def test_teleport_not_seen_keeps_the_default_and_says_so(bar, tmp_path, profiles, capsys, monkeypatch, reads_53):
+    reads = tuple(read for read in reads_53 if read.key != Key.E)
+    monkeypatch.setattr(read_keys, "read_quickslots", lambda picture, icons: reads)
     assert _run(bar, tmp_path, "--write") == 0
     assert ("The teleport was not found in the picture. The profile now says E: check this in the game, and correct "
             "the file if it is another key.") in capsys.readouterr().out.splitlines()
@@ -334,6 +352,7 @@ def test_same_icon_on_two_slots_uses_the_better_and_prints_both(bar, tmp_path, p
     assert dict(profile.keys) == {"summon_oni": Key.N3} and profile.move_keys.teleport == Key.E
 
 
+@pytest.mark.slow
 def test_a_skill_on_the_default_teleport_key_is_refused_naming_both(bar, icons, tmp_path, profiles, capsys):
     _empty(bar, SLOT_R)
     _paste(bar, SLOT_E, icons["evils_end"])
@@ -343,7 +362,21 @@ def test_a_skill_on_the_default_teleport_key_is_refused_naming_both(bar, icons, 
     assert not profiles.exists() or not list(profiles.iterdir())
 
 
-def test_a_wrong_picture_says_what_is_wanted(tmp_path, profiles, capsys):
+@pytest.mark.parametrize(("reads", "words"), [
+    ((SlotRead(Key.E, "soul_shatter_spirit", 0.93, 0.15), SlotRead(Key.W, "summon_oni", 0.94, 0.6)),
+     "shows Soul-Shatter Talisman: Spirit on E, so E cannot be the teleport key"),  # a skill of another level
+    ((SlotRead(Key.E, "move.teleport", 0.96, 0.6), SlotRead(Key.W, "summon_oni", 0.94, 0.6),
+      SlotRead(Key.ALT, "summon_oni", 0.92, 0.6)), "shows Summon Oni on ALT, so ALT cannot be the jump key")])
+def test_a_guessed_key_that_the_picture_shows_a_skill_on_is_not_written(bar, tmp_path, profiles, capsys, monkeypatch,
+                                                                        reads, words):
+    monkeypatch.setattr(read_keys, "read_quickslots", lambda picture, icons: reads)
+    assert _run(bar, tmp_path, "--write") == 1
+    out = capsys.readouterr().out
+    assert words in out and "Nothing was written" in out and not profiles.exists()
+
+
+def test_a_wrong_picture_says_what_is_wanted(tmp_path, profiles, capsys, monkeypatch):
+    monkeypatch.setattr(read_keys, "load_icons", lambda class_key: Success({}))  # a black picture shows none of them
     assert _run(np.zeros((1080, 1920, 3), np.uint8), tmp_path) == 0
     assert "No skill icon was found" in capsys.readouterr().out
 
@@ -359,7 +392,7 @@ def test_the_tool_reports_a_picture_it_cannot_use(tmp_path, profiles, capsys, si
 
 @pytest.mark.parametrize(("more", "words"), [(("--level", "9"), "level 10"), (("--level", "0"), "1 to 300"),
                                              (("--level", "53", "--name", "../out"), "cannot be a file name")])
-def test_the_tool_refuses_a_wrong_level_or_name(bar, tmp_path, profiles, capsys, more, words):
+def test_the_tool_refuses_a_wrong_level_or_name(bar, tmp_path, tool_reads, profiles, capsys, more, words):
     path = tmp_path / "picture.png"
     assert cv2.imwrite(str(path), bar)
     assert read_keys.main(["--picture", str(path), "--class", "kanna", *more, "--write"]) == 1

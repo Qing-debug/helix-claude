@@ -85,6 +85,18 @@ def _print_missing(class_key: str, level: int, profile: Profile, reads: tuple[Sl
           "pickup_key to the file if Helix is to press them.")
 
 
+def _guesses_on_a_skill(profile: Profile, reads: tuple[SlotRead, ...], names: dict[str, str]) -> list[str]:
+    """One sentence per move key that is a guess and lies where the picture shows a skill that the draft does not have
+    on that key: a skill of another level, or the worse of two slots with one icon. `save_profile` cannot see those."""
+    guesses = {"jump": profile.move_keys.jump, "interact": profile.interact_key}
+    if profile.move_keys.teleport is not None and "move.teleport" not in slots_by_icon(reads):
+        guesses["teleport"] = profile.move_keys.teleport
+    shown = {read.key: read.icon for read in reads if read.icon is not None}
+    return [f"The picture shows {names.get(shown[key], shown[key])} on {key_name(key)}, so {key_name(key)} cannot be "
+            f"the {move} key." for move, key in guesses.items()
+            if key in shown and profile.keys.get(shown[key]) != key]
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     picture = cv2.imread(str(args.picture), cv2.IMREAD_COLOR)
@@ -107,8 +119,13 @@ def main(argv: list[str] | None = None) -> int:
         print("No skill icon was found: the picture must be the game picture alone, or a cut that keeps its bottom "
               "right corner, with the quickslot bar visible.")
     _print_missing(args.class_key, args.level, profile, reads)
+    wrong = _guesses_on_a_skill(profile, reads, _names(args.class_key))
+    for line in wrong:
+        print(line)
     if not args.write:
         return 0
+    if wrong:
+        return _fail("Nothing was written: write the profile by hand, or change the bar and take a new picture.")
     path = PROFILES / f"{name}.json"
     if path.exists():
         return _fail(f"{path}: the file exists, and nothing was written. Give another --name, or move the file away.")

@@ -13,7 +13,7 @@ ignore = ["E741"]                  # ambiguous name `l`: style only
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
-include = ["src", "tests/input/input_fakes.py", "tools/key_timing_check.py", "tools/capture_load_window.py", "tools/screen_cost.py"]
+include = ["src", "tests/input/input_fakes.py", "tools/key_timing_check.py", "tools/capture_load_window.py", "tools/screen_cost.py", "tools/read_keys.py"]
 pythonVersion = "3.14"
 venvPath = "."
 venv = ".venv"
