@@ -44,10 +44,14 @@ MAX_LISTED_PROBLEMS = 20  # map_format.MAX_LISTED_PROBLEMS, for the same reason
 MAX_SHOWN_VALUE = 60      # characters of a bad value in a message
 MAX_ATTACKS = 20          # attacks at one stop [first value]
 DEFAULT_ATTACKS = 2       # of a default plan [first value]
-# no up move may start this near a portal: near_x_px 5 (how far from its node the move may start) and 3 for half a portal
-PORTAL_KEEP_X_PX = 8      # [first value, O12]
+# no up move may start this near a portal: near_x_px 5 (how far from its node the move may start), arrive_px 2 (how far
+# from that place she may stand when she makes it) and 3 for half a portal
+PORTAL_KEEP_X_PX = 10     # [first value, O12]
+ROPE_FREE_DX = (-7, 5)    # rope_file.free_x of a rope at x 0: nearer to a rope the map editor lets no node be saved
 MAX_LISTED_NODES = 20     # cut-off nodes named in one note
 _FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
+# the end of every repair in the map editor: `load_farm_file` refuses the changed map and gives the command
+_SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
 
 
 @dataclass(frozen=True)
@@ -466,17 +470,18 @@ def _remove_quietly(path: Path) -> None:
 def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveKit) -> list[Problem]:
     """Every reason not to start a run with this plan on this map (DES-B8 §2.2); empty = it may start. `rg` and `ropes`
     are the map's, built for the plan's class; `kit` is what the profile can use."""
+    remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
     if len(plan.stops) < 2:
         return [Problem("the route", (
             f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
             "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
-            "node) in the map editor and save the map, then make the farm file again with python tools/map_setup.py "
-            "farm."))]
+            f"node) in the map editor and save the map, then make the farm file again with {remake}."))]
     blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
     data = CLASS_TABLE[plan.class_key]
-    problems = _other_stops(plan.stops, [node.minimap_position for node in blue])
-    problems += [Problem("the route", leg.text) for leg in check_legs(rg, blue, data.name)]
-    problems += _stops_on_ropes(plan.stops, rg, ropes)
+    problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
+    problems += [Problem("the route", f"{leg.text}. Move one of the two stops, or add a node on the way, {_SAVE_MAP}")
+                 for leg in check_legs(rg, blue, data.name)]
+    problems += _stops_on_ropes(plan.stops, ropes)
     problems += _up_moves_at_portals(plan.portals, rg)
     problems += _points_off_the_map(plan, rg)
     if kit.skills:   # with no skills nothing is cast, so what the plan says of them does not matter
@@ -518,24 +523,25 @@ def _stop_place(index: int, pos: tuple[int, int]) -> str:
     return f"stop {index + 1} at {pos}"
 
 
-def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]]) -> list[Problem]:
+def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]], remake: str) -> list[Problem]:
     """One problem for each stop that is not the map's blue node of the same place in the rotation."""
-    text = ("This stop is not the same as in the map file. Run python tools/map_setup.py farm to make the farm file "
-            "again.")
+    text = f"This stop is not the same as in the map file. Make the farm file again with {remake}."
     return [Problem(_stop_place(index, pos if stop is None else stop.pos), text)
             for index, (stop, pos) in enumerate(zip_longest(stops, blue))
             if stop is None or (stop.index, stop.pos) != (index, pos)]
 
 
-def _stops_on_ropes(stops: Sequence[StopPlan], rg: RouteGraph, ropes: RopeZones) -> list[Problem]:
-    """The walker's rope zone, not the editor's larger keep-out: in the zone its rope rule would start at every arrival."""
+def _stops_on_ropes(stops: Sequence[StopPlan], ropes: RopeZones) -> list[Problem]:
+    """The walker's rope zone, not the editor's larger keep-out: in the zone its rope rule would start at every arrival.
+    The repair names the places outside the keep-out, because inside it the editor refuses to save the map."""
     problems: list[Problem] = []
     for index, stop in enumerate(stops):
         rope = ropes.at(stop.pos)
         if rope is not None:
+            x = ropes.mark(rope).x
             problems.append(Problem(_stop_place(index, stop.pos), (
-                f"This stop lies on the rope at x {ropes.mark(rope).x}, so she would hang on the rope there. Move the "
-                f"stop at least {rg.params.rope_zone_half_px + 1} pixels to the side in the map editor.")))
+                f"This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop to x "
+                f"{x + ROPE_FREE_DX[0]} or less, or to x {x + ROPE_FREE_DX[1]} or more, {_SAVE_MAP}")))
     return problems
 
 
@@ -552,7 +558,7 @@ def _up_moves_at_portals(portals: Sequence[tuple[int, int]], rg: RouteGraph) -> 
             problems.append(Problem(_FARM_FILE, (
                 f"She would press Up at the node {node.minimap_position}, right next to the portal at {portal}, and "
                 f"could leave the map. Move this node more than {PORTAL_KEEP_X_PX} pixels away from the portal, or "
-                "delete it.")))
+                f"delete it, {_SAVE_MAP}")))
     return problems
 
 
@@ -581,7 +587,7 @@ def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData) -> list[P
                         "remove it.")
             elif skill.lives != "placed":
                 text = (f"{skill.name} does not stay where it is cast, so it cannot belong to one stop. Remove it from "
-                        "this stop; Helix casts it by itself when it runs out.")
+                        "this stop; Helix casts it by itself when it is due.")
             else:
                 continue
             problems.append(Problem(_stop_place(index, stop.pos), text))
@@ -593,7 +599,7 @@ def _attacks_without_one(stops: Sequence[StopPlan], kit: ActiveKit) -> list[Prob
     if not asked or any(active.skill.kind is SkillKind.ATTACK for active in kit.skills):
         return []
     return [Problem(_FARM_FILE, "The farm file asks for attacks, but the profile has no attack with a key. Give an "
-                                "attack a key in the profile, or set the attacks of every stop to 0.")]
+                                "attack a key in the profile, or set attacks and move_attack of every stop to 0.")]
 
 
 def _cut_off(rg: RouteGraph, class_name: str) -> list[Node]:

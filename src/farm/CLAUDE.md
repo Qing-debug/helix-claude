@@ -25,7 +25,7 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 ## Checks of a plan
 
 - The cut-off nodes of `farm_notes` come from `route.leg_check.check_legs` (the planner's answer, from stop 1 to the node and back), never from `rg.path`: `rg` holds up and down links that the planner never takes (the platform they start from ends short of the other node, and nothing of that node's platform lies straight above or below that end).
-- Stops on ropes use the walker's zone (`RopeZones.at`, 2 px), not the editor's larger keep-out. The portal check looks at every UP link of `rg`, not only the rotation's: a rune visit or a knock-back may use any.
+- Stops on ropes use the walker's zone (`RopeZones.at`, 2 px), not the editor's larger keep-out; the repair in the message names the x outside the keep-out (`ROPE_FREE_DX`, a copy of `rope_file.free_x`'s distances), because the editor blocks Save inside it. The portal check looks at every UP link of `rg`, not only the rotation's: a rune visit or a knock-back may use any; its 10 px are the 5 an up move may start from its node, `arrive_px` 2 and half a portal.
 - A kit without skills skips the attack and `place` checks, so one farm file serves a range of levels. A placed skill that is not active is a note; an id that is unknown or not of a placed skill is a `Problem`.
 - `plan.py`, `map_draft.py` and `plan_score.py` hold no class's or move's name, comments included (`test_map_draft` searches them).
 

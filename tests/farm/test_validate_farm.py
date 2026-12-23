@@ -6,6 +6,7 @@ import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
 import pytest
 from returns.pipeline import is_successful
 
@@ -15,12 +16,14 @@ from src.classes.kanna_moves import KANNA_MOVES
 from src.classes.kit import KitSkill, Reach, Role, SkillKind
 from src.classes.table import CLASS_TABLE, ClassData
 from src.controller.controller import MapleAgent
-from src.controller.rope_file import RopeMark, read_ropes
+from src.controller.rope_file import RopeMark, free_x, near_rope_end, read_ropes
 from src.farm.plan import FarmPlan, Problem, default_plan, farm_notes, validate_farm
 from src.input.protocol import Key
 from src.profile.active_kit import ActiveKit, ActiveSkill
 from src.route.leg_check import check_legs
+from src.route.moves import MoveKind
 from src.route.params import params_for, vertical_reach_px
+from src.route.planner import next_move
 from src.route.ropes import RopeZones
 from src.route.route_graph import RouteGraph
 
@@ -30,6 +33,8 @@ SIZE = (162, 82)
 # the blue nodes of the map, in the order of the CSV
 STOPS = ((113, 60), (82, 60), (48, 61), (58, 46), (49, 28), (101, 24), (105, 42))
 NOT_REACHED = "reach not measured, spawn points not checked"
+REMAKE = "python tools/map_setup.py farm --map maps/fossil_foundry_2.csv --class kanna"
+SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
 
 
 def _row(x: int, y: int, nodetype: str = "orange_node", can_fall: bool = False) -> str:
@@ -92,8 +97,7 @@ def test_the_plan_of_the_map_has_no_problem():
 
 # --- the stops are the map's blue nodes ------------------------------------------------------------------------------
 
-OTHER_STOP = ("This stop is not the same as in the map file. Run python tools/map_setup.py farm to make the farm file "
-              "again.")
+OTHER_STOP = f"This stop is not the same as in the map file. Make the farm file again with {REMAKE}."
 
 
 def test_a_moved_stop_is_a_problem():
@@ -122,7 +126,7 @@ def _too_few(n: int) -> Problem:
     return Problem("the route", (
         f"The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that "
         "its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor "
-        "and save the map, then make the farm file again with python tools/map_setup.py farm."))
+        f"and save the map, then make the farm file again with {REMAKE}."))
 
 
 @pytest.mark.parametrize("count", [0, 1])
@@ -151,7 +155,9 @@ def test_a_leg_without_a_way_is_a_problem(tmp_path):
     problems = _check(_plan((*STOPS, (140, 10))), rg)
 
     stops = [node for node in rg.graph if node.nodetype == "blue_node"]
-    assert problems == [Problem("the route", leg.text) for leg in check_legs(rg, stops, "Kanna")]
+    assert problems == [
+        Problem("the route", f"{leg.text}. Move one of the two stops, or add a node on the way, {SAVE_MAP}")
+        for leg in check_legs(rg, stops, "Kanna")]
     assert [p.text.split(" on this map")[0] for p in problems] == [
         "Kanna cannot get from stop 7 at (105, 42) to stop 8 at (140, 10)",
         "Kanna cannot get from stop 8 at (140, 10) to stop 1 at (113, 60)"]
@@ -169,8 +175,12 @@ def test_a_stop_on_a_rope_is_a_problem():
     problems = _check(_plan(), rg, _rope(rg, 83))   # a character on it reads one px left of the drawn column: x 82
 
     assert problems == [Problem("stop 2 at (82, 60)", (
-        "This stop lies on the rope at x 83, so she would hang on the rope there. Move the stop at least 3 pixels to "
-        "the side in the map editor."))]
+        "This stop lies on the rope at x 83, so she would hang on the rope there. Move the stop to x 76 or less, or to "
+        f"x 88 or more, {SAVE_MAP}"))]
+    # the map editor saves a node at these places and at none nearer, where a rope meets the platform
+    mark = RopeMark(83, 40, 61)
+    assert free_x(mark) == (76, 88)
+    assert [near_rope_end((x, 60), [mark]) is None for x in (76, 77, 87, 88)] == [True, False, False, True]
 
 
 @pytest.mark.parametrize("column, on_it", [(81, True), (85, True), (80, False), (86, False)])
@@ -187,15 +197,27 @@ def test_the_rope_rule_is_the_walkers_zone_round_the_read_column(column, on_it):
 def _at_portal(node: str, portal: str) -> Problem:
     return Problem("the farm file", (
         f"She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move "
-        "this node more than 8 pixels away from the portal, or delete it."))
+        f"this node more than 10 pixels away from the portal, or delete it, {SAVE_MAP}"))
 
 
 def test_up_from_portal():
     # the map has one upward link on the floor left of x 90: (48, 61) -> (48, 45)
-    assert _check(_plan(portals=((40, 61),))) == [_at_portal("(48, 61)", "(40, 61)")]
-    assert _check(_plan(portals=((56, 61),))) == [_at_portal("(48, 61)", "(56, 61)")]
-    assert _check(_plan(portals=((39, 61),))) == []
-    assert _check(_plan(portals=((57, 61),))) == []
+    assert _check(_plan(portals=((38, 61),))) == [_at_portal("(48, 61)", "(38, 61)")]
+    assert _check(_plan(portals=((58, 61),))) == [_at_portal("(48, 61)", "(58, 61)")]
+    assert _check(_plan(portals=((37, 61),))) == []
+    assert _check(_plan(portals=((59, 61),))) == []
+
+
+def test_the_portal_rule_covers_every_place_an_up_move_starts_from():
+    # the link (113, 60) -> (118, 43) starts at x 118, and she makes it from up to 2 px beside that: 7 px from its node
+    rg = _graph()
+    above = next(node for node in rg.graph if node.minimap_position == (118, 43))
+    move = next_move(rg, (120, 60), above, np.random.default_rng(0)).unwrap().move
+    assert move is not None and (move.kind, move.direction) == (MoveKind.TELEPORT, Key.UP)
+
+    # with 3 px for half a portal, the farthest one that reaches x 120 is at 123
+    assert _check(_plan(portals=((123, 60),)), rg) == [_at_portal("(113, 60)", "(123, 60)")]
+    assert _check(_plan(portals=((124, 60),)), rg) == []
 
 
 def test_up_from_portal_on_the_same_platform_line_only():
@@ -258,14 +280,17 @@ def test_a_skill_that_is_not_placed_in_place_is_a_problem():
 
     assert _check(plan) == [Problem("stop 4 at (58, 46)", (
         "Summon Oni does not stay where it is cast, so it cannot belong to one stop. Remove it from this stop; Helix "
-        "casts it by itself when it runs out."))]
+        "casts it by itself when it is due."))]
+    attack = _check(_stop_changed(_plan(), 4, place=("soul_shatter_dance",)))
+    assert [(p.where, p.text.split(",")[0]) for p in attack] == [
+        ("stop 4 at (58, 46)", "Soul-Shatter Talisman: Dance does not stay where it is cast")]
 
 
 # --- attacks without an attack ---------------------------------------------------------------------------------------
 
 NO_ATTACK = Problem("the farm file", (
     "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, "
-    "or set the attacks of every stop to 0."))
+    "or set attacks and move_attack of every stop to 0."))
 
 
 def test_attacks_without_an_attack_skill_are_a_problem():
@@ -363,6 +388,15 @@ def test_island_is_a_note(tmp_path):
                      "(140, 10), (129, 25).", NOT_REACHED]
 
 
+def test_a_node_without_a_way_back_is_a_note(tmp_path):
+    # she falls from (90, 60) onto (90, 110), and nothing goes back up
+    rg = _graph(_map(tmp_path, _row(90, 60, can_fall=True), _row(90, 110)))
+    top, pit = (next(n for n in rg.graph if n.minimap_position == p) for p in ((90, 60), (90, 110)))
+    assert is_successful(rg.path(top, pit)) and not is_successful(rg.path(pit, top))
+
+    assert _notes(_plan(), rg)[0].endswith("these nodes and back: (90, 110).")
+
+
 def test_a_node_the_planner_has_no_place_to_move_from_is_an_island(tmp_path):
     # a ledge 4 px past the floor's end and 10 px down: the graph links the two ends both ways, but no platform lies
     # straight above or below the other's end, so no move is ever made. No other node is near enough to walk from
@@ -373,6 +407,12 @@ def test_a_node_the_planner_has_no_place_to_move_from_is_an_island(tmp_path):
     notes = _notes(_plan(), rg)
 
     assert notes[0].endswith("these nodes and back: (133, 70), (145, 70).")
+
+
+def test_twenty_cut_off_nodes_are_all_named(tmp_path):
+    notes = _notes(_plan(), _graph(_map(tmp_path, *(_row(200 + 30 * i, 10) for i in range(20)))))
+
+    assert notes[0].count("(") == 20 and notes[0].endswith(", (770, 10).")
 
 
 def test_many_cut_off_nodes_are_one_short_line(tmp_path):
