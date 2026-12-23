@@ -1,0 +1,222 @@
+{
+ "minimap_size": [
+  162,
+  61
+ ],
+ "platforms": [
+  {
+   "name": "top",
+   "droppable": true,
+   "points": [
+    [
+     19,
+     5
+    ],
+    [
+     75,
+     5
+    ]
+   ]
+  },
+  {
+   "name": "left plateau",
+   "droppable": true,
+   "points": [
+    [
+     1,
+     19
+    ],
+    [
+     75,
+     19
+    ]
+   ]
+  },
+  {
+   "name": "middle left",
+   "droppable": true,
+   "points": [
+    [
+     36,
+     31
+    ],
+    [
+     75,
+     31
+    ]
+   ]
+  },
+  {
+   "name": "floor",
+   "droppable": false,
+   "points": [
+    [
+     1,
+     50
+    ],
+    [
+     135,
+     50
+    ]
+   ]
+  },
+  {
+   "name": "middle right",
+   "droppable": true,
+   "points": [
+    [
+     86,
+     35
+    ],
+    [
+     130,
+     35
+    ]
+   ]
+  },
+  {
+   "name": "right plateau",
+   "droppable": true,
+   "points": [
+    [
+     99,
+     18
+    ],
+    [
+     104,
+     19
+    ],
+    [
+     117,
+     19
+    ]
+   ]
+  },
+  {
+   "name": "step y16",
+   "droppable": true,
+   "points": [
+    [
+     86,
+     16
+    ],
+    [
+     92,
+     16
+    ]
+   ]
+  },
+  {
+   "name": "step y13",
+   "droppable": true,
+   "points": [
+    [
+     80,
+     13
+    ],
+    [
+     87,
+     13
+    ]
+   ]
+  },
+  {
+   "name": "step y9",
+   "droppable": true,
+   "points": [
+    [
+     75,
+     9
+    ],
+    [
+     81,
+     9
+    ]
+   ]
+  },
+  {
+   "name": "rock",
+   "droppable": true,
+   "points": [
+    [
+     118,
+     15
+    ],
+    [
+     133,
+     15
+    ]
+   ]
+  },
+  {
+   "name": "step y24",
+   "droppable": true,
+   "points": [
+    [
+     87,
+     24
+    ],
+    [
+     92,
+     24
+    ]
+   ]
+  },
+  {
+   "name": "step y28",
+   "droppable": true,
+   "points": [
+    [
+     81,
+     28
+    ],
+    [
+     88,
+     28
+    ]
+   ]
+  },
+  {
+   "name": "step y20",
+   "droppable": true,
+   "points": [
+    [
+     92,
+     20
+    ],
+    [
+     98,
+     20
+    ]
+   ]
+  },
+  {
+   "name": "right floor",
+   "droppable": false,
+   "points": [
+    [
+     137,
+     46
+    ],
+    [
+     160,
+     46
+    ]
+   ]
+  },
+  {
+   "name": "ledge",
+   "droppable": true,
+   "points": [
+    [
+     8,
+     31
+    ],
+    [
+     19,
+     31
+    ]
+   ]
+  }
+ ]
+}

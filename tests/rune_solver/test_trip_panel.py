@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import pytest
-from rune_fakes import FakeArrowDetector, FakeFrames, RecordingPanelDetector, attempt_result, outcome_read
+from rune_fakes import FakeArrowDetector, FakeFrames, RecordingPanelDetector, attempt_result, judged_as
 from test_trip import (E2E_ARROWS, IN, KEYS_1, OUT, POLL_NS, READ_1, RUNE, S, O, Rig, _ff2, _icon, _ledge,
                        make, real_parts, run, sighting)
 
@@ -31,12 +31,12 @@ GUARDED = attempt_result(O.GUARDED, detail="before the arrow keys; chose UP", re
 IGNORED = attempt_result(O.ARROWS_IGNORED, detail="arrow keys: rejected", read=READ_1, **SEEN)
 
 
-def tried(outcome: O, **read) -> tuple:
+def tried(outcome: O) -> tuple:
     """A round that typed its answer, whose panel was first seen at `FIRST`."""
-    return attempt_result(read=READ_1, pressed=KEYS_1, t_panel_first_ns=FIRST), outcome_read(outcome, **read)
+    return attempt_result(read=READ_1, pressed=KEYS_1, t_panel_first_ns=FIRST), judged_as(outcome)
 
 
-SOLVE = attempt_result(read=READ_1, pressed=KEYS_1), outcome_read(O.SOLVED)  # its panel closed long ago
+SOLVE = attempt_result(read=READ_1, pressed=KEYS_1), judged_as(O.SOLVED)  # its panel closed long ago
 
 
 @pytest.fixture(scope="module")
@@ -90,19 +90,11 @@ def test_a_closed_panel_is_not_waited_for_again(rg, monkeypatch):
 
 
 def test_no_panel_no_poll(rg, monkeypatch):
-    """A round that opened no panel, and a typed answer after which the outcome read saw the panel gone."""
-    rig = make(rg, monkeypatch, [IN], [O.NO_PANEL, tried(O.FAILED, panel_gone=True), SOLVE])
+    """A round that opened no panel, and a typed answer, whose judging waited until the panel was closed."""
+    rig = make(rg, monkeypatch, [IN], [O.NO_PANEL, tried(O.FAILED), SOLVE])
     frames, _ = watched(rig, [BOX])
     _, records = run(rig)
     assert len(records) == 3 and frames.calls == 0
-
-
-@pytest.mark.parametrize("panel_gone", [False, None], ids=["still_shown", "not_checked"])
-def test_a_typed_answer_whose_panel_was_not_seen_to_close_is_waited_for(rg, monkeypatch, panel_gone):
-    rig = make(rg, monkeypatch, [IN], [tried(O.UNKNOWN, panel_gone=panel_gone), SOLVE])
-    _, panel = watched(rig, [BOX, None])
-    run(rig)
-    assert panel.calls == 3 and panel.times[-1] < rig.attempts.attempt_times[1]
 
 
 def test_a_rune_that_goes_during_the_wait_is_not_walked_to(rg, monkeypatch):
@@ -190,7 +182,7 @@ def test_only_a_closed_panel_is_forgotten(rg, monkeypatch, closed):
 # ---- The trip's end ----
 
 def ledge_trip(rg, monkeypatch, attempts, **kwargs) -> tuple[Rig, tuple[int, int]]:
-    """A trip that ends SOLVED or RUNE_GONE here walks back onto the map (`test_walk_back_onto_the_map`'s first case)."""
+    """A trip that ends RUNE_GONE here walks back onto the map (`test_walk_back_onto_the_map`'s first case)."""
     (lx, ly), _ = _ledge()
     rune = _icon((lx, ly))
     return make(rg, monkeypatch, [(lx - 7, ly)], attempts, rune_pos=rune, **kwargs), rune
@@ -214,23 +206,16 @@ def test_rune_gone_with_the_panel_open_waits_before_the_walk_back(rg, monkeypatc
     assert len(rig.walker.calls) == 1 and rig.walker.times[0] > panel.times[-1]
 
 
-def test_solved_with_the_panel_open_waits_before_the_walk_back(rg, monkeypatch):
-    """`read_outcome` says SOLVED after five pictures without the icon and does not look at the panel, and she hides the
-    icon while she stands on it: the panel may well be open."""
-    rig, rune = ledge_trip(rg, monkeypatch, [tried(O.SOLVED)])
-    _, panel = watched(rig, [BOX, BOX, None])
-    result, records = run(rig, rune)
-    assert (result.outcome, len(records)) == (O.SOLVED, 1)
-    assert panel.calls == 4 and len(rig.walker.calls) == 1 and rig.walker.times[0] > panel.times[-1]
-
-
 def test_a_stop_in_the_wait_at_the_end_changes_no_result(rg, monkeypatch):
     """The walkers see the stop at their first check, as after every trip."""
-    rig, rune = ledge_trip(rg, monkeypatch, [tried(O.SOLVED)])
+    def on_write(rec):
+        rig.watch.add(rec.end_ns + S, sighting(pos=rune, present=False, looks_absent=rig.watch.absent_looks))
+
+    rig, rune = ledge_trip(rg, monkeypatch, [BAD_READ], on_write=on_write)
     frames, _ = watched(rig, [BOX])
     frames.on_call = lambda k: rig.stop.set() if k == 2 else None
     result, records = run(rig, rune)
-    assert (result.outcome, len(records), frames.calls) == (O.SOLVED, 1, 2)
+    assert (result.outcome, len(records), frames.calls) == (O.RUNE_GONE, 2, 2)
 
 
 def test_a_trip_that_ends_the_run_waits_for_nothing(rg, monkeypatch):

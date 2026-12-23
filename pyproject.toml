@@ -63,7 +63,7 @@ layers = [
     "src.route.session | src.route.sim",
     "src.route.position",
     "src.route.walker",
-    "src.route.moves | src.route.route_preview | src.route.leg_check",
+    "src.route.moves | src.route.route_preview | src.route.leg_check | src.route.outline_notes",
     "src.route.planner",
     "src.route.locate",
     "src.route.route_graph : src.route.side_rule",

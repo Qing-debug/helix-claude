@@ -57,6 +57,8 @@ PINNED_REPORT = dict(
     drop_only_edges=0,  # the field ROPE T1 added (H87); no rotation leg needs a drop
     rope_grabs=0,       # the field ROPE T5 added (H88); no grab noise in these runs and no drop over a rope
     jump_offs=1,        # the field ROPE T7 added (H88); no grab noise, but C10 option B: a lap's last leg takes the rope order at the foot
+    # the two fields DES-B10 2.7 added: a leg goes down where a teleport reaches, and no way up or side move goes unused
+    teleport_down_needed=True, moves_missing=(),
 )
 # QB266 (walk-fluid Task 1): a node closer than 17 px is walked to, not teleported past. This run was single_error_legs 43,
 # multi_error_legs 5, moves 371, no_ops 20, teleport_downs 44, sim_seconds 237.642, mean_lap_s 11.8821, jump_offs 2.
@@ -304,7 +306,7 @@ def test_9_a_folder_that_has_steps_jsonl_is_refused_and_left_untouched(tmp_path,
     out = tmp_path / "run"
     _run(laps=1, out_dir=out)
     before = _files(out)
-    assert set(before) == {STEPS_FILE, MAP_COPY, "legs.jsonl", "laps.jsonl"}
+    assert set(before) == {STEPS_FILE, MAP_COPY, "map_used.csv", "legs.jsonl", "laps.jsonl"}
     capsys.readouterr()
 
     def no_leg_log(*args, **kwargs):

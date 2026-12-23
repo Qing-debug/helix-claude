@@ -1,0 +1,109 @@
+{
+  "format": "helix-farm",
+  "version": 1,
+  "map_csv": "wild_boar_land.csv",
+  "map_sha256": "9adfe9259622f858658ebada158f662bbbcc069eb9de91c9e3f9b6157805f3c8",
+  "minimap_size": [
+    162,
+    61
+  ],
+  "class_key": "kanna",
+  "stops": [
+    {
+      "index": 0,
+      "pos": [
+        45,
+        5
+      ],
+      "attacks": 2,
+      "face": "right",
+      "place": [],
+      "spawn_points": 3,
+      "move_attack": 0.0
+    },
+    {
+      "index": 1,
+      "pos": [
+        64,
+        19
+      ],
+      "attacks": 2,
+      "face": "left",
+      "place": [],
+      "spawn_points": 3,
+      "move_attack": 0.0
+    },
+    {
+      "index": 2,
+      "pos": [
+        114,
+        35
+      ],
+      "attacks": 2,
+      "face": "left",
+      "place": [],
+      "spawn_points": 3,
+      "move_attack": 0.0
+    },
+    {
+      "index": 3,
+      "pos": [
+        110,
+        19
+      ],
+      "attacks": 2,
+      "face": "right",
+      "place": [],
+      "spawn_points": 2,
+      "move_attack": 0.0
+    },
+    {
+      "index": 4,
+      "pos": [
+        114,
+        50
+      ],
+      "attacks": 2,
+      "face": "left",
+      "place": [],
+      "spawn_points": 4,
+      "move_attack": 0.0
+    },
+    {
+      "index": 5,
+      "pos": [
+        64,
+        50
+      ],
+      "attacks": 2,
+      "face": null,
+      "place": [],
+      "spawn_points": 3,
+      "move_attack": 0.0
+    },
+    {
+      "index": 6,
+      "pos": [
+        45,
+        31
+      ],
+      "attacks": 2,
+      "face": "right",
+      "place": [],
+      "spawn_points": 3,
+      "move_attack": 0.0
+    }
+  ],
+  "safe_spot": null,
+  "portals": [
+    [
+      5,
+      19
+    ],
+    [
+      157,
+      46
+    ]
+  ],
+  "game_px_per_minimap_px": 16.0
+}

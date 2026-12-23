@@ -20,7 +20,7 @@ check. A rope grab on the way is the walker's rope rule (H88, H93), and a `walk_
 lost (H149).
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
-approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
+approach when it is needed, the solve attempt and its judging), until the rune is solved or gone, a stop, a
 link down, a bad minimap, a lost character, or no route to the rune. C18b: the trip graph, its `TripWalker` and its
 `Approach` are built in the first cycle after the stop and gone checks, and again only when the rune's ground point
 has moved (rule 2); a build that fails ends the trip `NO_ROUTE` (`trip graph: <text>`). A fresh read that is out of
@@ -57,9 +57,14 @@ DES-B5a 2.1 (U5): a farm gives its wishes as `RuneHooks` (`RuneTrip.set_hooks`).
 (`_idle`); that read is the interact key's stimulus and the guard's time. The solve attempt gets the farm's interact
 key, guard and `panel_seen`. Without hooks a round makes the same calls as before.
 DES-B5a 2.5, point 2 (U6a): a round can end with the rune panel open (its arrows not read, the guard's no, arrow keys
-refused, an outcome read that did not see it gone), and Left and Right are walking keys and panel answers. `_Trip.panel`
-says so, and `_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses,
-and in `run` when the trip ends `SOLVED` or `RUNE_GONE`, before the walk back and the rotation's next leg.
+refused, an answer just typed), and Left and Right are walking keys and panel answers. `_Trip.panel` says so, and
+`_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses, and in `run`
+when the trip ends `RUNE_GONE` in the wait between rounds, before the walk back and the rotation's next leg.
+DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
+the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
+its place (`_look`, `solve.judge_look`). With a `save_dir` the pictures it went by are saved as an outcome case (`_save`),
+whatever the judging came to. An answer that could not be judged may have solved the rune; then the interact key opens nothing, and once she steps away again, so that the watch can see
+that the rune is gone (`_Trip.unjudged`, `_look_again`).
 """
 
 import sys
@@ -68,6 +73,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Result
 
@@ -90,7 +96,7 @@ from src.rune_solver.hooks import RuneHooks
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
 from src.rune_solver.saved_frames import save_frames, save_outcome_case
-from src.rune_solver.solve import AttemptResult, OutcomeRead, attempt, read_outcome
+from src.rune_solver.solve import AttemptResult, Judged, Look, attempt, judge_look, rune_here, wait_outcome
 from src.rune_solver.spawn import RuneLocator
 from src.rune_solver.spinning import SpinSolver
 from src.rune_solver.trip_graph import TripMap, TripWalker, back_node, build_trip_graph
@@ -126,6 +132,11 @@ def _unplaced_on_rope(rg: RouteGraph, ropes: RopeZones, pos: tuple[int, int]) ->
     return ropes.at(pos) is not None and not is_successful(attach(rg, pos))
 
 
+def _clear_of(dot: tuple[int, int], rune_pos: tuple[int, int], clear_px: int) -> bool:
+    """Whether her dot is far enough from the rune's icon not to hide it: `clear_px` on x or on y (the watch's rule)."""
+    return abs(dot[0] - rune_pos[0]) >= clear_px or abs(dot[1] - rune_pos[1]) >= clear_px
+
+
 def _xy(pos: tuple[int, int]) -> str:
     return f"({pos[0]}, {pos[1]})"
 
@@ -139,6 +150,11 @@ def _walking_to(rune_pos: tuple[int, int]) -> str:
     """The place in a bad-picture end line (`BadStretch.end_text`, after "while the bot") for the walk to a rune:
     step 3's read and the step-5 hold."""
     return f"was walking to the rune at {_xy(rune_pos)} on the minimap"
+
+
+def _stepping_clear(rune_pos: tuple[int, int]) -> str:
+    """The place in a bad-picture end line for the reads around the step away from the rune."""
+    return f"was stepping away from the rune at {_xy(rune_pos)} on the minimap"
 
 
 def _off_the_rope(held: tuple[int, int]) -> str:
@@ -637,6 +653,9 @@ _TRIP_ENDS = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE, Attempt
 _WALK_BACK = frozenset({AttemptOutcome.SOLVED, AttemptOutcome.RUNE_GONE})
 _CLOSED_POLL_S = 0.2  # `_wait_panel_closed`: from the start of one look for the panel to the next
 _CLOSED_PICTURES = 2  # and how many pictures in a row without a box say that it is closed
+_EDGE_PX = 2  # `_step_clear` stays this far from the end of a platform line
+_STEP_WALKS = 2  # and sends this many walks: the step, and one more for the rest of the way
+_NOT_CLEAR = (AttemptOutcome.UNKNOWN, "could not step clear of the rune")
 
 Answer = tuple[tuple[str, ...], tuple[str, ...]]  # one answer to a rune: (Arrow names read, Key names pressed)
 
@@ -688,7 +707,9 @@ class _Trip:
     exact: bool = False  # the last interact key that went out opened no panel, so the next round presses at the rune's
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
     panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
-    #   None: no panel is known to be open. `_round` sets it, and `_wait_panel_closed` alone clears it
+    #   None: no panel is known to be open. `_round` and `_look_again` set it, `_wait_panel_closed` alone clears it
+    unjudged: bool = False  # the trip's last judged answer ended UNKNOWN, so it may have solved the rune. `_round` sets
+    #   it, and clears it on the next judged answer; `_look_again` clears it when the rune is seen
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
@@ -717,13 +738,14 @@ class RuneTrip:
                  a: PanelDetector, b: ArrowDetector, spin: SpinSolver,
                  clock: Clock, sink: RuneSink, stop: threading.Event, params: RuneParams = RuneParams(),
                  use_stimulus: bool = True, save_dir: Path | None = None,
-                 ropes: RopeZones = RopeZones.EMPTY, log: Callable[[str], None] = _print_error) -> None:
+                 ropes: RopeZones = RopeZones.EMPTY, log: Callable[[str], None] = _print_error,
+                 dot: Callable[[np.ndarray], tuple[int, int] | None] | None = None) -> None:
         self._trip_map = trip_map  # the run's map (R9b), read, never changed
         self._layer = layer
         self._positions = positions
         self._frames = frames
         self._watch = watch
-        self._shared = shared  # the watch's, duck-typed as there; read_outcome reads it at frame rate (piece 3c)
+        self._shared = shared  # the watch's, duck-typed as there; the judging reads it at frame rate
         self._locator = locator
         self._a = a
         self._b = b
@@ -740,6 +762,8 @@ class RuneTrip:
         #   flag, per rune number: Ruling RUNE248-NOKEY-D1 = B)
         self._ropes = ropes
         self._log = log
+        self._dot = dot  # the centre of her dot on an RGB minimap picture, minimap px, for `_look`; None: not looked
+        #   for, so no answer is ever SOLVED
         self._hooks: RuneHooks | None = None  # the farm's wishes (`set_hooks`); None: a run without a farm
 
     def set_hooks(self, hooks: RuneHooks | None) -> None:
@@ -778,9 +802,9 @@ class RuneTrip:
     def _round(self, trip: _Trip, lap: int, leg: int) -> RoundResult:
         """One whole round of the trip, C18's steps 2 to 6 (DES-B5a 1.3): from the stop and gone checks to its one
         record, numbered `trip.n`. The caller counts `trip.n` up before it, waits between rounds, and adds the answer
-        to `trip.failed`, which a round only reads. Never raises: `Approach.run`, `attempt` and `read_outcome` never
-        raise (C15-C17), so there is no `try`; a farm's hook that raises is let through (DES-B5a 2.4). Never calls `release_all` (R7: `stop_now` does) and writes no
-        `walk_leg` record (hard rule 6)."""
+        to `trip.failed`, which a round only reads. Never raises: `Approach.run`, `attempt` and the judging never
+        raise, so there is no `try`; a farm's hook that raises is let through (DES-B5a 2.4). Never calls `release_all`
+        (R7: `stop_now` does) and writes no `walk_leg` record (hard rule 6)."""
         params = self._params
         clock = self._clock
         # Step 2: a stop or a gone rune (the first cycle too: the rune may have gone since the hook looked). Between the
@@ -819,8 +843,8 @@ class RuneTrip:
         if isinstance(arrived, RoundResult):
             return arrived
         char_pos, t_arrived_ns = arrived
-        # Step 4: the attempt, then its outcome read when the arrow keys were sent. A refused list (TOO_LONG,
-        # REJECTED) comes back as ARROWS_IGNORED (H154), so nothing is read and the next cycle follows.
+        # Step 4: the attempt, then its judging when the arrow keys were sent. A refused list (TOO_LONG, REJECTED)
+        # comes back as ARROWS_IGNORED (H154), so nothing is judged and the next cycle follows.
         res = attempt(self._frames, self._layer, self._a, self._b, self._spin, clock, self._stop, params,
                       t_arrived_ns, avoid=trip.failed,  # the trip's failed answers (DC9, PC201; U23b)
                       interact_key=Key.SPACE if hooks is None else hooks.interact_key,
@@ -828,18 +852,15 @@ class RuneTrip:
                       panel_seen=None if hooks is None else hooks.panel_seen)
         trip.no_key_yet = False  # an attempt was made (C18b rule 4), for this rune number in the run
         self._keyed.add(trip.rune)
-        outcome_detail = ""
-        read_back: OutcomeRead | None = None
-        if res.outcome is None:
-            read_back = read_outcome(self._shared, self._locator, self._frames, self._a, res, trip.rune_pos,
-                                     clock, self._stop, params)
-            outcome = read_back.outcome
-            outcome_detail = read_back.detail
-        else:
-            outcome = res.outcome
-        # A panel that opened may still be open, unless the outcome read looked and saw it gone (DES-B5a 2.5).
-        if res.t_panel_first_ns is not None and not (read_back is not None and read_back.panel_gone):
+        # The panel may be open from here on, also after the arrow keys: set before the judging, whose step away would
+        # else type into it (DES-B5a 2.5).
+        if res.t_panel_first_ns is not None:
             trip.panel = res.t_panel_first_ns
+        judged: Judged | None = None  # None: no arrow key was sent, so there is nothing to judge
+        outcome, judged_text = res.outcome, ""
+        if outcome is None:
+            judged = self._judge(trip, res, approach, walker, lap, leg)
+            outcome, judged_text = judged.outcome, judged.detail
         # A Space that did nothing on a rope (RUNE225-U05-ADJ-D1 = A): Space was sent (space_failed False) and no
         # panel came. From the read Space's stimulus came from (step 3's in-reach read, or the approach's), the
         # walker's no-op rope order toward the rune node's x (C15 step 7; C18b rule 5: `tg.node`).
@@ -856,10 +877,17 @@ class RuneTrip:
                 rope_texts += ("stopped" if outcome is AttemptOutcome.STOPPED
                                else "rope key: link down" if outcome is AttemptOutcome.LINK_DOWN
                                else left.detail,)
-        end_ns = clock.now_ns()  # after the rope keys, so the retry wait starts when they are done
+        # An answer nobody could judge may have solved the rune. Then the interact key opens nothing, and here, on the
+        # icon's place, her own dot keeps the watch from seeing that the rune is gone (DES-B5a 2.5, point 6).
+        again_text = ""
+        if res.outcome is None:  # judged. A panel box alone settles nothing: the model can see one that is not there
+            trip.unjudged = outcome is AttemptOutcome.UNKNOWN
+        elif trip.unjudged and outcome is AttemptOutcome.NO_PANEL and res.t_space_ns is not None:
+            outcome, again_text = self._look_again(trip, approach, walker, lap, leg)
+        end_ns = clock.now_ns()  # after the rope keys and the look again: the retry wait starts when they are done
         # Step 5: the burst and the outcome case under save_dir; a save that failed is a "save: ..." text.
-        burst_dir, save_texts = self._save(trip, res, read_back)
-        detail = "; ".join(text for text in (res.detail, outcome_detail, *rope_texts, *save_texts) if text)
+        burst_dir, save_texts = self._save(trip, res, judged)
+        detail = "; ".join(text for text in (res.detail, judged_text, *rope_texts, again_text, *save_texts) if text)
         # Step 6: the record.
         self._record(trip, start_ns, end_ns, char_pos, outcome, detail, res, burst_dir)
         # A try's answer (DC9, PC201), but not after a list the board played only in part (`arrows_cut`, H154).
@@ -1020,6 +1048,174 @@ class RuneTrip:
             if without < _CLOSED_PICTURES:
                 clock.sleep(max(0, next_ns - clock.now_ns()) / _NS_PER_S)
 
+    def _judge(self, trip: _Trip, res: AttemptResult, approach: Approach, walker: TripWalker, lap: int,
+               leg: int) -> Judged:
+        """Did the answer `res` typed solve the rune (DES-B5a 2.5)? The outcome with its text for the record (`SOLVED`,
+        `FAILED`, `UNKNOWN`, or `STOPPED`, `LINK_DOWN`, `BAD_MINIMAP` from the way there), and the pictures it went by,
+        those of a judging that ended before the look too. Its order is the point: the
+        window in which the game shows what the keys did, then the wait until the panel is closed, and only then a step,
+        because Left and Right are panel answers too; and the look only from beside the rune, because on it she hides the
+        icon after every answer. `lap` and `leg` are labels, as in `Approach.run`."""
+        assert res.t_keys_done_ns is not None  # `attempt` stamps it whenever the arrow keys went out, or may have
+        window = wait_outcome(self._shared, self._frames, res.t_keys_done_ns, self._clock, self._stop, self._params)
+        seen: tuple[tuple[np.ndarray, Look], ...] = ()
+        if window.stopped:
+            outcome, detail = AttemptOutcome.STOPPED, "stopped in the outcome window"
+        elif self._wait_panel_closed(trip) is not None:
+            outcome, detail = AttemptOutcome.STOPPED, "stopped while the rune panel was open"
+        else:
+            ended = self._step_clear(trip, approach, walker, lap, leg)
+            outcome, detail, seen = self._look(trip) if ended is None else (*ended, ())
+        return Judged(outcome, detail, window.minimaps + tuple((picture, look.t_ns) for picture, look in seen),
+                      len(window.minimaps), tuple(look.dot for _, look in seen), window.panel_frame)
+
+    def _step_clear(self, trip: _Trip, approach: Approach, walker: TripWalker, lap: int,
+                    leg: int) -> tuple[AttemptOutcome, str] | None:
+        """DES-B5a 2.5, point 3: she stands clear of the rune's icon (`_clear_of`) when this returns None; else why the
+        round ends. No key when she is clear already (knocked back, or off a rope). One walk along her platform line, and
+        one more when it was too short; where the line has no room for that (`_clear_x`), one `walk_leg` to a map node.
+        No panel may be open. `trip.end_pos` is its last read, because `_back_onto_the_map` goes by it."""
+        icon = trip.rune_pos
+        where = _stepping_clear(icon)
+        moves = walker.tg.rg.params
+        walks = 0
+        target_x = 0
+        approach.restart_wait()  # a new wait: the attempt and the panel wait read no position
+        while True:
+            read = approach._read(where)
+            trip.end_pos = approach._last_pos
+            if isinstance(read, _Stop):
+                return read.outcome, read.detail
+            (x, y), t = read
+            if _clear_of((x, y - DOT_TO_FOOT_PX), icon, self._params.clear_px):
+                return None
+            if walks == _STEP_WALKS:
+                return _NOT_CLEAR
+            if walks == 0:
+                room = self._clear_x(approach, walker, (x, y), icon[0])
+                if room is None:
+                    node = self._clear_node(walker, icon)
+                    if node is None:
+                        return _NOT_CLEAR
+                    record = walker.walk_leg(lap, leg, None, node)
+                    approach.restart_wait()  # as after the approach's own legs
+                    ended = _leg_end(record, _Run(node.minimap_position), approach._bad.stop_s)
+                    if ended is not None and ended.outcome is not None and ended.outcome in _TRIP_ENDS:
+                        return ended.outcome, ended.detail
+                    walks = _STEP_WALKS
+                    continue
+                target_x = room
+            sent = self._layer.walk(Key.RIGHT if target_x > x else Key.LEFT,
+                                    min(abs(target_x - x) * 1000 / moves.walk_px_per_s, moves.max_walk_ms),
+                                    stimulus_ns=t if self._use_stimulus else None)
+            if not is_successful(sent):
+                error = sent.failure()
+                outcome = (AttemptOutcome.STOPPED if error is InputError.ABORTED
+                           else AttemptOutcome.LINK_DOWN if error in _LINK_DOWN else AttemptOutcome.UNKNOWN)
+                return outcome, f"step away from the rune: {error.name}"
+            walks += 1
+            _, stopped = approach._settle()
+            if stopped:
+                trip.end_pos = approach._last_pos
+                return AttemptOutcome.STOPPED, "stopped while stepping away from the rune"
+
+    def _clear_x(self, approach: Approach, walker: TripWalker, pos: tuple[int, int], icon_x: int) -> int | None:
+        """Where the step from `pos` goes on her platform line: `step_px` from the icon, on the side she is on already
+        (right when on neither) if the line goes `_EDGE_PX` further than that, else on the other side; where neither is
+        that long, as far as the longer one goes, if that is clear. None: no room, or no platform under `pos`."""
+        params = self._params
+        platform = approach._platform(pos)
+        if platform is None:
+            platform = approach._standing_platform(pos)
+        if platform is None:
+            return None
+        line = [node.minimap_position[0] for node in walker.tg.rg.terrain.platforms[platform]]
+        room = {1: max(line) - icon_x - _EDGE_PX, -1: icon_x - min(line) - _EDGE_PX}  # px from the icon, by side
+        here = -1 if pos[0] < icon_x else 1
+        for side in (here, -here):
+            if room[side] >= params.step_px:
+                return icon_x + side * params.step_px
+        side = here if room[here] >= room[-here] else -here
+        return icon_x + side * room[side] if room[side] >= params.clear_px else None
+
+    def _clear_node(self, walker: TripWalker, icon: tuple[int, int]) -> Node | None:
+        """The map node to go to when her platform has no room for the step: the one the trip graph reaches most cheaply
+        from the rune's node (as `back_node`) of those that are clear of the icon wherever a leg to them ends
+        (`arrive_px`) and have a way back to the rune: without one, a wrong answer would end the run `NO_ROUTE`."""
+        tg = walker.tg
+        far = self._params.clear_px + tg.rg.params.arrive_px
+        reached: list[tuple[float, int, Node]] = []
+        for k, node in enumerate(self._trip_map.node_map.values()):
+            x, y = node.minimap_position
+            cost = tg.rg.cost_to(tg.node, node)
+            if _clear_of((x, y - DOT_TO_FOOT_PX), icon, far) and is_successful(cost):
+                reached.append((cost.unwrap(), k, node))
+        return next((node for _, _, node in sorted(reached, key=lambda entry: entry[:2])
+                     if walker.no_route(node.minimap_position) is None), None)
+
+    def _look(self, trip: _Trip) -> tuple[AttemptOutcome, str, tuple[tuple[np.ndarray, Look], ...]]:
+        """DES-B5a 2.5, point 4, from the moment she stands clear: every new minimap picture is a `Look`, until
+        `judge_look` has an answer, or `look_limit_s` is over on this clock, which goes on when no new picture comes. The
+        picture that is there at the start may be older than her step, so it is none; nor is one that cannot be
+        matched. The outcome, its text, and each picture (an RGB copy) with its `Look`."""
+        params = self._params
+        clock = self._clock
+        until_ns = clock.now_ns() + round(params.look_limit_s * _NS_PER_S)
+        with self._shared.minimap_frame_lock:
+            last_frame = self._shared.minimap_frame
+        looks: list[Look] = []
+        pictures: list[np.ndarray] = []
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED, "stopped while looking at the rune", tuple(zip(pictures, looks, strict=True))
+            copy = None
+            t_ns = 0
+            with self._shared.minimap_frame_lock:
+                frame = self._shared.minimap_frame
+                if frame is not None and frame is not last_frame:
+                    copy, last_frame, t_ns = frame.copy(), frame, clock.now_ns()
+            if copy is not None:  # matched outside the lock, so the capture thread never waits on matching
+                found = self._locator.locate_all(copy)
+                if is_successful(found):
+                    looks.append(Look(t_ns, None if self._dot is None else self._dot(copy),
+                                      rune_here(found.unwrap(), trip.rune_pos, params.outcome_spot_px)))
+                    pictures.append(copy)
+            judged = judge_look(looks, trip.rune_pos, params)
+            if judged[0] is not AttemptOutcome.UNKNOWN or clock.now_ns() > until_ns:
+                return *judged, tuple(zip(pictures, looks, strict=True))
+            clock.sleep(params.outcome_poll_s)
+
+    def _look_again(self, trip: _Trip, approach: Approach, walker: TripWalker, lap: int,
+                    leg: int) -> tuple[AttemptOutcome, str]:
+        """DES-B5a 2.5, point 6: after an answer that could not be judged and an interact key that opened no panel she
+        steps clear of the rune's place and waits for the watch's answer. The round's outcome and its text: `RUNE_GONE`
+        when the watch has given the rune up, else `NO_PANEL`, as without the look; `STOPPED`, `LINK_DOWN`, `BAD_MINIMAP`
+        from the step. Not `SOLVED`, because nobody knows who solved it.
+
+        The watch decides, and not `_look`: the rotation starts no second trip for a rune number that ended `RUNE_GONE`,
+        so a rune that is only hidden (her pet rests on it) must not be called gone while it keeps its number."""
+        clock = self._clock
+        trip.panel = clock.now_ns()  # none was seen, but one that opened late would take the step as an answer
+        if self._wait_panel_closed(trip) is not None:
+            return AttemptOutcome.STOPPED, "stopped before the second look"
+        ended = self._step_clear(trip, approach, walker, lap, leg)
+        if ended is not None:
+            return (AttemptOutcome.NO_PANEL if ended[0] is AttemptOutcome.UNKNOWN else ended[0]), ended[1]
+        clear_ns = clock.now_ns()
+        until_ns = clear_ns + round(self._params.look_limit_s * _NS_PER_S)
+        while True:
+            if self._stop.is_set():
+                return AttemptOutcome.STOPPED, "stopped while looking at the rune"
+            seen = self._sighting(trip.rune)
+            if seen is None:
+                return AttemptOutcome.RUNE_GONE, "an answer before was not judged, and the rune is gone"
+            if seen.last_seen_ns > clear_ns:
+                trip.unjudged = False
+                return AttemptOutcome.NO_PANEL, "looked again: rune still shown"
+            if clock.now_ns() > until_ns:  # the minimap stands still, or her dot is not found
+                return AttemptOutcome.NO_PANEL, "looked again: no clear look at the rune"
+            clock.sleep(self._trip_map.rg.params.poll_s)
+
     def _wait_s(self, last: RoundResult) -> float:
         """How long after `last`'s end the next round may start (H193, DES-B5a 2.7): `retry_wait_s` when the interact
         key went out or may have, else `unreached_wait_s`, because then nothing in the game has to pass."""
@@ -1052,18 +1248,13 @@ class RuneTrip:
             return None
         return seen
 
-    def _save(self, trip: _Trip, res: AttemptResult,
-              read_back: OutcomeRead | None) -> tuple[str | None, tuple[str, ...]]:
-        """C18 step 5, only with a `save_dir`: cycle `trip.n`'s files go in
-        `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the trip number keeps a second trip of the rune,
-        whose attempts count from 1 again, out of the first one's folders: RUNE246-U23aR-D1 = A),
-        the burst in `burst/` when the attempt took one (BGR, `save_frames`) and the outcome case in `outcome/` when
-        the outcome was read (`save_outcome_case`, with the trip's `params`: its four outcome-reader settings go into
-        `case.json`, M1254A). Returns the record's `burst_dir` (the burst folder, None when no
-        burst was saved) and a "save: ..." text for each save that failed; the record is still written and the trip
-        goes on. An outcome read whose attempt has no `panel_xyxy` or no `t_keys_done_ns` is refused here, before
-        `save_outcome_case` is called, and no file of that case is written: a case needs both to be replayed (R7), and
-        `read_outcome` reads only an attempt that has both, so a run never meets it (RUNE232-U20R)."""
+    def _save(self, trip: _Trip, res: AttemptResult, judged: Judged | None) -> tuple[str | None, tuple[str, ...]]:
+        """C18 step 5, only with a `save_dir`: into `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the
+        trip number keeps a second trip of the rune, whose attempts count from 1 again, out of the first one's folders:
+        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and
+        its outcome case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
+        `burst_dir` (None when no burst was saved) and a "save: ..." text for each save that failed; the record is still
+        written and the trip goes on."""
         if self._save_dir is None:
             return None, ()
         folder = self._save_dir / f"rune{trip.rune:03d}_trip{trip.trip_no:02d}_attempt{trip.n:03d}"
@@ -1075,7 +1266,7 @@ class RuneTrip:
                 burst_dir = str(saved.unwrap())
             else:
                 texts.append(f"save: {saved.failure()}")
-        if read_back is not None:
+        if judged is not None:
             case_dir = folder / "outcome"
             if res.panel_xyxy is None or res.t_keys_done_ns is None:
                 missing = " and ".join(name for name, value in (("panel_xyxy", res.panel_xyxy),
@@ -1084,7 +1275,7 @@ class RuneTrip:
                 texts.append(f"save: cannot save the outcome case in {case_dir}: the attempt has no {missing}")
             else:
                 saved = save_outcome_case(case_dir, trip.rune_pos, res.panel_xyxy, res.t_keys_done_ns,
-                                          res.t_space_ns, res.t_panel_ns, read_back, self._params)
+                                          res.t_space_ns, res.t_panel_ns, judged, self._params)
                 if not is_successful(saved):
                     texts.append(f"save: {saved.failure()}")
         return burst_dir, tuple(texts)

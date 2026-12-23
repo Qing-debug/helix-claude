@@ -86,7 +86,8 @@ Where the plan is silent:
 - `session.json` also holds the class, `laps`, `minutes`, `record` (always true: every walk records, H62), the
   walker's leg timeout, the failed legs that stop the run (`failed_legs_stop`, H153), the bad-picture stop seconds
   (`bad_minimap_stop_s`) and `count_party` (the watcher's `count_party`, PD194-D1, H124: a party dot counts).
-- Every walk writes `map.csv` (a byte copy of the map), `minimap.png` (the first frame it waited for) and
+- Every walk writes `map.csv` (a byte copy of the map), `map_used.csv` (every node of the run's graph, the added
+  ones of an outlined map last), `minimap.png` (the first frame it waited for) and
   `steps.jsonl` (the step log, the walker's observer) once the stop control has started (spec 5.9 step 1).
 - A step-1 failure prints one line (`step log unavailable: ...; walking without the route view`) and walks on with
   no step log; the files that did write stay (RV3-D2 A, A1).
@@ -171,7 +172,9 @@ from src.classes.classes import CharacterClass
 from src.classes.moves import MoveSet
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.controller.controller import BuildOutcome, MapleAgent
+from src.controller.map_format import MAP_USED, write_used_map
 from src.controller.node import Node
+from src.controller.outline import Completion
 from src.controller.path_graph import PathGraph
 from src.controller.rope_file import read_ropes, rope_file_for
 from src.input.input_layer import InputError, InputLayer, Link
@@ -182,6 +185,7 @@ from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_check import check_legs
+from src.route.outline_notes import drawn_platforms, fill_numbers, refusal_lines
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -221,7 +225,8 @@ _SESSION = "session.json"
 _STOP = "stop.json"
 _FRAMES = "frames"
 # Every file a run writes into its folder, in the order the B19-D2 check reports the first one found (RV-9's step log,
-# map copy and snapshot after the old ones, so the message for an old run folder is unchanged).
+# map copy and snapshot after the old ones, so the message for an old run folder is unchanged). `map_used.csv` is not
+# listed: no run leaves it in a folder without the files above.
 OUT_FILES = (_SESSION, _STOP, LEGS_FILE, LAPS_FILE, f"{_FRAMES}/{INDEX_NAME}", STEPS_FILE, MAP_COPY, SNAPSHOT)
 _LOST_SOURCES = frozenset({"off_graph", "no_position"})
 # One line per "joined" or "left" (PD194-D3). Not in OUT_FILES: it is written only on a detection, and a folder holding
@@ -646,17 +651,24 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
 
     node_map: Mapping[Hashable, Node]
     build_path_graph: Callable[[dict], Result[PathGraph, str]]
+    completion: Completion | None  # what the fill of an outlined map found
+    platforms: Sequence[Sequence[Node]]  # `completion.platforms` as nodes
+    gaps_read: bool  # False: the map's `# outline_gaps=` line could not be read
 
-    def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, node_map: Mapping[Hashable, Node],
-                build_path_graph: Callable[[dict], Result[PathGraph, str]]) -> "_Route":
+    def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, agent: MapleAgent) -> "_Route":
         route = super().__new__(cls, (rg, rotation, ropes))
-        route.node_map = node_map
-        route.build_path_graph = build_path_graph
+        route.node_map = agent.node_map
+        route.build_path_graph = agent.buildPathGraphFor
+        route.completion = agent.completion
+        route.platforms = drawn_platforms(agent.completion, list(agent.outlined_nodes.values()))
+        route.gaps_read = agent.outline_gaps is not None
         return route
 
 
-def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None) -> Result[_Route, str]:
-    """The route of a run: `character` with `moves` (None = the first row of its class)."""
+def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None = None,
+                portals: Sequence[tuple[int, int]] = ()) -> Result[_Route, str]:
+    """The route of a run: `character` with `moves` (None = the first row of its class). An outlined map is filled in
+    for this run's numbers; `portals` (a farm run's) are places no added way may start beside."""
     data = class_data_of(character)
     if moves is None and data is None:  # `params_of` would give Kanna's reach without a word
         return Failure(f"{type(character).__name__} has no entry in the class table")
@@ -664,7 +676,9 @@ def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None 
     if not is_successful(numbers):
         return Failure(f"{type(character).__name__ if data is None else data.name}: {numbers.failure()}")
     params = numbers.unwrap()
-    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params))
+    reach, row_rule = fill_numbers(params, character)
+    agent = MapleAgent(characterClass=character, vertical_reach_px=vertical_reach_px(params), reach=reach,
+                       row_rule=row_rule, portals=portals)
     with contextlib.redirect_stdout(io.StringIO()):  # the CSV parser prints its progress
         loaded = agent.loadMap(map_csv)
     if not is_successful(loaded):
@@ -681,8 +695,7 @@ def _load_route(map_csv: Path, character: CharacterClass, moves: MoveSet | None 
     roped = read_ropes(rope_file_for(map_csv))  # a bad rope file refuses the walk like a bad map (C11, H88)
     if not is_successful(roped):
         return Failure(roped.failure())
-    return Success(_Route(rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params), agent.node_map,
-                          agent.buildPathGraphFor))
+    return Success(_Route(rg, rotation, RopeZones.build(roped.unwrap().ropes, rg.params), agent))
 
 
 def _git_head() -> str | None:
@@ -717,9 +730,11 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _write_run_files(out: Path, map_path: Path, frame: np.ndarray | None, step_log: StepLog,
+def _write_run_files(out: Path, map_path: Path, node_map: Mapping[Hashable, Node], frame: np.ndarray | None,
+                     step_log: StepLog,
                      header: Callable[[str], RunHeader]) -> Result[None, str]:
-    """Spec 5.9 step 1 minus session.json (V7 step 4): `map.csv` (the bytes of `map_path`), then `minimap.png`
+    """Spec 5.9 step 1 minus session.json (V7 step 4): `map.csv` (the bytes of `map_path`), `map_used.csv` (the nodes of
+    `node_map`, the points added to an outlined map included), then `minimap.png`
     (`frame` is RGB, record_minimap.py:96; written to `minimap.png.tmp`, then `os.replace`), each tried even when the
     other failed, so one that writes stays (RV3-D2 A1); only when both wrote, `step_log.start(out, header(sha256 of
     the copied bytes))`. Every error joins the Failure with "; "; never raises."""
@@ -731,6 +746,10 @@ def _write_run_files(out: Path, map_path: Path, frame: np.ndarray | None, step_l
         sha = hashlib.sha256(data).hexdigest()
     except Exception as exc:
         errors.append(f"{MAP_COPY}: {type(exc).__name__}: {exc}")
+    try:
+        write_used_map(out / MAP_USED, node_map.values())
+    except Exception as exc:
+        errors.append(f"{MAP_USED}: {type(exc).__name__}: {exc}")
     try:
         if frame is None:  # only possible through the test seams
             errors.append("no first frame to save")
@@ -804,7 +823,8 @@ class RunSession:
                  sleep: Callable[[float], None] = time.sleep, sigint: bool = False,
                  log: Callable[[str, bool], None] = _print_line, extras: RunExtras | None = None,
                  make_watcher: MakeWatcher | None = None, moves: MoveSet | None = None,
-                 gate_sends: bool = False, use_stimulus: bool = True) -> None:
+                 gate_sends: bool = False, use_stimulus: bool = True,
+                 portals: Sequence[tuple[int, int]] = ()) -> None:
         self._settings = settings
         self._shared = shared
         self._on_event = on_event
@@ -825,6 +845,7 @@ class RunSession:
         self._report: StopReport | None = None  # the extras' report that ended the run
         self._make_watcher = make_watcher
         self._moves = moves  # what the character can do (DES-B10); None: the first row of its class
+        self._portals = tuple(portals)  # a farm run's: no point added to an outlined map starts a way beside one
         self._players_unwritable = False  # a players.jsonl write failed; only the watcher's thread reads or sets it
         # Spec 5.6: one lock for the cancel flag (its stamp and source), the "started" bit and the hand-over of the
         # walker to `_on_stop`. Reentrant: `run()` triggers the stop control under it, and a stop control whose
@@ -1065,7 +1086,9 @@ class RunSession:
             # Keep this route load before the first event (the "status" below): its redirect_stdout must end before
             # the Tk thread can react to an event and start its own (the live view's RunModel.open), or the two
             # swaps overlap and stdout is left on a dead buffer (DBG115).
-            if self._moves is None:
+            if self._portals:
+                route = _load_route(s.map_csv, character, self._moves, self._portals)
+            elif self._moves is None:
                 route = _load_route(s.map_csv, character)
             else:
                 route = _load_route(s.map_csv, character, self._moves)
@@ -1076,8 +1099,10 @@ class RunSession:
             rg, rotation, ropes = loaded
             no_way = check_legs(rg, rotation, data.name)
             if no_way:  # refused before capture, link and key: she would stand still on such a leg (DES-B10 2.6)
-                for leg in no_way:
-                    self._log(f"error: {leg.text}", True)
+                more = refusal_lines(rg, rotation, [(leg.from_stop, leg.to_stop) for leg in no_way], loaded.platforms,
+                                     loaded.completion, loaded.gaps_read, data.name)
+                for line in [leg.text for leg in no_way] + more:
+                    self._log(f"error: {line}", True)
                 stop_payload = {"reason": NO_WAY, "error": no_way[0].text}
                 return 5
             seed = s.seed if s.seed is not None else secrets.randbits(64)
@@ -1198,7 +1223,7 @@ class RunSession:
             # Spec 5.9 step 1 (V7 step 4); from here on the only returns are the cancel at the countdown's end and
             # `return code`.
             head = _git_head()
-            wrote = _write_run_files(out, s.map_csv, first_frame, step_log, lambda sha: RunHeader(
+            wrote = _write_run_files(out, s.map_csv, loaded.node_map, first_frame, step_log, lambda sha: RunHeader(
                 source="walk", clock="perf_counter_ns", map=MAP_COPY, map_sha256=sha, character=s.character,
                 params=asdict(rg.params), rotation=tuple(n.minimap_position for n in rotation), git_head=head,
                 wall_ns=time.time_ns(), perf_ns=clock.now_ns()))  # RV4-D2 A: read back to back, wall clock first
