@@ -311,6 +311,7 @@ class WatchRules:
         self._covered_ns: int | None = None  # since when the minimap or the bars are covered
         self._inactive_ns: int | None = None  # since when the title bar is inactive
         self._read_ns: int | None = None  # the last picture with everything readable, or the start of the looking
+        self._lacked: set[str] = set()  # what the pictures since then could not show
         safety.add_tick(self._tick)
 
     def on_state(self, state: HudState) -> None:
@@ -335,7 +336,7 @@ class WatchRules:
 
     def on_watch_error(self, watch: str, text: str) -> None:
         """`watch` has ended (not for an error after which it goes on). Never cleared: it does not come back."""
-        self._safety.hold(StopCause.WATCH_DEAD, f"The watch for {_WATCHES_FOR[watch]} stopped working: {text}.")
+        self._safety.hold(StopCause.WATCH_DEAD, f"The watch for {_WATCHES_FOR.get(watch, watch)} stopped working: {text}.")
 
     def focus_pass(self, active: bool) -> None:
         """True just before the first Alt+Tab: the rules that Alt+Tab itself would break rest. False once the game is in
@@ -346,6 +347,7 @@ class WatchRules:
             self._phase = "passing" if active else "on"
             self._from_ns = self._read_ns = now
             self._covered_ns = self._inactive_ns = None
+            self._lacked.clear()
         for cause in _RESTING:
             self._safety.clear(cause)
 
@@ -367,9 +369,14 @@ class WatchRules:
             self._deaths = self._deaths + 1 if state.dead else 0
         if self._deaths >= DEATHS_IN_A_ROW:
             found[StopCause.DIED] = "The character died."
+        lacks = _not_read(state)
+        if lacks:
+            self._lacked.update(lacks)
+        else:
+            self._lacked.clear()
         if self._read_ns is None:
             self._read_ns = t
-        elif not _not_read(state):
+        elif not lacks:
             self._read_ns = max(self._read_ns, t)  # a picture from before the end of the pass may come after it
         if self._phase == "passing":
             return found
@@ -422,7 +429,10 @@ class WatchRules:
         for_s = f"for {_seconds(now - self._read_ns):.0f} s."
         if self._newest is None or self._newest.t_ns <= self._read_ns:
             return f"No new picture of the game came {for_s}"
-        return f"Helix could not read {' and '.join(_not_read(self._newest))} {for_s}"
+        return f"Helix could not read {' and '.join(name for name in _MUST_READ if name in self._lacked)} {for_s}"
+
+
+_MUST_READ = ("the HP bar", "whether the character is alive", "the title bar")  # the order in the sentence
 
 
 def _not_read(state: HudState) -> list[str]:

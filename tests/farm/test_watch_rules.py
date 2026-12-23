@@ -196,6 +196,12 @@ def test_a_capture_that_never_hands_over_a_picture_ends_the_run(rig: Rig):
     assert rig.monitor.first() == StopReport(28, "hud_unreadable", "Helix could not read the HP bar for 10 s.")
 
 
+def test_the_sentence_names_all_that_could_not_be_read_since_the_last_good_picture(rig: Rig):
+    rig.armed().on().end([*play((6.0, {"hp": None}), (6.0, {"title_active": None}))])
+    assert rig.monitor.first() == StopReport(28, "hud_unreadable", "Helix could not read the HP bar and the title bar "
+                                                                  "for 10 s.")
+
+
 # --- while Helix brings the game to the front
 
 def test_before_the_pass_only_the_title_bar_does_not_count(rig: Rig):
