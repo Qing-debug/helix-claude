@@ -168,7 +168,9 @@ def _move_text(move: Move) -> str:
         return f"teleport {_dir(move.direction)}"
     if move.kind is MoveKind.JUMP_OFF:
         return f"jump off {_dir(move.direction)}"
-    return "drop"
+    if move.kind is MoveKind.DROP:
+        return "drop"
+    return f"{move.kind.value.replace('_', ' ')} {_dir(move.direction)}"  # a kind added later keeps its name
 
 
 def _move_keys(move: Move) -> str:
@@ -177,7 +179,11 @@ def _move_keys(move: Move) -> str:
     name = _cap(move.direction) if move.direction is not None else "?"
     if move.kind is MoveKind.JUMP_OFF:
         return f"{name}+Alt"
-    return f"hold {name}" if move.kind is MoveKind.WALK else f"{name}+E"
+    if move.kind is MoveKind.WALK:
+        return f"hold {name}"
+    if move.kind is MoveKind.TELEPORT:
+        return f"{name}+E"
+    return name  # a kind added later: its keys are not known here
 
 
 def _options_words(options: tuple[Move, ...]) -> tuple[str, str]:
