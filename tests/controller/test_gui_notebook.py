@@ -39,10 +39,10 @@ def _descendants(widget):
 
 
 def _locked_widgets(gui) -> list:
-    """The five buttons spec 5.1 greys out during a run (C4): draw blue, draw orange, clear drawn nodes, Load Map and
-    Open Map Editor. The message list's Clear is not one (DES-B7 mock-up 06)."""
+    """The six buttons spec 5.1 greys out during a run (C4, H64): draw blue, draw orange, clear drawn nodes, Load Map,
+    Open Map Editor and the message list's Clear."""
     return [gui.draw_blue_node_button, gui.draw_orange_node_button, gui.clear_gui_minimap_button, gui.load_map_button,
-            gui.open_editor_button]
+            gui.open_editor_button, gui.message_list.clear_button]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="sends Windows' own focus messages to Tk's window")
@@ -149,14 +149,12 @@ def test_run_lock_disables_exactly_these(make_gui):
     gui, _, _ = make_gui(route_tab_factory=None)
     buttons = _locked_widgets(gui)
     clickable = [w for w in _descendants(gui.setup_tab) if w.winfo_class() in ("Button", "TCombobox")]
-    clear = gui.message_list.clear_button
-    assert len(buttons) == 5 and set(clickable) == {*buttons, clear, gui.character_picker}  # none missed, none extra
+    assert len(buttons) == 6 and set(clickable) == {*buttons, gui.character_picker}  # none missed, none extra
 
     gui.setRunLocked(True)
 
-    assert [str(b.cget("state")) for b in buttons] == ["disabled"] * 5
+    assert [str(b.cget("state")) for b in buttons] == ["disabled"] * 6
     assert str(gui.character_picker.cget("state")) == "disabled"
-    assert str(clear.cget("state")) == "normal"
     assert str(gui.message_list.text.cget("state")) == "normal"  # a disabled Text drops the list's inserts
     gui.note("still printing")
     assert "still printing" in gui.message_list.text.get("1.0", "end")
@@ -164,7 +162,7 @@ def test_run_lock_disables_exactly_these(make_gui):
 
     gui.setRunLocked(False)
 
-    assert [str(b.cget("state")) for b in buttons] == ["normal"] * 5
+    assert [str(b.cget("state")) for b in buttons] == ["normal"] * 6
     assert str(gui.character_picker.cget("state")) == "readonly"
     assert gui.notebook.tab(gui.setup_tab, "state") == "normal"
 

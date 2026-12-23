@@ -733,7 +733,7 @@ def test_ended_text_survives_the_next_drain(make_rig):
     rig = make_rig()
     tab = rig.tab
     tab.state = "ended"
-    tab.status_var.set("Ended: You pressed F12.")
+    tab._setStatus("Ended: You pressed F12.")
 
     tab.drainEvents()
     tab.drainEvents()
@@ -762,21 +762,36 @@ def test_editor_opening_and_closing_changes_the_readiness_text(make_rig):
 LOST_LINE, FOUND_LINE = "Minimap lost: searching for it.", "Minimap found again."
 
 
-def test_minimap_lines_reach_only_the_list(make_rig):
-    """H196, DES-B7 2.2: the capture's search lines go to the message list, idle or running, never the status line."""
-    rig = make_rig()
-    tab = rig.tab
+def test_minimap_lines_reach_the_list_and_the_idle_status_line(make_rig):
+    """H161, H196: the capture's search lines go to the message list, and while no run is live onto the status line:
+    in place of Ready, which comes back by itself, and behind an end, which stays."""
+    now = [100.0]
+    rig = make_rig(clock=lambda: now[0])
+    tab, status = rig.tab, rig.tab.status_var
     lines = rig.gui.sharedInfo.minimap_lines = queue.SimpleQueue()  # as `SharedInfo` of src/main.py has it
 
-    lines.put(LOST_LINE)
-    tab.drainEvents()
-    assert _console(rig.gui).count(LOST_LINE) == 1 and tab.status_var.get() == READY
+    def drained(line=None):
+        if line:
+            lines.put(line)
+        tab.drainEvents()
+        return status.get()
 
-    _running(rig)
-    running = tab.status_var.get()
-    lines.put(FOUND_LINE)
-    tab.drainEvents()
-    assert _console(rig.gui).count(FOUND_LINE) == 1 and tab.status_var.get() == running
+    assert drained(LOST_LINE) == LOST_LINE and _console(rig.gui).count(LOST_LINE) == 1
+    now[0] += 3600
+    assert drained() == LOST_LINE  # still searching
+    assert drained(FOUND_LINE) == FOUND_LINE
+    now[0] += 5
+    assert drained() == READY
+
+    made, thread = _running(rig)
+    running = status.get()
+    assert drained(LOST_LINE) == running and _console(rig.gui).count(LOST_LINE) == 2
+    made.on_event(_event("ended", "stopped/button", code=0))
+    thread.finish()
+    ended = drained().removesuffix(f" {LOST_LINE}")
+    assert ended in _console(rig.gui).splitlines() and status.get() == f"{ended} {LOST_LINE}"
+    rig.shared.capture_gave_up = True  # nothing searches any more
+    assert drained() == ended
 
 
 def test_tell_during_a_run_leaves_the_status_line(make_rig):
@@ -796,7 +811,7 @@ def test_tell_during_a_run_leaves_the_status_line(make_rig):
     rig.gui.tell("Loaded map: b; graph built.")
     tab.drainEvents()
 
-    assert tab.status_var.get() == "Loaded map: b; graph built."
+    assert tab.status_var.get() == f"Loaded map: b; graph built. {READY}"
 
 
 def test_a_long_map_error_shows_line_one_and_the_count(make_rig):

@@ -73,7 +73,7 @@ class MessageLog:                                          # Tk thread only
     def clear(self) -> None
 ```
 
-`MessageList` is a read-only `tk.Text` with a scrollbar, lines as `14:03:22  <text>`, following lines of one message indented. It follows the end unless the user has scrolled up. It is filled only while visible, plus once when it is opened, so a hidden list costs nothing in a run.
+`MessageList` is a read-only `tk.Text` with a scrollbar and a `Clear` button (greyed out during a run like every button but Stop, H64; mock-up 06 shows it usable by mistake), lines as `14:03:22  <text>`, following lines of one message indented. It follows the end unless the user has scrolled up. It is filled only while visible, plus once when it is opened, so a hidden list costs nothing in a run.
 "Read-only" = the `<Key>` binding returns `"break"` except for Ctrl+C and Ctrl+A; a `state="disabled"` Text drops inserts silently (known trap, `setRunLocked`'s docstring).
 
 **Every text goes through one of two functions of `MapleGUI`** (they replace `_printToGUIConsole`, whose callers, all in `gui.py` and one in `route_tab.py`, are switched over):
@@ -85,7 +85,8 @@ class MessageLog:                                          # Tk thread only
 
 - While a run is live (from Start until `ended`) only `RouteTab` writes the status line. `tell` from anywhere else then behaves as `note`.
 - A text of several lines (the bad-lines list of a map, H16) shows its first line on the status line, followed by ` (press History to see all <n> lines)`.
-- **Minimap-search lines (H196).** The 100 ms drain takes everything from `getattr(shared, "minimap_lines", None)` and calls `note` for each, idle or running. They never reach the status line. What Hong sees at once when the minimap is missing is the message drawn over the picture ("Minimap lost: searching for it", `src/gui/minimap_lost.py`), and Start says it when pressed.
+- **Minimap-search lines (H161, H196).** The 100 ms drain takes everything from `getattr(shared, "minimap_lines", None)` and calls `note` for each, idle or running. While no run is live the last of them also stands on the status line (H161, Hong): in place of the "Ready. …" text (also where that stands behind "Loaded map: …"), behind any other text (an end, a refusal, what is missing). A "searching" line stays until the minimap is found or the capture gives up; "Minimap found." and "Minimap found again." go after 5 s [first value], and the line reads as before. During a run they are in the list only. What Hong sees at once when the minimap is missing is also the message drawn over the picture ("Minimap lost: searching for it", `src/gui/minimap_lost.py`), and Start says it when pressed.
+- Behind a `tell` that is no error ("Loaded map: ...") the status line shows the readiness text too, so it never hides why Start is grey.
 - The readiness text (2.3) is not a message: it is written to the status line only, never to the list, because it repeats with every keystroke in a field.
 - Every end text, start refusal and warning also goes to the list, so the list alone tells the whole story of a night.
 - The startup notice "not administrator" (H82) is a `tell` with `error=True`.
@@ -386,7 +387,7 @@ Done: the tests of `endedText` pass with the new words; the old module names sta
 ### A2a. Messages in place, one flag for the minimap (~70k tokens). Not subtle
 Needs A1. Two tabs stay. Files: `gui.py`, `route_tab.py`, `messages.py`. The five testing buttons and their code go (H136); `MessageList` stands in the Setup tab in the place of the console `Text`; `tell` and `note` replace `_printToGUIConsole`; the drain reads `minimap_lines`; `MapleGUI.minimap_seen` replaces `minimap_canvas is not None` in `_minimapFound`, `_minimapReady`, `_readinessInputs`. Tests first:
 - `test_testing_buttons_are_gone` (H136).
-- `test_minimap_lines_reach_only_the_list` (idle and running; fails today: nothing reads the queue), `test_a_holder_without_the_queue_works`.
+- `test_minimap_lines_reach_the_list_and_the_idle_status_line` (idle and running; fails today: nothing reads the queue), `test_a_holder_without_the_queue_works`.
 - `test_tell_during_a_run_leaves_the_status_line`, `test_a_long_map_error_shows_line_one_and_the_count`, `test_ready_follows_minimap_seen`.
 Done: the app works as before with two tabs. ` (press History to see all <n> lines)` is built with `DETAILS_STEP` too (A1).
 

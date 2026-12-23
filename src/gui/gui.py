@@ -178,7 +178,7 @@ class MapleGUI:
         live (during a run only the Route tab writes that line). Tk thread only."""
         self.note(text, error)
         if self.route_tab is not None:
-            self.route_tab.showMessage(text)
+            self.route_tab.showMessage(text, error)
 
     def note(self, text, error=False):
         """A detail: into the messages only. The list is filled while its tab shows, so a hidden list costs nothing in a
@@ -191,12 +191,13 @@ class MapleGUI:
             self.message_list.refresh()
 
     def setRunLocked(self, locked):
-        """Grey out the Setup tab for a run, or bring it back (spec 5.1): the five buttons and the class picker. The
-        message list and its Clear stay usable (DES-B7 mock-up 06). The tab's header is left alone: it stays
+        """Grey out the Setup tab for a run, or bring it back (spec 5.1): the five buttons, the message list's Clear and
+        the class picker (H64: only Stop stays usable). The list itself keeps taking messages. The tab's header is left alone: it stays
         selectable (H74, Hong's answer A to RTF98-1-D1)."""
         state = "disabled" if locked else "normal"
+        assert self.message_list is not None  # built with the buttons
         for button in (self.draw_blue_node_button, self.draw_orange_node_button, self.clear_gui_minimap_button,
-                       self.load_map_button, self.open_editor_button):
+                       self.load_map_button, self.open_editor_button, self.message_list.clear_button):
             button.configure(state=state)
         self.character_picker.configure(state="disabled" if locked else "readonly")
 

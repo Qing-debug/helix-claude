@@ -16,7 +16,7 @@ Spec: `docs/superpowers/specs/2026-10-27-route-view-design.md` (5.4 the window, 
 - Any run folder opens as a replay on its last step: a `steps.jsonl` with or without an `end` line, or only `legs.jsonl` (an older walk). `--replay` is accepted and ignored. `--ready` is gone, so argparse refuses it with exit 2.
 - Exit 2 also for a window that cannot be opened and for an unreadable folder (`error: ...` on stderr).
 - On stdout: `window built in <s> s`.
-- A `LiveController` that has not seen a step for 10 s says so in the status line and points to the console box on the Setup tab (`REPLAY_HINT`, `follow.py:42-43`, plan choice 11). Opening a replay on a folder still being written by a running walk is the thing to avoid (see "Traps").
+- A `LiveController` that has not seen a step for 10 s says so in the status line and points to the message list on the Setup tab (`REPLAY_HINT`, `follow.py:42-43`, plan choice 11). Opening a replay on a folder still being written by a running walk is the thing to avoid (see "Traps").
 
 ## Run-folder files
 

@@ -46,6 +46,7 @@ from src.route.step_log import STEPS_FILE
 from src.route_view.follow import LiveController
 from src.route_view.model import RunModel, load_folder
 from src.route_view.window import RouteViewWindow
+from src.vision.minimap_follow import FOUND_AGAIN_LINE, FOUND_LINE
 from src.watch.watcher import Watcher
 
 if TYPE_CHECKING:  # gui.py imports RouteTab, so a runtime import of MapleGUI here would be a cycle
@@ -246,6 +247,7 @@ CLOSING_TEXT = "Closing - waiting for the run to finish cleaning up..."
 CLOSING_CONNECT_TEXT = "Closing - waiting for the board connection attempt to end (up to 30 s)..."
 BACK_TEXT = "Back to live minimap"  # spec 5.2, H69: shown with a kept run view
 
+FOUND_SHOWN_S = 5  # [first value] how long the status line says that the minimap is found (H161)
 POLL_MS = 100  # the drain's period, and the close handler's (spec 5.5, 5.7)
 CLOSE_WAIT_S = 10  # a press on the close button this long after the first asks "Close anyway?" (5.5, H79)
 # Python's cycle collector runs on whichever thread allocates past its threshold. On the worker it could free a Tk
@@ -349,6 +351,9 @@ class RouteTab:
         self._warnings: list[str] = []  # this run's `warning` texts in arrival order; `_runningLine` keeps them visible
         self._run_seq = 0  # the message log's `seq` at this run's Start: a warning it already logged is listed once
         self._written: tuple | None = None  # (inputs, text) of the readiness line's last write (plan choice 8)
+        self._status = ""  # the status line without the minimap-search line (`_showStatus`)
+        self._search = ""  # the capture's last minimap-search line while it is worth showing
+        self._search_until: float | None = None  # when a "found" line goes; None: a searching line stays until found
         self._closing: tuple[Callable[[], None], float] | None = None  # (destroy, clock at the press) while it waits
         self._asking = False  # the "Close anyway?" box is open: the close poll must not destroy the window under it
         self._collector_off = False  # Start turned automatic garbage collection off and nothing has turned it back on
@@ -364,7 +369,7 @@ class RouteTab:
         self.worker = None
         self.size_thread = None
         self.app_has_keyboard = threading.Event()  # spec 9: set and cleared by rereadFocus on the Tk thread only
-        self.status_var = tk.StringVar(master=parent)
+        self.status_var = tk.StringVar(master=parent)  # written by `_showStatus` alone
         self.map_class_var = tk.StringVar(master=parent)
         self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
@@ -497,7 +502,7 @@ class RouteTab:
         written = (self._readinessInputs(), text)
         if written != self._written:
             self._written = written
-            self.status_var.set(text)
+            self._setStatus(text)
             self.state = "not_ready" if problem else "ready"
 
     def _readinessInputs(self) -> tuple:
@@ -507,16 +512,35 @@ class RouteTab:
         fields = (self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
         return fields, csv, character, self._gui.minimap_seen
 
-    def showMessage(self, text: str) -> None:
+    def _setStatus(self, text: str) -> None:
+        """The one way to the status line: its own text, which `_showStatus` shows."""
+        self._status = text
+        self._showStatus()
+
+    def _showStatus(self) -> None:
+        """The status line's text, and while no run is live and no close waits the capture's search line (H161, H196):
+        in place of `READY_TEXT`, also where that stands behind a message (`showMessage`), and behind any other text, so an
+        end, a refusal or what is missing stays."""
+        text = self._status
+        if self._search and not self.isRunLive() and self._closing is None:
+            text = f"{text.removesuffix(READY_TEXT).rstrip()} {self._search}".lstrip()
+        if text != self.status_var.get():
+            self.status_var.set(text)
+
+    def showMessage(self, text: str, error: bool = False) -> None:
         """The status line of `MapleGUI.tell` (DES-B7 2.2). While a run is live, and while the window waits to close,
         only the run writes that line, so nothing changes. With no worker the readiness line is brought up to date
         first, so the next drain keeps `text` until a readiness input changes (a map load changes them just before it
-        tells)."""
+        tells). Behind a text that is no error stands the readiness text: "Loaded map" must not hide why Start is grey,
+        nor that all is ready."""
         if self.isRunLive() or self._closing is not None:
             return
+        text = statusText(text)
         if self.worker is None:
             self._refreshReadiness()
-        self.status_var.set(statusText(text))
+            if not error and self._written is not None:
+                text = f"{text} {self._written[1]}"
+        self._setStatus(text)
 
     def startPolling(self) -> None:
         """Read git's HEAD once, fill the saved-run list (RT-10) and start the 100 ms drain. Only `MapleGUI.start`
@@ -542,6 +566,7 @@ class RouteTab:
         try:
             self._drainLines()
             self._drainMinimapLines()
+            self._dropSearchLine()
             self._drainQueue()
             self._drainSizes()
             worker = self.worker
@@ -612,7 +637,7 @@ class RouteTab:
         """Write the status line for a drained event or the watchdog, except while the window waits to close: the
         close's Stopping text stays until the window goes (RT-8a m1)."""
         if self._closing is None:
-            self.status_var.set(text)
+            self._setStatus(text)
 
     def _toConsole(self, text: str, error: bool) -> None:
         """The tab's one writer of the app's message list (spec 5.5 "Where the details go", H71; DES-B7 2.2), on the Tk
@@ -629,8 +654,8 @@ class RouteTab:
         self._lines.put((text, error))
 
     def _drainMinimapLines(self) -> None:
-        """The capture thread's minimap-search lines (`SharedInfo.minimap_lines`) into the message list, never onto the
-        status line, idle or running (H196). A holder without the queue has none."""
+        """The capture thread's minimap-search lines (`SharedInfo.minimap_lines`) into the message list, and the last one
+        onto the status line while no run is live (`_showStatus`; H161, H196). A holder without the queue has none."""
         lines: queue.SimpleQueue[str] | None = getattr(self._gui.sharedInfo, "minimap_lines", None)
         if lines is None:
             return
@@ -640,6 +665,17 @@ class RouteTab:
             except queue.Empty:
                 return
             self._toConsole(line, False)
+            self._search = line
+            self._search_until = self._clock() + FOUND_SHOWN_S if line in (FOUND_LINE, FOUND_AGAIN_LINE) else None
+            self._showStatus()
+
+    def _dropSearchLine(self) -> None:
+        """Take the search line off the status line when a "found" was shown long enough, or when the capture gave up:
+        nothing searches any more."""
+        if self._search and ((self._search_until is not None and self._clock() >= self._search_until)
+                             or self._captureGaveUp()):
+            self._search = ""
+            self._showStatus()
 
     def _drainLines(self) -> None:
         """Write every queued line into the message list, in order."""
@@ -686,7 +722,7 @@ class RouteTab:
             self._ran = True
         if event.kind == "warning":
             self._warnings.append(event.text)
-            self._say(self._runningLine() if self.state == "running" else f"{self.status_var.get()} {event.text}")
+            self._say(self._runningLine() if self.state == "running" else f"{self._status} {event.text}")
             if all(message.text != event.text for message in self._gui.message_log.since(self._run_seq)):
                 self._toConsole(event.text, True)
         elif event.kind == "players":
@@ -834,7 +870,7 @@ class RouteTab:
             self.session.stop("window_close")  # first call wins: after Stop or an end it changes nothing
         text = CLOSING_CONNECT_TEXT if self.state == "connecting" else CLOSING_TEXT
         self.state = "stopping"
-        self.status_var.set(text)
+        self._setStatus(text)
         self.stop_button.configure(state="disabled")
         self._gui.gui.after(POLL_MS, self._pollClose)
 
@@ -956,7 +992,7 @@ class RouteTab:
         self._lockControls(True)
         self._showMinimap()  # before the collection below, so the dropped view is collected on this thread
         self.state = "connecting"
-        self.status_var.set(CONNECTING_TEXT)
+        self._setStatus(CONNECTING_TEXT)
         try:
             worker = self._make_thread(target=self._work, args=(run,), name="route-run", daemon=True)
             gc.collect()
@@ -990,7 +1026,7 @@ class RouteTab:
         run.stop("button")
         text = STOPPING_CONNECT_TEXT if self.state == "connecting" else STOPPING_TEXT
         self.state = "stopping"
-        self.status_var.set(text)
+        self._setStatus(text)
         self.stop_button.configure(state="disabled")
 
     def _lockControls(self, locked: bool) -> None:
@@ -1125,7 +1161,7 @@ class RouteTab:
         folder = self._saved[selected[0]].folder
         loaded = self._load_run(folder, repo_root=_REPO, current_git_head=self._head)
         if not is_successful(loaded):
-            self.status_var.set(loaded.failure())
+            self._setStatus(loaded.failure())
             return
         self._dropView()
         self._hideMinimap()

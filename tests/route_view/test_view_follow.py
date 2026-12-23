@@ -28,7 +28,7 @@ from src.route_view.model import FRAME_INDEX, FRAMES_DIR
 from src.route_view.window import RouteViewWindow
 
 SILENT = "no new steps for 10 s: the walk is still running or has crashed"
-HINT = "if the walk has ended or crashed, see the console box on the Setup tab"  # plan choice 11, H71
+HINT = "if the walk has ended or crashed, see the messages on the Setup tab"  # plan choice 11, H71
 HEADER = header_line(default_header()).unwrap()
 LINES = event_lines(G)  # 26 lines; the last is `end`
 
@@ -303,7 +303,7 @@ def test_4_a_torn_last_line_and_ten_silent_seconds(tmp_path, roots, monkeypatch)
     clock.t = SILENT_S
     t.live.tick()
     assert _title(t.window).startswith(f"Route view · LIVE · {SILENT} · ")
-    assert _status(t.window) == HINT and "console" in HINT
+    assert _status(t.window) == HINT
     assert t.after[-1] == (POLL_MS, t.live.tick)  # it keeps following
     _append(folder / STEPS_FILE, LINES[5][12:])
     clock.t = SILENT_S + 5
