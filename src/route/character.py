@@ -39,7 +39,7 @@ _SCORE_CEILING = 1.0 + 1e-3
 
 # A cut icon (`_locate_cut`). MAX_CUT_OFF: how many levels (0-255) each channel of each visible masked pixel may be off
 # the icon. MIN_CUT_COLOURED: how many pixels of the icon's own colour must be visible (COLOURED_SPREAD: their channels lie
-# at least this far apart; the outline's at most 15).
+# at least this far apart; the outline's at most 8).
 MAX_CUT_OFF = 20
 MIN_CUT_COLOURED = 4
 COLOURED_SPREAD = 100

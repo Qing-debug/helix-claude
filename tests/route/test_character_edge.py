@@ -161,11 +161,14 @@ def test_5_two_cut_dots_are_ambiguous_and_a_whole_one_is_read_as_before(locator)
     assert locator.locate(_paste(one.copy(), ICON, 60, 10)).unwrap() == (65, 15)
 
 
-def test_6_a_cut_dot_that_is_dimmed_or_half_covered_is_a_miss(locator):
+def test_6_a_cut_dot_that_is_dimmed_of_another_yellow_or_half_covered_is_a_miss(locator):
     background = _background(6)
     whole = _paste(background.copy(), ICON, -5, 30)
     assert locator.locate(whole).unwrap() == (0, 35)
     assert locator.locate((whole * 0.6).astype(np.uint8)).failure() == "miss"
+    other = ICON.copy()
+    other[:, :, 1][YELLOW] -= 30
+    assert locator.locate(_paste(background.copy(), other, -5, 30)).failure() == "miss"
     covered = whole.copy()
     covered[34:40, 0:5] = (30, 190, 255)
     assert locator.locate(covered).failure() == "miss"
