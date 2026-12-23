@@ -160,24 +160,31 @@ class ReleaseGuard:
         self._done: threading.Event | None = None; self._thread: threading.Thread | None = None    # _done is set = a phase is open
     def __enter__(self) -> None:                     # route-run
         with self._lock:
-            self._done = threading.Event()           # a new one per phase: a cleared old one could wake a thread of the phase before
-            if self._stopped: self._begin()
+            done = threading.Event()                 # a new one per phase: a cleared old one could wake a thread of the phase before
+            if self._stopped: self._begin(done)
+            self._done = done                        # last: a start that raised leaves no open phase behind
     def stop(self) -> None:                          # any thread, returns at once, may be called often
         with self._lock:
             self._stopped = True
-            if self._done is not None: self._begin()
+            if self._done is not None: self._begin(self._done)
     def __exit__(self, *exc: object) -> None:        # route-run
         with self._lock:
             done, thread = self._done, self._thread; self._done = self._thread = None
         if done is not None: done.set()
         if thread is not None: thread.join(1.0)      # 0.8 s is the longest release; the cleanup's release_all follows in any case
-    def _begin(self) -> None:                        # under the lock
-        if self._thread is None and self._done is not None:
-            self._thread = threading.Thread(target=self._loop, args=(self._done,), name="farm-release", daemon=True); self._thread.start()
+    def _begin(self, done: threading.Event) -> None: # under the lock
+        if self._thread is None:
+            thread = threading.Thread(target=self._loop, args=(done,), name="farm-release", daemon=True); thread.start()
+            self._thread = thread                    # only a thread that runs: a start that raised is tried again at the next stop
     def _loop(self, done: threading.Event) -> None:
+        said = ""
         while True:
             try: self._release()
-            except Exception as exc: self._log(f"releasing the keys failed: {type(exc).__name__}: {exc}")
+            except Exception as exc:
+                text = f"releasing the keys failed: {type(exc).__name__}: {exc}"
+                if text != said:                     # an equal text once, not 20 lines a second
+                    said = text
+                    with contextlib.suppress(Exception): self._log(text)    # a log that raises must not end the releases
             if done.wait(self._period_s): return
 ```
 
@@ -302,9 +309,9 @@ It cannot show: real locks, reaches, EXP, picture reading, Alt+Tab. Those are M1
 ### 2.9 Import contracts
 
 The table of §2.5 is the text. How it is built:
-- `forbidden` contracts, one block each, names as in the table: `j screen is a leaf`, `k profile is low`, `l farm not gui/main/vision`, `m vision reaches only screen.types`, `n route not screen`, `o rune_solver not screen/watch`, `p gui reaches farm only through three modules`. `l`, `n`, `o`, `p` have `allow_indirect_imports = true`; `l` has `ignore_imports = ["src.farm.plan -> src.controller.node"]`. `l` also has `unmatched_ignore_imports_alerting = "warn"`, because the ignored import comes only with B8's `plan.py`; without it `lint-imports` ends with an error and checks nothing (run by DES-B2R with import-linter 2.15: with it 19 kept, 0 broken, 1 warning).
+- `forbidden` contracts, one block each, names as in the table: `j screen is a leaf`, `k profile is low`, `l farm not gui/main/vision`, `m vision reaches only screen.types`, `n route not screen`, `o rune_solver not screen/watch`, `p gui reaches farm only through four modules`. `l`, `n`, `o`, `p` have `allow_indirect_imports = true`; `l` has `ignore_imports = ["src.farm.plan -> src.controller.node"]`. `l` has no `unmatched_ignore_imports_alerting`: B8's `plan.py` with the ignored import is in, and if that import ever goes, `lint-imports` ends with an error.
 - `a`, `b`, `c` get the four new packages, `g` and `h` get `src.farm` and `src.profile`, "route_view boundaries" gets all four, and "route_view is a leaf" gets all four as sources. `i watch is low` exists on `p2-bot` and gets `src.classes`, `src.farm`, `src.screen`, `src.profile`.
-- `lint-imports` fails on a contract that names a module that does not exist. So each entry comes with its module: B1a adds `j` and `m`, B3 `k`, F2 the rest. Contracts `m` and `p` list modules one by one: a new module in `src/screen/` or `src/farm/` must be added there, and F2 writes a test that compares both lists with the folders.
+- `lint-imports` fails on a contract that names a module that does not exist. So each entry comes with its module: B1a adds `j` and `m`, B3 `k`, F2 the rest. Contracts `k` (`src.input`) and `p` list modules one by one: a new module in `src/input/` or `src/farm/` must be added there, and `tests/test_farm_import_lists.py` compares both lists with the folders. `m` forbids `src.screen` whole with two exceptions, so it needs no list.
 
 ### 2.10 Another class
 
@@ -523,7 +530,7 @@ Done: these and every old session, rune-run and walk test pass; both simulator c
 
 **F2. Contracts and `ReleaseGuard` (~50k). Subtle: threads.** `pyproject.toml`, `tests/test_farm_import_lists.py`, `src/farm/extras.py` with only `ReleaseGuard`. Fails before: an import of `src.gui` from `src/farm/` is not caught. Tests of the guard:
 - `test_first_release_within_20_ms_of_stop`; `test_repeats_until_the_phase_ends`; `test_stop_before_the_phase_releases_at_its_start`; `test_stop_returns_at_once_while_a_release_hangs`; `test_second_phase_does_not_wake_the_first_thread`; `test_release_that_raises_goes_on`.
-Done: `lint-imports` 0 broken (one warning until B8's `plan.py` is in); one planted wrong import per new contract breaks it.
+Done: `lint-imports` 0 broken; one planted wrong import per new contract breaks it.
 
 **F3. `FarmExtras` (~95k). Subtle: threads, stop, evidence of the end.** `extras.py`; `ReleaseRecord` and `RuneWatchRecord` in `records.py` when E1 has not put them there. Stand-ins: fakes with the §4.11 signatures in `tests/farm/fakes.py`. Tests first:
 - `test_prepare_marks_running_last`; `test_a_refused_prepare_leaves_no_file`; `test_unattended_without_all_five_proof_parts_is_refused`; `test_needs_mp_follows_the_mp_key`; `test_wrong_rune_number_is_refused` and `test_wrong_rune_name_is_refused` (exit 5 with the field's name, not a crash).

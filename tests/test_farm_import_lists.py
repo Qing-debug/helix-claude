@@ -10,8 +10,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("contract, package, allowed", [
-    # the app reads the farm through these three: `session` is built in B2b's F3
-    ("p gui reaches farm only through three modules", "farm", {"session", "plan", "needs_look"}),
+    # the app reads the farm through these four: `session` is built in F4 of DES-B2b, `plan_score` is for the farm editor (DES-B7 1.2)
+    ("p gui reaches farm only through four modules", "farm", {"session", "plan", "plan_score", "needs_look"}),
     ("k profile is low", "input", {"protocol"}),  # a profile takes the keys' names from it, and nothing that sends them
 ])
 def test_every_other_module_of_the_package_is_forbidden(contract, package, allowed):

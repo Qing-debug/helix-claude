@@ -270,7 +270,7 @@ and is touched on `route-run` only. Other threads get immutable snapshots.
 | `src/route/` | one hook in `walker.py` (§2.2), the changes to `session.py` (§4.10), other keys in `sim/link.py` | as today, and `src.watch` in `session.py` and `walk.py` (already so on `p1d-detect`, ruling orch 182) | `src.farm`, `src.rune_solver`, `src.screen`, `src.profile` |
 | `src/vision/` | publishes `ScreenFrame` | as today, and the module `src.screen.types` | `src.farm`, `src.profile`, the rest of `src.screen` |
 | `src/farm/` | the whole package: engine, farm plan, safety, start checks, focus, human input, records, log, `src/farm/sim/`, `src/farm/measure/`, `python -m src.farm.run` | `src.route`, `src.rune_solver`, `src.screen`, `src.watch`, `src.classes`, `src.input`, `src.profile`; and `src.controller.node` in `plan.py` only, for `Node` | `src.gui`, `src.main`, `src.vision`, `src.route_view`, the rest of `src.controller` |
-| `src/gui/` | main tab, editors | as today, and `src.profile`, `src.classes`, `src.farm.session`, `src.farm.plan`, `src.farm.needs_look` | `src.input` directly (exists), every other module of `src.farm` |
+| `src/gui/` | main tab, editors | as today, and `src.profile`, `src.classes`, `src.farm.session`, `src.farm.plan`, `src.farm.plan_score`, `src.farm.needs_look` | `src.input` directly (exists), every other module of `src.farm` |
 
 Three rules follow, and they settle where a type may live.
 1. **A leaf reports through a plain callback.** `HudWatch` and `Watcher` know neither `StopCause` nor `SafetyMonitor`. `WatchRules` in `src/farm/safety.py` receives what they saw and decides whether it is a cause (§4.6).
@@ -293,7 +293,7 @@ Import-linter contracts in `pyproject.toml` (owner DES-B2, in the first build un
 | m vision reaches only `src.screen.types` | `src.vision` | `src.farm`, `src.profile`, every other module of `src.screen` | forbidden too |
 | n route not screen | `src.route` | `src.screen` | allowed |
 | o rune_solver not screen/watch | `src.rune_solver` | `src.screen`, `src.watch` | allowed |
-| p gui reaches farm only through three modules | `src.gui` | every module of `src.farm` but `session`, `plan`, `needs_look` | allowed |
+| p gui reaches farm only through four modules | `src.gui` | every module of `src.farm` but `session`, `plan`, `plan_score`, `needs_look` | allowed |
 
 For contract p, DES-B7 imports `FarmStatus`, `FarmSettings` and `Mode` from `src.farm.session`, which re-exports them.
 

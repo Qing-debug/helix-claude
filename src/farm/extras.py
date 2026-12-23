@@ -28,9 +28,10 @@ class ReleaseGuard:
 
     def __enter__(self) -> None:
         with self._lock:
-            self._done = threading.Event()  # a new one: clearing the old one could keep the last phase's thread going
+            done = threading.Event()  # a new one: clearing the old one could keep the last phase's thread going
             if self._stopped:
-                self._begin(self._done)
+                self._begin(done)
+            self._done = done  # only once the phase is really open: a start that raised leaves none behind
 
     def stop(self) -> None:
         """From any thread, any number of times."""
