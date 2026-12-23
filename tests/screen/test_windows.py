@@ -599,6 +599,16 @@ def test_thick_clouds_that_drift_are_no_window():
 
 
 @pytest.mark.slow
+def test_effect_that_leaves_the_hud_free_again_lists_no_hud():
+    """The scroll has carried the world's memory under a part of the HUD that no mask covers, as the minimap is: when a
+    skill effect gives it free again, it is something new that stands still and differs from that memory."""
+    panel, effect = wp.solid_window(240, 180, "dark"), wp.noise(420, 330, 3)
+    games = [wp.paste(game, panel, (400, 100)) for game in film(wp.route(("stand", 4), ("right", 8), ("stand", 12)))]
+    games[14] = wp.paste(games[14], effect, (330, 40))
+    assert windows_seen(OverlayFinder(), games) == [[]] * len(games)
+
+
+@pytest.mark.slow
 def test_resting_monster():
     """It walks in, rests for 4 s and walks on. After 3 s it belongs to the world: the place is known again."""
     empty, monster = wp.made_game((400, 200)), wp.noise(120, 100, 1)

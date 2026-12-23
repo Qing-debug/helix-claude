@@ -347,6 +347,7 @@ class _Search:
         self._faded = np.zeros(shape, bool)                           # rule 5 has seen it fade in
         self._fixed = np.zeros(shape, np.int32)                       # rule 2: scrolls through which it stood
         self._way = np.zeros((*shape, 2), np.int32)                   # how far the world has gone since then, game px
+        self._hud = np.zeros(shape, bool)                             # its first look has stood while the world moved
         self._waiting = np.zeros(shape, bool)                         # lost its memory in a jump or a poor scroll,
         self._lost_ns = np.zeros(shape, np.int64)                     # then,
         self._calm = np.zeros(shape, np.int32)                        # and has been still in so many pictures since
@@ -397,8 +398,11 @@ class _Search:
         fades = np.zeros_like(still) if jump else self._note_fades(half, t_ns, ring, shift, differs)
         # A listed window's blocks stay evidence when a jump or a scroll takes the memory under them.
         shows = differs | (covered & ~self.known)
-        evidence = ((still & self._came_new & shows) | fades) & free
-        fixed = still & (self._fixed >= 2) & free & ~_same(half, self._first)
+        # A scroll carries the world's memory under the HUD, so the HUD that an effect gives free again differs from it.
+        as_first, stood = _same(half, self._first), still & (self._fixed >= 2)
+        self._hud |= stood & as_first
+        evidence = ((still & self._came_new & shows) | fades) & free & ~(self._hud & as_first)
+        fixed = stood & free & ~as_first
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
         rests = ~self._faded | (self._picture - self._since_picture >= FADE_RESTS)
