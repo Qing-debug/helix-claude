@@ -4353,7 +4353,7 @@ Built in `src/controller/outline.py` (`_lifts_at_a_portal`). No program uses tha
 
 `notes/B8-U4R.md`, finding I4: the tool's `build` could write over his map CSV and rope file without asking.
 
-Ruling: `install` never writes over a different file in `maps/` without `--replace`, and with it the old file stays beside the new one as `<name>.old1`, `.old2` and so on; no copy is ever overwritten. `build` keeps a copy in the same way. Reason: it protects what he drew by hand; `maps/` is not in git.
+Ruling: `install` never writes over a different file in `maps/` without `--replace`, and with it the old file stays beside the new one as `<name>.old1`, `.old2` and so on; no copy is ever overwritten. `build` refuses a draft that lies in `maps/` itself, and `build` and `farm` keep a copy of a farm file they replace. Reason: it protects what he drew by hand; `maps/` is not in git.
 
 Built in `tools/map_setup.py` (`_keep_copy`). Cost if wrong: extra files beside his maps, which he can delete. Undo: the calls of `_keep_copy`, with their tests. He may overturn it.
 
