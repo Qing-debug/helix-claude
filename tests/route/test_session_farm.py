@@ -305,7 +305,7 @@ def test_walker_is_not_handed_over_with_a_body(env, farm, monkeypatch):
 def test_ended_once_after_link_close_and_before_stop_close(env, farm, monkeypatch):
     cleaned = _cleanup_names(monkeypatch)
     assert env.run() == 0
-    assert cleaned[0][-3:] == ["link.close", END, "stop.close"]
+    assert cleaned[0][-4:] == ["link.close", END, "stop.close", "standing_hints"]
     assert env.log[-3:] == ["link.close", "ended", "stop.close"] and farm.ends == [(0, "max_laps", None)]
 
 

@@ -77,7 +77,8 @@ _FOR_SAFETY = "The run stopped for safety."  # a farm's end whose own words are 
 _BY_REASON = {  # stop.json's reason, whatever the exit code
     "link_down": _LINK_DOWN,
     session.NO_WAY: _End("This class cannot walk every leg of the map.",
-                         "Move the two stops in the map editor, or choose another map."),
+                         "Open the map in the map editor. It marks the place without a way, and every place where it "
+                         "needs an answer from you."),
     "farm_file": _End("The farm points of this map cannot be used.",
                       "Ask Claude to correct the farm points of this map."),
     "error": _FAILED,

@@ -1,15 +1,18 @@
 """`outline_notes`: the outline is filled with the run's own reach and level rule, and what a run says about the filled
-map (OUTLINE spec 2 F5 and 5; the T numbers are the rows of its test table)."""
+map and, at the end, about a floor drawn too high or too low (OUTLINE spec 2 F5, 3 and 5; the T numbers are the rows of
+its test table)."""
 from pathlib import Path
 
 import pytest
 
 from src.classes.classes import Kanna
-from src.controller.map_format import HEADER
+from src.controller.map_format import HEADER, ORANGE_NODE
+from src.controller.node import Node
 from src.controller.outline import Reach, RowRule
-from src.controller.rope_file import rope_file_for
+from src.controller.rope_file import RopeMark, rope_file_for
 from src.route.leg_check import check_legs
-from src.route.outline_notes import fill_numbers, leg_notes, open_line, platform_notes
+from src.route.leg_log import LEGS_FILE, JsonlLegLog, LegOutcome, LegRecord, MoveEntry
+from src.route.outline_notes import fill_numbers, leg_notes, open_line, platform_notes, standing_hints
 from src.route.params import MovementParams
 from src.route.session import _load_route
 
@@ -96,3 +99,62 @@ A, B, C, D = (10, 40), (40, 40), (70, 40), (100, 40)
 ])
 def test_the_line_about_the_places_without_an_answer(pairs, read, line):
     assert open_line(pairs, read) == line
+
+
+# --- T16: the hint at the end of a run -------------------------------------------------------------------------------
+
+
+def floor(*places):
+    return [Node(ORANGE_NODE, place, False, False, False, False) for place in places]
+
+
+FLOOR = floor((10, 50), (55, 50), (100, 50))
+BELOW_IT = floor((10, 55), (100, 55))  # a second floor, 5 px under the first
+SLOPED = floor((10, 50), (60, 55))
+FIVE_LOW = [(x, 53) for x in (20, 30, 40, 50, 60)]
+ROPE = [RopeMark(41, 30, 50)]  # she reads at x = 40 on it
+
+
+def hint(ends, side, off=3):
+    return (f"On the floor from {ends[0]} to {ends[1]} she stood {off} px {side} than the map says. Open the map in the "
+            "editor and stand near both ends of that floor: Helix checks it there. If she stood on a floor that is not on "
+            "the map, outline it.")
+
+
+LOW = [hint(((10, 50), (100, 50)), "lower")]
+
+
+def leg_file(folder, reads):
+    """`legs.jsonl` as the walker's sink writes it, two moves a leg; a None read is a move that never settled."""
+    log = JsonlLegLog(folder, fsync=False)
+    for i in range(0, len(reads), 2):
+        moves = tuple(MoveEntry(0, (0, 0), "walk", None, None, 0.0, "ok", read) for read in reads[i:i + 2])
+        assert log.write_leg(LegRecord(1, i, None, (0, 0), 0, 1, LegOutcome.REACHED, moves, 0, 0, 0)).unwrap() is None
+    log.close()
+    return folder / LEGS_FILE
+
+
+@pytest.mark.parametrize("platforms,ropes,reads,lines", [
+    ([FLOOR], [], FIVE_LOW, LOW),
+    ([FLOOR], [], [(x, 47) for x, _ in FIVE_LOW], [hint(((10, 50), (100, 50)), "higher")]),
+    ([SLOPED], [], [(20, 54), (30, 55), (40, 56), (50, 57), (60, 58)], [hint(((10, 50), (60, 55)), "lower")]),
+    ([FLOOR], [], FIVE_LOW[:4] + [None], []),  # four reads are too few
+    ([FLOOR], [], [(20, 53)] * 40, []),  # stuck: one read
+    ([FLOOR], [], [(x, 52) for x, _ in FIVE_LOW], []),  # 2 px
+    ([FLOOR], [], [(x, 53) for x in range(101, 106)], []),  # past the last point
+    ([FLOOR], ROPE, [(x, 53) for x in range(38, 43)], []),  # the rope's read column
+    ([FLOOR], [], [(x, 53) for x in range(38, 43)], LOW),  # ... the same reads without the rope
+    ([FLOOR], [], [(20, 50), (30, 52), (40, 50), (50, 48), (60, 50), (70, 52), (80, 50)], []),  # median 0
+    ([FLOOR, BELOW_IT], [], FIVE_LOW, []),  # within 6 px of both floors
+    ([FLOOR], [], [(x, 57) for x, _ in FIVE_LOW], []),  # more than 6 px from the line
+])
+def test_t16_the_hint_needs_five_reads_of_one_floor_three_px_off(tmp_path, platforms, ropes, reads, lines):
+    assert standing_hints(leg_file(tmp_path, reads), platforms, ropes, 6) == lines
+
+
+def test_t16_a_torn_line_is_skipped_and_no_file_is_no_hint(tmp_path):
+    assert standing_hints(tmp_path / LEGS_FILE, [FLOOR], [], 6) == []
+    with open(leg_file(tmp_path, FIVE_LOW[:2]), "ab") as file:
+        file.write(b'{"type": "leg", "moves": [{"sett')
+    path = leg_file(tmp_path, FIVE_LOW[2:])  # the sink ends the torn line before it writes on
+    assert standing_hints(path, [FLOOR], [], 6) == LOW

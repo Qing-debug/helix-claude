@@ -1,8 +1,15 @@
 """What a run tells the outline fill (`controller/outline.py`), which may not import `src.route` (OUTLINE spec 1), and
-what it says about a filled map: the places the class can't reach (spec 2 F5) and the refusal text (spec 5)."""
+what it says about a filled map: the places the class can't reach (spec 2 F5), the start and refusal lines (spec 5) and
+the hint at the end of a run about a floor drawn too high or too low (spec 3)."""
 
-from collections.abc import Collection, Sequence
+import json
+import math
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
+from itertools import pairwise
+from pathlib import Path
+from statistics import median
 
 import networkx as nx
 
@@ -10,6 +17,8 @@ from src.classes.classes import CharacterClass
 from src.classes.moves import UpKind
 from src.controller.node import Node
 from src.controller.outline import Completion, Pair, Pos, Reach, RowRule
+from src.controller.outline_heights import ROPE_COLUMN_PX
+from src.controller.rope_file import ON_ROPE_DX, RopeMark
 from src.route.params import MovementParams
 from src.route.planner import _offered
 from src.route.route_graph import RouteGraph
@@ -18,6 +27,9 @@ from src.route.route_graph import RouteGraph
 _UP_WORDS = {UpKind.NONE: "she has no move up", UpKind.TELEPORT: "she teleports {} px up",
              UpKind.UP_JUMP: "she jumps {} px up"}
 _FILL_KINDS = frozenset({"hole", "no_way"})  # the notes of the fill that can be why a way is missing
+# the hint at the end of a run (spec 3): [first value], not measured
+_HINT_MIN_READS = 5
+_HINT_MIN_OFF_PX = 3  # the median of her reads; the walker places a read up to `attach_y_px` = 3 px off anyway
 
 
 def fill_numbers(params: MovementParams, character: CharacterClass) -> tuple[Reach, RowRule]:
@@ -129,6 +141,80 @@ def open_line(open_pairs: Sequence[Pair], gaps_read: bool) -> str | None:
         taken = "them as gaps"
     return (f"Helix does not know whether there is floor {asked}, so this run takes {taken}. Open the map in the map "
             "editor to answer.")
+
+
+def start_lines(completion: Completion | None, gaps_read: bool, class_name: str) -> list[str]:
+    """What a run says at its start about a filled map (spec 5, "Start of a run"): how many points were added for this
+    run, then the places without an answer. Nothing for a map with neither, as one without an outline."""
+    if completion is None:
+        return []
+    lines: list[str] = []
+    if completion.added:
+        count = len(completion.added)
+        lines.append(f"Helix added {count} point{'' if count == 1 else 's'} to the map for {class_name}, for this run "
+                     "only. Your map file is unchanged.")
+    asked = open_line(completion.open_pairs, gaps_read)
+    return lines if asked is None else [*lines, asked]
+
+
+def _settled_reads(legs_path: Path) -> Iterator[tuple[int, int]]:
+    """Her read after each move of a run (`settled` in `legs.jsonl`, before any snapping to a line), line by line. A
+    read equal to the one before it counts once: a stuck character gives the same read dozens of times. A line that
+    cannot be read is skipped, and a file that cannot be read gives nothing."""
+    last = None
+    try:
+        with open(legs_path, encoding="utf-8") as file:
+            for line in file:
+                try:
+                    found = (move["settled"] for move in json.loads(line)["moves"])
+                    reads = [(x, y) for x, y in (read for read in found if read is not None)]
+                except (ValueError, KeyError, TypeError):  # a torn last line, say
+                    continue
+                for read in reads:
+                    if read != last:
+                        last = read
+                        yield read
+    except (OSError, UnicodeDecodeError):
+        return
+
+
+def _below_line(platform: Sequence[Node], x: int, y: int) -> Fraction | None:
+    """How far the read (x, y) lies below the platform's line (negative: above it), or None when x is not between the
+    platform's first and last point."""
+    found = [y - (ly + Fraction(ry - ly) * (x - lx) / (rx - lx))
+             for (lx, ly), (rx, ry) in pairwise(node.minimap_position for node in platform)
+             if rx != lx and lx <= x <= rx]
+    return min(found, key=abs, default=None)
+
+
+def standing_hints(legs_path: Path, platforms: Sequence[Sequence[Node]], ropes: Sequence[RopeMark],
+                   band_px: int) -> list[str]:
+    """Spec 3, "The hint at the end of a run": one line for each platform of the route graph on which she mostly stood
+    3 px or more higher or lower than the map draws it. A read counts for a platform when it lies between its ends,
+    within `band_px` of its line and of no other platform's, and outside the columns she reads at on a rope."""
+    rope_columns = [mark.x + ON_ROPE_DX for mark in ropes]
+    offsets: list[list[Fraction]] = [[] for _ in platforms]
+    for x, y in _settled_reads(legs_path):
+        if any(abs(x - column) <= ROPE_COLUMN_PX for column in rope_columns):
+            continue
+        near = [(i, below) for i, platform in enumerate(platforms)
+                if (below := _below_line(platform, x, y)) is not None and abs(below) <= band_px]
+        if len(near) == 1:
+            i, below = near[0]
+            offsets[i].append(below)
+    lines: list[str] = []
+    for platform, found in zip(platforms, offsets):
+        if len(found) < _HINT_MIN_READS:
+            continue
+        below = median(found)
+        if abs(below) < _HINT_MIN_OFF_PX:
+            continue
+        off = math.ceil(abs(below) - Fraction(1, 2))  # a half goes to the smaller number
+        lines.append(f"On the floor from {platform[0].minimap_position} to {platform[-1].minimap_position} she stood "
+                     f"{off} px {'lower' if below > 0 else 'higher'} than the map says. Open the map in the editor and "
+                     "stand near both ends of that floor: Helix checks it there. If she stood on a floor that is not on "
+                     "the map, outline it.")
+    return lines
 
 
 def refusal_lines(rg: RouteGraph, stops: Sequence[Node], legs: Sequence[tuple[int, int]],
