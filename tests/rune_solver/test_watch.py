@@ -20,6 +20,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -555,3 +556,45 @@ def test_the_dot_is_looked_for_on_the_matched_copy_outside_both_locks():
     rig.look()
     assert len(dot.frames) == 1 and dot.frames[0] is rig.locator.frames[1]  # the matcher's copy
     assert dot.locked == [(False, False)]
+
+
+# --- a watch that has stopped working (DES-B5b 2.8)
+
+
+def test_five_failed_looks_in_a_row_are_a_fault_for_good():
+    bad = Failure("bad frame")
+    rig = _Rig([bad] * 4 + [Success(())] + [bad] * 5 + [_at(3, 3)])
+    for _ in range(9):
+        rig.look()
+    rig.look(new_frame=False)  # a frozen picture neither counts nor ends the row
+    assert rig.watch.fault() is None
+    rig.look()
+    assert rig.watch.fault() == "every look failed: bad frame"
+    rig.look()  # it works again, but the farm has been told
+    assert rig.watch.fault() == "every look failed: bad frame"
+
+
+def test_a_thread_that_ended_is_a_fault_and_a_stopped_one_is_not(watches, monkeypatch):
+    stopped, dead = _Rig(period_s=0.005).watch, _Rig(period_s=0.005).watch
+    watches += [stopped, dead]
+    monkeypatch.setattr(dead, "_run", lambda: None)
+    assert dead.fault() is None  # not started yet
+    for watch in (stopped, dead):
+        watch.start()
+    assert stopped.fault() is None
+    assert dead._thread is not None
+    dead._thread.join(5.0)
+    for watch in (stopped, dead):
+        watch.stop()  # `stop.json` asks only after this
+    assert (stopped.fault(), dead.fault()) == (None, "its thread has ended")
+
+
+def test_looks_that_raise_are_a_fault(watches):
+    rig = _Rig(period_s=0.005, dot=lambda frame: 1 / 0)  # the first look sees a rune, every later one asks for her dot
+    rig.locator = rig.watch._locator = SimpleNamespace(  # pyright: ignore[reportAttributeAccessIssue]
+        locate_all=lambda frame, found=iter([_at(3, 3)]): next(found, Success(())))
+    watches.append(rig.watch)
+    with _Publisher(rig.shared):
+        rig.watch.start()
+        _wait_for(lambda: rig.watch.fault() is not None)
+    assert rig.watch.fault() == "every look failed: ZeroDivisionError: division by zero"

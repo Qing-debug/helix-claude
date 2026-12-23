@@ -37,7 +37,6 @@ from src.screen.layout import DEFAULT_LAYOUT, load_layout
 from src.screen.types import SCREEN_PERIOD_S
 
 MOST_MINUTES = threading.TIMEOUT_MAX / 60  # above it the time limit's `Timer` dies in its thread: no limit at all
-_NO_RUNES_YET = "this version cannot solve runes yet; set solve_runes to false in the profile"
 
 
 class FarmFrameHolder(FrameHolder, Protocol):
@@ -100,10 +99,7 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
             rune = parts.rune(trips)
         else:
             from src.rune_solver.run import farm_rune_extras  # here only: the import loads the solver
-            try:
-                rune = farm_rune_extras(trips)
-            except NotImplementedError:  # B5b's V4 takes this out together with the stub
-                return Failure(_NO_RUNES_YET)
+            rune = farm_rune_extras(trips)
         if capture_running:
             rune.use_running_capture()
     if capture_running:

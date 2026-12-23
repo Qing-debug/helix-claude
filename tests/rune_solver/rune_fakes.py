@@ -395,6 +395,7 @@ class FakeWatch:
         self.stops = 0
         self.events: list | None = None
         self.stop_raises: BaseException | None = None
+        self.broken: str | None = None  # what `fault` says
 
     def start(self) -> None:
         self.starts += 1
@@ -407,6 +408,9 @@ class FakeWatch:
             self.events.append("watch.stop")
         if self.stop_raises is not None:
             raise self.stop_raises
+
+    def fault(self) -> str | None:
+        return self.broken
 
     @property
     def absent_looks(self) -> int:
