@@ -1,107 +1,50 @@
-"""Replay saved outcome cases through the real `read_outcome` (plan task C17 part c, build unit U21; C22 step O runs it).
+"""Replay saved outcome cases through the trip's own judging, `solve.judge_look` (DES-B5a 2.5, 2.8; C22 step O runs it).
 
     python -m src.rune_solver.harness.eval_outcome --cases DIR [--report PATH]
 
-An outcome case is a folder `save_outcome_case` wrote (`saved_frames.py`): what one `read_outcome` saw after the arrow
-keys, plus an `expected.txt` (`solved` or `failed`) a person put there. This tool finds every case under `--cases` (at
-any depth, as `load_outcome_cases` does), reads each labelled case again with the locator and the panel detector it
-loads now, and says whether the read equals the label. A read is correct only when it equals the label exactly: `UNKNOWN`
-is wrong for both labels, and so is any other value (the plan's bar, C22 step O). A case with no label is counted apart
-and not scored (nor replayed). Relative paths are taken from the repo root. The tool sends no key and starts no capture.
+An outcome case is a folder `save_outcome_case` wrote (`saved_frames.py`): the minimap pictures one judging of an answer
+went by, plus an `expected.txt` (`solved` or `failed`) a person put there. This tool finds every case under `--cases` (at
+any depth, as `load_outcome_cases` does), judges each labelled case again, and says whether the answer equals the label. A
+read is correct only when it equals the label exactly: `UNKNOWN` is wrong for both labels, and so is any other value (the
+plan's bar, C22 step O). A case with no label is counted apart and not scored (nor replayed). Relative paths are taken
+from the repo root. The tool sends no key, starts no capture and loads no model.
 
 Exit 0 when every labelled case is read correctly, 1 when any is wrong, 2 when the tool could not run: a missing or bad
-`--cases` folder (a bad `case.json` or `expected.txt`, a `case.json` without `read_params`, which is a case saved before
-cases recorded their settings, or a folder holding an `expected.txt` but no `case.json`; `load_outcome_cases` refuses
-each), no labelled case at all, a model that does not load, or a `--report` that exists already or cannot be written.
-The message goes to stderr and names the path; the tool never ends in a traceback. The totals and one line per case go
-to stdout. `--report` writes the same as JSON (the `--report` path's parent folders are made).
+`--cases` folder (a bad `case.json` or `expected.txt`, a `case.json` in an older form, which lacks a key, or a folder
+holding an `expected.txt` but no `case.json`; `load_outcome_cases` refuses each), no labelled case at all, a rune icon
+that does not load, or a `--report` that exists already or cannot be written. The message goes to stderr and names the
+path; the tool never ends in a traceback. The totals and one line per case go to stdout. `--report` writes the same as
+JSON (the `--report` path's parent folders are made).
 
-The replay is `read_outcome` itself, over three stand-ins built from the saved case:
-- `ReplayClock` starts at the case's `t_keys_done_ns`, and its `sleep` moves time on, so the window of the live read
-  (`outcome_window_s` after the keys) is the window of the replay and the replay takes no real time.
-- `ReplayShared.minimap_frame` is the saved minimap with the latest stamp at or before the clock (None before the
-  first), and the same object while it stays the latest, so `read_outcome`'s frame-identity rule (C14) sees a new frame
-  exactly when a new saved one is due. A look is stamped when the live read took it, and the replay polls at
-  `outcome_poll_s` with no matching time, so it takes each look at the first poll at or after its stamp, up to one poll
-  later than the live read did.
-- `ReplayFrames.full_frame` is the saved panel frame, or a `Failure` "no panel frame saved" (the read then ends
-  `UNKNOWN`, as it did live when the grab failed).
-An `AttemptResult` with `outcome=None`, the case's `panel_xyxy`, `t_keys_done_ns` and times stands in for the attempt.
-The panel check runs the panel detector again on the saved panel frame. The locator and the detector are the ones
-`main` loads now (`RuneLocator.from_files()`, `PanelDetector.load()`).
+The replay is `judge_look` over the pictures from the case's `first_clear` on, each with its stamp and the dot of her that
+the trip found on it (`dots`); the icon is looked for again, with the locator `main` loads now (`RuneLocator.from_files()`)
+and `solve.rune_here`, as the trip did, so a changed icon or match bar shows here. The window's pictures before
+`first_clear` judge nothing. A case whose judging ended before the look (a stop, a step that did not get her clear) has no
+such picture and is `UNKNOWN`.
 
-Each case is replayed with the four outcome-reader settings its trip recorded in `case.json` as `read_params`
-(`outcome_window_s`, `gone_frames`, `outcome_poll_s`, `outcome_spot_px`; no other `RuneParams` field is read by
-`read_outcome`, so the others stay at their defaults). A case is read by the reader that made it, whatever `--param`
-values its run had, and cases of runs with different values can sit in one `--cases` folder. A case with no `read_params`
-is refused (exit 2): it was saved before cases recorded their settings. The report holds each case's settings in its row.
+Each case is replayed with the settings its trip recorded in `case.json` as `read_params` (`OUTCOME_READ_FIELDS`; the
+replay needs no other `RuneParams` field, so the others stay at their defaults). So a case is judged with the numbers that
+made it, whatever `--param` values its run had, and cases of runs with different values can sit in one `--cases` folder.
+The report holds each case's settings in its row.
 """
 
 import argparse
 import io
 import json
 import sys
-import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.rune_solver.detector import PanelDetector
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.saved_frames import EXPECTED_FILE, EXPECTED_LABELS, OutcomeCase, load_outcome_cases
-from src.rune_solver.solve import PANEL_SAME_IOU, AttemptResult, read_outcome
+from src.rune_solver.solve import Look, judge_look, rune_here
 from src.rune_solver.spawn import RuneLocator
 
-_NS_PER_S = 1_000_000_000
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-class ReplayClock:
-    """A `Clock` on replay time: `now_ns` is where the replay is, and `sleep` moves it on without waiting."""
-
-    def __init__(self, start_ns: int) -> None:
-        self.now = start_ns
-
-    def now_ns(self) -> int:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += round(seconds * _NS_PER_S)
-
-
-class ReplayShared:
-    """What `read_outcome` takes of `SharedInfo` (`minimap_frame_lock`, `minimap_frame`), replayed from a case's
-    saved minimaps: the one with the latest stamp at or before the clock, the same object while it stays the latest,
-    None before the first is due."""
-
-    def __init__(self, minimaps: Sequence[tuple[np.ndarray, int]], clock: ReplayClock) -> None:
-        self.minimap_frame_lock = threading.Lock()
-        self._minimaps = tuple(minimaps)
-        self._clock = clock
-
-    @property
-    def minimap_frame(self) -> np.ndarray | None:
-        due = [(t_ns, index) for index, (_, t_ns) in enumerate(self._minimaps) if t_ns <= self._clock.now]
-        return self._minimaps[max(due)[1]][0] if due else None
-
-
-class ReplayFrames:
-    """A `FrameSource` (R5) for the panel check: `full_frame` gives the case's saved panel frame."""
-
-    def __init__(self, panel_frame: tuple[np.ndarray, int] | None) -> None:
-        self._panel_frame = panel_frame
-
-    def full_frame(self) -> Result[tuple[np.ndarray, int], str]:
-        if self._panel_frame is None:
-            return Failure("no panel frame saved")
-        return Success(self._panel_frame)
-
-    def burst(self, region: tuple[int, int, int, int], duration_s: float) -> Result[tuple[tuple[np.ndarray, int], ...], str]:
-        return Failure("a replay has no burst frames")  # read_outcome never asks for one
 
 
 @dataclass(frozen=True)
@@ -110,9 +53,9 @@ class CaseRow:
     expected: str | None  # the label, `solved` or `failed`; None: not labelled
     read: str | None  # what the replay read (an `AttemptOutcome` value); None: not replayed (not labelled)
     detail: str  # the replay's detail ("" when not replayed)
-    read_as: str  # what the read gave when the case was saved
+    read_as: str  # what the trip's judging gave when the case was saved
     saved_detail: str  # the detail it gave then
-    read_params: dict[str, int | float]  # the four outcome-reader settings the case recorded; the replay used these
+    read_params: dict[str, int | float]  # the settings the case recorded; the replay used these
 
     @property
     def correct(self) -> bool | None:
@@ -137,26 +80,29 @@ class OutcomeReport:
         return sum(1 for row in self.rows if row.correct is None)
 
 
-def _replay(case: OutcomeCase, locator: RuneLocator, a: PanelDetector) -> CaseRow:
+def _looks(case: OutcomeCase, locator: RuneLocator, spot_px: int) -> list[Look]:
+    """The live judging's looks, the icon looked for again. A picture that cannot be matched is no look, as live."""
+    looks: list[Look] = []
+    for (minimap, t_ns), dot in zip(case.minimaps[case.first_clear:], case.dots, strict=True):
+        found = locator.locate_all(minimap)
+        if is_successful(found):
+            looks.append(Look(t_ns, dot, rune_here(found.unwrap(), case.rune_pos, spot_px)))
+    return looks
+
+
+def _replay(case: OutcomeCase, locator: RuneLocator) -> CaseRow:
     if case.expected is None:
         return CaseRow(case.name, None, None, "", case.read_as, case.detail, case.read_params)
-    params = replace(RuneParams(), **case.read_params)  # the settings its trip's live read used
-    clock = ReplayClock(case.t_keys_done_ns)
-    result = AttemptResult(
-        outcome=None, read=None, pressed=None, detail="", spinning_method=None, accuracy_unverified=False,
-        panel_xyxy=case.panel_xyxy, burst=(), burst_region=None, t_space_ns=case.t_space_ns, t_panel_ns=case.t_panel_ns,
-        t_read_ns=None, t_keys_done_ns=case.t_keys_done_ns)
-    read = read_outcome(ReplayShared(case.minimaps, clock), locator, ReplayFrames(case.panel_frame), a, result,
-                        case.rune_pos, clock, threading.Event(), params)
-    return CaseRow(case.name, case.expected, read.outcome.value, read.detail, case.read_as, case.detail, case.read_params)
+    params = replace(RuneParams(), **case.read_params)  # the settings its trip judged with
+    outcome, detail = judge_look(_looks(case, locator, params.outcome_spot_px), case.rune_pos, params)
+    return CaseRow(case.name, case.expected, outcome.value, detail, case.read_as, case.detail, case.read_params)
 
 
-def evaluate(cases: Sequence[OutcomeCase], locator: RuneLocator, a: PanelDetector) -> OutcomeReport:
-    """Replay each labelled case through `read_outcome` with the settings the case recorded (`case.read_params`); a case
-    with no label is counted apart. Never raises for a case (`read_outcome` raises only for a caller bug, and a loaded
-    case always has what it needs). To ask what other settings would have read, give `dataclasses.replace(case,
+def evaluate(cases: Sequence[OutcomeCase], locator: RuneLocator) -> OutcomeReport:
+    """Judge each labelled case again with the settings it recorded (`case.read_params`); a case with no label is counted
+    apart. Never raises for a loaded case. To ask what other settings would have read, give `dataclasses.replace(case,
     read_params=...)` cases."""
-    return OutcomeReport(tuple(_replay(case, locator, a) for case in cases))
+    return OutcomeReport(tuple(_replay(case, locator) for case in cases))
 
 
 def _line(row: CaseRow) -> str:
@@ -177,7 +123,6 @@ def _report_json(report: OutcomeReport, cases: Path) -> dict:
     return {
         "cases": str(cases), "labelled": report.correct + report.wrong, "correct": report.correct,
         "wrong": report.wrong, "unlabelled": report.unlabelled, "pass": report.wrong == 0,
-        "panel_same_iou": PANEL_SAME_IOU,
         "results": [{"name": row.name, "expected": row.expected, "read": row.read, "detail": row.detail,
                      "correct": row.correct, "read_as": row.read_as, "saved_detail": row.saved_detail,
                      "read_params": row.read_params}
@@ -198,7 +143,7 @@ def _write_report(path: Path, report: dict) -> Result[None, str]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m src.rune_solver.harness.eval_outcome",
-        description="Replay saved rune outcome cases through the outcome reader and compare each read with its "
+        description="Judge saved rune outcome cases again and compare each read with its "
                     "expected.txt (solved or failed). Sends no keys. Relative paths are taken from the repo root. "
                     "Exit 0: every labelled case read correctly; 1: a labelled case read wrongly; 2: could not run.")
     parser.add_argument("--cases", required=True, type=Path,
@@ -237,11 +182,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not is_successful(locator):
         print(f"cannot load the rune icon locator: {locator.failure()}", file=sys.stderr)
         return 2
-    panel = PanelDetector.load()
-    if not is_successful(panel):
-        print(f"cannot load the Stage A panel detector: {panel.failure()}", file=sys.stderr)
-        return 2
-    report = evaluate(cases, locator.unwrap(), panel.unwrap())
+    report = evaluate(cases, locator.unwrap())
     for row in report.rows:
         print(_line(row))
     print(_totals(report))

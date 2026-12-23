@@ -26,23 +26,11 @@ are newer than the burst), and a no ends the attempt `GUARDED` without that key;
 the moment Stage A gives its first box. The guard may take 1 s, so the stop event is looked at again after it. None of
 them is caught: a hook that raises is a bug in the farm, and it ends the run (2.4).
 
-The outcome part (contract R7's `PANEL_SAME_IOU`, `OutcomeRead` and `read_outcome`; plan task C17, build unit U19)
-reads what the arrow keys did, by DC4's rule: the rune icon gone from the minimap for `gone_frames` frames in a row
-within `outcome_window_s` of the keys is `SOLVED`; the rune still shown at the window's end with the panel gone from
-the screen is `FAILED`; anything else is `UNKNOWN`. It reads the shared minimap itself at frame rate, by the watch's
-frame-identity rule (`watch.py`, C14 step 1), because `gone_frames` looks at the watch's 1 Hz would outlast the
-window. Where the plan is silent or says two things:
-- The first look may be older than the keys (it is whatever the capture thread last published, and no frame stamp is
-  read), so a window with one look or none has seen no new minimap frame and is `UNKNOWN` "no new minimap frame"
-  (plan C17 test 5: a frozen minimap is matched once and reads so). Counting looks, not frames taken, makes the live
-  read and the replay of the saved looks (U21) agree.
-- A locator `Failure` takes the frame (it is not matched again) but is no look: it neither adds to nor ends a run of
-  absent looks.
-- `panel_frame` is kept whenever the panel check's `full_frame` succeeded, a `find` failure too.
-
-`read_outcome` is wrong whenever she stands within 5 px of the icon, because her dot hides it: every wrong answer then
-reads as `SOLVED`. DES-B5a 2.5 replaces it. `wait_outcome` and `judge_look` (U6a) are the two parts that walk nowhere;
-the step away between them, and their use by the trip, are U6b's, and `read_outcome` goes in U7a.
+The judging (DES-B5a 2.5): did the answer solve the rune? Standing on the rune her dot hides its icon, after a right
+answer and after a wrong one, so the answer is judged from beside it. Here are the two parts that walk nowhere:
+`wait_outcome` keeps the pictures of the window after the arrow keys, and `judge_look` says from the pictures taken once
+she stands clear whether the icon is still there. `trip.RuneTrip._judge` joins them with the step away between them and
+hands back a `Judged`, which an outcome case holds (`saved_frames.save_outcome_case`), so `judge_look` can be replayed.
 """
 
 import threading
@@ -64,7 +52,7 @@ from src.rune_solver.burst import ArrowSeries, burst_region, crop_arrow_series, 
 from src.rune_solver.detector import ArrowDetector, PanelDetector, ReadError, read_panel
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
-from src.rune_solver.spawn import RuneLocator, RuneMatch
+from src.rune_solver.spawn import RuneMatch
 from src.rune_solver.spinning import SpinSolver
 
 _NS_PER_S = 1_000_000_000
@@ -363,38 +351,7 @@ def _wait_for_panel(progress: _Progress, frames: FrameSource, a: PanelDetector, 
     return progress.end(AttemptOutcome.NO_PANEL, detail)
 
 
-# The outcome part (C17, piece 3c; uses RuneParams.outcome_poll_s and outcome_spot_px)
-PANEL_SAME_IOU: float = 0.5  # a Stage A box with IoU >= this against panel_xyxy is the panel still shown
-
-
-@dataclass(frozen=True)
-class OutcomeRead:
-    outcome: AttemptOutcome  # SOLVED, FAILED, UNKNOWN or STOPPED
-    detail: str  # why, e.g. "rune absent on 5 frames", "panel still shown", "no new minimap frame"
-    looks: int  # minimap frames matched in the window
-    absent_run: int  # consecutive frames with no rune at rune_pos at the end of the read
-    panel_gone: bool | None  # None: not checked (SOLVED early, STOPPED, or the check failed)
-    minimaps: tuple[tuple[np.ndarray, int], ...]  # the RGB minimap copies matched, with their clock stamps (C18 saves)
-    panel_frame: tuple[np.ndarray, int] | None  # the BGR full frame of the panel check, with its stamp
-    t_end_ns: int
-
-
-@dataclass
-class _Window:
-    """What the outcome window has seen so far; `end` makes the `OutcomeRead` from it."""
-
-    clock: Clock
-    absent_run: int = 0
-    minimaps: list[tuple[np.ndarray, int]] = field(default_factory=list)
-
-    def end(self, outcome: AttemptOutcome, detail: str, panel_gone: bool | None = None,
-            panel_frame: tuple[np.ndarray, int] | None = None) -> OutcomeRead:
-        return OutcomeRead(outcome=outcome, detail=detail, looks=len(self.minimaps), absent_run=self.absent_run,
-                           panel_gone=panel_gone, minimaps=tuple(self.minimaps), panel_frame=panel_frame,
-                           t_end_ns=self.clock.now_ns())
-
-
-def _here(matches: tuple[RuneMatch, ...], rune_pos: tuple[int, int], spot_px: int) -> bool:
+def rune_here(matches: tuple[RuneMatch, ...], rune_pos: tuple[int, int], spot_px: int) -> bool:
     """A match within `spot_px` of `rune_pos` on both axes is the rune; any other is another icon (Review Focus 3)."""
     return any(abs(m.pos[0] - rune_pos[0]) <= spot_px and abs(m.pos[1] - rune_pos[1]) <= spot_px for m in matches)
 
@@ -407,76 +364,7 @@ def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
     return inter / union
 
 
-def read_outcome(shared, locator: RuneLocator, frames: FrameSource, a: PanelDetector, result: AttemptResult,
-                 rune_pos: tuple[int, int], clock: Clock, stop: threading.Event, params: RuneParams) -> OutcomeRead:
-    """What the arrow keys of `result` did (DC4; C17 steps 1-4). `rune_pos` is the rune icon's centre in minimap
-    pixels (the watch's sighting). `shared` is duck-typed as in `RuneWatch` (`minimap_frame_lock`, `minimap_frame`).
-
-    Only for `result.outcome is None` (the keys were sent): ValueError if not, or if `t_keys_done_ns` or `panel_xyxy`
-    is None (a caller bug; only C18 calls it, after keys were sent). Otherwise never raises."""
-    # 1. Only after the arrow keys were sent
-    if result.outcome is not None:
-        raise ValueError(f"read_outcome needs a result whose arrow keys were sent (outcome None), got {result.outcome}")
-    if result.t_keys_done_ns is None:
-        raise ValueError("read_outcome needs the result's t_keys_done_ns")
-    if result.panel_xyxy is None:
-        raise ValueError("read_outcome needs the result's panel_xyxy")
-
-    # 2. The window: the minimap at frame rate, by C14's frame-identity rule
-    window = _Window(clock)
-    end_ns = result.t_keys_done_ns + round(params.outcome_window_s * _NS_PER_S)
-    last_frame = None  # a reference, not an id() (a freed frame's id can be given to a new one; C14)
-    locator_error: str | None = None  # the last locator Failure's text
-    while clock.now_ns() <= end_ns:
-        if stop.is_set():
-            return window.end(AttemptOutcome.STOPPED, "stopped in the outcome window")
-        copy = None
-        t_ns = 0
-        with shared.minimap_frame_lock:
-            frame = shared.minimap_frame
-            if frame is not None and frame is not last_frame:
-                copy = frame.copy()
-                last_frame = frame
-                t_ns = clock.now_ns()
-        if copy is not None:  # matched outside the lock, so the capture thread never waits on matching
-            found = locator.locate_all(copy)
-            if not is_successful(found):
-                locator_error = found.failure()  # no look
-            else:
-                window.minimaps.append((copy, t_ns))
-                if _here(found.unwrap(), rune_pos, params.outcome_spot_px):
-                    window.absent_run = 0
-                else:
-                    window.absent_run += 1
-                    if window.absent_run == params.gone_frames:
-                        return window.end(AttemptOutcome.SOLVED, f"rune absent on {window.absent_run} frames")
-        clock.sleep(params.outcome_poll_s)
-
-    # 3. Window over without SOLVED
-    if len(window.minimaps) <= 1:  # the first look may predate the keys, so one look is no new minimap frame
-        detail = f"no new minimap frame in {params.outcome_window_s:g} s"
-        if locator_error is not None:
-            detail += f" (last locator failure: {locator_error})"
-        return window.end(AttemptOutcome.UNKNOWN, detail)
-    if window.absent_run > 0:  # the window ended inside a run shorter than gone_frames
-        return window.end(AttemptOutcome.UNKNOWN, f"rune absent on the last {window.absent_run} frames only")
-
-    # 4. The last look saw the rune: the panel check, once
-    grabbed = frames.full_frame()
-    if not is_successful(grabbed):
-        return window.end(AttemptOutcome.UNKNOWN, f"panel check: {grabbed.failure()}")
-    panel_frame = grabbed.unwrap()
-    found_panel = a.find(panel_frame[0])
-    if not is_successful(found_panel):
-        return window.end(AttemptOutcome.UNKNOWN, f"panel check: {found_panel.failure()}", panel_frame=panel_frame)
-    box = found_panel.unwrap()
-    if box is None or _iou(box, result.panel_xyxy) < PANEL_SAME_IOU:
-        return window.end(AttemptOutcome.FAILED, "rune still shown, panel gone", panel_gone=True,
-                          panel_frame=panel_frame)
-    return window.end(AttemptOutcome.UNKNOWN, "panel still shown", panel_gone=False, panel_frame=panel_frame)
-
-
-# ---- The new judging (DES-B5a 2.5, U6a): the two parts of it that walk nowhere. The trip joins them from U6b on ----
+# ---- The judging (DES-B5a 2.5): the two parts of it that walk nowhere; `trip.RuneTrip._judge` joins them ----
 
 @dataclass(frozen=True)
 class WindowRead:
@@ -498,15 +386,29 @@ class Look:
     icon: bool  # a rune icon was matched within `outcome_spot_px` of the rune
 
 
+@dataclass(frozen=True)
+class Judged:
+    """What one judging found, and what it went by."""
+
+    outcome: AttemptOutcome  # SOLVED, FAILED, UNKNOWN; or STOPPED, LINK_DOWN, BAD_MINIMAP on the way to the look
+    detail: str
+    minimaps: tuple[tuple[np.ndarray, int], ...] = ()  # RGB copies with their clock stamps, in time order: the window's
+    #   (`WindowRead.minimaps`), then one for each `Look`
+    first_clear: int = 0  # the index of the first look's picture; the number of pictures when she never got to look
+    dots: tuple[tuple[int, int] | None, ...] = ()  # `Look.dot` of each look
+    panel_frame: tuple[np.ndarray, int] | None = None  # `WindowRead.panel_frame`, the whole monitor
+
+
 def wait_outcome(shared, frames: FrameSource, t_keys_done_ns: int, clock: Clock, stop: threading.Event,
                  params: RuneParams) -> WindowRead:
     """Lets the game show what the arrow keys did: keeps every new minimap picture until `outcome_window_s` after
     `t_keys_done_ns`, then takes one full frame. It judges nothing, because she still stands on the icon and hides it,
-    whether the answer was right or not. `shared` as in `read_outcome`, and a new picture by the same rule (a frame
-    object not taken before), so the first one may be older than the keys. Never raises."""
+    whether the answer was right or not. `shared` is duck-typed as in `RuneWatch` (`minimap_frame_lock`,
+    `minimap_frame`). A new picture is a frame object not taken before, so the first one may be older than the keys.
+    Never raises."""
     minimaps: list[tuple[np.ndarray, int]] = []
     end_ns = t_keys_done_ns + round(params.outcome_window_s * _NS_PER_S)
-    last_frame = None  # a reference, not an id() (as in read_outcome)
+    last_frame = None  # a reference, not an id() (a freed frame's id can be given to a new one)
     while clock.now_ns() <= end_ns and not stop.is_set():
         with shared.minimap_frame_lock:
             frame = shared.minimap_frame

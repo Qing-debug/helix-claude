@@ -35,24 +35,30 @@ The PNGs go through `cv2.imencode` / `cv2.imdecode` on bytes that `pathlib` and 
 named after the map, which may be in another language (`burst.py` and `harness/rune_icon.py` do the same). The files
 are the same PNGs `cv2.imwrite` makes.
 
-An outcome case is a folder holding what one `read_outcome` saw, so it can be replayed (`harness/eval_outcome.py`):
+An outcome case is a folder holding what one judging of an answer (`RuneTrip._judge`, a `solve.Judged`) went by, so it
+can be replayed (`harness/eval_outcome.py`). Its form is B5a U7a's (DES-B5a 2.8); no case was saved in an older one:
 
 - `case.json`, UTF-8, one JSON object with exactly the keys `CASE_KEYS`: `rune_pos` (2 integers) and `panel_xyxy`
-  (4 integers) as lists, `t_keys_done_ns` an integer, `t_space_ns` and `t_panel_ns` an integer or `null`, `read_as`
-  an `AttemptOutcome` value (`"solved"`, ...), `detail` a string (the read's) that encodes as UTF-8 (no lone
-  surrogate), and `read_params` (M1254A, ADJ254-M1-D1 = A1) an object holding the four settings of the trip's
-  `RuneParams` that its `read_outcome` used, the fields `OUTCOME_READ_FIELDS` in that order: `outcome_window_s` and
-  `outcome_poll_s` finite numbers above 0 (written from a float, so `4.0`, and read back as floats), `gone_frames` an
-  integer above 0 and `outcome_spot_px` an integer of at least 0. A replay uses them; a `case.json` without them is
-  not read.
-- `minimap/`: the read's minimap looks, a frames folder (above) written from RGB, so loaded with `rgb=True`; it is
-  there even when the read had no look (a `stamps.csv` with only its header).
-- `panel/`: the panel check's full frame, a frames folder with one frame, written from BGR; only when the read has one.
+  (4 integers) as lists, `t_keys_done_ns` an integer, `t_space_ns` and `t_panel_ns` an integer or `null`,
+  `first_clear` the index in `minimap/` of the first picture taken once she stood clear of the rune (the number of
+  pictures when she never got to look), `dots` a list with one entry for each picture from there on, the centre of her
+  dot (2 integers) or `null` when it was not found, `read_as` an `AttemptOutcome` value (`"solved"`, ...), `detail` a
+  string (the judging's) that encodes as UTF-8 (no lone surrogate), and `read_params` (M1254A, ADJ254-M1-D1 = A1) an
+  object holding the settings of the trip's `RuneParams` that its answer was judged with, the fields
+  `OUTCOME_READ_FIELDS` in that order: the ones in seconds finite numbers above 0 (written from a float, so `4.0`, and
+  read back as floats), the others integers above 0, `outcome_spot_px` at least 0. A replay uses them; a `case.json`
+  without one of these keys or settings is not read.
+- `minimap/`: the minimap pictures in time order, the window's first and then the look's, a frames folder (above)
+  written from RGB, so loaded with `rgb=True`; it is there even when there was no picture (a `stamps.csv` with only its
+  header).
+- `panel_frame.png`: the full frame taken when the window was over, cut to the panel's box plus `PANEL_MARGIN_PX` on
+  each side (`cut_to_panel`; the rest of the monitor is not the game's picture and is never written), from BGR; only when
+  there is one.
 - `expected.txt`: only a person writes it (C22): one line, `solved` or `failed`, with or without a line end (`\\n` or
   `\\r\\n`). No file means the case is not labelled yet.
 
 `save_outcome_case` checks its values, refuses a folder that exists and is not empty (so no case is overwritten), and
-writes `minimap/`, then `panel/`, then `case.json` last (to `case.json.tmp`, renamed when complete). A folder is a
+writes `minimap/`, then `panel_frame.png`, then `case.json` last (to `case.json.tmp`, renamed when complete). A folder is a
 case only when it holds `case.json`, so a save that stops part way (a write error, or the process dying) leaves a
 folder that `load_outcome_cases` does not take for a case, never a case with missing parts. `load_outcome_cases`
 checks every key of every `case.json`, and a bad file anywhere is a `Failure` naming it (and the key or line), not a
@@ -80,25 +86,47 @@ from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.rune_params import OUTCOME_READ_FIELDS, RuneParams
 
 if TYPE_CHECKING:  # solve.py imports the input layer and the detectors; saving a case needs none of them
-    from src.rune_solver.solve import OutcomeRead
+    from src.rune_solver.solve import Judged
 
 STAMPS_FILE = "stamps.csv"
 STAMPS_HEADER = "index,t_ns"
 _INTEGER = re.compile(r"-?[0-9]+")
 
 CASE_FILE = "case.json"
-CASE_KEYS = ("rune_pos", "panel_xyxy", "t_keys_done_ns", "t_space_ns", "t_panel_ns", "read_as", "detail",
-             "read_params")
+CASE_KEYS = ("rune_pos", "panel_xyxy", "t_keys_done_ns", "t_space_ns", "t_panel_ns", "first_clear", "dots", "read_as",
+             "detail", "read_params")
 EXPECTED_FILE = "expected.txt"
 EXPECTED_LABELS = ("solved", "failed")
 MINIMAP_DIR = "minimap"
-PANEL_DIR = "panel"
+PANEL_FILE = "panel_frame.png"
+PANEL_MARGIN_PX = 40  # DES-B5a 2.8: how much of a full frame around the panel's box may be kept
 _OUTCOMES = frozenset(outcome.value for outcome in AttemptOutcome)
 _READ_PARAM_KINDS = {name: type(getattr(RuneParams(), name)) for name in OUTCOME_READ_FIELDS}  # float or int
 
 
 def _png_name(index: int) -> str:
     return f"{index:05d}.png"
+
+
+def _write_png(path: Path, frame: np.ndarray, rgb: bool) -> Result[None, str]:
+    """Write `frame` to `path` through its `.tmp` name, so no half-written file ever has the name `path`."""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3
+            or frame.size == 0):
+        shape = getattr(frame, "shape", None)
+        return Failure(f"cannot write {path}: a frame must be a uint8 height x width x 3 array, "
+                       f"got {getattr(frame, 'dtype', type(frame).__name__)} {shape}")
+    ok, encoded = cv2.imencode(".png", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR) if rgb else np.ascontiguousarray(frame))
+    if not ok:
+        return Failure(f"cannot encode {path} as PNG")
+    partial = path.with_name(path.name + ".tmp")
+    try:
+        partial.write_bytes(encoded.tobytes())
+        os.replace(partial, path)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        return Failure(f"cannot write {path}: {error}")
+    return Success(None)
 
 
 class FrameAppender:
@@ -140,24 +168,11 @@ class FrameAppender:
         path = self._directory / _png_name(self.count)
         if self._stamps is None:
             return Failure(f"cannot write {path}: the appender for {self._directory} is closed")
-        if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
-            shape = getattr(frame, "shape", None)
-            return Failure(f"cannot write {path}: a frame must be a uint8 height x width x 3 array, "
-                           f"got {getattr(frame, 'dtype', type(frame).__name__)} {shape}")
         if isinstance(t_ns, bool) or not isinstance(t_ns, Integral):
             return Failure(f"cannot write {path}: the stamp must be an integer, got {t_ns!r}")
-        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR) if self._rgb else np.ascontiguousarray(frame)
-        ok, encoded = cv2.imencode(".png", bgr)
-        if not ok:
-            return Failure(f"cannot encode {path} as PNG")
-        partial = path.with_name(path.name + ".tmp")
-        try:
-            partial.write_bytes(encoded.tobytes())
-            os.replace(partial, path)
-        except OSError as error:
-            with contextlib.suppress(OSError):
-                partial.unlink(missing_ok=True)
-            return Failure(f"cannot write {path}: {error}")
+        png = _write_png(path, frame, self._rgb)
+        if not is_successful(png):
+            return Failure(png.failure())
         stamps_path = self._directory / STAMPS_FILE
         try:
             self._stamps.write(f"{self.count},{int(t_ns)}\n".encode("ascii"))
@@ -248,19 +263,33 @@ class OutcomeCase:
     t_keys_done_ns: int
     t_space_ns: int | None
     t_panel_ns: int | None  # Space → panel time for C22 step M (N4 B21)
-    minimaps: tuple[tuple[np.ndarray, int], ...]  # RGB
-    panel_frame: tuple[np.ndarray, int] | None  # BGR
-    read_as: str  # the outcome read_outcome gave at the time ("solved", ...)
-    detail: str  # the read's detail at the time (C22 step O reports a wrong case with its read_as and detail)
+    minimaps: tuple[tuple[np.ndarray, int], ...]  # RGB; from index `first_clear` on she stands clear of the rune
+    first_clear: int
+    dots: tuple[tuple[int, int] | None, ...]  # her dot in each picture from `first_clear` on
+    panel_frame: np.ndarray | None  # BGR, the panel's part of the full frame (`cut_to_panel`)
+    read_as: str  # the outcome the judging gave at the time ("solved", ...)
+    detail: str  # the judging's detail at the time (C22 step O reports a wrong case with its read_as and detail)
     expected: str | None  # expected.txt: "solved" or "failed"; None = not labelled yet
-    read_params: dict[str, int | float]  # the outcome-reader settings the trip used, `OUTCOME_READ_FIELDS` order
+    read_params: dict[str, int | float]  # the settings the trip judged with, `OUTCOME_READ_FIELDS` order
+
+
+def cut_to_panel(full_frame: np.ndarray, panel_xyxy: tuple[int, int, int, int]) -> np.ndarray:
+    """The only part of a full frame that may be written to disk (design 2.4, privacy): the rune panel's box and
+    `PANEL_MARGIN_PX` around it, as far as the frame goes."""
+    x1, y1, x2, y2 = panel_xyxy
+    margin = PANEL_MARGIN_PX
+    return full_frame[max(0, y1 - margin):max(0, y2 + margin), max(0, x1 - margin):max(0, x2 + margin)]
 
 
 def _is_int(value: object) -> bool:
     return isinstance(value, Integral) and not isinstance(value, bool)
 
 
-_NO_READ_PARAMS = (f": it holds the settings the trip's outcome reader ran with ({', '.join(OUTCOME_READ_FIELDS)}), so this "
+def _are_ints(value: object, size: int) -> bool:
+    return isinstance(value, (list, tuple)) and len(value) == size and all(_is_int(v) for v in value)
+
+
+_NO_READ_PARAMS = (f": it holds the settings the trip judged with ({', '.join(OUTCOME_READ_FIELDS)}), so this "
                    "case was saved before cases recorded their settings and cannot be replayed")
 
 
@@ -275,13 +304,21 @@ def _case_problem(case: Mapping[str, object]) -> str:
             return f"unexpected key {key!r}"
     for key, size in (("rune_pos", 2), ("panel_xyxy", 4)):
         value = case[key]
-        if not (isinstance(value, (list, tuple)) and len(value) == size and all(_is_int(v) for v in value)):
+        if not _are_ints(value, size):
             return f"key {key!r} must be {size} integers, got {value!r}"
     if not _is_int(case["t_keys_done_ns"]):
         return f"key 't_keys_done_ns' must be an integer, got {case['t_keys_done_ns']!r}"
     for key in ("t_space_ns", "t_panel_ns"):
         if case[key] is not None and not _is_int(case[key]):
             return f"key {key!r} must be an integer or null, got {case[key]!r}"
+    first_clear, dots = case["first_clear"], case["dots"]
+    if not isinstance(first_clear, Integral) or isinstance(first_clear, bool) or first_clear < 0:
+        return f"key 'first_clear' must be an integer of at least 0, got {first_clear!r}"
+    if not isinstance(dots, (list, tuple)):
+        return f"key 'dots' must be a list, got {dots!r}"
+    for index, dot in enumerate(dots):
+        if dot is not None and not _are_ints(dot, 2):
+            return f"key 'dots' entry {index} must be 2 integers or null, got {dot!r}"
     read_as = case["read_as"]
     if not isinstance(read_as, str) or read_as not in _OUTCOMES:
         return f"key 'read_as' must be one of {', '.join(sorted(_OUTCOMES))}, got {read_as!r}"
@@ -323,25 +360,35 @@ def _read_params_problem(value: object) -> str:
     return ""
 
 
+def _looks_problem(first_clear: int, dots: Sequence[object], pictures: int) -> str:
+    """'' when every picture from `first_clear` on has its entry in `dots`, else the problem."""
+    if first_clear + len(dots) == pictures:
+        return ""
+    return (f"keys 'first_clear' ({first_clear}) and 'dots' ({len(dots)} entries) do not fit the {pictures} pictures in "
+            f"{MINIMAP_DIR}/")
+
+
 def _optional_int(value: int | None) -> int | None:
     return None if value is None else int(value)
 
 
 def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tuple[int, int, int, int],
                       t_keys_done_ns: int, t_space_ns: int | None, t_panel_ns: int | None,
-                      read: OutcomeRead, params: RuneParams) -> Result[Path, str]:
+                      judged: Judged, params: RuneParams) -> Result[Path, str]:
     """Write one outcome case into a new folder (layout in the module docstring); `Success` holds the folder.
 
     The folder and its parents are made. A value `case.json` could not hold, or a folder that exists and is not empty,
     is a `Failure` before anything is written; a write error is a `Failure` naming the path, and leaves a folder with
-    no `case.json` (not a case). Never writes `expected.txt` (a person does, C22). `params` is the `RuneParams` the
-    trip's `read_outcome` ran with: only its `OUTCOME_READ_FIELDS` are written, as `read_params`."""
+    no `case.json` (not a case). Never writes `expected.txt` (a person does, C22). Of `judged.panel_frame`, the whole
+    monitor, only the panel's part is written (`cut_to_panel`). `params` is the `RuneParams` the trip judged with: only its
+    `OUTCOME_READ_FIELDS` are written, as `read_params`."""
     directory = Path(directory)
     case_path = directory / CASE_FILE
     case = {"rune_pos": rune_pos, "panel_xyxy": panel_xyxy, "t_keys_done_ns": t_keys_done_ns,
-            "t_space_ns": t_space_ns, "t_panel_ns": t_panel_ns, "read_as": read.outcome, "detail": read.detail,
+            "t_space_ns": t_space_ns, "t_panel_ns": t_panel_ns, "first_clear": judged.first_clear, "dots": judged.dots,
+            "read_as": judged.outcome, "detail": judged.detail,
             "read_params": {name: getattr(params, name) for name in OUTCOME_READ_FIELDS}}
-    problem = _case_problem(case)
+    problem = _case_problem(case) or _looks_problem(judged.first_clear, judged.dots, len(judged.minimaps))
     if problem:
         return Failure(f"cannot write {case_path}: {problem}")
     try:
@@ -352,17 +399,18 @@ def save_outcome_case(directory: Path, rune_pos: tuple[int, int], panel_xyxy: tu
         directory.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         return Failure(f"cannot create {directory}: {error}")
-    minimaps = save_frames(directory / MINIMAP_DIR, read.minimaps, rgb=True)
+    minimaps = save_frames(directory / MINIMAP_DIR, judged.minimaps, rgb=True)
     if not is_successful(minimaps):
         return Failure(minimaps.failure())
-    if read.panel_frame is not None:
-        panel = save_frames(directory / PANEL_DIR, (read.panel_frame,), rgb=False)
+    if judged.panel_frame is not None:
+        panel = _write_png(directory / PANEL_FILE, cut_to_panel(judged.panel_frame[0], panel_xyxy), rgb=False)
         if not is_successful(panel):
             return Failure(panel.failure())
     written = {"rune_pos": [int(v) for v in rune_pos], "panel_xyxy": [int(v) for v in panel_xyxy],
                "t_keys_done_ns": int(t_keys_done_ns), "t_space_ns": _optional_int(t_space_ns),
-               "t_panel_ns": _optional_int(t_panel_ns), "read_as": AttemptOutcome(read.outcome).value,
-               "detail": read.detail,
+               "t_panel_ns": _optional_int(t_panel_ns), "first_clear": int(judged.first_clear),
+               "dots": [None if dot is None else [int(v) for v in dot] for dot in judged.dots],
+               "read_as": AttemptOutcome(judged.outcome).value, "detail": judged.detail,
                "read_params": {name: _READ_PARAM_KINDS[name](getattr(params, name)) for name in OUTCOME_READ_FIELDS}}
     partial = case_path.with_name(CASE_FILE + ".tmp")
     try:
@@ -411,19 +459,21 @@ def _load_case(root: Path, folder: Path) -> Result[OutcomeCase, str]:
     minimaps = load_frames(folder / MINIMAP_DIR, rgb=True)
     if not is_successful(minimaps):
         return Failure(minimaps.failure())
-    panel_frame: tuple[np.ndarray, int] | None = None
-    panel_dir = folder / PANEL_DIR
-    if panel_dir.exists():
-        panel = load_frames(panel_dir, rgb=False)
+    problem = _looks_problem(case["first_clear"], case["dots"], len(minimaps.unwrap()))
+    if problem:
+        return Failure(f"{case_path}: {problem}")
+    panel_frame: np.ndarray | None = None
+    if (folder / PANEL_FILE).exists():
+        panel = _read_png(folder / PANEL_FILE)
         if not is_successful(panel):
             return Failure(panel.failure())
-        if len(panel.unwrap()) != 1:
-            return Failure(f"{panel_dir}: expected one panel frame, found {len(panel.unwrap())}")
-        panel_frame = panel.unwrap()[0]
+        panel_frame = panel.unwrap()
     return Success(OutcomeCase(
         name=folder.relative_to(root).as_posix(), rune_pos=tuple(case["rune_pos"]),
         panel_xyxy=tuple(case["panel_xyxy"]), t_keys_done_ns=case["t_keys_done_ns"], t_space_ns=case["t_space_ns"],
-        t_panel_ns=case["t_panel_ns"], minimaps=minimaps.unwrap(), panel_frame=panel_frame, read_as=case["read_as"],
+        t_panel_ns=case["t_panel_ns"], minimaps=minimaps.unwrap(), first_clear=case["first_clear"],
+        dots=tuple(None if dot is None else tuple(dot) for dot in case["dots"]), panel_frame=panel_frame,
+        read_as=case["read_as"],
         detail=case["detail"], expected=expected.unwrap(),
         read_params={name: _READ_PARAM_KINDS[name](case["read_params"][name]) for name in OUTCOME_READ_FIELDS}))
 

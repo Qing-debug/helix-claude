@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from rune_fakes import FakeFarm, S
+from rune_fakes import S, FakeFarm, judged_as
 from test_solve_attempt import ARRIVED, BURST_STAMPS, PANEL, REPO, SPIN_13, STATIC, STATIC_KEYS, _boxes, _rig
 from test_trip import IN, OUT, TICK_NS, O, _ff2, make, real_parts, run, zones  # noqa: F401 (a fixture)
 from test_trip_reach import ICON, NEAR, NO_PANEL, SOLVE, SPOT
@@ -20,6 +20,7 @@ from src.route.route_graph import RouteGraph
 from src.rune_solver import hooks, run as run_module
 from src.rune_solver.arrows import Arrow
 from src.rune_solver.solve import AttemptResult
+from src.rune_solver.trip import RuneTrip
 
 EXPECT_NS = 12 * S  # how long the panel counts as expected, from its picture on
 THREE = _boxes(Arrow.UP, Arrow.LEFT, Arrow.DOWN)
@@ -192,9 +193,18 @@ def trip_rig(rg, monkeypatch, farm: FakeFarm, *args, **kwargs):
     return rig
 
 
+def judged(monkeypatch, outcome: O = O.SOLVED) -> None:
+    """The real attempt runs; what its answer did is given, because the judging has keys of its own (test_trip_judge.py)."""
+    def judge(_, trip, *rest):
+        trip.panel = None  # as after the real one
+        return judged_as(outcome)
+    monkeypatch.setattr(RuneTrip, "_judge", judge)
+
+
 def test_idle_then_fresh_read_then_guard(rg, monkeypatch):
     farm = FakeFarm(interact_key=Key.Y)
     moved = (91, 60)  # a push of 1 px during the pause: still in reach
+    judged(monkeypatch)
     rig = trip_rig(rg, monkeypatch, farm, [IN, moved], parts=real_parts)
     farm.clock = rig.clock
     result, (rec,) = run(rig)
@@ -208,6 +218,7 @@ def test_idle_then_fresh_read_then_guard(rg, monkeypatch):
 
 
 def test_without_hooks_same_calls_as_before(rg, monkeypatch):
+    judged(monkeypatch)
     lists = []
     for unset in (False, True):
         rig = make(rg, monkeypatch, [IN], parts=real_parts)
@@ -228,11 +239,12 @@ def test_without_hooks_same_calls_as_before(rg, monkeypatch):
 def test_a_guards_no_is_no_try_and_the_trip_goes_on(rg, monkeypatch):
     """Before the interact key: nothing went out, so half a second. Before the arrow keys: the key went out and the
     panel is open, so 2 s. Neither rules out an answer."""
+    judged(monkeypatch, O.UNKNOWN)
     farm = FakeFarm(answers=[False, True, False])
     rig = trip_rig(rg, monkeypatch, farm, [IN], parts=real_parts,
                    on_write=lambda rec: rig.stop.set() if rec.attempt == 3 else None)
     result, records = run(rig)
-    assert [(rec.outcome, rec.pressed) for rec in records] == [  # the rig's minimap stands still by round 3
+    assert [(rec.outcome, rec.pressed) for rec in records] == [
         (O.GUARDED, None), (O.GUARDED, None), (O.UNKNOWN, ("UP", "LEFT", "DOWN", "RIGHT")), (O.STOPPED, None)]
     assert [rec.detail for rec in records[:2]] == ["before the interact key",
                                                    "before the arrow keys; chose UP LEFT DOWN RIGHT"]
