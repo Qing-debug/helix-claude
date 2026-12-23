@@ -265,7 +265,7 @@ Choices the design left open:
 1. `stop.is_set()` → leave (between moves: `HELD`; the walker looks at its own flag next).
 2. `safety.check()`; then step 1 again, because it may have ended the run.
 3. `state = hud.latest()`, `now = clock.now_ns()`.
-4. Feed the counters with `state` when its `t_ns` is new: `DrinkWatch.see`, `ExpClock.tick`, `HudRecord` (the first one; then at a change of 5 % of HP, MP or EXP, at a new level, when a field becomes `None` or readable again, and 1 s after the last one; `t_ns` = the state's `t_ns`, not `now`), the level lines (§2.9). One a second is what M16 needs (B9); it costs 3,600 lines of 150 bytes an hour and 0.02 ms each.
+4. `ExpClock.tick(now, state, farming)` at every look, also with a state seen before (it brings no gain then); otherwise a rune visit right after `opened` would count as time without a proved move. Feed the others with `state` when its `t_ns` is new: `DrinkWatch.see`, `HudRecord` (the first one; then at a change of 5 % of HP, MP or EXP, at a new level, when a field becomes `None` or readable again, and 1 s after the last one; `t_ns` = the state's `t_ns`, not `now`), the level lines (§2.9). One a second is what M16 needs (B9); it costs 3,600 lines of 150 bytes an hour and 0.02 ms each.
    With or without a new state: `view = rune.view()` (without a rune object: nothing). When `view.present`, `view.rune` and `view.first_seen_ns` are not `None` and the number is not in `_runes_written`: add it and write `RuneSeenRecord(now, lap, leg, pos, view.rune, view.first_seen_ns)`. It stands before step 7, so a hold or a drink in the same look does not delay it. Not asked in `idle`: a rune that comes up during a visit is written at the first look after it. `_runes_written` is a set of the engine, one per run.
 5. `NO_EXP` test (§2.7; off when `measuring` or without an ATTACK in the kit). 6. `on_status` when `STATUS_EVERY_S` = 0.5 s [first value] have passed.
 7. `choose(state, book.due(now), rune, mode, where, rules)`.
@@ -478,13 +478,13 @@ With `before_interact` and an HP key, while HP is below `hp_before_rune` and a d
 
 `DrinkWatch` (one for HP, one for MP), `DRINK_EVERY_S` = 1.0, `RISE` = 0.02, `EFFECT_S` = 0.5 [first values, M9]:
 - `ready(now, state)` = the last drink ended at least 1 s ago **and** `state.t_ns` is at least `EFFECT_S` after its end. So neither a picture from before a drink (up to 2 s old during a burst) nor one from 0.1 s after it, which still shows the old HP, causes a second one.
-- `see(value, t_ns)`: a value at least `RISE` above the one before the drink → counter 0. `drank(before, done_ns)` → counter + 1.
-- When row 2 applies and the counter is 3: no fourth drink, but `safety.report(SUPPLIES, "HP did not rise after 3 potions: none left, the wrong key, or the monsters hit harder than a potion heals")`.
+- `see(value, t_ns)`: a value at least `RISE` above the one before the drink, in a picture taken after the drink's end → counter 0. `drank(before, done_ns)` → counter + 1.
+- When row 2 applies and the counter is 3: no fourth drink, but `safety.report(SUPPLIES, "HP did not rise after 3 potions: none left, the wrong key, or the monsters hit harder than a potion heals")`. For MP: `"MP did not rise after 3 potions: none left, the wrong key, or the attacks use more than a potion gives"`.
 
 `ExpClock.tick(now, state, farming)`: farming time = time between two ticks that both had `farming` True: `opened`, not `measuring`, an ATTACK in the kit, not in a visit, a hold or the way after a solve.
-- Gain: `exp_gain(last readable, new)`. When that is `None` and both fractions are known: the bar rose by 0.0015 (2 px) or fell by 0.2 (level-up) counts as "came", without points. Unreadable = no gain.
+- Gain: `exp_gain(last readable, new)`. When that is `None` and both fractions are known: a higher one, or one lower by 0.2 (level-up), counts as "came", without points. The fraction is the printed percentage (B1a 2.4), which does not jitter, so its last digit counts. Unreadable = no gain.
 - `quiet_s` = farming time since the last gain. At 120 s `NO_EXP`, unless a rune is present and older than `rune_end_min`. `farmed_s` and `came` since the last visit go into `FarmFacts`. `gained` / hours since the first farm action = `exp_per_hour`, `None` in the first 60 s.
-- `NO_EXP` also counts from the first decision point when `opened` never comes, so a run that never moves ends too. It is off when `measuring` is True and when the kit has no ATTACK (§4.6): a plan ends by itself or by the time limit.
+- Until the first tick with `farming` True, `quiet_s` counts all the time since the first decision point, holds too, so a run in which no move is ever proved ends after 120 s as well. That first tick sets it to 0: from then on only farming time counts, and she has the whole 120 s for her first EXP. `farmed_s` and `exp_per_hour` begin at that tick. `NO_EXP` is off when `measuring` is True and when the kit has no ATTACK (§4.6): a plan ends by itself or by the time limit.
 
 **The sentences of two of these ends** (the `text` of `safety.report`; the app shows it, B7 §2.7):
 - `NO_EXP`: `Helix saw no EXP come in for 120 s.` It is true also when no move was ever proved, so that farming never began.

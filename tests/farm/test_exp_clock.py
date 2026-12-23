@@ -12,8 +12,8 @@ def at(clock: ExpClock, second: float, farming: bool = True, **read) -> ExpClock
     return clock
 
 
-def bar(clock: ExpClock, second: float, fraction: float) -> ExpClock:
-    """A picture whose number cannot be read."""
+def percent(clock: ExpClock, second: float, fraction: float) -> ExpClock:
+    """A picture whose points are not believed: the printed percentage alone."""
     return at(clock, second, level=None, exp_points=None, exp=fraction)
 
 
@@ -35,26 +35,25 @@ def test_what_cannot_be_read_is_no_gain():
     assert (clock.quiet_s, clock.farmed_s, clock.came, clock.gained, clock.exp_per_hour) == (121, 121, False, None, None)
 
 
-# the bar alone: what it showed one after the other, and whether the last picture brought EXP
+# the percentage alone: what it showed one after the other, and whether the last picture brought EXP
 @pytest.mark.parametrize("shown, came", [
-    pytest.param((0.5, 0.5014), False, id="rose-too-little"),
-    pytest.param((0.5, 0.5016), True, id="rose-2-px"),
-    pytest.param((0.5, 0.5008, 0.5016), True, id="rose-2-px-in-two-steps"),
+    pytest.param((0.5, 0.5), False, id="stands"),
+    pytest.param((0.5, 0.5001), True, id="rose-by-its-last-digit"),
     pytest.param((0.9, 0.71), False, id="fell-too-little"),
     pytest.param((0.9, 0.69), True, id="level-up"),
 ])
-def test_the_bar_alone(shown: tuple[float, ...], came: bool):
+def test_the_percentage_alone(shown: tuple[float, ...], came: bool):
     clock = ExpClock()
     for second, fraction in enumerate(shown):
-        bar(clock, second, fraction)
+        percent(clock, second, fraction)
     assert (clock.came, clock.quiet_s == 0, clock.gained) == (came, came, None)
 
 
-def test_a_bar_read_after_numbers_is_compared_with_the_newest():
+def test_a_percentage_after_points_is_compared_with_the_newest():
     clock = at(ExpClock(), 0, level=50, exp_points=1000, exp=0.5)
     at(clock, 1, level=50, exp_points=1200, exp=0.6)
-    bar(clock, 2, 0.6)
-    assert clock.quiet_s == 1  # the number's gain at second 1; the bar has not moved since
+    percent(clock, 2, 0.6)
+    assert clock.quiet_s == 1  # the gain at second 1; the percentage has not moved since
 
 
 def test_time_that_is_not_farming_is_left_out():

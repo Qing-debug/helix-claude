@@ -1,8 +1,8 @@
 """The farming time, the time without EXP and the EXP gained (DES-B2a 2.7). route-run only.
 
 Time counts as farming between two ticks that both say so; to leave a span out (a visit, a hold, the way after a solve),
-tick with `farming` False at its start. EXP is gained by the printed number (`exp_gain`); where that cannot be told, the
-bar alone says that EXP came, without points.
+tick with `farming` False at its start. EXP is gained by the printed points (`exp_gain`); where those cannot be told, a
+higher printed percentage alone says that EXP came, without points.
 """
 from typing import TYPE_CHECKING
 
@@ -12,8 +12,7 @@ if TYPE_CHECKING:
     from src.screen.types import ExpReading, HudState
 
 NO_EXP_S = 120.0    # farming this long without EXP ends the run
-BAR_ROSE = 0.0015   # 2 px of the bar
-BAR_FELL = 0.2      # the bar starts again: a level-up
+PERCENT_FELL = 0.2  # the percentage starts again: a level-up
 HOUR_FROM_S = 60.0  # no EXP per hour before this
 
 
@@ -27,7 +26,7 @@ class ExpClock:
         self._farming = False            # what the last tick said
         self._first_ns: int | None = None               # the first tick that was farming
         self._numbers: "ExpReading | None" = None       # the newest reading with level and points
-        self._bar: float | None = None                  # the bar to compare with when the number says nothing
+        self._fraction: float | None = None             # the newest printed percentage, as a fraction
 
     def tick(self, now_ns: int, state: "HudState | None", farming: bool) -> None:
         if self._last_ns is not None:
@@ -62,15 +61,11 @@ class ExpClock:
                 gain = exp_gain(self._numbers, new)
             self._numbers = new
             self.gained = (self.gained or 0) + (gain or 0)
+        before = self._fraction
+        if new.fraction is not None:
+            self._fraction = new.fraction
         if gain is not None:
-            self._bar = new.fraction
             return gain > 0
-        if new.fraction is None:
+        if new.fraction is None or before is None:
             return False
-        if self._bar is None:
-            self._bar = new.fraction
-            return False
-        if new.fraction - self._bar < BAR_ROSE and self._bar - new.fraction < BAR_FELL:
-            return False
-        self._bar = new.fraction
-        return True
+        return new.fraction > before or before - new.fraction >= PERCENT_FELL
