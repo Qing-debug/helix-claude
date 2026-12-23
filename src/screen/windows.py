@@ -28,8 +28,10 @@ GREY_STEP = 10           # px that differ by more are different; a block is the 
 _SAME_LIMIT = 38         # 9 of 64 px at 255 give a mean of 35.9, 10 of 64 give 39.8
 STANDS = 0.75            # the camera stands when this share is the same as before
 SHIFT_BLOCKS = 60        # a shift counts when it explains this many blocks
-_EASING = ((-2, 0), (2, 0), (0, -2), (0, 2))     # half-size px; the camera sets off and stops this slowly, and `_peaks` leaves
-                         # these out because they lie beside the peak of what stands still
+# Half-size px. The camera sets off and stops this slowly, and `_peaks` leaves these out because they lie beside the peak of
+# what stands still.
+_EASING = tuple((dx, dy) for dx in range(-2, 3) for dy in range(-2, 3) if 0 < abs(dx) + abs(dy) <= 2)
+_BESIDE = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
 SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
@@ -41,7 +43,8 @@ SETTLED_NS = 3_000_000_000                  # a small new thing that stands this
 FIXED_PX = 16            # game px; a scroll this far tells a window from the world, twice this counts double
 CORE_W, CORE_H, CORE_FULL = 11, 8, 0.80     # blocks; the smallest window, 200 x 150 px less one block
 FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.80, 0.60      # with 0.70 and 0.50 a notice that went was a frame
-FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way
+FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way,
+FADE_RISES = 6           # and grow by this many grey levels over the three pictures
 FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
 SAME_WINDOW = 0.3        # a region that covers this much of an overlay is that overlay
@@ -207,7 +210,7 @@ def _peaks(before: np.ndarray, now: np.ndarray) -> list[tuple[int, int]]:
     out = []
     for _ in range(4):
         y, x = divmod(int(found.argmax()), w)
-        found[max(0, y - 2):y + 3, max(0, x - 2):x + 3] = -1
+        found[max(0, y - 1):y + 2, max(0, x - 1):x + 2] = -1      # no wider: a far layer peaks 2 px beside a slow near one
         out.append((2 * (x if x < w // 2 else x - w), 2 * (y if y < h // 2 else y - h)))
     return out
 
@@ -372,30 +375,32 @@ class _Search:
         none = np.zeros_like(still)
         last, self._shifts = self._shifts, []
         spectrum, self._spectrum = self._spectrum, None
-        if (still & self.free).sum() >= STANDS * self.free_count:
+        stands = int((still & self.free).sum()) / self.free_count
+        # After a scroll the last step may be so small that the picture seems to stand.
+        if stands >= STANDS and (not last or 1 - stands < SHIFT_SHARE):
             return (0, 0), none, none
         layers: list[tuple[int, tuple[int, int], np.ndarray]] = []
         explained = still & self.free
         looked: set[tuple[int, int]] = {(0, 0)}
 
-        def explains_enough(candidate: tuple[int, int]) -> bool:
+        def explains_enough(candidate: tuple[int, int], beside: Sequence[tuple[int, int]] = _BESIDE) -> bool:
             nonlocal explained
-            best = (0, (0, 0), none)
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    shift = (candidate[0] + dx, candidate[1] + dy)
-                    if shift in looked:
-                        continue
+            tried = {}
+            for dx, dy in beside:
+                shift = (candidate[0] + dx, candidate[1] + dy)
+                if shift not in looked:
                     looked.add(shift)
-                    alike = _same(half, _moved(before, shift)) & ~still & self.free
-                    if (count := int(alike.sum())) > best[0]:
-                        best = (count, shift, alike)
-            if best[0] >= SHIFT_BLOCKS:
-                layers.append(best)
-                explained = explained | best[2]
+                    tried[shift] = _same(half, _moved(before, shift)) & ~still & self.free
+            while tried:                      # more than one can count: a near layer moves by 2 px while a far one moves by 1
+                shift = max(tried, key=lambda one: int((tried[one] & ~explained).sum()))
+                alike = tried.pop(shift)
+                if (alike & ~explained).sum() < SHIFT_BLOCKS:
+                    break
+                layers.append((int(alike.sum()), shift, alike))
+                explained = explained | alike
             return int(explained.sum()) >= EXPLAINED * self.free_count
 
-        if not any(explains_enough(shift) for shift in (*last, *_EASING)):
+        if not (any(explains_enough(shift) for shift in last) or explains_enough((0, 0), _EASING)):
             self._spectrum = _spectrum(half)
             for shift in _peaks(_spectrum(before) if spectrum is None else spectrum, self._spectrum):
                 if explains_enough(shift):
@@ -456,7 +461,7 @@ class _Search:
     def _note_fades(self, half: np.ndarray, t_ns: int, ring: Sequence[_Kept], shift: tuple[int, int],
                     differs: np.ndarray) -> np.ndarray:
         """Rule 5: picture = memory + a x (window - memory) with a rising share a, in three pictures in a row. It has to
-        rise by `GREY_STEP`: a HUD whose memory a scroll carried away differs all the time, and drifting fog rises by
+        rise by `FADE_RISES`: a HUD whose memory a scroll carried away differs all the time, and drifting fog rises by
         about 1 level per picture."""
         if (len(ring) < 2 or t_ns - ring[-2].t_ns > FADE_NS or shift != (0, 0) or ring[-1].shift != (0, 0)
                 or not differs.any()):
@@ -464,7 +469,7 @@ class _Search:
         steps = [cv2.subtract(picture, self._memory, dtype=cv2.CV_32F)
                  for picture in (ring[-2].half, ring[-1].half, half)]
         sizes = [_mean(step * step) for step in steps]
-        rises = np.sqrt(sizes[2]) - np.sqrt(sizes[0]) >= GREY_STEP
+        rises = np.sqrt(sizes[2]) - np.sqrt(sizes[0]) >= FADE_RISES
         fades = differs & (sizes[2] >= sizes[1]) & (sizes[1] >= sizes[0]) & rises
         for n in (0, 1):
             fades &= _mean(steps[n] * steps[n + 1]) >= FADE_ALIKE * np.sqrt(sizes[n] * sizes[n + 1] + 1)
