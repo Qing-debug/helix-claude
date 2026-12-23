@@ -705,7 +705,7 @@ class OverlayFinder:
             if self._away is None:
                 ring = deque(kept._replace(half=kept.half.copy()) for kept in self._ring)  # `look` writes over the old ones
                 self._away, self._hidden = (copy.deepcopy(self._search), ring), False
-            same = _same(half, self._away[1][-1].half)[self._search.free]
+            same = _same(half, self._ring[-1].half)[self._search.free]  # the picture before: clouds add up
             self._hidden |= float(same.mean()) < STANDS
         elif self._away is not None:
             away, self._away = self._away, None
