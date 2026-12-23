@@ -227,33 +227,32 @@ Scale: 16.0 game px per minimap px both ways, from R1g's picture: the stairs are
 | step, y 24 | 87 to 92 | picture | 88, 89 |
 | step, y 28 | 81 to 88 | picture | 87, 88 |
 | step, y 20 | 92 to 98 | both | none possible: all of it is in a rope's keep-out |
-| right floor, y 46 | 137 to 160 | both | `()`: a coverage gap, U4b closes it |
-| ledge, y 31 | 8 to 19 | both | `()`: a coverage gap, U4b closes it |
-| right-hand steps, y 16, 20, 24, 28 | 131 to 155 | 24: both | not in the ground file yet: U4b |
+| right floor, y 46 | 137 to 160 | both | |
+| ledge, y 31 | 8 to 19 | both | |
+| right-hand steps, y 16, 20, 24, 28 | 132 to 137, 137 to 143, 143 to 149, 149 to 154 | 24: both, the others: picture | y 28 none possible: all of it is in a rope's keep-out |
 
-`src/route/sim` ground used: all rows above but the last. Rope columns from the picture, x 23, 56, 96 and 106 confirmed by reads on the rope (read x 22, 55, 95, 105).
+`src/route/sim` ground used for the first draft: all rows above but the last; U4b added that one. Rope columns from the picture, x 23, 56, 96 and 106 confirmed by reads on the rope (read x 22, 55, 95, 105).
 
-U4b corrects three rows from the recording: left plateau (1, 19) (30, 19) (32, 18) (41, 18) (46, 19) (75, 19); rock (118, 15) (124, 15) (125, 14) (133, 14); right plateau (99, 18) (104, 18) (105, 19) (117, 19). The nodes at x 34, 132 and 102 move with them. No stop moves (the runs with these rows: `notes/DES-B8R2.md`, part 3, question 3).
+U4b corrected three rows from the recording: left plateau (1, 19) (30, 19) (32, 18) (41, 18) (46, 19) (75, 19); rock (118, 15) (124, 15) (125, 14) (133, 14); right plateau (99, 18) (104, 18) (105, 19) (117, 19). The nodes at x 34, 132 and 102 move with them. No stop moves (the runs with these rows: `notes/DES-B8R2.md`, part 3, question 3).
 
-**`wild_boar_land.csv`** (46 nodes, 7 stops; draft, U4b adds the open surfaces and proves it again). The rules of `nodes_for`, tried in a script, give exactly these rows from the table above `[ran]`:
+**`wild_boar_land.csv`** (56 nodes, 6 stops; the measured draft of U4b with the stops of its review, `notes/B8-U4bR.md`; = the fixture and `maps/`):
 
 ```
 # minimap_size=162,61
 nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
-blue_node,"(45, 5)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 5)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(64, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 35)",TRUE,FALSE,FALSE,FALSE
-blue_node,"(110, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 50)",FALSE,FALSE,FALSE,FALSE
 blue_node,"(64, 50)",FALSE,FALSE,FALSE,FALSE
-blue_node,"(45, 31)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 31)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(21, 5)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(39, 5)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(63, 5)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(48, 5)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(73, 5)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(3, 19)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(16, 19)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(34, 19)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(34, 18)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(48, 19)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(69, 19)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(38, 31)",TRUE,FALSE,TRUE,FALSE
@@ -271,7 +270,7 @@ orange_node,"(133, 50)",FALSE,FALSE,FALSE,TRUE
 orange_node,"(88, 35)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(124, 35)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(128, 35)",TRUE,FALSE,FALSE,TRUE
-orange_node,"(102, 19)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(102, 18)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(115, 19)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(88, 16)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(89, 16)",TRUE,FALSE,FALSE,TRUE
@@ -281,12 +280,27 @@ orange_node,"(77, 9)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(80, 9)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(119, 15)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(124, 15)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(132, 15)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(132, 14)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(88, 24)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(89, 24)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(87, 28)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(139, 46)",FALSE,FALSE,TRUE,FALSE
+orange_node,"(146, 46)",FALSE,FALSE,FALSE,FALSE
+orange_node,"(158, 46)",FALSE,FALSE,FALSE,TRUE
+orange_node,"(10, 31)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(17, 31)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(134, 16)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(135, 16)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(139, 20)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(141, 20)",TRUE,FALSE,FALSE,TRUE
+orange_node,"(145, 24)",TRUE,FALSE,TRUE,FALSE
+orange_node,"(146, 24)",TRUE,FALSE,FALSE,TRUE
 ```
+
+*Why six stops.* With the spawns counted from the pictures (39 in all) two of the seven stops of the first plan, (110, 19) and (45, 31), held one spawn each and cost more time than they brought (§2.6). One column at x 64 (y 5, 19, 31, 50) and one at x 114 (y 35, 50) reaches the same 21 spawns in a lap of 17.9 s instead of 23.7 s.
+
+The next three paragraphs are about the first draft (46 nodes, 7 stops); its reasons for the order and the end nodes hold for the six stops too. `prove` made the same 1 px shifts for the final files, 3 seeds of 20 laps each: no run ended.
 
 *Why this order of the stops and these nodes.* The first draft went (45, 5), (45, 31), (64, 50), (114, 50), (114, 35), (110, 19), (64, 19), with nodes at (73, 19), (73, 31) and (89, 35). Its last leg crossed the stairs in the middle by a sideways teleport from y 35 to y 31, exactly the 4 px that `side_teleport_land_dy_px` allows. So one surface or one node 1 px off could end the run on the leg to stop 7. This draft reaches (64, 19) from the top surface instead, and the end nodes at x 69 and 88 leave the route graph no crossing between the middle surfaces and the stairs. Every node can still be reached from stop 1 and left towards it `[ran]`, so no node is cut off from a rune trip. It also avoids the one place where simulator and game are known to differ: the simulator lands the first teleport of that crossing on (92, 20), a player in the recording landed on (81, 13). The first draft is the **weak draft** of U4's tests.
 
@@ -310,7 +324,7 @@ orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
 | right floor, y 46 | none | - | 0 of 8 | 0 of 8 | 0, 0 |
 | ledge, y 31 | none | - | 0 of 8 | 0 of 8 | 0, 0 |
 
-*Time of the legs* (seeds 0 and 5, 125 laps each): to stop 2 1.1 s on average, to stop 3 4.4 s (longest 8.7 s), to stop 4 1.3 s, to stop 5 1.9 s, to stop 6 2.1 s, to stop 7 1.1 s, to stop 1 2.0 s. The leg to stop 3 is the slowest because it goes down to the floor and up again. U4b reports the times again.
+*Time of the legs* of the first draft (seeds 0 and 5, 125 laps each): to stop 2 1.1 s on average, to stop 3 4.4 s (longest 8.7 s), to stop 4 1.3 s, to stop 5 1.9 s, to stop 6 2.1 s, to stop 7 1.1 s, to stop 1 2.0 s. The leg to stop 3 is the slowest because it goes down to the floor and up again. Final files (8 seeds of 125 laps, 0 timed-out legs, 0 stalls), to stop 1 to 6 on average: 1.3, 0.6, 4.1, 0.6, 2.1, 0.6 s; the longest leg 7.4 s.
 
 **`wild_boar_land.ropes.json`**
 
@@ -322,18 +336,17 @@ orange_node,"(88, 28)",TRUE,FALSE,FALSE,TRUE
 
 | Stop (from 1) | pos | attacks | face | spawn_points | Why this face |
 |---|---|---|---|---|---|
-| 1 | (45, 5) | 2 | right | 3 | arrives by teleport up, no direction of its own |
+| 1 | (64, 5) | 2 | left | 3 | spawns at x 47 and 58 to the left, 69 to the right |
 | 2 | (64, 19) | 2 | left | 3 | the plateau goes on to x 1 |
-| 3 | (114, 35) | 2 | left | 3 | the longer side |
-| 4 | (110, 19) | 2 | right | 2 | the rock at 118 to 133 |
-| 5 | (114, 50) | 2 | left | 4 | the longer side, and the next leg goes left |
-| 6 | (64, 50) | 2 | null | 3 | arrives from the right, so she faces left already |
-| 7 | (45, 31) | 2 | right | 3 | the surface goes on to x 75 |
+| 3 | (114, 35) | 2 | left | 6 | the longer side |
+| 4 | (114, 50) | 2 | left | 4 | the longer side, and the next leg goes left |
+| 5 | (64, 50) | 2 | null | 3 | arrives from the right, so she faces left already |
+| 6 | (64, 31) | 2 | left | 2 | the surface goes on 28 px to the left, 11 to the right |
 
-`spawn_points` follow from the 11 px rule and the even spread of §2.4, until U4b has counted. `place` [], `move_attack` 0.0, `portals` [[5, 19], [157, 46]], `safe_spot` null, scale 16.0.
+`spawn_points` follow from the counted spawns (U4b: 39 in all) and the even spread of §2.4. `place` [], `move_attack` 0.0, `portals` [[5, 19], [157, 46]], `safe_spot` null, scale 16.0.
 - *Two attacks:* hits of about 600 to 800 can be read in the pictures of 2026-12-14, when she was level 51 (read by eye, rough), so one six-hit cast does about 4,000 of 8,000 HP. Oni's damage comes on top.
 - *`move_attack` 0.0 first,* so the first runs show the plain loop; the second plan to compare by M12 is 0.5.
-- *Score with guesses* (lock 0.7 s, 43 spawns by the 11 px rule over the 15 surfaces of the table, 6 targets, 2 casts to kill): lap 13.9 + 14 x 0.7 = 23.7 s, 21 kills a lap, about 3,200 an hour of a ceiling of 20,500, score 0.16, coverage 0.49. Arithmetic, not a forecast. It says that walking, not killing, is the larger half of the lap.
+- *Score with guesses* (lock 0.7 s, the 39 counted spawns, 6 targets, 2 casts to kill): lap 17.9 s, 21 kills a lap, 4,234 an hour of a ceiling of 18,571, score 0.23, coverage 0.54. Arithmetic, not a forecast. It says that walking (9.5 s) and killing (8.4 s) take about half of the lap each.
 
 She hangs on the rope at x 96 now. The rope rule (H88) takes her off it at the start of the first leg; nothing special is needed.
 

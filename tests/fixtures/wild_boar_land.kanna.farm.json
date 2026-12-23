@@ -2,7 +2,7 @@
   "format": "helix-farm",
   "version": 1,
   "map_csv": "wild_boar_land.csv",
-  "map_sha256": "3ab3ad4c11ce24728b1a564e30cdb443df67f31054512ad8720be58b5c5dfb61",
+  "map_sha256": "f00805ae7cd990758a39fbd07e69f6d0c9a19141f4e59b92e2b6e65bdbc98a3b",
   "minimap_size": [
     162,
     61
@@ -12,11 +12,11 @@
     {
       "index": 0,
       "pos": [
-        45,
+        64,
         5
       ],
       "attacks": 2,
-      "face": "right",
+      "face": "left",
       "place": [],
       "spawn_points": 3,
       "move_attack": 0.0
@@ -48,18 +48,6 @@
     {
       "index": 3,
       "pos": [
-        110,
-        19
-      ],
-      "attacks": 2,
-      "face": "right",
-      "place": [],
-      "spawn_points": 1,
-      "move_attack": 0.0
-    },
-    {
-      "index": 4,
-      "pos": [
         114,
         50
       ],
@@ -70,7 +58,7 @@
       "move_attack": 0.0
     },
     {
-      "index": 5,
+      "index": 4,
       "pos": [
         64,
         50
@@ -82,15 +70,15 @@
       "move_attack": 0.0
     },
     {
-      "index": 6,
+      "index": 5,
       "pos": [
-        45,
+        64,
         31
       ],
       "attacks": 2,
-      "face": "right",
+      "face": "left",
       "place": [],
-      "spawn_points": 1,
+      "spawn_points": 2,
       "move_attack": 0.0
     }
   ],

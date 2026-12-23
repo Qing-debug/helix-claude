@@ -256,8 +256,8 @@ def test_the_tool_names_no_class_and_no_move() -> None:
 
 
 @pytest.mark.parametrize("floor, by, safe, said", [
-    (50, 3, [93, 50], ["stop 5 moved from (114, 50) to (114, 53) with the floor",
-                       "stop 6 moved from (64, 50) to (64, 53) with the floor",
+    (50, 3, [93, 50], ["stop 4 moved from (114, 50) to (114, 53) with the floor",
+                       "stop 5 moved from (64, 50) to (64, 53) with the floor",
                        "the safe spot moved from (93, 50) to (93, 53) with the floor"]),
     (13, -7, [82, 13], ["the safe spot (82, 13) is no node of the map any more: no run starts until it is set anew"]),
 ])

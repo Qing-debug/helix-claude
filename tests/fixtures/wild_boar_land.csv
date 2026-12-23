@@ -1,15 +1,14 @@
 # minimap_size=162,61
 nodetype,pos_in_minimap,can_fall,fall_dist_exceeds_vertical_tp,is_left_platform_edge,is_right_platform_edge
-blue_node,"(45, 5)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 5)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(64, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 35)",TRUE,FALSE,FALSE,FALSE
-blue_node,"(110, 19)",TRUE,FALSE,FALSE,FALSE
 blue_node,"(114, 50)",FALSE,FALSE,FALSE,FALSE
 blue_node,"(64, 50)",FALSE,FALSE,FALSE,FALSE
-blue_node,"(45, 31)",TRUE,FALSE,FALSE,FALSE
+blue_node,"(64, 31)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(21, 5)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(39, 5)",TRUE,FALSE,FALSE,FALSE
-orange_node,"(63, 5)",TRUE,FALSE,FALSE,FALSE
+orange_node,"(48, 5)",TRUE,FALSE,FALSE,FALSE
 orange_node,"(73, 5)",TRUE,FALSE,FALSE,TRUE
 orange_node,"(3, 19)",TRUE,FALSE,TRUE,FALSE
 orange_node,"(16, 19)",TRUE,FALSE,FALSE,FALSE
