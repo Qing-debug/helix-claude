@@ -308,7 +308,7 @@ No line of this unit knows a class, a skill or a map. To add Night Lord (moves b
 | `Watcher.start` (`p1d-detect`) | Returns `None` also when it started nothing (no minimap holder): it calls `on_error(NO_PICTURE, True)` on the caller's thread. Its missing beat is the only other sign |
 | `Watcher.on_error` | Has `stopped`. Only `True` goes to `on_watch_error`; `False` (one failing `on_event`) means it goes on. `WatchRules.on_presence` never raises, so `False` should not happen |
 | `RunSession.make_watcher` (`p1d-detect`) | A second watcher of the session's own. A farm run passes none (§4.11) |
-| `Presence` | A gap above 0.5 s between pictures restarts the 2 s of a player not yet "joined"; the 2 s of step c are therefore looking time, not proof |
+| `Presence` | A pause above 1.5 s between pictures restarts the 2 s of a player not yet "joined" (up to 1.5 s it does not); the 2 s of step c are therefore looking time, not proof |
 | `tests/test_anti_cheat_names.py` | Bans 15 names in `src/` and `tools/`, comments and strings included. Do not write the Windows call that opens a process, nor OpenCV's window functions, not even to say they are not used |
 | `StopCause` | Members with equal values are one member in Python's `Enum`; (24, "focus_lost") and (24, "no_focus") differ only because the reason is in the value |
 
