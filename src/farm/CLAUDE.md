@@ -1,11 +1,11 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file, the record types of `farm.jsonl`, a map's draft and a plan's score.
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, a map's draft and a plan's score.
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
 - `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
 - `plan_score.py` (§2.6 B): `score_plan` ranks plans for one map and class. Move attacks cost time and count no kill. `moves_to` = mean moves on the way to each stop; None = one each.
-- `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. `validate_farm`, `farm_notes`: not built yet (U2).
+- `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. Also a plan's checks before a run (§2.2): `validate_farm(plan, rg, ropes, kit)` = every `Problem` that blocks a start; `farm_notes(plan, rg, kit)` = the log lines that block nothing (the engine adds none). `rg` and `ropes` are the map's, built for the plan's class.
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 
 ## Seams
@@ -21,6 +21,13 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`.
 - `save_farm_file` runs the reader's value checks, refuses a path whose name is not the plan's own, and writes nothing on a problem. It fsyncs before the replace.
 - `BLUE_NODE` and `MAX_LISTED_PROBLEMS` are copies of `map_format`'s (`src/farm` imports only `src.controller.node`); `tests/farm/test_plan.py` compares them.
+
+## Checks of a plan
+
+- The cut-off nodes of `farm_notes` come from `route.leg_check.check_legs` (the planner's answer, from stop 1 to the node and back), never from `rg.path`: `rg` holds up and down links that the planner never takes (the platform they start from ends short of the other node, and nothing of that node's platform lies straight above or below that end).
+- Stops on ropes use the walker's zone (`RopeZones.at`, 2 px), not the editor's larger keep-out; the repair in the message names the x outside the keep-out (`ROPE_FREE_DX`, a copy of `rope_file.free_x`'s distances), because the editor blocks Save inside it. The portal check looks at every UP link of `rg`, not only the rotation's: a rune visit or a knock-back may use any; its 10 px are the 5 an up move may start from its node, `arrive_px` 2 and half a portal.
+- A kit without skills skips the attack and `place` checks, so one farm file serves a range of levels. A placed skill that is not active is a note; an id that is unknown or not of a placed skill is a `Problem`.
+- `plan.py`, `map_draft.py` and `plan_score.py` hold no class's or move's name, comments included (`test_map_draft` searches them).
 
 ## The rule behind every branch
 
