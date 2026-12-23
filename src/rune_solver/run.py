@@ -95,6 +95,8 @@ Where the plan is silent:
 - In `stop.json`, a sighting's `pos` is a list, as in `rune_trips` (plain JSON values); `rune_ended_by` is the
   outcome's text (`"no_route"`, `"stopped"`, ...); `watch_started_ns` is null too when `watch.start` raised;
   `watch_period_s` is `_WATCH_PERIOD_S` as `main` read it, handed to `RuneRunExtras`.
+- In a farm run's files, `rune_trips[-1].outcome` is the trip's last round; when a stop came in the same moment,
+  `rune_ended_by` and the farm's visit line say `stopped`.
 """
 
 import argparse
@@ -512,6 +514,7 @@ class RuneRunExtras:
         seen = watch.latest()
         if seen is None:
             raise RuntimeError("visit without a rune")
+        self._visit_outcome = None  # "the last visit" for `walk_to_stop` is this one, also when it starts no trip
         entry = trip.see(seen)
         if not _seen_twice(seen, entry):  # the rune of `view` is gone, and one look at another place is no rune yet: without a
             #   route to that place the trip would end the run. No visit is counted; `view` shows it once it is seen again
