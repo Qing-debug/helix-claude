@@ -21,7 +21,7 @@ import numpy as np
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
-from src.farm.engine import _ENDS_THE_RUN, EngineParts, FarmEngine
+from src.farm.engine import ENDS_THE_RUN, EngineParts, FarmEngine
 from src.farm.focus import FocusKeeper
 from src.farm.human_input import HumanInputWatch, idle_seconds
 from src.farm.needs_look import STATE_DIR, mark_running
@@ -200,13 +200,13 @@ class _Runes:
 
     def visit(self, ev: BetweenLegs, limit: VisitLimit) -> "TripResult":
         result = self._rune.visit(ev, limit)
-        if result.outcome in _ENDS_THE_RUN:
+        if result.outcome in ENDS_THE_RUN:
             self._ended()
         return result
 
     def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None:
         outcome = self._rune.walk_to_stop(ev, pos)
-        if outcome in _ENDS_THE_RUN:
+        if outcome in ENDS_THE_RUN:
             self._ended()
         return outcome
 

@@ -1,0 +1,104 @@
+"""One farm run from the command line, started by an agent with nobody at the PC (DES-B2b 2.7):
+
+    python -m src.farm.run --map maps/<map>.csv --profile <profile file> --looked-at <time.time()>
+                           [--laps N] [--minutes M] [--seed S] [--out DIR]
+
+It presses keys in the game. The run is always an unattended one, so the start needs a fresh look at both monitors
+(`--looked-at`, the `time.time()` of that look), the proofs of `src.farm.start` and a PC nobody has touched for 10 minutes.
+The farm file is the one beside the map's CSV. It must run as administrator, or F12 cannot stop it with the game in front.
+
+Exit codes: 2 wrong arguments, 11 not an administrator, 5 a file or a setting is wrong (one `error:` line), else the run's.
+"""
+
+import argparse
+import math
+import sys
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+from returns.pipeline import is_successful
+
+from src.farm.needs_look import STATE_DIR
+from src.farm.plan import farm_path_for
+from src.farm.session import FarmSettings, make_farm_session
+from src.profile.profile import load_profile
+from src.route import runtime
+from src.route.session import _print_line
+
+RUNS = STATE_DIR / "runs"  # in the main checkout, beside the needs-a-look note, which names the run's folder
+_COUNTDOWN_S = 5.0  # only for a profile whose focus is "manual"
+_MOST_MINUTES = threading.TIMEOUT_MAX / 60
+
+
+def _laps(text: str) -> int:
+    laps = int(text)
+    if laps < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {laps}")
+    return laps
+
+
+def _minutes(text: str) -> float:
+    minutes = float(text)
+    if not 0 < minutes <= _MOST_MINUTES:  # false for nan too
+        raise argparse.ArgumentTypeError(f"must be above 0 and at most {_MOST_MINUTES:g}, not {text}")
+    return minutes
+
+
+def _seed(text: str) -> int:
+    seed = int(text)
+    if seed < 0:
+        raise argparse.ArgumentTypeError(f"must not be negative, not {seed}")
+    return seed
+
+
+def _looked_at(text: str) -> float:
+    looked_at = float(text)
+    if not math.isfinite(looked_at):
+        raise argparse.ArgumentTypeError(f"must be a time.time() value, not {text}")
+    return looked_at
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m src.farm.run", description="Farm on a map with nobody at the PC. "
+                                     "It presses keys in the game; F12 stops it.")
+    parser.add_argument("--map", type=Path, required=True, help="the map's CSV; its farm file lies beside it")
+    parser.add_argument("--profile", type=Path, required=True, help="the character's profile file")
+    parser.add_argument("--looked-at", type=_looked_at, required=True,
+                        help="time.time() of your look at both monitors just now")
+    parser.add_argument("--laps", type=_laps, help="stop after so many laps")
+    parser.add_argument("--minutes", type=_minutes, help="stop after so many minutes (default: the profile's)")
+    parser.add_argument("--seed", type=_seed, help="for the random timing (default: drawn; in session.json)")
+    parser.add_argument("--out", type=Path, help="the run's folder (default: data/farm/runs/<UTC time>)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:  # wrong arguments or --help: the code, not a raise
+        return exc.code if isinstance(exc.code, int) else 2
+    if not runtime.is_elevated():
+        print(f"error: {runtime.NOT_ELEVATED_CLI_TEXT}", file=sys.stderr)
+        return 11
+    profile = load_profile(args.profile)  # for the class, which names the farm file
+    if not is_successful(profile):
+        return _refused(profile.failure())
+    made = make_farm_session(
+        FarmSettings(profile=args.profile, map_csv=args.map, farm_file=farm_path_for(args.map, profile.unwrap().class_key),
+                     out=args.out or RUNS / datetime.now(UTC).strftime("%Y-%m-%dT%H%M%SZ"), laps=args.laps,
+                     minutes=args.minutes, countdown_s=_COUNTDOWN_S, seed=args.seed, unattended=True,
+                     looked_at=args.looked_at),
+        runtime.SharedFrame(), capture_running=False, on_event=lambda event: None, log=_print_line, sigint=True)
+    if not is_successful(made):
+        return _refused(made.failure())
+    return made.unwrap().run()
+
+
+def _refused(why: str) -> int:
+    print(f"error: {why}", file=sys.stderr)
+    return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())

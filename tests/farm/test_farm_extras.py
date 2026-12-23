@@ -505,7 +505,7 @@ def test_session_json_holds_what_the_summary_reads(run: Run):
 
 @pytest.mark.slow
 def test_the_solver_is_not_loaded_without_runes():
-    code = ("import sys; sys.path.insert(0, '.'); import src.farm.extras; "
+    code = ("import sys; sys.path.insert(0, '.'); import src.farm.run; "
             "print([m for m in ('src.rune_solver.run', 'src.rune_solver.solve', 'ultralytics', 'torch') if m in sys.modules])")
     done = subprocess.run([sys.executable, "-I", "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "[]", done.stderr
