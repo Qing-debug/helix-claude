@@ -3687,6 +3687,8 @@ Affects: these lines are an exception to H83's "no other message moves to the co
 
 Amended by H196 (2026-12-22): nothing in the app shows these lines until the one-tab screen exists; see there.
 
+Built on 2026-12-23 (B7-A2a), still with the two tabs: see H248.
+
 ## H162 (2026-12-14): When a run stops because the minimap picture changed size, the status line names both sizes (Hong, on the Q&A page, set orch244, orch244-1)
 
 Question: should the status line on the Route tab name both sizes, as the console box does?
@@ -4396,3 +4398,51 @@ Built in `src/farm/start.py` (`_may_scroll`). It ends by itself: when the finder
 Ruling: it stays at 6 px. `tools/map_setup.py restamp` lists the portals and says: check that each lies on the row of its floor, about 4 px below the middle of its green rings. It does not say "correct the portal too", because that would make a portal marked on its icon worse. Reason: a mark on the icon lies 3.5 to 4.5 px above its floor (four portals, two maps) and keeps the check after a right correction; 12 px changes no start on his two maps, and it would refuse points that Helix itself adds.
 
 Built in `src/farm/plan.py` (`validate_farm`, unchanged) and `tools/map_setup.py` (`_moved`). Cost if wrong: with a portal marked 7 px or more off its floor she may press Up next to it, land on another map, and the rest of that run is lost. Undo: look 12 px up and down in `validate_farm` and in `outline._at_portal`. He may overturn it.
+
+## H243 (2026-12-23): In the map editor a plain click on a floor line places a point; a right click on the line asks about the floor (ruled by the orchestrator, as Hong)
+
+`notes/ADJ292.md` part 2, `notes/O4a.md` (O4a-D1). The outline spec let any click on a drawn floor line open the question "is there floor here?" (H226). With that, 9 of his 28 points on Fossil Foundry 2 could not have been placed by a click.
+
+Ruling: a plain click on a floor line or a grey dashed line places a point, as everywhere else on the map. A right click on the line opens the floor question, a click on `?` still asks, and the panel says so from the start. Reason: placing a point is an everyday edit, and the old rule was ours (H226), not his words.
+
+Built in `src/gui/map_editor.py` and `src/gui/outline_panel.py`. Cost if wrong: a short gap that he does not mark is walked as floor, as today. Undo: `lines=True` in `_onCanvasClick`, and the hint out. He may overturn it.
+
+## H244 (2026-12-23): After a press of the interact key that showed no rune panel she may drink a potion at once (ruled by the orchestrator)
+
+`notes/B5b-V3R-fable.md`, `notes/B5b-V3R-opus.md` (B5b-V3-D1). When she presses the interact key at a rune and Helix sees no rune panel, one may still be open that Helix missed. The two reviews disagreed on whether she must hold her potions back until the next look, about 6 s.
+
+Ruling: she may drink, in the 2 s wait before the next try. A potion key is held back only while Helix knows of an open panel, in the step away and the look after an answer, and while she gets off a rope. Reason: a potion goes out only when HP or MP is low; a missed one can cost her life and the run, while a potion key in an unseen panel costs at worst one failed try of about 9 s, and the next interact key goes into that panel anyway.
+
+Not known: what a potion key does in an open rune panel. That gets one look in the game, with Hong there (list M8a). Built in `src/rune_solver/trip.py` (`_retry_wait`). Cost if wrong: failed rune tries. Undo: m1 of `scripts/B5b-V3r-opus/fix.patch` (sets `trip.panel` after every such round). He may overturn it.
+
+## H245 (2026-12-23): A window Helix does not know ends the run at once; no second look and no alarm-only (ruled by the orchestrator)
+
+Question (ADJ293): the window finder lists false windows, and each ends a run. May an unknown window end the run at once, only after a second look of 1 to 2 s, or only sound an alarm?
+
+Ruling: at once, as before: she lets go of the keys after 0.4 s and the run ends after 1.0 s. A second look could take back a right stop when a Lie Detector with another title is lost by the finder or its warning closes just before the test, and Hong prefers false stops over misses (H5). An alarm only would leave the keys going into the test (H172, `docs/vision.md`). The false windows are mended in the finder.
+
+Cost if wrong: runs that end without need; with nobody at the PC, no farming until somebody has looked at the pictures (H186). Undo: Hong allows a second look; `notes/ADJ293.md` has its least loose form.
+
+## H246 (2026-12-23): No farm run in the game before the window finder is part of the run (ruled by the orchestrator)
+
+`notes/B2b-F3.md`. A whole farm run works in the simulator now, but until unit B1b-U2b is merged a run recognises no Lie Detector and no unknown window, and nothing in the code refused such a start.
+
+Ruling: no farm run in the game before B1b-U2b is merged, and the farm command refuses a start without a working window finder. Reason: stopping at a Lie Detector or an unknown window is one of the run's safety rules (H5, H172, H245), and a run without the finder could not keep it.
+
+To be built in B2b-F4 (the refusal). Cost if wrong: farm runs wait for that merge. Undo: take the refusal out. He may overturn it.
+
+## H247 (2026-12-23): The two lines about a map's outline appear at the start of a run on every map, also one nobody outlined (ruled by the orchestrator)
+
+`notes/O6.md` (O6-D1). Before the countdown a run says how many points Helix added to the map and which places between two floors have no answer yet. The question was whether a map that he never outlined should print them too.
+
+Ruling: yes, on every map; a map with no added point and no open place prints nothing. Reason: sections 3 and 5 of the outline spec say so, every map is filled in when it is loaded, and the walk itself is the same.
+
+Built in `src/route/outline_notes.py` (`start_lines`) and `src/route/session.py`. Cost if wrong: a line or two more on old maps. Undo: print them only when `loaded.completion.added` is not empty. He may overturn it.
+
+## H248 (2026-12-23): The minimap-search lines stand on the status line while no run is going, as he chose in H161 (ruled by the orchestrator)
+
+`notes/B7-A2a.md`, `notes/B7-A2aR.md` (B7-A2a-D1). The app spec (b7, 2.2) had sent the four lines ("Minimap not found yet: searching for it.", "Minimap found.", "Minimap lost: searching for it.", "Minimap found again.") only to the message list. Hong had chosen the status line and the list himself (H161); H196 takes them off the status line only during a run.
+
+Ruling: his choice stands. While no run is going the last of these lines stands on the status line and all go to the message list. It takes the place of "Ready. Press Start, then click the game." and stands behind any other text, so the reason a run ended stays readable. "Minimap found." and "Minimap found again." go after 5 s [first value], and "Ready" comes back by itself. During a run they are in the list only.
+
+Built in `src/gui/route_tab.py` (`_showStatus`). Cost if wrong: one line and one test. Undo: Hong says so.

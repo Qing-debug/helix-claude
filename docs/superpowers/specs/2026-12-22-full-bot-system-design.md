@@ -642,7 +642,7 @@ The rune watch is not a safety watch: when it fails, the run goes on without run
 | Cause | Trigger [first values] | Exit code | `stop.json` reason |
 |---|---|---|---|
 | `DIED` | HP 0 or the death window, 2 readings in a row | 20 | `died` |
-| `UNKNOWN_WINDOW` (Lie Detector included) | On fresh pictures for 1.0 s: an unknown overlay, or the minimap or the HUD covered or gone (`anchor_ok == False`) | 21 | `unknown_window` |
+| `UNKNOWN_WINDOW` (Lie Detector included) | On fresh pictures for 1.0 s: an unknown overlay, or the minimap or the HUD covered or gone (`anchor_ok == False`). Nothing takes it back once it has stood for 1.0 s (ADJ293). | 21 | `unknown_window` |
 | `OTHER_PLAYER` | "joined" from the presence tracker, that is after its 2 s (pd192-2), with no extra time | 15 | `other_player` |
 | `HUMAN_INPUT` | any input from a device that is not the board, except the F12 key, which has its own path | 23 | `human_input` |
 | `FOCUS_LOST` | the HUD is uncovered but the title bar looks inactive for 0.6 s (§5) | 24 | `focus_lost` |
