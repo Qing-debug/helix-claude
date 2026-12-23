@@ -200,6 +200,16 @@ def test_each_fault_ends_the_start_before_the_next_step(room: Room, fault, code,
     assert room.journal == called
 
 
+def test_a_watch_for_the_picture_that_did_not_start_says_why(room: Room):
+    """Without it Hong reads "no new picture" and looks for a covered game."""
+    room.fields = lambda _s: None
+    room.beats_from.pop("hud-watch")
+    room.safety.hold(StopCause.WATCH_DEAD, "The whole-monitor picture is switched off.")
+    end = room.check().failure()
+    assert (end.code, end.detail) == (29, "The whole-monitor picture is switched off.") and room.journal == FILES
+    assert room.stops == []
+
+
 def test_without_a_minimap_picture_there_is_no_start():
     shared: Any = SimpleNamespace(minimap_frame_lock=threading.Lock(), minimap_frame=None)
     run: Any = SimpleNamespace(shared=shared)
@@ -304,7 +314,7 @@ def refused(state_dir: Path, *, unattended: bool = True, looked: float | None = 
 
 def test_a_start_with_nobody_at_the_pc(proven: Path):
     assert refused(proven) == refused(proven, looked=299) == refused(proven, looked=-4) == ""
-    assert "used 600 s ago" in refused(proven, idle=599.9, looked=None)  # the idle time is asked before the look
+    assert "used 599 s ago" in refused(proven, idle=599.9, looked=None)  # the idle time is asked before the look
     assert "does not say" in refused(proven, idle=None)
     assert refused(proven, looked=None).endswith("(--looked-at).")
     assert refused(proven, looked=302).endswith("The last one is 302 s old.")

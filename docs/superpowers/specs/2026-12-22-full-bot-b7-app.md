@@ -274,6 +274,7 @@ Rows marked D without a `detail`: `other_player` → `Another player was seen on
 | 5 | `no_way` | the text under `error` in `stop.json` (B10): the class cannot walk one leg, both stops named | `Move the two stops in the map editor, or choose another map.` |
 | 5 | `farm_file` | D through `farmSentence` (first problem; `And <n> more: press History.`) | P1 `Ask Claude to correct the farm points of this map.` / P2 `Press Edit farm points to correct them.` |
 | 5 | `not_measured` | cannot happen here: only for unattended starts | |
+| 5 | `camera_scrolls` | cannot happen here: only for unattended starts | |
 | 6, 7 | `error` | `Helix itself failed during the run.` | `Press History and send the text to Claude.` |
 | 9 | none | `Helix could not listen for the F12 key.` | `Close Helix and start it again.` |
 | 10 | `off_map` | `The character stood at a place the map does not know.` | `Check that the right map is chosen and that the character is on it.` |

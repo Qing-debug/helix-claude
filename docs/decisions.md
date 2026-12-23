@@ -4377,6 +4377,6 @@ Built in `src/farm/engine.py` (`_SPENT`), spec b2a. Cost if wrong: a text. Undo:
 
 `notes/B1b-U2a-2R-fable.md` (B1b-U2a-2R-D1). While the camera moves, the finder can miss a window that opens in the middle of the picture, a Lie Detector window among them, and nothing else is sure to stop the keys then.
 
-Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, until the finder's fix unit (B1b-U2a-3) is built, reviewed and merged. Maps whose camera stands still are not affected. No code enforces this: whoever starts the run must check it. Reason: it only makes the bot more careful.
+Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, until the finder's fix unit (B1b-U2a-3) is built, reviewed and merged. Maps whose camera stands still are not affected. The start checks enforce it (`_may_scroll` in `src/farm/start.py`, ruling B6b-3-D1): a start with nobody at the PC, measuring runs and runs an agent watches included, is refused with exit 5 and the reason `camera_scrolls` when the map is larger than the game's picture. The map's size comes from the scale in the farm file (`game_px_per_minimap_px`), so a scale that is too small lets a scrolling map through: whoever writes that number must measure it. Reason: it only makes the bot more careful.
 
 Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.

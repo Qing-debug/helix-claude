@@ -282,7 +282,7 @@ def _pc_in_use(idle: Callable[[], float | None]) -> str | None:
                 "minute, or start with somebody at the PC.")
     if idle_s >= IDLE_NEEDED_S:
         return None
-    return (f"This PC was used {idle_s:.0f} s ago. With nobody at it, a run starts only after {IDLE_NEEDED_S / 60:.0f} "
+    return (f"This PC was used {int(idle_s)} s ago. With nobody at it, a run starts only after {IDLE_NEEDED_S / 60:.0f} "
             "minutes without mouse and keyboard.")
 
 
@@ -378,16 +378,19 @@ def _may_scroll(plan: FarmPlan) -> str | None:
     """H240, until the window finder follows a moving camera: None = the whole map fits into the picture, so the camera
     stands still. The rule and its reason `camera_scrolls` go when H240 is lifted."""
     scale = plan.game_px_per_minimap_px
-    watched = "start the run from the app with somebody who watches it"
+    watched = "Start the run from the app with somebody who watches it"
     if scale is None:
         return ("The farm file does not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
-                "whether the camera scrolls there. Measure it and write it into the farm file, or " + watched + ".")
+                f"whether the camera scrolls there. {watched}. Or measure the number and write it into the farm file: the "
+                "distance of two places in the game's picture, divided by their distance on the minimap. That helps only on a "
+                f"small map, which fits whole into the game's {GAME_PICTURE[0]}x{GAME_PICTURE[1]} pixels.")
     width, height = (round(side * scale) for side in plan.minimap_size)
     if width <= GAME_PICTURE[0] and height <= GAME_PICTURE[1]:
         return None
     return (f"The camera scrolls on this map: it is {width}x{height} pixels big and the game shows "
             f"{GAME_PICTURE[0]}x{GAME_PICTURE[1]}. While the camera moves, Helix can miss a window that opens, the bot test "
-            f"too, so nobody may leave a run alone here (H240). Choose a smaller map, or {watched}.")
+            f"too, so nobody may leave a run alone here (H240). {watched}, or choose a map whose "
+            f"minimap is at most {int(GAME_PICTURE[0] / scale)}x{int(GAME_PICTURE[1] / scale)} pixels.")
 
 
 def _see(p: StartParts) -> StopReport | None:
@@ -415,7 +418,13 @@ def _see(p: StartParts) -> StopReport | None:
             if state.level is not None and state.level != p.kit.level:
                 p.run.log(f"The game shows level {state.level}, the profile says {p.kit.level}.", False)
             return None
-    return _not_seen(newest, clock.now_ns(), p.needs_mp)
+    now = clock.now_ns()
+    if newest is None or now - newest.t_ns > _ns(STATE_MAX_AGE_S):
+        dead = p.safety.arm()  # a watch that did not start or broke says why itself; "no picture" would hide it
+        p.safety.disarm()  # the run ends here either way
+        if dead is not None and dead.reason == StopCause.WATCH_DEAD.reason:
+            return dead
+    return _not_seen(newest, now, p.needs_mp)
 
 
 def _not_seen(state: HudState | None, now_ns: int, needs_mp: bool) -> StopReport:
@@ -449,7 +458,7 @@ def _arm(p: StartParts) -> StopReport | None:
             return _CANCELLED
         now = clock.now_ns()
         first_beat = p.safety.first_beat_ns("watch")
-        if first_beat is not None and now < first_beat + _ns(PLAYER_LOOK_S):
+        if first_beat is not None and now < min(first_beat, until) + _ns(PLAYER_LOOK_S):  # never past 7 s, on any clock
             pass
         elif p.safety.all_reported() or now >= until:
             return p.safety.arm()  # it names a watch that is silent, or a player who is there
