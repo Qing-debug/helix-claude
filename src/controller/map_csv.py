@@ -16,7 +16,7 @@ This module keeps only the editor's own strict `# minimap_size=` check
 import csv
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Tuple, List, Dict, Optional, Any
+from typing import Collection, Tuple, List, Dict, Optional, Any
 
 from returns.result import Result, Success, Failure
 from returns.pipeline import is_successful
@@ -28,7 +28,10 @@ from src.controller.map_format import (
     is_comment,
     load_rows,
     ordered_local_ids,
+    outline_gaps_line,
     pos_to_cell,
+    problems_message,
+    read_outline_gaps,
 )
 
 # The header row write_editor_nodes writes, as a list for csv.writer.
@@ -56,8 +59,9 @@ def read_editor_nodes(
       - nodes is the list of EditorNode in file order.
       - rotation_order is a list of local_ids of blue_nodes in file order.
       - metadata is a dict of recognized `# key=value` comment lines.
-        Currently recognized: `minimap_size` -> Tuple[int, int]. Legacy CSVs
-        (no `#` lines) yield an empty dict.
+        Currently recognized: `minimap_size` -> Tuple[int, int], and
+        `outline_gaps` -> map_format.OutlineGaps (only when the line has an
+        entry). Legacy CSVs (no `#` lines) yield an empty dict.
 
     On any error returns Failure(<reason str>). Caller can decide UX.
     Malformed metadata (recognized key, unparseable value) returns Failure
@@ -65,8 +69,10 @@ def read_editor_nodes(
     local_id starts at 1 and matches file row order (header excluded).
     """
     metadata: Dict[str, Any] = {}
+    file_lines: List[str] = []
 
     def check_metadata(lines: List[str]) -> Optional[str]:
+        file_lines.extend(lines)
         # Runs before the row check, so a bad metadata line is reported alone (src/controller/CLAUDE.md).
         metadata_lines = [(number, line) for number, line in enumerate(lines, start=1) if is_comment(line)]
         meta_result = _parse_metadata_lines(metadata_lines)
@@ -85,6 +91,12 @@ def read_editor_nodes(
                    row.is_left_platform_edge, row.is_right_platform_edge)
         for i, row in enumerate(loaded.unwrap(), start=1)
     ]
+    # After the rows, because an entry must name points of the map. A run still loads such a file (OUTLINE spec 4).
+    answers = read_outline_gaps(file_lines, {node.pos for node in nodes})
+    if answers.problem is not None:
+        return Failure(problems_message(path, [answers.problem]))
+    if answers.gaps or answers.still_open:
+        metadata['outline_gaps'] = answers
     rotation_order = [node.local_id for node in nodes if node.nodetype == BLUE_NODE]
     return Success((nodes, rotation_order, metadata))
 
@@ -94,6 +106,8 @@ def write_editor_nodes(
     nodes: Dict[int, EditorNode],
     rotation_order: List[int],
     minimap_size: Optional[Tuple[int, int]] = None,
+    gaps: Collection[Tuple[Tuple[int, int], Tuple[int, int]]] = (),
+    still_open: Collection[Tuple[Tuple[int, int], Tuple[int, int]]] = (),
 ) -> Result[None, str]:
     """
     Write editor nodes to a CSV at `path`.
@@ -106,6 +120,9 @@ def write_editor_nodes(
     as the first line. The runtime parser (csv_parser.CSVParser) and the editor
     reader (read_editor_nodes) both strip `#`-prefixed lines, so this is forward-
     compatible with legacy CSVs (no metadata) and with the runtime.
+
+    `gaps` and `still_open` are the person's answers about floors, pairs of
+    points left one first: the `# outline_gaps=` line after it, when there are any.
     """
     try:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +132,9 @@ def write_editor_nodes(
                 # Cannot use writer.writerow(["# minimap_size=W,H"]) - the comma in W,H
                 # would trigger CSV quoting and break the `#`-prefix filter on read.
                 f.write(f"# minimap_size={minimap_size[0]},{minimap_size[1]}\r\n")
+            answers = outline_gaps_line(gaps, still_open)
+            if answers is not None:
+                f.write(f"{answers}\r\n")  # by hand for the same reason
             writer = csv.writer(f, delimiter=",")
             writer.writerow(CSV_HEADER)
             for local_id in ordered_local_ids(nodes, rotation_order):

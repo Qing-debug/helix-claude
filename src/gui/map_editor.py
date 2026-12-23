@@ -15,17 +15,19 @@ import tkinter.messagebox as messagebox
 import tkinter.ttk as ttk
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 from PIL import Image, ImageTk
 from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_TEXT, REFUSAL_TEXTS, clear_lost,
                                   message_under_lock, read_minimap, show_lost)
 from src.controller.map_csv import EditorNode, read_editor_nodes, write_editor_nodes
-from src.controller.map_format import ordered_local_ids
+from src.controller.map_format import ORANGE_NODE
 from src.controller.node import Node
+from src.controller.outline import Completion
 from src.controller.rope_file import (KEEP_OUT_X_PX, KEEP_OUT_Y_PX, RopeFile, RopeMark, free_x, near_rope_end, read_ropes,
                                       rope_file_for, write_ropes)
 from src.controller.rope_finder import SAME_ROPE_PX, find_ropes, median_frame
+from src.gui.outline_panel import IdPair, Outline, OutlineCheck, filledOutline, savedText, storeAnswers
 from src.classes.table import class_data_of
 from src.route.params import params_of
 from src.route.route_graph import RouteGraph
@@ -188,6 +190,10 @@ class MapEditorState:
     # for "armed, no click yet", hence the second field.
     adding_rope: Optional[Tuple[int, int]] = None
     add_rope_armed: bool = False
+    # The answers about floors (OUTLINE spec 4), as pairs of local_ids so that they move with their points: the pairs answered
+    # "gap", and the pairs still open in spite of their end marks. One whose point is gone stays here until the next save.
+    gaps: Set[IdPair] = field(default_factory=set)
+    still_open: Set[IdPair] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -221,6 +227,7 @@ class MapEditor:
         self._saved_nodes: Dict[int, EditorNode] = {}
         self._saved_rotation: List[int] = []
         self._saved_ropes: List[RopeMark] = []
+        self._saved_answers: Tuple[Set[IdPair], Set[IdPair]] = (set(), set())  # `state.gaps`, `state.still_open`
         # The ropes the editor has seen: those of the loaded or saved file, and those its finds added since. One of them
         # that is no longer on the map was deleted or moved away, and the next save remembers its place (`_effectiveDeleted`).
         # A rope that was only ever marked by hand since the last save is not in it, so removing that remembers nothing.
@@ -491,10 +498,16 @@ class MapEditor:
         self._delete_rope_button.pack(side=tk.LEFT, padx=(12, 0))
         self._refreshRopeBoxes()  # no rope selected yet: the boxes are empty and disabled
 
+        # The outlined platforms (OUTLINE spec 5): what Helix makes of the points, and the question floor or gap.
+        outline_section = tk.Frame(self._panel_frame, bg='lightblue')
+        outline_section.grid(row=6, column=0, columnspan=3, sticky='ew', padx=PANEL_PADX, pady=(12, 0))
+        self._outline = OutlineCheck(self, outline_section, RENDER_SCALE, SECTION_HEADER_FG,
+                                     WINDOW_INITIAL_WIDTH - 4 * PANEL_PADX)
+
         # File section is its own child frame so the buttons can pack(fill=tk.X) inside
         # without mixing geometry managers with the panel grid above.
         file_section = tk.Frame(self._panel_frame, bg='lightblue')
-        file_section.grid(row=6, column=0, columnspan=3, sticky='ew', padx=PANEL_PADX, pady=(12, 0))
+        file_section.grid(row=7, column=0, columnspan=3, sticky='ew', padx=PANEL_PADX, pady=(12, 0))
         tk.Label(
             file_section, text="File",
             bg='lightblue', fg=SECTION_HEADER_FG, font=self._font_section,
@@ -621,6 +634,7 @@ class MapEditor:
         order[idx], order[new_idx] = order[new_idx], order[idx]
         self._recomputeDirty()
         self._refreshRotation()
+        self._outline.schedule()  # other legs: the notes on places without a way change
 
     def _applyZoom(self):
         """Resize this editor's Font objects in place. Widgets referencing them auto-update."""
@@ -671,7 +685,8 @@ class MapEditor:
     def _onCanvasClick(self, event):
         """Left-click on canvas. With "Add rope" armed the click is a rope end (`_addRopeClick`). Otherwise: select an
         existing node within SELECT_RADIUS_PX; else select a rope whose line is within ROPE_SELECT_PX (`_selectRopeAt`,
-        D3: node first, then rope); else place a new node, unless that spot is inside a rope's keep-out (H91): then
+        D3: node first, then rope); else, on a floor line, a `?` or a grey dashed line of the outline, open its question
+        (`OutlineCheck.click`, OUTLINE spec 5); else place a new node, unless that spot is inside a rope's keep-out (H91): then
         nothing is placed and the status says why.
 
         event.x/event.y are in canvas pixels (post-scale); divide by RENDER_SCALE to get
@@ -692,11 +707,16 @@ class MapEditor:
             return
         hit_id = self._findNodeAt(native_x, native_y)
         if hit_id is not None:
+            self._outline.dropClicked()
             self.state.selected_id = hit_id
             self.state.selected_rope = None  # a node and a rope are never selected together
             self._setStatus("")
             self._recomputeDirty()
         elif self._selectRopeAt(native_x, native_y):
+            self._outline.dropClicked()
+            return
+        elif self._outline.click(native_x, native_y):
+            self._setStatus("")
             return
         else:
             rope = near_rope_end((native_x, native_y), self.state.ropes)
@@ -1104,6 +1124,7 @@ class MapEditor:
             or self.state.rotation_order != self._saved_rotation
             or self.state.ropes != self._saved_ropes
             or set(self._effectiveDeleted()) != set(self.state.deleted_ropes)
+            or (self.state.gaps, self.state.still_open) != self._saved_answers
         )
         if self.state.dirty != was_dirty:
             self._refreshTitle()
@@ -1295,11 +1316,18 @@ class MapEditor:
             "Rope file damaged", f"{ROPE_FILE_DAMAGED_QUESTION}\n\n{rope_file_problem}",
             default=messagebox.NO, parent=self.window,
         )
+        # The answers about floors as the file holds them (OUTLINE spec 4): some become end marks on two points.
+        outline, completion = filledOutline(self.state, self.controller.agent)
+        nodes = {local_id: replace(self.state.nodes[local_id], is_left_platform_edge=node.left_end,
+                                   is_right_platform_edge=node.right_end)
+                 for local_id, node in zip(outline.ids, outline.nodes)}
         result = write_editor_nodes(
             path,
-            self.state.nodes,
+            nodes,
             self.state.rotation_order,
             minimap_size=minimap_size,
+            gaps=outline.gaps,
+            still_open=outline.still_open,
         )
         if not is_successful(result):
             messagebox.showerror(
@@ -1336,10 +1364,12 @@ class MapEditor:
             )
             return
         self.state.current_file = path
+        storeAnswers(self.state, outline)
         self._snapshotSavedBaseline()
+        self._refreshInspector()  # an end box of the selected node may be ticked now
         messagebox.showinfo(
             "Saved",
-            f"Saved to {path}",
+            savedText(path, outline, len(completion.open_pairs)),
             parent=self.window,
         )
 
@@ -1353,6 +1383,7 @@ class MapEditor:
         self._saved_nodes = copy.deepcopy(self.state.nodes)
         self._saved_rotation = list(self.state.rotation_order)
         self._saved_ropes = list(self.state.ropes)  # RopeMark is frozen, so a shallow copy is a snapshot
+        self._saved_answers = (set(self.state.gaps), set(self.state.still_open))
         self.state.deleted_ropes = self._effectiveDeleted()  # before `_known_ropes` is reset: it holds what was deleted
         self._known_ropes = list(self.state.ropes)
         self.state.dirty = False
@@ -1488,6 +1519,13 @@ class MapEditor:
             self.state.deleted_ropes = []
             self.state.rope_file_read = False
         self._known_ropes = list(self.state.ropes)  # the file's ropes are the ones seen; the old map's are not
+        self.state.gaps, self.state.still_open = set(), set()
+        if 'outline_gaps' in metadata:  # as positions: of two nodes at one place the first
+            id_at = {n.pos: n.local_id for n in reversed(nodes_list)}
+            answers = metadata['outline_gaps']
+            self.state.gaps = {(id_at[a], id_at[b]) for a, b in answers.gaps}
+            self.state.still_open = {(id_at[a], id_at[b]) for a, b in answers.still_open}
+        self._outline.forget()
         self._snapshotSavedBaseline()
         self._refreshInspector()
         self._refreshRopeBoxes()
@@ -1535,13 +1573,15 @@ class MapEditor:
         self._evaluateShowEdgesState()
         if self._show_edges_var.get() or self._show_orphans_var.get():
             self._renderNodes()
+        self._outline.schedule()
 
     def _buildPreviewGraph(self):
         """
         Build a throwaway PathGraph that matches what the runtime would build after
         a save → load cycle of the current editor state.
 
-        Insertion order into node_map is map_format.ordered_local_ids, the row order
+        The outline is filled for the class first (`filledOutline`, OUTLINE spec 1). Insertion order into node_map is
+        map_format.ordered_local_ids, the row order
         map_csv.write_editor_nodes writes: rotation-order blue_nodes first, then
         orange_nodes sorted by local_id. This matters because
         PathGraph._findClosest* methods break distance ties by keeping the first-inserted
@@ -1552,21 +1592,28 @@ class MapEditor:
         every call — accepted tradeoff documented under Task 12 in the plan; UUIDs are
         runtime-only and not persisted.
         """
-        order = ordered_local_ids(self.state.nodes, self.state.rotation_order)
+        return MapEditor._previewGraphOf(self, *filledOutline(self.state, self.controller.agent))
+
+    def _previewGraphOf(self, outline: Outline, completion: Completion):
+        """`_buildPreviewGraph` for a fill that is already worked out. After his nodes come the points Helix adds for the
+        class (`Node.added`), as in `MapleAgent`; `id_to_node` holds only his."""
         id_to_node = {}
         node_map = {}
-        for local_id in order:
+        for local_id, marks in zip(outline.ids, outline.nodes):
             editor_node = self.state.nodes[local_id]
             n = Node(
                 nodetype=editor_node.nodetype,
                 minimap_pos=editor_node.pos,
                 can_fall=editor_node.can_fall,
                 fall_dist_exceeds_vertical_tp=editor_node.fall_dist_exceeds_vertical_tp,
-                is_left_platform_edge=editor_node.is_left_platform_edge,
-                is_right_platform_edge=editor_node.is_right_platform_edge,
+                is_left_platform_edge=marks.left_end,
+                is_right_platform_edge=marks.right_end,
             )
             node_map[n.uuid] = n
             id_to_node[editor_node.local_id] = n
+        for point in completion.added:
+            n = Node(ORANGE_NODE, point.pos, point.can_fall, False, False, False, added=True)
+            node_map[n.uuid] = n
         res = self.controller.agent.buildPathGraphFor(node_map)
         if not is_successful(res):
             # Reached when no character is selected (buildPathGraphFor returns
@@ -1834,6 +1881,7 @@ class MapEditor:
         rope end) → orphan X overlay → selected ring.
         node.pos is in native minimap coords; multiply by RENDER_SCALE for canvas pixels.
         """
+        self._outline.schedule()  # every edit ends here
         if self.minimap_canvas is None:
             return
         self._renderPreview()

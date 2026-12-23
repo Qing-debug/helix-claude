@@ -357,11 +357,11 @@ def test_written_file_round_trips_through_both_readers(tmp_path):
 
 
 def test_editor_preview_insertion_order_matches_written_row_order():
-    from src.gui.map_editor import MapEditor
+    from src.gui.map_editor import MapEditor, MapEditorState
 
     nodes, rotation = _editor_state()
     fake_editor = SimpleNamespace(
-        state=SimpleNamespace(nodes=nodes, rotation_order=rotation),
+        state=MapEditorState(nodes=nodes, rotation_order=rotation),
         controller=SimpleNamespace(agent=MapleAgent(characterClass=Kanna())),
     )
     path_graph, id_to_node = MapEditor._buildPreviewGraph(fake_editor)

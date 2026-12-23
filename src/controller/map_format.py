@@ -181,6 +181,17 @@ def read_outline_gaps(lines: Iterable[str], positions: Collection[tuple[int, int
     return OutlineGaps(frozenset(gaps), frozenset(still_open))
 
 
+def outline_gaps_line(
+    gaps: Iterable[tuple[tuple[int, int], tuple[int, int]]], still_open: Iterable[tuple[tuple[int, int], tuple[int, int]]],
+) -> str | None:
+    """The line `read_outline_gaps` reads, without its line end; None when there is no entry. The caller writes it by hand
+    like `# minimap_size=`: csv.writer would quote it."""
+    entries = sorted([(pair, "") for pair in gaps] + [(pair, "?") for pair in still_open])
+    if not entries:
+        return None
+    return f"# {_GAPS_KEY}" + ";".join(f"{left}-{right}{mark}" for (left, right), mark in entries)
+
+
 def is_comment(line: str) -> bool:
     """A `#` line: a comment or metadata such as `# minimap_size=W,H`. Readers skip it."""
     return line.lstrip().startswith("#")

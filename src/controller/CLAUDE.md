@@ -32,7 +32,7 @@ camelCase package (root CLAUDE.md, "Naming"). Results, not exceptions (root, "Er
 - An added point has to pass `_free`: no rope keep-out, no up move beside a portal (`_lifts_at_a_portal`, O1-D2, H236), it joins no two platforms (F4), and it does not become the nearest node in front of a way that stands. F2 plans the points of a floor between the ways already on it, so ways are placed first.
 - Of two nodes at one place the first counts; both are members of the platform.
 - The seam is `MapleAgent` (O2): `loadMap` keeps the file's nodes as `outlined_nodes` and reads the rope file (a bad one refuses the map) and the `# outline_gaps` line (`map_format.read_outline_gaps`); `setupAgent` (`_fillOutline`) rebuilds `node_map` as those nodes, then the added ones (`Node.added`, orange, no marks, never a stop), so his nodes win every tie and a change of class replaces only the added ones. `complete_outline=False` leaves the file's nodes alone (replay, the simulator's node-offset copy). `vertical_reach_px` shapes the path graph; `reach`, `row_rule` and `portals` shape the fill.
-- Until O4a the editor's preview does not fill: a run walks on added points the preview does not show, and an open pair has no place to be answered.
+- The editor's preview fills the same way (`filledOutline` in `src/gui/outline_panel.py`), and its panel is where an open pair is answered. `map_csv.write_editor_nodes(gaps=, still_open=)` writes the `# outline_gaps` line (`map_format.outline_gaps_line`), `read_editor_nodes` gives it as `metadata['outline_gaps']`. A line that can't be read, or that names a point the map lacks, refuses the file in the editor only; a run loads it with row 3 open.
 
 ## Heights of the outline (outline_heights.py)
 
