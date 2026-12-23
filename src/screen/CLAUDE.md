@@ -1,0 +1,72 @@
+# src/screen: what the whole-monitor picture says
+
+Design: `docs/superpowers/specs/2026-12-22-full-bot-b1a-screen.md` (HUD, recorder, the measurement M4) and `…-b1b-windows.md` (windows over the game). The picture comes from the capture (`shared.screen`, `src/vision/CLAUDE.md`, "The whole-monitor picture"). It is off (`SCREEN_PERIOD_S = None`, `types.py`) until M4 has passed, and no walk or farm run reads it yet.
+
+Files: `types.py` (values shared with the capture), `layout.py`, `glyphs.py`, `bars.py`, `exp.py` (the HUD of one picture), `watch.py` (`HudWatch`), `windows.py` (the window finder's seam, `OverlayFinder`), `record.py` (the recorder and its reader). `__init__.py` stays empty, `src.vision` may import only `types.py` (import-linter contract m), and this package imports no other package of ours (contract j). Nothing here sends a key, grabs the screen or asks Windows anything.
+
+## HUD numbers and bars (`read_hud`)
+
+- Places and glyph shapes are data (`assets/hud/gms_hud.json` and its PNGs); no class is named. `read_hud` is pure and takes pictures in order through `ReadMemory`.
+- None never means fine, and a bar alone never says 0.
+- Text is read pixel for pixel: a changed font or a patch shows as None, not as a wrong number.
+- A level counts when two pictures in a row read it. Its digits 0, 7, 8 and 9 have no stored shape yet: `python -m src.screen.layout learn <png> --level N --crop-dir <dir>`, look at the crop, then run it again with `--write`.
+- Test pictures in `tests/screen/data/` hold only the layout's `exact_boxes`; a new one needs `git add -f`.
+
+## HudWatch (`watch.py`, thread `hud-watch`)
+
+- `step` is the whole reader; the thread waits, calls it and hands the state on. It never holds `screen_lock` while it works (the capture drops a picture rather than wait) and never both locks. The captured array is not kept: `cut()` holds a copy of the game part.
+- Times are picture stamps, so `step` on saved pictures gives the live states. Waiters get None at once after `stop` or a failure.
+- What a window hides reads too low, so a window other than the death window over a bar's place (layout `scale`, `bar_rows`) or the level box makes that value None (`hp` and `dead`, `mp`, `exp` and `exp_points`, `level`). `hud_seen` uses the HP reading from before that guard.
+- The game's origin stays while the minimap is covered.
+- The default window finder is `NoWindows`: it sees nothing, the title bar included (`title_active` None).
+
+## Windows (`windows.py`)
+
+`OverlayFinder` looks for two things that know nothing of each other, so one window can be listed twice: the Lie Detector by its title, and any window of at least 200 x 150 px by the way it comes (`_Search`, spec b1b 2.2 to 2.5). Only tests use it: the watch still has `NoWindows`, and `anchored` is ignored so far.
+
+The title (LIE DETECTOR, `assets/hud/lie_detector_title.png`, cut from a third-party screenshot; replace it when Hong's client shows a real one):
+
+- Never skip pictures, mask the title or wait for the anchor: a miss means keys go on during the test. `_Search` mostly misses that window (it is big and its inside moves), so nothing stands behind the title.
+- `TITLE_FOUND` 0.7: at most 0.65 in 3,376 saved pictures without the title (B1b-U2a-1R). Known misses: 16 px of something light over the title, or a 36 px pointer resting on its middle.
+- The four crops are cut 0 or 1 px further right and down because halving mixes pixels in pairs. The next picture writes over the oldest array of `_ring`: keep no reference to it.
+
+The search by movement compares each block (16 x 16 game px) with a memory of what was calmly there before, and moves that memory with the camera:
+
+- It cannot see a window that is open when the finder starts, nor one that opens where it has no memory: for about 1.2 s after the camera jumped, after a scroll it could not explain, and after another program covered the game (saved pictures ff2 157 to 159). Such a window is found only when the camera moves again (16 px in each of two pictures, or 32 px in one). `undecided(box)` says so, but no reader of a run asks it: keys go on there. Tests ask it, on a second finder that gets the pictures without the window.
+- A window of which fewer than 80 % of the blocks differ from what it covers is missed (a patch of the same snow on snow).
+- A listed window stays for up to 3 pictures after it closed (`MISSES`), longer when the camera scrolled meanwhile: its box is then still taken for the window until the camera moves again.
+- The order inside `_Search.step` matters: classes, jump or poor scroll, memory moved, `_note_changes`, `_forget`, evidence, list, and only then new memory. Under a listed window the memory is frozen and its blocks stay evidence when a jump takes the memory.
+- Fades (`_note_fades`) need three pictures within 1.0 s. A recording at 1 picture per second (`wild_boar_land`) therefore says nothing about them, neither found nor false.
+- The constants are frozen on the tuning pictures and the held-out pictures are used up (spec b1b, "Pictures"): whoever changes one needs new recordings to show that it holds.
+- Real windows in the saved pictures, for a new check (`wild_boar_land`, file numbers): inventory 00251 (one picture, so never listed), equipment 00253 to 00255, inventory 00258 to 00286 (see-through from 00266), rune panel 00266 to 00275, 00280 to 00286 and 00344 to 00354. Each of the last five is listed in its second picture.
+- Time per look on the dev PC: 30 to 50 ms, of which the title takes about 20; the search alone 10 ms while the camera stands. OpenCV with one thread is as fast and takes a third of the processor time (34 against 94 ms per look).
+
+## Recorder (`record.py`, thread `game-recorder`)
+
+- `PictureRecorder(hud, out, log)` writes into `out` itself (callers pass `<folder>/pictures`) and takes `hud.wait_newer`, `hud.cut()` and `hud.take_expects()`, nothing else. `PictureWriter` is the same without the thread.
+- A record is `HXP1`, the header's length, a JSON header and blobs: the cut as JPEG 70, then PNGs of `exact_boxes`, the minimap with 10 px around it and the title rows. Never read a number from the JPEG alone.
+- It has no "failed" flag: a write error is one log line that begins `pictures: the recording ended` (`record_game.HudRecording` reads that prefix).
+- Under 6 GB free at the start, or 4 GB later, it keeps only the newest 60 s. The only files ever deleted are those short-mode segments of its own.
+- `full_pace_hours` counts neighbours at most 0.5 s apart (`FULL_PACE_GAP_NS`): with a 0.5 s period it counts almost nothing, so raise it if M4 ends at 0.5 s.
+- `session.json`'s `screen_period_s` is the constant (null today), also when a tool sets a period of its own.
+- Replay: before `step` of a picture at t, give `hud.expect` every `load_expects` call with `t_ns` < t not yet given.
+
+## Recordings and measurements
+
+Run from the root of a checkout that has this code, with the venv's `python`. A recording shows names and other windows: it stays under `data/` (gitignored). "`<main>`" is the main checkout, also when the command runs in a worktree. The recording and M4 part a need the game visible on the captured monitor (`output_idx = 1`). Only M4 part b sends a key.
+
+| What | Command | Takes | Writes |
+|---|---|---|---|
+| A recording; also the check after a game patch (pass: at least 95 % of its pictures `anchor_ok` with HP, MP and EXP, 20 of them checked by eye) | `python -m src.farm.measure.record_game --minutes 3 --label patch-check` | 3 min | `<main>/data/farm/pictures/<UTC time>-patch-check/pictures/`, about 0.2 GB (4.3 GB an hour) |
+| PNGs of that recording, to look at | `python -m src.screen.record export <that folder> --last-s 180 --every-s 9 --out <new folder under data/>` | seconds | about 20 PNG files |
+| All recordings, hours and size | `python -m src.farm.measure.record_game list` | seconds | nothing |
+| M4 part a: what the picture costs the capture of the minimap | `python tools/screen_cost.py --seconds 60` | about 8 min 20 s, PC otherwise idle | `<main>/data/farm/screen_cost/<UTC time>/run-3` and `run-6`, about 0.16 GB; 8 result lines on the console only, so keep them |
+| M4 part b: does the picture make the keys late | `python tools/key_timing_check.py --screen`, after a "fail" again with `--period 0.5` | 3 arms of about 27 min each, a 4th if the keys are later | `data/keytiming/<time>/` of the checkout it runs in: each arm's soak files (`keys.jsonl` is a keylog) and `arm.json`, about 2 GB of made pictures in the HUD arm, and `result.json` |
+
+M4 part b sends keys: it is HONG-GATED, with MapleStory closed (root CLAUDE.md, Safety rules; the tool's docstring). M4's rule (spec 2.10): a "pass" makes `SCREEN_PERIOD_S = 0.2`, with the run's id beside it; a "fail" is tried again at 0.5 s; a second "fail" goes to Hong.
+
+The three tools that carry `HudWatch` and the recorder as a load share `HudRecording` (`src/farm/measure/record_game.py`). `key_timing_check.py --screen` shows no game, so its watch reads made pictures (`MadeHudWatch`): a change of the layout's places or fonts must keep `tests/input/test_key_timing_check.py` green, or M4 measures a watch that reads nothing.
+
+## Tests
+
+`python -m pytest tests/screen -q`. What needs the recordings in `data/` skips without them. All 1,507 saved pictures through the title search, about 4 min: `HELIX_ALL_PICTURES=1 python -m pytest tests/screen/test_windows.py -s -k saved_recordings`.
