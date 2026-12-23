@@ -315,8 +315,10 @@ def made_pictures(layout: HudLayout) -> list[ScreenFrame]:
 
 class MadeHudWatch(HudWatch):
     """The HUD arm's watch: for every whole-monitor picture the capture hands over, it reads a made game picture in its
-    place (two in turn). The test window shows no game, and a watch that finds none reads no number and gives the
-    recorder nothing to save, so the arm would not carry the load it is there to measure."""
+    place. The test window shows no game, and a watch that finds none reads no number and gives the recorder nothing to
+    save, so the arm would not carry the load it is there to measure. Two pictures take turns, so every number is read
+    anew each time: the heaviest case (about 8 ms a picture on the dev PC, against 2 ms for recorded pictures, whose
+    numbers mostly stand still), so a "pass" also holds for the game."""
 
     def __init__(self, shared: object, layout: HudLayout, *, on_state: Callable[[HudState], None],
                  beat: Callable[[], None], on_error: Callable[[str], None]) -> None:
