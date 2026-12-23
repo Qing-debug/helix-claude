@@ -3,7 +3,8 @@
 A WH_KEYBOARD_LL hook on its own thread timestamps every key event with perf_counter_ns and pushes it to a
 queue; a writer thread drains the queue into ``keys.jsonl`` (C5). A small Tk window, "Helix input test sink",
 runs on a third thread and is where the board's keys are meant to land. By default the hook blocks the seven bot
-keys (C2) after recording them, so they reach no window procedure (PA-D7); ``--no-block`` turns that off.
+keys (C2) after recording them, so they reach no window procedure (PA-D7); ``--no-block`` turns that off, and
+``start(block_vks=...)`` blocks another set of keys (two of probe.py's probes do).
 
 Win32 facts used here (Microsoft Learn, read 2026-10-22):
 - SetWindowsHookExW(int idHook, HOOKPROC lpfn, HINSTANCE hmod, DWORD dwThreadId) -> HHOOK, NULL on failure;
@@ -63,9 +64,10 @@ def sink_rect(screen_w: int, screen_h: int) -> tuple[int, int, int, int]:
     return w, h, max(0, (screen_w - w) // 2), max(0, (screen_h - h) // 2)
 
 
-def should_block(vk: int, block: bool) -> bool:
-    """True if the hook should swallow this key (one of the seven bot keys, blocking on; PA-D7)."""
-    return block and vk in BOT_VKS
+def should_block(vk: int, block: bool, block_vks: frozenset[int] = BOT_VKS) -> bool:
+    """True if the hook should swallow this key (one of `block_vks`, by default the seven bot keys, blocking on;
+    PA-D7)."""
+    return block and vk in block_vks
 
 
 # ---- pure parts: transition tracking and the keys.jsonl writer --------------------
@@ -208,9 +210,11 @@ _STOP = object()
 class Listener:
     """Hook thread + writer thread + Tk sink thread. Build it with ``start()``."""
 
-    def __init__(self, out_dir: str | Path, block: bool = True, foreground: Foreground | None = None) -> None:
+    def __init__(self, out_dir: str | Path, block: bool = True, foreground: Foreground | None = None,
+                 block_vks: frozenset[int] = BOT_VKS) -> None:
         self.out_path = Path(out_dir) / KEYS_FILE
         self.block = block
+        self.block_vks = block_vks
         self.sink_hwnd: int | None = None
         self._fg: Foreground = foreground if foreground is not None else User32Foreground()
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -245,7 +249,7 @@ class Listener:
         # Create this thread's message queue now, so stop()'s PostThreadMessageW cannot miss it.
         _user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
         put = self._queue.put
-        block = self.block
+        block, block_vks = self.block, self.block_vks
         hook = None
 
         def proc(n_code: int, w_param: int, l_param: int) -> int:
@@ -254,7 +258,7 @@ class Listener:
                 kb = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 vk = kb.vkCode
                 put(RawKeyEvent(t, vk, kb.flags, kb.time))
-                if should_block(vk, block):
+                if should_block(vk, block, block_vks):
                     return 1  # recorded; keep it from every window procedure (PA-D7)
             return _user32.CallNextHookEx(hook, n_code, w_param, l_param)
 
@@ -383,11 +387,12 @@ class Listener:
         sink_th.join(_STARTUP_TIMEOUT_S)
 
 
-def start(out_dir: str | Path, block: bool = True) -> Listener:
-    """Start the hook, writer and sink threads; return once the hook is installed and the sink exists.
+def start(out_dir: str | Path, block: bool = True, block_vks: frozenset[int] = BOT_VKS) -> Listener:
+    """Start the hook, writer and sink threads; return once the hook is installed and the sink exists. The hook
+    swallows the keys of `block_vks`, on the whole PC, until `stop()`.
     Raises OSError if the writer, the hook or the sink does not come up, each within 5 s."""
     sys.setswitchinterval(0.001)  # cut GIL delay to the hook thread (inferred benefit; small per V1 m8 data, A-M8)
-    lst = Listener(out_dir, block=block)
+    lst = Listener(out_dir, block=block, block_vks=block_vks)
     lst._start()
     return lst
 
