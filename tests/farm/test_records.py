@@ -14,7 +14,7 @@ from src.farm.records import FarmRecord
 REPO = Path(__file__).resolve().parents[2]
 COMMON = ["t_ns", "lap", "leg", "pos"]
 OWN = {
-    "CastRecord": ["skill", "key", "why", "done_ns", "error"],
+    "CastRecord": ["skill", "key", "why", "done_ns", "error", "facing", "down_ns"],
     "DrinkRecord": ["what", "before", "done_ns", "error"],
     "RuneVisitRecord": ["rune", "first_seen_ns", "end_ns", "rounds", "tries", "outcome"],
     "HudRecord": ["hp", "mp", "exp", "level", "exp_points"],
