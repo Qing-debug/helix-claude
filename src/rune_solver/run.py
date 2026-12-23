@@ -41,8 +41,8 @@ the timer and a lost rotation leg all run `on_stop`, which sets the trip's stop 
 walker (a trip checks the event between its own steps; `stop_now` cuts the play in flight).
 
 Cleanup is the session's one list: timer, `release_all`, `watch.stop` (once the watch started), the record thread,
-`stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `stop.close`. Keys go first, and the
-watch stops before the link closes, so nothing reads a frame for a dead run.
+`stop.json`, the step log, the leg log, the rune log (once open), `link.close`, `extras.ended` (does nothing in a rune
+run), `stop.close`. Keys go first, and the watch stops before the link closes, so nothing reads a frame for a dead run.
 
 What the console shows when a trip loses the character (plan C20; RUNE222-U03-D2 = A, `walker.py` is frozen). A trip
 `walk_leg` that ends `OFF_MAP` prints the walker's line, `the character is ...; ending the run` (or, on a marked rope
