@@ -443,3 +443,65 @@ def test_a_closed_watcher_starts_nothing():
 
 def test_watch_fps_is_ten():
     assert WATCH_FPS == 10.0
+
+
+class StillHolder(TickingHolder):
+    """The minimap is lost: the clock goes on, the frame stays the same object."""
+
+    @property
+    def minimap_frame(self) -> np.ndarray:
+        self.reads = min(self.reads + 1, self.MAX_READS)
+        return self._frame
+
+
+def run_with_beat(holder: TickingHolder, find: Find, beat: Callable[[], None], calls: Calls,
+                  until: Callable[[], bool]) -> None:
+    """Runs the real thread until `until()`, then closes it; fails when that takes longer than `WAIT_S`."""
+    polled = threading.Event()
+
+    def clock() -> int:
+        if until():
+            polled.set()
+        return holder.clock()
+
+    w = Watcher(holder, on_event=calls.on_event, on_error=calls.on_error, find=find, clock=clock, beat=beat)
+    try:
+        w.start()
+        if not polled.wait(WAIT_S):
+            assert until()  # the thread ended by itself and reads no clock any more
+    finally:
+        w.close()
+
+
+def test_beat_comes_with_every_poll_also_without_new_pictures():
+    """Else a minimap that is covered for 3 s ends a farm run with "the watch does not answer"."""
+    beats: list[int] = []
+    find = Find(lambda i: [])
+    run_with_beat(holder := StillHolder(), find, lambda: beats.append(holder.reads), Calls(), lambda: len(beats) >= 20)
+    assert len(find.frames) == 1  # one picture, looked at once
+    assert beats[:20] == list(range(2, 22))  # `start` reads the holder once itself; then one beat per poll
+
+
+def test_a_beat_that_raises_ends_watching():
+    calls = Calls()
+
+    def beat() -> None:
+        raise RuntimeError("no monitor")
+
+    run_with_beat(TickingHolder(), Find(lambda i: []), beat, calls, lambda: bool(calls.errors))
+    assert calls.errors == [("RuntimeError: no monitor", True)]
+
+
+def test_no_beat_once_watching_has_ended():
+    """A watch that is dead must fall silent, or the run goes on with nobody looking for players."""
+    calls = Calls()
+    beats: list[int] = []
+
+    def dots_for(i: int) -> list[Dot]:
+        if i == 3:
+            raise ValueError("bad picture")
+        return []
+
+    run_with_beat(TickingHolder(), Find(dots_for), lambda: beats.append(1), calls, lambda: bool(calls.errors))
+    assert calls.errors == [("ValueError: bad picture", True)]
+    assert len(beats) == 3
