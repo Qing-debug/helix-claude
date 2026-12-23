@@ -155,6 +155,8 @@ may_press(hud, after_ns, timeout_s=GUARD_WAIT_S, *, now_ns=time.perf_counter_ns)
 ```
 An overlay in both pictures has `first_seen_ns <= a.t_ns`, so its age reaches the gap and it counts; one that is new in `b` has age 0 and does not. `min(..., HOLD_AFTER_S)`: when this thread was late and pictures were skipped, an overlay that came in a skipped picture still counts at the age at which she would hold anyway.
 
+"Two states in a row" means two answers of `wait_newer`, the second asked with the first one's `t_ns`; the window finder, not `may_press`, knows whether an overlay was in two pictures in a row.
+
 ### 2.5 The two files
 **Where.** `STATE_DIR` = `data/farm` **of the main checkout**, not of the folder the code runs from. A worktree has no `data/` of its own (checked: `.worktrees/p2-bot` has none), and in-game runs start from worktrees as well as from the main folder: with a relative path, a Lie Detector that ended a run in `.worktrees/p2-bot` would not block a start in the main folder, and a command run from another folder would find "no file". `_main_checkout(root)`: root = `parents[2]` of the module; `.git` there is a folder → root; it is a file `gitdir: <main>/.git/worktrees/<name>` → `<main>`; anything else → root.
 

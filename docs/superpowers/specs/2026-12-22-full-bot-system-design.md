@@ -880,7 +880,7 @@ class HudWatch:
     def stop(self) -> None                                              # may be called twice; wakes everybody who waits
     def step(self, frame: ScreenFrame) -> HudState                      # one picture, without the thread; tests and recorded pictures use the same path
     def latest(self) -> HudState | None                                 # any thread
-    def wait_newer(self, after_ns: int, timeout_s: float) -> HudState | None    # the first state with t_ns > after_ns; None = none in time, or stopped. Any thread but hud-watch
+    def wait_newer(self, after_ns: int, timeout_s: float) -> HudState | None    # the newest state, once there is one with t_ns > after_ns (a state in between can be skipped); None = none in time, or stopped. Any thread but hud-watch
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None   # any thread; box = the model's panel box, screen px; matched as §4.1 says; holds from the next state on, for an overlay already listed too; replaces the call before
     def picture(self) -> np.ndarray | None                              # copy of the newest game picture with its title bar, the only cut that may go to disk; None = game_box unknown
 def load_layout(path: Path) -> Result[HudLayout, str]

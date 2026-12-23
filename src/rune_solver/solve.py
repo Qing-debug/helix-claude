@@ -179,7 +179,7 @@ def attempt(frames: FrameSource, layer: InputLayer, a: PanelDetector, b: ArrowDe
         if error in _LINK_DOWN:
             return progress.end(AttemptOutcome.LINK_DOWN, f"interact key: {error}")
         # The key may have reached the game (after an uncertain error InputLayer has already released the keys,
-        # input_layer.py:98-102); if it did not, the panel wait ends NO_PANEL.
+        # InputLayer._play, _UNCERTAIN); if it did not, the panel wait ends NO_PANEL.
         progress.details.append(f"interact key: {error}")
         progress.space_failed = True
 
