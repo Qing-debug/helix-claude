@@ -1853,3 +1853,168 @@ def test_hold_report_judges_the_logs_not_the_counted_mark(tmp_path):
     rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.ALT: -100, Key.RIGHT: 1450}, {}))
     assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (only 4 of 5 trials tested)"
     assert any("ALT went up before the reset" in line for line in rep.lines)
+
+
+def test_a_repair_taps_no_key_while_the_test_window_is_not_in_front(tmp_path, clock, monkeypatch, capsys):
+    # the tap's down would go to the window in front; a key left down is reported, and README step 7 says what to do
+    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}], release_lifts=False)
+    rig.sink_kw = {"away_from_check": 3}  # 1 the start wait, 2 the hold, 3 the repair
+    _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    assert [e for e in rig.links[0].events if e.startswith("tap")] == []
+    lines = _report(tmp_path, "link_loss_hold").splitlines()
+    assert _verdict(lines)[0].startswith("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: none, not tapped")
+    assert "[review] link_loss_hold: still down: RIGHT" in capsys.readouterr().err.splitlines()
+
+
+def _judge(error="LINK_LOST", alt_down=0, right_down=1, launch=1_000, injected=3_500, ups=()):
+    """`_hold_not_tested` on made-up rows (ns)."""
+    ev = [{"vk": VK_BY_KEY[k], "down": d, "repeat": False, "qpc_ns": t} for k, t, d in
+          [(Key.ALT, alt_down, True), (Key.RIGHT, right_down, True), *((k, t, False) for k, t in ups)]]
+    return probe._hold_not_tested({"error": error}, {"launch_ns": launch, "injected_ns": injected}, ev)
+
+
+def test_xt_what_counts_as_a_tested_hold():
+    assert _judge() is None
+    assert _judge(right_down=1_000) == "no down of RIGHT before the reset"
+    assert _judge(ups=[(Key.ALT, 999)]) == "ALT went up before the reset"
+    assert _judge(error="ACK_TIMEOUT") == "the hold ended ACK_TIMEOUT, not LINK_LOST"
+    assert _judge(injected=None) == "the board was not reset"
+
+
+def test_xt_hold_events_leaves_out_a_half_written_line_other_keys_and_repeats(tmp_path):
+    alt = {"qpc_ns": 5, "vk": VK_BY_KEY[Key.ALT], "down": True, "repeat": False}
+    rows = [alt, alt | {"qpc_ns": 6, "repeat": True}, alt | {"qpc_ns": 7, "vk": VK_BY_KEY[Key.Q]}]
+    (tmp_path / "keys.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"qpc_ns": 8, "v', encoding="utf-8")
+    assert probe._hold_events(tmp_path) == [alt]
+    assert probe._hold_events(tmp_path, 6) == []
+
+
+def test_xt_the_trial_waits_for_the_end_of_the_reset(tmp_path, clock, monkeypatch):
+    # LINK_LOST comes about a second before esptool prints its reset line: the stamp must be there when the row is written
+    import time
+    rig = HoldRig(clock, monkeypatch)
+
+    def slow(stamps, *, port=None):
+        mine = faults.FaultStamps()
+        done = rig.links[-1].reset(mine, port=port)
+        stamps.launch_ns = mine.launch_ns
+        time.sleep(0.05)
+        stamps.injected_ns = mine.injected_ns
+        return done
+    monkeypatch.setattr(faults, "reset_board", slow)
+    _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    assert _verdict(_report(tmp_path, "link_loss_hold").splitlines())[0] == "link_loss_hold probe: PASS"
+    assert rig.links[0].holds == 5
+
+
+def test_xt_a_live_link_is_released_without_a_new_connect(tmp_path, clock, monkeypatch):
+    rig = HoldRig(clock, monkeypatch)
+
+    def boom(*a):
+        link = rig.links[0]
+        link.log(clock.clock(), Key.RIGHT, True)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(HoldLink, "play", boom)
+    _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    assert rig.links[0].events[:2] == ["connect", "release_all"] and rig.links[0].events.count("connect") == 1
+
+
+def test_xt_the_repair_gives_windows_a_second_after_each_try(tmp_path, clock, monkeypatch):
+    slept = []
+    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}], release_lifts=False)
+    real = rig._sleep
+    monkeypatch.setattr(probe, "_sleep", lambda s: (slept.append(s), real(s)))
+    _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    assert slept.count(probe.HOLD_REPAIR_WAIT_S) == 2
+
+
+def test_xt_a_damaged_log_row_does_not_count(tmp_path):
+    _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, GOOD)
+    loss = next(tmp_path.rglob("link_loss.jsonl"))
+    write_jsonl(loss, _rows(loss)[:4])
+    rep = probe.link_loss_hold_report(loss.parent)
+    assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (only 4 of 5 trials tested)"
+
+
+def _slow_play(monkeypatch, on, then=None):
+    """HoldLink.play with 50 ms of real time in hold number `on` (from 0): time for the second thread to act."""
+    import time
+    real = HoldLink.play
+
+    def play(self, steps):
+        if tuple(steps) != probe.HOLD_STEPS or self.holds != on:
+            return real(self, steps)
+        if then is None:
+            time.sleep(0.05)
+            return real(self, steps)
+        self.log(self.clock.clock(), Key.ALT, True)
+        self.log(self.clock.clock(), Key.RIGHT, True)
+        time.sleep(0.05)
+        raise then
+    monkeypatch.setattr(HoldLink, "play", play)
+
+
+def test_xt_ctrl_c_while_the_second_thread_waits_to_reset_starts_no_reset(tmp_path, clock, monkeypatch):
+    rig = HoldRig(clock, monkeypatch)
+    monkeypatch.setattr(probe, "HOLD_RESET_DELAY_S", 30.0)
+    _slow_play(monkeypatch, 0, KeyboardInterrupt())
+    code, _ = _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    assert code == soak.EXIT_INTERRUPTED and "reset" not in rig.links[0].events
+
+
+def test_xt_the_downs_of_an_earlier_trial_start_no_reset(tmp_path, clock, monkeypatch):
+    _slow_play(monkeypatch, 1)
+    r = _hold(tmp_path, clock, monkeypatch, trials=[{}, {"silent": True}, {}])
+    assert [row["counted"] for row in r.loss] == [True, False, True, True, True, True]
+    assert r.link.events.count("reset") == 5
+
+
+def test_xt_a_repair_that_breaks_off_still_leaves_the_trials_row(tmp_path, clock, monkeypatch):
+    lift, calls = probe.lift_held, []
+
+    def once(ctx, down):
+        calls.append(down)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return lift(ctx, down)
+    monkeypatch.setattr(probe, "lift_held", once)
+    r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}])
+    assert r.code == soak.EXIT_INTERRUPTED and len(calls) == 2 and r.link.down == set()
+    assert len(r.loss) == 1 and r.loss[0]["counted"] and r.loss[0]["repairs"] == {}
+
+
+def test_the_repair_gives_release_all_a_second_before_it_taps(tmp_path, clock, monkeypatch):
+    def release_all(self):  # a board whose all-up report reaches the listener 0.9 s after the call
+        self.events.append("release_all")
+        if not self.connected:
+            return Failure(InputError.NOT_CONNECTED)
+        self.planned += [(self.clock.now + 900 * MS, key) for key in self.down]
+        return Success(None)
+    monkeypatch.setattr(HoldLink, "release_all", release_all)
+    r = _hold(tmp_path, clock, monkeypatch, trials=[{}, {"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}])
+    assert [row["repairs"] for row in r.loss] == [{}, {"RIGHT": "release_all"}, {}, {}, {}]
+    assert "tap RIGHT" not in r.link.events
+
+
+def test_a_trial_whose_repair_breaks_off_still_writes_its_row(tmp_path, clock, monkeypatch):
+    def boom(ctx, down):
+        raise RuntimeError("in the repair")
+    monkeypatch.setattr(probe, "lift_held", boom)
+    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}])
+    with pytest.raises(RuntimeError, match="in the repair"):
+        _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
+    rows = _rows(tmp_path / "run" / "link_loss_hold" / "link_loss.jsonl")
+    assert len(rows) == 1 and rows[0]["counted"] is True and rows[0]["repairs"] == {}
+
+
+def test_hold_report_a_hold_that_did_not_end_link_lost_is_not_tested(tmp_path):
+    # the board played the hold to its end (DONE OK) and lifted the keys itself after esptool had started: that says
+    # nothing about Windows
+    _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, GOOD)
+    run = tmp_path / "run"
+    rows = _rows(run / "commands.jsonl")
+    rows[-1] |= {"status": "OK", "error": None}
+    write_jsonl(run / "commands.jsonl", rows)
+    rep = probe.link_loss_hold_report(run)
+    assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (only 4 of 5 trials tested)"
+    assert any("not tested: the hold ended OK, not LINK_LOST" in line for line in rep.lines)

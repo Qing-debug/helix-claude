@@ -13,7 +13,10 @@ A run is ``data/probe/<run>/``; each probe writes a complete C5 run dir ``data/p
 2. Per probe, in order: open the writer, record the step-1 answer in `session.json`, start the listener in the
    probe dir (it swallows the probe's `block_vks`, the seven bot keys unless the probe says otherwise), the start wait (`soak.wait_for_click`: one bring-to-foreground try, then the operator clicks the sink;
    a timeout is BLOCKED), connect, then the probe's commands. Each command goes through `soak.run_command` (focus
-   policy, `stimulus_ns`, the C5 row, a drain).
+   policy, `stimulus_ns`, the C5 row, a drain). One key press does not: the tap with which `link_loss_hold` lifts a
+   held key that stayed down (`lift_held`). It asks the same focus question (`soak.check_focus`) and is not sent
+   unless the test window is in front; it has no row in `commands.jsonl` (a trial's repair is in `link_loss.jsonl`,
+   the clean-up's on stderr).
 3. A command that ends `FOCUS_LOST` or with a link loss (NOT_CONNECTED / LINK_LOST), a failed connect or
    listener, or Ctrl-C stops probe.py like the soak (PA-rev m15, A-H2-R-D2): `release_all()`,
    `session.json` written, link closed, listener stopped, non-zero exit; the probes after it are not run and are
@@ -974,8 +977,10 @@ def _hold_not_tested(row: analyze.Row, loss: analyze.Row, events: Sequence[analy
 
 def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
     """The repair: `connect()` if there is no session, one `release_all()`, and one tap of each key that is down after
-    it. Key name -> what lifted it, "release_all" or "tap", else "none". The taps go past the focus check: a key that
-    is stuck types into whatever window is in front, and its tap only ends that."""
+    it. Key name -> what lifted it, "release_all" or "tap", else "none" (with the reason). A tap begins with a down, so
+    it is sent only with the test window in front, as every key of a probe; else the key stays down and is reported.
+    If the listener missed an up, the key is not really down and the tap is a fresh press of Alt or Right in the test
+    window; no other key is ever tapped, each at most once per call."""
     released = ctx.link.release_all()
     if not is_successful(released) and released.failure() in soak.LINK_LOSS:  # no session: nothing was sent
         connected = ctx.link.connect()
@@ -987,6 +992,9 @@ def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
     for key in down:
         did[key_name(key)] = "release_all"
         if key in _keys_down(_hold_events(ctx.run_dir)):
+            if not soak.check_focus(ctx.sink).ok:  # a tap begins with a down, and that goes to the window in front
+                did[key_name(key)] = "none, not tapped: the test window is not in front"
+                continue
             ctx.layer.tap(key)
             _sleep(HOLD_REPAIR_WAIT_S)
             did[key_name(key)] = "none" if key in _keys_down(_hold_events(ctx.run_dir)) else "tap"
