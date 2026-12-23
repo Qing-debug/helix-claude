@@ -18,6 +18,7 @@ from src.profile.active_kit import ActiveKit, ActiveSkill
 
 MOST = 0.9  # of the planned attacks went out; of the attacks at stops met a spawn point
 FIRST_KEEP_UP_S = 30.0  # after the first proved move
+LONGEST_LEG_S = 60.0  # from one reached stop to the next [first value]; good runs need 13 s at most, two failed legs about 50
 KEPT_UP = 0.95  # of the time a skill can be out at best
 _NS = 1_000_000_000
 
@@ -64,6 +65,7 @@ class End:
     reason: str
     source: str | None = None  # of the `release` line; None = the run ends without a stop, and there is no such line
     note: bool = True  # somebody has to look before the next unattended run
+    between_s: tuple[float, float] | None = None  # when the stop has to come, in seconds of the run's clock
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
@@ -122,6 +124,9 @@ def _farmed(facts: Facts) -> Verdict:
     reached = [at for at in _reached(facts) if at not in visited]
     if not reached:
         faults.append("she reached no stop")
+    came = [facts.first_move_ns, *(leg["end_ns"] for leg in facts.legs if leg["outcome"] == "reached"), facts.end_ns]
+    if (longest_s := max(after - before for before, after in zip(came, came[1:], strict=False)) / _NS) > LONGEST_LEG_S:
+        faults.append(f"she reached no stop for {longest_s:.0f} s")
     did = "no attack in this kit"
     if _attacks(facts):
         planned = sum(facts.plan.stop_for(*at).attacks for at in reached)
@@ -148,6 +153,8 @@ def judge_landed(facts: Facts) -> Verdict:
     if not _attacks(facts):
         return Verdict("a", "not asked", "no attack in this kit")
     faults = [f"{facts.lost} schedules were sent before a lock had ended"] if facts.lost else []
+    if all(stop.face is None for stop in facts.plan.stops) and not faults:
+        return Verdict("a", "not asked", "no stop of the farm file says which way to face")
     logged = [record for record in facts.of("cast") if record["error"] is None]
     if [record["skill"] for record in logged] != [cast.skill_id for cast in facts.casts]:
         return _verdict("a", [*faults, f"the log has {len(logged)} casts, the game saw {len(facts.casts)}"], "")
@@ -218,10 +225,15 @@ def judge_end(facts: Facts, end: End) -> Verdict:
     late = [] if facts.trigger_ns is None else [t_ns for t_ns, _ in facts.sent if t_ns >= facts.trigger_ns]
     if late:
         faults.append(f"{len(late)} schedules began after the stop")
+    if end.between_s is not None:
+        at_s = None if facts.trigger_ns is None else facts.trigger_ns / _NS
+        if at_s is None or not end.between_s[0] <= at_s <= end.between_s[1]:
+            faults.append(f"the stop came at {at_s} s, not between {end.between_s[0]:g} and {end.between_s[1]:g} s")
     releases = [(record["source"], record["after_ms"] >= 0) for record in facts.of("release")]
     if releases != ([] if end.source is None else [(end.source, True)]):
         faults.append(f"release lines {releases}, expected {'none' if end.source is None else 'one of ' + end.source}")
-    return _verdict("e", faults, f"exit {end.code}, {end.reason}, no key after the stop")
+    return _verdict("e", faults, f"exit {end.code}, {end.reason}, "
+                    + ("no key after the stop" if facts.trigger_ns is not None else "ended without a stop"))
 
 
 def judge_order(facts: Facts) -> Verdict:

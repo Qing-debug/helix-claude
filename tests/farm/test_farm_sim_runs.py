@@ -16,9 +16,11 @@ from src.farm.sim import run as sim_run
 from src.farm.sim.judge import Facts, Verdict, judge_end, judge_order, judge_ordinary
 from src.farm.sim.run import SimFarm
 from src.farm.sim.script import SCRIPTS
+from src.farm.sim.world import FarmParams
 from src.input.protocol import Key
 from src.profile.profile import new_profile, save_profile
 from src.route import session
+from src.route.walker import HookDid
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 KEYS = {"summon_oni": Key.A, "peacocks_plumage": Key.B, "order_spinning_strike": Key.C, "evils_end": Key.D,
@@ -37,17 +39,17 @@ def _files(folder: Path, text: str | None = None, class_key: str = "kanna", keys
     plan = dataclasses.replace(plan, stops=tuple(
         dataclasses.replace(stop, attacks=attacks, face="left" if i % 2 else "right") for i, stop in enumerate(plan.stops)))
     assert is_successful(save_farm_file(plan, farm_path_for(csv, class_key)))
-    profile = dataclasses.replace(new_profile(class_key, "test", 53).unwrap(), hp_key=Key.H, keys=keys)
+    profile = dataclasses.replace(new_profile(class_key, "test", 53).unwrap(), hp_key=Key.H, mp_key=Key.G, keys=keys)
     assert is_successful(save_profile(profile, folder / "test.json"))
     return csv, folder / "test.json"
 
 
 def _run(folder: Path, minutes: float = 3.0, script: str | None = None, seed: int = 1, name: str = "run",
-         files: tuple[Path, Path] | None = None) -> SimFarm:
+         files: tuple[Path, Path] | None = None, params: FarmParams = FarmParams()) -> SimFarm:
     csv, profile = files or _files(folder)
     ground = FIXTURES / "ff2_terrain.json" if files is None else None
     farm = SimFarm(csv, profile, out=folder / name, state_dir=folder / f"{name}-state", minutes=minutes, seed=seed,
-                   script=None if script is None else SCRIPTS[script], terrain=ground).build().unwrap()
+                   script=None if script is None else SCRIPTS[script], terrain=ground, params=params).build().unwrap()
     farm.go()
     return farm
 
@@ -58,7 +60,9 @@ def _results(verdicts: list[Verdict]) -> dict[str, str]:
 
 @pytest.mark.parametrize("seed", [1, pytest.param(2, marks=pytest.mark.slow), pytest.param(3, marks=pytest.mark.slow)])
 def test_thirty_minutes_pass(tmp_path: Path, seed: int):
-    verdicts = _run(tmp_path, minutes=30.0, seed=seed).verdicts()
+    """Monsters hit and casts cost MP: without the potions she dies after a minute, or has no MP left after two."""
+    params = FarmParams(hits_per_s=1.0, hp_per_hit=0.02, mp_per_cast=0.01)
+    verdicts = _run(tmp_path, minutes=30.0, seed=seed, params=params).verdicts()
     assert _results(verdicts) == {"0": "PASS", "a": "PASS", "b": "PASS", "c": "PASS", "d": "not asked"}, verdicts
 
 
@@ -78,6 +82,16 @@ def test_a_class_that_only_walks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setitem(CLASS_TABLE, "walker", ClassData("walker", "Walker", kanna.character, kanna.moves, ()))
     farm = _run(tmp_path, files=_files(tmp_path, class_key="walker", keys={}))
     assert _results(farm.verdicts())["0"] == "PASS" and "FAIL" not in _results(farm.verdicts()).values()
+
+    def stands_still(engine_: Any, ev: Any) -> HookDid:  # from 60 s on: nothing else ends this run, she has no attack
+        if engine_._clock.now_ns() < 60e9:
+            return between_moves(engine_, ev)
+        engine_._clock.sleep(0.2)
+        return HookDid.HELD
+    between_moves = engine.FarmEngine.between_moves
+    monkeypatch.setattr(engine.FarmEngine, "between_moves", stands_still)
+    stood = _run(tmp_path, name="stood", files=(farm.map_csv, farm.profile_file))
+    assert "she reached no stop for" in stood.verdicts()[0].text
 
 
 @pytest.mark.parametrize(("never", "failed"), [((ActionKind.CAST,), "0abc"), (("attack", "move_attack"), "0a")])
@@ -104,6 +118,14 @@ def test_the_judge_sees_a_key_at_the_moment_of_the_stop(tmp_path: Path):
     assert facts.trigger_ns is not None and farm.script is not None
     late = dataclasses.replace(facts, sent=[*facts.sent, (facts.trigger_ns, (Key.F,))])
     assert "1 schedules began after the stop" in judge_end(late, farm.script.end).text
+
+
+def test_the_judge_sees_a_stop_that_comes_too_late(tmp_path: Path):
+    farm = _run(tmp_path, script="hud_unreadable")
+    facts = farm.facts()
+    assert facts.trigger_ns is not None and farm.script is not None
+    late = dataclasses.replace(facts, trigger_ns=facts.trigger_ns + 3_000_000_000)
+    assert "the stop came at" in judge_end(late, farm.script.end).text
 
 
 def test_same_seed_same_log(tmp_path: Path):

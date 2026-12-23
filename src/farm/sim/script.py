@@ -142,31 +142,34 @@ def _judge_rune_watch(facts: Facts) -> Verdict:
 
 
 _FAILING_RUNE = {"rune_end_min": 3.0, "quiet_s": 60.0}  # not 20 min and 120 s: the script need not take that long
+_UNREAD = (EVENT_S + 9, EVENT_S + 11)  # the rule's 10 s; the engine's own limit of 12 s ends the run with the same code
 _TIMER = End(0, "stopped", "timer", note=False)
 
 SCRIPTS: dict[str, Script] = {
-    "died": Script("her HP goes to 0", _set("hp", 0.0), End(20, "died", "died")),
+    "died": Script("her HP goes to 0", _set("hp", 0.0), End(20, "died", "died", between_s=(EVENT_S, EVENT_S + 1))),
     "unknown_window": Script("a window nobody knows lies over the game", _pictures(_unknown_window),
-                             End(21, "unknown_window", "unknown_window")),
+                             End(21, "unknown_window", "unknown_window", between_s=(EVENT_S, EVENT_S + 2))),
     "other_player": Script("another player comes and stays", _set("other_player", True),
-                           End(15, "other_player", "other_player", note=False)),
+                           End(15, "other_player", "other_player", note=False, between_s=(EVENT_S, EVENT_S + 3))),
     "human_input": Script("somebody uses the PC", _set("person_at_pc", True),
-                          End(23, "human_input", "human_input", note=False)),
+                          End(23, "human_input", "human_input", note=False, between_s=(EVENT_S, EVENT_S + 1))),
     "focus_lost": Script("another window comes to the front", _set("title_active", False),
-                         End(24, "focus_lost", "focus_lost")),
+                         End(24, "focus_lost", "focus_lost", between_s=(EVENT_S, EVENT_S + 1.5))),
     "no_focus": Script("nobody clicked the game in the countdown", _no_focus, End(24, "no_focus"),
                        profile={"focus": "manual"}),  # `SimLink` cannot play the Alt+Tab of "auto"
-    "no_exp": Script("the monsters give no EXP any more", _no_exp, End(25, "no_exp", "no_exp"), minutes=6),
+    "no_exp": Script("the monsters give no EXP any more", _no_exp, End(25, "no_exp", "no_exp", between_s=(EVENT_S + 100, EVENT_S + 125)),
+                     minutes=6),
     "rune_unsolved": Script("a rune that no visit solves, and no EXP", _rune_unsolved,
                             End(26, "rune_unsolved", "rune_unsolved"), minutes=12, profile={"rune": _FAILING_RUNE}),
-    "supplies": Script("potions do nothing", _pictures(lambda state: replace(state, hp=0.3)), End(27, "supplies", "supplies"),
+    "supplies": Script("potions do nothing", _pictures(lambda state: replace(state, hp=0.3)),
+                       End(27, "supplies", "supplies", between_s=(EVENT_S, EVENT_S + 10)),
                        potions=True),
     "hud_unreadable": Script("the HP bar cannot be read", _pictures(lambda state: replace(state, hp=None)),
-                             End(28, "hud_unreadable", "hud_unreadable")),
+                             End(28, "hud_unreadable", "hud_unreadable", between_s=_UNREAD)),
     "no_picture": Script("no picture comes any more", _pictures(lambda state: None),
-                         End(28, "hud_unreadable", "hud_unreadable")),
+                         End(28, "hud_unreadable", "hud_unreadable", between_s=_UNREAD)),
     "watch_dead": Script("the watch over the game's picture ends", lambda farm: farm.at(EVENT_S, lambda: farm.huds[0].stop()),
-                         End(29, "watch_dead", "watch_dead")),
+                         End(29, "watch_dead", "watch_dead", between_s=(EVENT_S, EVENT_S + 4))),
     "link_down": Script("the board does not answer any more",
                         lambda farm: farm.at(EVENT_S, lambda: farm.link.fail_next.extend([InputError.LINK_LOST] * 9)),
                         End(1, "link_down")),
