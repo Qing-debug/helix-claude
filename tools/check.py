@@ -130,10 +130,13 @@ ALONE: tuple[str, ...] = (
 )
 
 # No test may relaunch Helix as administrator (a real Windows prompt on Hong's screen; H82)
-_ENV = {"HELIX_NO_ELEVATE": "1"}
+# and no pytest option left in the shell (-k, --deselect) may shrink the suite: the collecting process would shrink with it
+_ENV = {"HELIX_NO_ELEVATE": "1", "PYTEST_ADDOPTS": ""}
 # The model tests otherwise start one thread per core in every group
 _THREADS_ENV = {"OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "OMP_WAIT_POLICY": "PASSIVE"}
 _COUNTS = ("passed", "failed", "error", "skipped", "xfailed", "xpassed")
+TEST_LIMIT_S = 300  # a test that takes longer has hung: its process prints where every thread stands and ends
+_TK_SKIP = "Tk cannot open a display"  # the Tk helpers skip with this when Tk fails for a moment: that test did not run
 _NO_TESTS = 5  # pytest's exit code when it had nothing to run: a group whose tests are all slow or all alone
 
 
@@ -153,7 +156,7 @@ def pytest_addoption(parser):
 class _Recorder:
     def __init__(self, part: str, out: Path) -> None:
         self.part, self.out = part, out
-        self.data: dict = {"collected": [], "alone": [], "stale": [], "ran": [], "counts": {}}
+        self.data: dict = {"collected": [], "alone": [], "stale": [], "ran": [], "skips": [], "counts": {}}
 
     def _alone(self, item) -> bool:
         return item.get_closest_marker("alone") is not None or is_alone(item.nodeid, ALONE)
@@ -169,8 +172,10 @@ class _Recorder:
         self.data["alone"] = [item.nodeid for item in session.items if self._alone(item)]
 
     def pytest_runtest_logreport(self, report):
-        if report.when == "setup":  # one per test that ran, a skipped test included
+        if report.when == "teardown":  # one per test that ran to its end, a skipped test included
             self.data["ran"].append(report.nodeid)
+        if report.skipped and isinstance(report.longrepr, tuple):  # not an xfail
+            self.data["skips"].append(report.longrepr[2])
 
     def pytest_sessionfinish(self, session):
         stats = session.config.pluginmanager.get_plugin("terminalreporter").stats
@@ -268,7 +273,8 @@ def _pytest_label(full: bool) -> str:
 
 
 def _pytest_cmd(full: bool) -> list[str]:
-    return [sys.executable, "-m", "pytest", *([] if full else ["-m", "not slow"]), "-q"]
+    return [sys.executable, "-m", "pytest", *([] if full else ["-m", "not slow"]), "-q",
+            "-o", f"faulthandler_timeout={TEST_LIMIT_S}", "-o", "faulthandler_exit_on_timeout=true"]
 
 
 @dataclass(eq=False)
@@ -326,7 +332,9 @@ class PytestPart(Job):
         return now
 
     def ok(self) -> bool:
-        return bool(self.data) and self.code in (0, _NO_TESTS)
+        if not self.data or self.code not in (0, _NO_TESTS):
+            return False
+        return not (self.data["counts"]["failed"] or self.data["counts"]["error"])  # whatever the exit code says
 
 
 def _wait(until: Sequence[Job], jobs: Sequence[Job] = ()) -> None:
@@ -364,6 +372,9 @@ def _report_pytest(label: str, seconds: float, collector: PytestPart, parts: Seq
     problems = []
     if collector.ok():
         problems = count_problems(collector.data["collected"], [i for p in parts for i in p.data.get("ran", [])])
+    skips = Counter(reason for p in parts for reason in p.data.get("skips", []))
+    if any(_TK_SKIP in reason for reason in skips):
+        problems.append("tests that could not open a Tk window did not run (SKIPPED lines below); run the check again")
     bad = [p for p in (collector, *parts) if not p.ok()]
     ok = not problems and not bad
     times = ", ".join(f"{p.label} {p.seconds:.0f} s" for p in parts)
@@ -373,6 +384,8 @@ def _report_pytest(label: str, seconds: float, collector: PytestPart, parts: Seq
               flush=True)
     for problem in problems:
         print(problem, flush=True)
+    for reason, number in skips.items():
+        print(f"SKIPPED  {number}  {reason}", flush=True)
     for entry in collector.data.get("stale", []):
         print(f"WARNING: ALONE in tools/check.py names {entry}, which is no test any more; mark the test that replaced "
               "it with @pytest.mark.alone.", flush=True)

@@ -139,7 +139,8 @@ def test_a_green_run_adds_up_the_groups_and_the_alone_part(tiny):  # the second 
         ["PASS", 'pytest -m "not slow"']]
     assert "3 passed, 1 skipped (group1" in lines[3] and "alone" in lines[3]
     # none of the real suite's ALONE tests is in the tiny one: each is named, and that alone fails nothing
-    assert sum(line.startswith("WARNING: ALONE ") for line in lines) == len(check.ALONE) == len(lines) - 5
+    assert sum(line.startswith("WARNING: ALONE ") for line in lines) == len(check.ALONE) == len(lines) - 6
+    assert lines[4] == "SKIPPED  1  Skipped: unconditional skip"
     assert lines[-1].startswith("ALL PASS  (fast, total ")
 
 
@@ -171,6 +172,21 @@ def test_a_group_that_dies_fails_the_check_and_names_the_tests_that_did_not_run(
     assert code == 1, out
     assert "---- group2: exit 0: " in out
     assert "1 tests did not run (2 collected, 1 ran):\n  tests/test_b.py::test_dies" in out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("bad, says", [
+    ("import pytest\ndef test_x(): pytest.exit('bye', returncode=0)\n", "1 tests did not run"),
+    ("import atexit, os\ndef test_x():\n    atexit.register(os._exit, 0)\n    assert 0\n", "---- group2: exit 0: "),
+    ("import pytest\ndef test_x(): pytest.skip('Tk cannot open a display here: init.tcl')\n", "could not open a Tk window"),
+    ("import time\ndef test_x(): time.sleep(20)\n", "Timeout (0:00:03)!"),
+    ("def test_x(): assert 0\n", "1 failed, 1 passed"),  # with a -k in the shell that leaves test_x out
+])
+def test_no_green_run_when_a_test_did_not_finish_or_its_failure_is_hidden(tiny, monkeypatch, bad, says):
+    monkeypatch.setattr(check, "TEST_LIMIT_S", 3)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_ok")
+    code, out = tiny({"test_a.py": OK, "test_b.py": bad})
+    assert code == 1 and says in out, out
 
 
 @pytest.mark.slow
