@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from returns.result import Success
-from rune_fakes import FakeFrames, FakePanelDetector, attempt_result
+from rune_fakes import FakeFarm, FakeFrames, FakePanelDetector, attempt_result
 from test_trip import IN, OUT, POLL_NS, READ_1, RUNE, O, Rig, S, _ff2, _icon, _ledge, make, run, sighting, trip_map
 
 import src.rune_solver.trip as trip_module
@@ -191,7 +191,8 @@ def test_a_key_the_board_refused_is_not_called_not_reached(rg, monkeypatch):
 
 def test_no_key_goes_into_an_open_panel_in_any_visit(rg, monkeypatch):
     """150 made-up visits: rounds that leave the panel open, she is pushed away, the rune goes, a stop comes. No walk
-    begins while the panel is open, and none is open when the farm goes on. No round begins after the time limit."""
+    and no pause of the farm, which presses potion keys, begins while the panel is open, and none is open when the farm
+    goes on. No round begins after the time limit."""
     rng = random.Random(5)
     (lx, ly), _ = _ledge()
     rune, near, away = _icon((lx, ly)), (lx - 7, ly), (lx - 25, ly + 10)
@@ -201,7 +202,7 @@ def test_no_key_goes_into_an_open_panel_in_any_visit(rg, monkeypatch):
     seen: dict[O, int] = {}
     waited = 0
     for _ in range(150):
-        rig = make(rg, monkeypatch, [rng.choice([near, near, away]) for _ in range(8)] + [near],
+        rig = make(rg, monkeypatch, [rng.choice([near, near, away, "no dot"]) for _ in range(8)] + [near],
                    [rng.choice(entries) for _ in range(6)], rune_pos=rune, legs=(LegOutcome.TIMED_OUT,), leg_moves=1,
                    log=lambda line: None)
         clock, closes = rig.clock, [0]
@@ -224,6 +225,13 @@ def test_no_key_goes_into_an_open_panel_in_any_visit(rg, monkeypatch):
         monkeypatch.setattr(rig.trip, "_frames", FakeFrames([np.zeros((4, 4, 3), np.uint8)], clock=clock))
         monkeypatch.setattr(rig.trip, "_a", Panel())
         rig.walker.on_call = rig.layer.on_call = closed
+
+        def pause(name: str, k: int) -> None:
+            if name == "idle":
+                closed()
+                clock.sleep(rng.choice([0.0, 0.0, 0.0, 0.3]))
+
+        rig.trip.set_hooks(FakeFarm(on_call=pause).hooks)
         if rng.random() < 0.4:
             clock.alarm_ns = S + round(rng.uniform(0.0, 30.0) * S)
         if rng.random() < 0.4:

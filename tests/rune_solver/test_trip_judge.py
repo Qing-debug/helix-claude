@@ -296,7 +296,9 @@ def test_a_bad_minimap_before_the_step_ends_the_run(rg, monkeypatch):
 
 def test_a_short_bad_minimap_after_a_long_panel_ends_nothing(rg, monkeypatch):
     """No position was read for more than 10 s while the panel was open: that is not a minimap that was bad for so long."""
+    farm = FakeFarm()
     rig, world = world_rig(rg, monkeypatch, right=False, closes_s=11)
+    rig.trip.set_hooks(farm.hooks)
 
     def key(name, args):
         world.key(name, args)
@@ -306,6 +308,7 @@ def test_a_short_bad_minimap_after_a_long_panel_ends_nothing(rg, monkeypatch):
     rig.layer.on_call = key
     assert round_1(rig, world).outcome is O.FAILED
     assert key_times(rig, "walk")[0] >= world.frozen[1]
+    assert [call for call in farm.calls if call[0] == "idle"] == [("idle", True)]  # no pause until she has looked
 
 
 def test_a_short_bad_minimap_after_a_long_leg_ends_nothing(rg, monkeypatch):

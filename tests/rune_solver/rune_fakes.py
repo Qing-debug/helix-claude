@@ -15,6 +15,7 @@ U6b (the judging from beside the rune) added `RuneWorld`; later tasks add their 
 import bisect
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 import numpy as np
 from returns.result import Failure, Success
@@ -379,7 +380,7 @@ class FakeWatch:
     """A stand-in for `RuneWatch` with `latest`, `sightings` and `absent_looks`, on the `FakeClock`'s time: `script`
     holds `(t_ns, RuneSighting)` pairs in time order. `latest()` returns the sighting of the last pair due at the
     clock's `now` (`t_ns <= now`, read without moving the clock), None before the first; `sightings()` the first due
-    entry of each rune number, oldest first; `absent_looks` is the constructor's value. `add(t_ns, sighting)` appends a
+    entry of each rune number, with the `last_seen_ns` of its last due one, oldest first; `absent_looks` is the constructor's value. `add(t_ns, sighting)` appends a
     pair no earlier than the last one, e.g. from a callback. `looks` counts the `latest` calls. `start` and `stop` count
     their calls in `starts` and `stops` and append `"watch.start"` / `"watch.stop"` to `events` when it is a list (a
     rig's event log); `stop` then raises `stop_raises` when it is set."""
@@ -424,10 +425,10 @@ class FakeWatch:
         return due[-1] if due else None
 
     def sightings(self):
-        first: dict = {}
+        entries: dict = {}
         for sighting in self._due():
-            first.setdefault(sighting.rune, sighting)
-        return tuple(first.values())
+            entries[sighting.rune] = replace(entries.get(sighting.rune, sighting), last_seen_ns=sighting.last_seen_ns)
+        return tuple(entries.values())
 
 
 SENT_KEYS = ("UP", "DOWN", "LEFT", "RIGHT")

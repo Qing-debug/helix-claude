@@ -65,6 +65,10 @@ DES-B5a 2.5, point 2 (U6a): a round can end with the rune panel open (its arrows
 refused, an answer just typed), and Left and Right are walking keys and panel answers. `_Trip.panel` says so, and
 `_wait_panel_closed` waits until it is closed: in the next round before anything walks, pauses or presses, and in
 `_finish` before the walk back and the rotation's next leg.
+DES-B5b 2.4 (V3): a farm drinks its potions also while a trip only waits (`_idle_in_wait`, the farm's `idle(False)`): in
+the retry wait while no panel is known to be open, before the approach's reads of step 3, and after every bad read of
+the approach's reader. Never from the interact key to the end of the look, and never in the wait for a closed panel: a
+potion key there would go into the panel. `RuneTrip.walk_to` (2.5) is the walk to stop 1 after a solved rune.
 DES-B5a 2.5 (U6b): standing on the rune she hides its icon, so an answer is judged from beside it (`RuneTrip._judge`):
 the window after the arrow keys, the wait until the panel is closed, a step clear of the icon (`_step_clear`), a look at
 its place (`_look`, `solve.judge_look`). With a `save_dir` the pictures it went by are saved as an outcome case (`_save`),
@@ -102,7 +106,7 @@ from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rune_book import RuneBook, RuneEntry
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import FrameSource
-from src.rune_solver.saved_frames import save_frames, save_outcome_case
+from src.rune_solver.saved_frames import save_frames, save_outcome_case, save_panel
 from src.rune_solver.solve import AttemptResult, Judged, Look, attempt, judge_look, rune_here, wait_outcome
 from src.rune_solver.spawn import RuneLocator
 from src.rune_solver.spinning import SpinSolver
@@ -162,6 +166,11 @@ def _walking_to(rune_pos: tuple[int, int]) -> str:
 def _stepping_clear(rune_pos: tuple[int, int]) -> str:
     """The place in a bad-picture end line for the reads around the step away from the rune."""
     return f"was stepping away from the rune at {_xy(rune_pos)} on the minimap"
+
+
+def _walking_to_stop(pos: tuple[int, int]) -> str:
+    """The place in a bad-picture end line for the read before the walk to stop 1."""
+    return f"was walking to stop 1 at {_xy(pos)} on the minimap"
 
 
 def _off_the_rope(held: tuple[int, int]) -> str:
@@ -292,11 +301,16 @@ def _leg_end(record: LegRecord, r: _Run, stop_s: float) -> ApproachResult | None
     return r.end(AttemptOutcome.UNREACHED, f"{where} timed out", lost=lost, lost_source=source)
 
 
+def _do_nothing() -> None:
+    """`Approach`'s `idle` default: no farm."""
+
+
 class Approach:
     """Walks the character to within reach of a rune (C15). Every wait is `clock.sleep(poll_s)`: there is no frame
     waiter (R9; C20 passes none). `log` takes the approach's console lines: only its minimap problem lines, the end
     line of a bad stretch (H152) and the rope hold's start notice (H150, H151); `RuneTrip` hands it its own `log`,
-    which C20 sets to the session's (RUNE235-U22R1-D1 = A).
+    which C20 sets to the session's (RUNE235-U22R1-D1 = A). `idle` is the farm's pause in a wait (DES-B5b 2.4): it may
+    drink or hold for seconds, never move her; no read from before it is used after it.
 
     One bad-picture count (`BadStretch`) lives through the approach, so its reads stop only after
     bad_minimap_stop_s of bad pictures in a row. It counts from the last good read or the start of the wait:
@@ -307,7 +321,7 @@ class Approach:
     def __init__(self, walker: TripWalker, layer: InputLayer, positions: PositionSource,
                  clock: Clock, stop: threading.Event, params: RuneParams = RuneParams(),
                  use_stimulus: bool = True, ropes: RopeZones = RopeZones.EMPTY,
-                 log: Callable[[str], None] = _print_error) -> None:
+                 log: Callable[[str], None] = _print_error, idle: Callable[[], None] = _do_nothing) -> None:
         self._walker = walker  # the trip's own walker, which holds the trip graph (H157, C18b rule 5)
         self._layer = layer
         self._positions = positions
@@ -317,6 +331,7 @@ class Approach:
         self._use_stimulus = use_stimulus
         self._ropes = ropes  # the map's zones, the walker's own (RUNE222-U03-D3 = C')
         self._log = log
+        self._idle = idle
         self._last_pos: tuple[int, int] | None = None  # the last successful read, whoever read it (`_read_position`)
         self._bad = BadStretch(params.bad_minimap_stop_s)  # the approach's bad stretch (H152)
 
@@ -328,6 +343,15 @@ class Approach:
     def restart_wait(self) -> None:
         """A new wait starts now: the bad stretch counts from here (H152; BADPIC235 PLANR C1)."""
         self._bad.restart(self._clock.now_ns())
+
+    def _idle_and_read(self, where: str) -> tuple[tuple[int, int], int] | _Stop:
+        """Step 3 of `run`: the farm's pause, then `_read`. A pause that took longer than `poll_s` starts a new wait: a
+        hold of seconds is no time with bad pictures. A shorter one did nothing, so the count goes on."""
+        start_ns = self._clock.now_ns()
+        self._idle()
+        if self._clock.now_ns() - start_ns > self._rg.params.poll_s * _NS_PER_S:
+            self.restart_wait()
+        return self._read(where)
 
     def run(self, rune_pos: tuple[int, int], lap: int, leg: int, reach: float | None = None) -> ApproachResult:
         """C15 steps 1-6 on the trip graph (H157, C18b rules 3 and 5). `rune_pos` is the rune the walker's trip
@@ -365,7 +389,7 @@ class Approach:
                 record = self._walker.walk_leg(lap, leg, None, node)
                 self.restart_wait()  # the walker's reads are its own: the approach's wait starts again
                 if record.outcome is LegOutcome.TIMED_OUT:  # rule 3c: one step-3 read, then the route check
-                    read = self._read(where)
+                    read = self._idle_and_read(where)
                     if isinstance(read, _Stop):  # STOPPED, or BAD_MINIMAP with its end line (H152)
                         return r.end(read.outcome, read.detail)
                     r.char_pos = read[0]
@@ -377,7 +401,7 @@ class Approach:
                     return ended
                 walk_needed = False
             # Step 3.
-            read = self._read(where)
+            read = self._idle_and_read(where)
             if isinstance(read, _Stop):
                 return r.end(read.outcome, read.detail)
             pos, t = read
@@ -563,12 +587,13 @@ class Approach:
         self._log(text)
         return _Stop(AttemptOutcome.BAD_MINIMAP, text)
 
-    def _read(self, where: str) -> tuple[tuple[int, int], int] | _Stop:
+    def _read(self, where: str, idle: bool = True) -> tuple[tuple[int, int], int] | _Stop:
         """C15 step 3: `positions.read()` every poll_s until a Success, the stop event checked before each poll; each
         read goes to the bad stretch. Returns the read and the clock time right after it; `_Stop` STOPPED; or
         `_Stop` BAD_MINIMAP once the picture has been bad for bad_minimap_stop_s in a row, with the end line, whose
         place is `where` (H152, which replaced the 2 s give-up: a bad picture is never a lost character, Hong, QB98,
-        H44)."""
+        H44). After each bad read the farm has its pause, whose time counts as bad like the rest, or the 10 s would never
+        be over; `idle` False: none, for the reads between the interact key and the end of the look."""
         clock = self._clock
         poll_s = self._rg.params.poll_s
         while True:
@@ -581,6 +606,8 @@ class Approach:
                 return read.unwrap(), t
             if self._bad.bad(t, read.failure() == STALE):
                 return self._bad_stop(where)
+            if idle:
+                self._idle()
             clock.sleep(poll_s)
 
     def _hold(self, held: tuple[int, int], t0: int, r: _Run, where: str) -> bool | _Stop:
@@ -804,6 +831,12 @@ class RuneTrip:
         """The farm's wishes for every later round (DES-B5a 2.1), set before the first one; None: as without a farm."""
         self._hooks = hooks
 
+    def _idle_in_wait(self) -> None:
+        """The farm's pause while the trip only waits (DES-B5b 2.4): potions and holds, no movement. Nothing without a
+        farm or once a stop has come. Not to be called while `trip.panel` is set."""
+        if self._hooks is not None and not self._stop.is_set():
+            self._hooks.idle(False)
+
     def see(self, sighting: RuneSighting) -> RuneEntry:
         """The book's entry of the rune `sighting` shows (`RuneBook.see`). Says once per watch number when that number is
         a rune known before: every line and record of a trip has the watch's number, a farm's view the rune's first."""
@@ -882,6 +915,37 @@ class RuneTrip:
                     took_s = (self._clock.now_ns() - trip.visit_start_ns) / _NS_PER_S
                     self._log(_visit_line(trip, outcome, took_s))
         return TripResult(trip.rune, trip.n, outcome, trip.end_pos, lost, trip.tries)
+
+    def walk_to(self, pos: tuple[int, int], lap: int, leg: int) -> AttemptOutcome | None:
+        """Take her to stop 1, the map node at `pos`, for the farm's wait there after a solved rune (DES-B5b 2.5). None:
+        she is there. `UNREACHED`: she is not, and the farm goes on without the wait; also when the map has no route from
+        where she stands, which ends nothing here, unlike a rune without one (H157). An outcome of `ENDS_THE_RUN`: that.
+        Two walks at most, because the farm's skills on the way can use up the first one's 20 s. Only after a visit
+        that ended `SOLVED`: that one has waited until no rune panel is open, and here nothing waits for one."""
+        def no_way(text: str) -> AttemptOutcome:
+            self._log(f"cannot walk to stop 1 from here: {text}; farming on")
+            return AttemptOutcome.UNREACHED
+
+        made = self._build(pos)
+        if isinstance(made, str):
+            return no_way(f"trip graph: {made}")
+        walker, approach = made
+        approach.restart_wait()
+        read = approach._read(_walking_to_stop(pos))
+        if isinstance(read, _Stop):
+            return read.outcome
+        no_route = walker.no_route(read[0])
+        if no_route is not None:
+            return no_way(no_route)
+        for _ in range(self._params.approach_legs):
+            record = walker.walk_leg(lap, leg, None, walker.tg.node)
+            ended = _leg_end(record, _Run(pos), approach._bad.stop_s)
+            if ended is None:
+                return None
+            if ended.lost or ended.outcome is not AttemptOutcome.UNREACHED:  # only a walk that moved her and ran out
+                #   of time is worth a second one; a lost character is for the rotation's next leg
+                return ended.outcome
+        return AttemptOutcome.UNREACHED
 
     def _round(self, trip: _Trip, lap: int, leg: int) -> RoundResult:
         """One whole round of the trip, C18's steps 2 to 6 (DES-B5a 1.3): from the stop and gone checks to its one
@@ -1080,7 +1144,7 @@ class RuneTrip:
         walker = TripWalker(made.unwrap(), self._trip_map, self._layer, self._positions, self._clock, self._stop,
                             log=self._log, ropes=self._ropes)
         approach = Approach(walker, self._layer, self._positions, self._clock, self._stop, self._params,
-                            self._use_stimulus, self._ropes, self._log)
+                            self._use_stimulus, self._ropes, self._log, self._idle_in_wait)
         return walker, approach
 
     def _back_onto_the_map(self, trip: _Trip, lap: int, leg: int) -> None:
@@ -1164,7 +1228,7 @@ class RuneTrip:
         target_x = 0
         approach.restart_wait()  # a new wait: the attempt and the panel wait read no position
         while True:
-            read = approach._read(where)
+            read = approach._read(where, idle=False)
             trip.end_pos = approach._last_pos
             if isinstance(read, _Stop):
                 return read.outcome, read.detail
@@ -1306,7 +1370,9 @@ class RuneTrip:
     def _retry_wait(self, trip: _Trip, prev_end_ns: int, wait_s: float) -> RoundResult | None:
         """C18 step 1 (DC5): wait until `prev_end_ns + wait_s` in slices of min(poll_s, the time left), each
         with `clock.sleep`. Before each slice a stop, then a gone rune, ends the trip with a record whose start_ns
-        and end_ns are that moment, nothing read or pressed, told as a round's end. None when the wait is over."""
+        and end_ns are that moment, nothing read or pressed, told as a round's end. None when the wait is over. In
+        each slice the farm has its pause (DES-B5b 2.4), but not while the rune panel may be open (`trip.panel`); it can
+        take seconds, so the time left is worked out after it, and the wait can end later than it had to."""
         poll_s = self._trip_map.rg.params.poll_s
         until_ns = prev_end_ns + round(wait_s * _NS_PER_S)
         while True:
@@ -1316,10 +1382,13 @@ class RuneTrip:
             if self._sighting(trip.rune) is None:
                 return self._end(trip, now_ns, now_ns, None, AttemptOutcome.RUNE_GONE,
                                  "rune gone during the retry wait")
-            left_ns = until_ns - now_ns
-            if left_ns <= 0:
+            if now_ns >= until_ns:
                 return None
-            self._clock.sleep(min(poll_s, left_ns / _NS_PER_S))
+            if trip.panel is None:
+                self._idle_in_wait()
+            left_ns = until_ns - self._clock.now_ns()
+            if left_ns > 0 and not self._stop.is_set():
+                self._clock.sleep(min(poll_s, left_ns / _NS_PER_S))
 
     def _sighting(self, rune: int) -> RuneSighting | None:
         """The watch's sighting of `rune`, or None when the rune is gone (R9): `latest()` is None, has another rune
@@ -1333,8 +1402,9 @@ class RuneTrip:
     def _save(self, trip: _Trip, res: AttemptResult, judged: Judged | None) -> tuple[str | None, tuple[str, ...]]:
         """C18 step 5, only with a `save_dir`: into `<save_dir>/rune<rune:03d>_trip<trip_no:02d>_attempt<n:03d>/` (the
         trip number keeps a second trip of the rune, whose attempts count from 1 again, out of the first one's folders:
-        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and
-        its outcome case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
+        RUNE246-U23aR-D1 = A) go cycle `trip.n`'s picture of the panel, as `panel.png` and `panel.json`, when the attempt
+        read one (`save_panel`), its burst, as `burst/`, when the attempt took one (BGR, `save_frames`), and its outcome
+        case, as `outcome/`, when the answer was judged (`save_outcome_case`). Returns the record's
         `burst_dir` (None when no burst was saved) and a "save: ..." text for each save that failed; the record is still
         written and the trip goes on."""
         if self._save_dir is None:
@@ -1342,6 +1412,10 @@ class RuneTrip:
         folder = self._save_dir / f"rune{trip.rune:03d}_trip{trip.trip_no:02d}_attempt{trip.n:03d}"
         burst_dir: str | None = None
         texts: list[str] = []
+        if res.panel_picture is not None and res.panel_xyxy is not None and res.t_picture_ns is not None:
+            panel = save_panel(folder, res.panel_picture, res.panel_xyxy, res.t_picture_ns, res.read or (), res.pressed)
+            if not is_successful(panel):
+                texts.append(f"save: {panel.failure()}")
         if res.burst:
             saved = save_frames(folder / "burst", res.burst, rgb=False)
             if is_successful(saved):

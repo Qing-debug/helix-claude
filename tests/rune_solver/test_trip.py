@@ -19,6 +19,7 @@ key to the board.
 """
 
 import functools
+import json
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from returns.pipeline import is_successful
@@ -1245,6 +1247,28 @@ def test_saves_the_burst_and_the_outcome_case(rg, monkeypatch, tmp_path):
     assert sorted(p.name for p in save_dir.iterdir()) == ["rune003_trip01_attempt001", "rune003_trip01_attempt002"]
     assert all(sorted(p.name for p in (save_dir / name).iterdir()) == ["burst", "outcome"]
                for name in ("rune003_trip01_attempt001", "rune003_trip01_attempt002"))
+
+
+def test_panel_picture_is_cut_and_saved_without_a_burst(rg, monkeypatch, tmp_path):
+    """Without it a round with four still arrows, or one that typed nothing, leaves no picture of its arrows. A folder that
+    cannot be written costs the picture, not the trip."""
+    cut = np.full((120, 280, 3), 7, np.uint8)
+    read = attempt_result(O.BAD_READ, read=("UP", "LEFT", "DOWN"), panel_xyxy=PANEL_XYXY, panel_picture=cut, t_picture_ns=6 * S)
+    save_dir, a_file = tmp_path / "runes", tmp_path / "a file"
+    a_file.write_text("")
+    for place in (save_dir, a_file):
+        rig = make(rg, monkeypatch, [IN], [read, saving(O.SOLVED, panel_picture=cut, t_picture_ns=8 * S, burst=())],
+                   save_dir=place)
+        _, records = run(rig)
+        assert [rec.outcome for rec in records] == [O.BAD_READ, O.SOLVED]
+        assert [rec.detail.count("save: ") for rec in records] == ([0, 0] if place == save_dir else [1, 2])
+    folders = [save_dir / f"rune003_trip01_attempt00{n}" for n in (1, 2)]
+    assert [sorted(p.name for p in folder.iterdir()) for folder in folders] == [
+        ["panel.json", "panel.png"], ["outcome", "panel.json", "panel.png"]]
+    assert np.array_equal(cv2.imread(str(folders[0] / "panel.png")), cut)
+    assert [json.loads((folder / "panel.json").read_text(encoding="utf-8")) for folder in folders] == [
+        {"panel_xyxy": list(PANEL_XYXY), "t_ns": 6 * S, "read": ["UP", "LEFT", "DOWN"], "pressed": None},
+        {"panel_xyxy": list(PANEL_XYXY), "t_ns": 8 * S, "read": list(SENT_KEYS), "pressed": list(SENT_KEYS)}]
 
 
 def test_the_outcome_case_records_the_outcome_settings_the_trip_ran_with(rg, monkeypatch, tmp_path):
