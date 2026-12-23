@@ -67,6 +67,23 @@ def test_list_keeps_its_place_when_scrolled_up(shown):
     assert made.text.dlineinfo("end-1c")  # it follows the end
     _fill(made, log, 10)
     assert made.text.dlineinfo("end-1c")
+    made.place(width=300, height=100)  # made smaller while it shows the end: it keeps following
+    made.update_idletasks()
+    _fill(made, log, 1)
+    assert made.text.dlineinfo("end-1c")
+    made.place(width=300, height=150)
+    made.update_idletasks()
+    log.clear()
+    _fill(made, log, 70)
+    made.text.yview("30.0")
+    made.update_idletasks()
+    made.place(width=300, height=100)  # scrolled up, then made smaller: it stays where it was
+    made.update_idletasks()
+    assert made.text.get("@0,0 linestart", "@0,0 lineend") == "14:03:22  message 29"
+    made.place(width=300, height=150)
+    made.update_idletasks()
+    log.clear()
+    _fill(made, log, 70)
     made.text.yview("30.0")
     top = made.text.get("@0,0 linestart", "@0,0 lineend")
     _fill(made, log, 50)  # the oldest 20 go meanwhile

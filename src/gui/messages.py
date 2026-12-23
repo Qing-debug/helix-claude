@@ -55,12 +55,14 @@ class MessageList(tk.Frame):
         self._shown: deque[int] = deque()  # the lines of each message in the text, oldest first
         self.clear_button = tk.Button(self, text="Clear", command=self.clear)
         self.clear_button.pack(side=tk.BOTTOM, anchor="e")
-        scrollbar = tk.Scrollbar(self)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self._scrollbar = tk.Scrollbar(self)
+        self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self._at_end = True  # whether the end was in view the last time the view moved
         # never state="disabled": such a Text drops our own inserts without a word
-        self.text = tk.Text(self, height=height, wrap="word", yscrollcommand=scrollbar.set)
+        self.text = tk.Text(self, height=height, wrap="word", yscrollcommand=self._scrolled)
         self.text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.text.yview)
+        self._scrollbar.config(command=self.text.yview)
+        self.text.bind("<Configure>", self._resized)
         self.text.bind("<Key>", _only_copy)
         self.text.bind("<<PasteSelection>>", lambda event: "break")  # the middle mouse button pastes too
 
@@ -82,6 +84,16 @@ class MessageList(tk.Frame):
     def clear(self) -> None:
         self._log.clear()
         self.refresh()
+
+    def _scrolled(self, first: float | str, last: float | str) -> None:  # Tk hands over text
+        self._scrollbar.set(first, last)
+        self._at_end = float(last) >= 1.0
+
+    def _resized(self, event: tk.Event) -> None:
+        """A change of size leaves the top line where it was, so a smaller list would lose the end and stop following.
+        Tk runs this before it reports the new view to `_scrolled`, so `_at_end` still speaks of the old one."""
+        if self._at_end:
+            self.text.see("end")
 
 
 def _only_copy(event: tk.Event) -> str | None:
