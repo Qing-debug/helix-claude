@@ -136,6 +136,7 @@ class FarmSettings:
     unattended: bool             # nobody is at the PC (design 4.6, point 2)
     looked_at: float | None      # `time.time()` of the starting agent's look at both monitors; needed when unattended
     count_party: bool = True     # a party member on the map counts as another player (H124)
+    focus: Literal["auto", "manual"] | None = None  # None = the profile's
 
 
 @dataclass(frozen=True)
@@ -318,6 +319,7 @@ class FarmExtras:
             "solve_runes": cfg.rune is not None,
             "after_rune_wait_s": self._policy.after_rune_wait_s,
             "unattended": cfg.settings.unattended,
+            "focus": cfg.profile.focus,  # as it counts in this run; "profile" above is the file as read
             "watched": not cfg.settings.unattended,  # somebody said that a person sits there and looks on
             "measurement": cfg.measurement,
             "kit": kit,

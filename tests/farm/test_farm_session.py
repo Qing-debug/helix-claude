@@ -210,6 +210,9 @@ def test_no_countdown_when_helix_brings_the_game_to_the_front(tmp_path: Path, re
     files = recorded(Files(tmp_path, focus="auto"))
     files.set(countdown_s=5.0)
     assert files.given()["settings"].countdown_s == 0.0
+    files.set(focus="manual")  # the settings go before the profile
+    given = files.given()
+    assert given["settings"].countdown_s == 5.0 and given["extras"]._cfg.profile.focus == "manual"
 
 
 # --- the command
@@ -234,7 +237,7 @@ def test_the_command_starts_an_unattended_run_and_gives_its_code(files: Files, s
     looked_at = time.time()
     assert command.main(_argv(files, "--looked-at", repr(looked_at), "--minutes", "3")) == 24
     [(settings, kwargs)] = started
-    assert settings.unattended and settings.looked_at == looked_at and settings.farm_file == files.farm_file
+    assert settings.focus is None and settings.unattended and settings.looked_at == looked_at and settings.farm_file == files.farm_file
     assert (settings.minutes, settings.laps) == (3.0, None) and settings.out.parent == command.RUNS
     assert kwargs["capture_running"] is False and kwargs["sigint"] is True
 
@@ -246,11 +249,17 @@ def test_a_crash_is_7(files: Files, started, monkeypatch, capsys):
     monkeypatch.setattr(command, "make_farm_session", lambda *args, **kwargs: Success(SimpleNamespace(run=crash)))
     assert command.main(_argv(files, "--looked-at", "1")) == 7 and "wiring" in capsys.readouterr().err
 
+    def broken(*args: Any, **kwargs: Any) -> Any:  # before there is a session: an import inside, for example
+        raise ImportError("no solver")
+    monkeypatch.setattr(command, "make_farm_session", broken)
+    assert command.main(_argv(files, "--looked-at", "1")) == 7 and "no solver" in capsys.readouterr().err
 
-def test_only_the_switch_makes_it_a_watched_run(files: Files, started):
+
+def test_only_the_switch_makes_it_a_watched_run(files: Files, started, capsys):
     assert command.main(_argv(files, "--watched")) == 24
     [(settings, _)] = started
     assert not settings.unattended and settings.looked_at is None
+    assert settings.focus == "manual" and "click the game" in capsys.readouterr().out  # no Alt+Tab, whatever the profile says
 
 
 @pytest.mark.parametrize("more", [

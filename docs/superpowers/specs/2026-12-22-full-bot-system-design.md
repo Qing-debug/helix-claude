@@ -1185,7 +1185,8 @@ class FarmSettings:
     laps: int | None; minutes: float | None; countdown_s: float; seed: int | None
     unattended: bool                                            # which start counts as unattended: §4.6, point 2
     looked_at: float | None                                     # time.time() of the agent's look at both monitors; needed when unattended
-    count_party: bool = True                                    # last field; handed to Watcher like RunSettings.count_party (H124, B7 2)
+    count_party: bool = True                                    # handed to Watcher like RunSettings.count_party (H124, B7 2)
+    focus: Literal["auto", "manual"] | None = None              # last field; None = the profile's; `--watched` gives "manual"
 @dataclass(frozen=True)
 class MeasureParts:                                             # what a measurement tool gets instead of the rotation
     run: RunParts                                               # layer, positions, clock, map, log (src/route/session.py)

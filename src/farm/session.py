@@ -5,6 +5,7 @@ It reads the files, builds the objects and binds the stop. It starts nothing, wr
 is `RunSession.run()`. Everybody outside `src.farm` takes the types of a farm run from here.
 """
 
+import dataclasses
 import secrets
 import threading
 from collections.abc import Callable
@@ -55,6 +56,8 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     if not is_successful(loaded):
         return Failure(loaded.failure())
     profile = loaded.unwrap()
+    if settings.focus is not None:
+        profile = dataclasses.replace(profile, focus=settings.focus)
     data = CLASS_TABLE[profile.class_key]
     moves = moves_for(data, profile.level, profile.move_numbers)
     if not is_successful(moves):
