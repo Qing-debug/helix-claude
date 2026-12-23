@@ -191,7 +191,8 @@ def test_picture_of_another_size_raises(shown, cut):
         OverlayFinder().look(wp.game_cut(shown[cut], 0), anchored=True)
 
 
-def test_expect_is_only_kept(shown):
+def test_title_overlay_is_never_the_rune_panel(shown):
+    """Also not when it lies in the panel's area and stood there at the call."""
     finder = OverlayFinder()
     finder.expect("rune_panel", SHOWN_BOX, 10 * S)
     assert [[o.kind for o in s] for s in looks(finder, [shown, shown])] == [[], ["unknown"]]
@@ -646,12 +647,78 @@ def test_finder_that_starts_under_a_window_over_the_minimap():
     assert cause_after(seen, box_of(MIDDLE), opens) <= 1.2
 
 
-def test_window_under_a_mask_does_not_count():
-    """The gauges alone are too narrow for a window; masked blocks are left out of the evidence."""
+@pytest.mark.parametrize("at", [(60, 603), (980, 618), (1166, 0), (40, 350), (0, 0)],
+                         ids=["chat", "quickslots", "buffs", "gauges", "minimap"])
+def test_window_over_each_mask_and_over_the_minimap(at):
+    """The camera has moved before: the memory of what lies under a mask has not moved with the world."""
+    opens = 8
+    cameras = wp.route(("stand", 2), ("right", 4), ("stand", 10))
+    seen = windows_seen(OverlayFinder(wp.LAYOUT_MASKS), film(cameras, wp.solid_window(*SMALL, "light"), at, opens=opens))
+    assert seen[:opens] == [[]] * opens
+    assert cause_after(seen, box_of(SMALL, at), opens) <= 1.2
+
+
+def test_what_changes_under_a_mask_alone_is_no_window():
+    """All gauges change at once: as large as a window, but nothing of it lies outside the mask."""
     x1, y1, x2, y2 = wp.GAUGES
     window = wp.solid_window(x2 - x1, y2 - y1, "light")
     seen = windows_seen(OverlayFinder(wp.LAYOUT_MASKS), film(wp.route(("stand", 8)), window, (x1, y1), opens=3))
     assert seen == [[]] * 8
+
+
+# --- the rune panel (2.8) ---------------------------------------------------------------------------------------------
+
+ARROWS = (483, 204, 883, 298)                 # the box of the panel model
+PANEL_AT, PANEL = (391, 118), wp.solid_window(585, 170, "dark")        # the drawn panel, in the area round it
+
+
+def kinds_seen(pictures, call_at, until_s=12.0, seconds=None, box=ARROWS):
+    """The kinds listed in each picture; the call comes just before picture number `call_at`. `seconds` gives the stamps."""
+    finder, out = OverlayFinder(wp.LAYOUT_MASKS), []
+    for n, game in enumerate(pictures):
+        t_ns = n * wp.PERIOD_NS if seconds is None else round(seconds[n] * S)
+        if n == call_at:
+            finder.expect("rune_panel", box, t_ns + round(until_s * S))
+        out.append([o.kind for o in finder.look(wp.game_cut(game, t_ns), anchored=True).overlays])
+    return out
+
+
+@pytest.mark.parametrize("at, opens, kind", [
+    (PANEL_AT, 4, "rune_panel"),              # it stood there when the solver called
+    (PANEL_AT, 9, "unknown"),                 # opened 0.8 s after the call
+    ((700, 118), 4, "unknown"),               # reaches out of the area
+])
+def test_expect_in_area_and_too_late(at, opens, kind):
+    seen = kinds_seen(film(wp.route(("stand", 14)), PANEL, at, opens=opens), call_at=5)
+    assert seen[opens + 1:] == [[kind]] * (13 - opens)
+
+
+def test_panel_is_unknown_with_its_old_age_when_the_time_is_over():
+    seen = kinds_seen(film(wp.route(("stand", 12)), PANEL, PANEL_AT, opens=3), call_at=4, until_s=1.0)
+    assert seen[4:] == [["rune_panel"]] * 6 + [["unknown"]] * 2
+
+
+@pytest.mark.parametrize("before_the_hole, kind", [(0, "rune_panel"), (2, "rune_panel"), (4, "unknown")])
+def test_panel_first_seen_after_a_burst(before_the_hole, kind):
+    """The call, `before_the_hole` pictures more, then no picture for 1.2 s: the panel is first seen after that."""
+    call_at = 4
+    opens = call_at + 1 + before_the_hole
+    seconds = [0.2 * n if n < opens else 0.2 * n + 1.0 for n in range(opens + 5)]
+    seen = kinds_seen(film(wp.route(("stand", opens + 5)), PANEL, PANEL_AT, opens=opens), call_at, seconds=seconds)
+    assert seen[opens + 1:] == [[kind]] * 4
+
+
+def test_panel_listed_again_after_5_s_is_the_panel():
+    """Something moves behind it for 5 s, so it falls off the list; when it comes back it is young."""
+    calm, behind = 6, 25
+    pictures = list(film(wp.route(("stand", calm + behind + 6)), PANEL, PANEL_AT, opens=3))
+    x, y = PANEL_AT
+    for n in range(calm, calm + behind):
+        moving = wp.noise(PANEL.shape[1], PANEL.shape[0], n)
+        pictures[n][y:y + PANEL.shape[0], x:x + PANEL.shape[1]] = (0.4 * PANEL + 0.6 * moving).astype(np.uint8)
+    seen = kinds_seen(pictures, call_at=4)
+    assert seen[calm + 5:calm + behind] == [[]] * (behind - 5)
+    assert seen[-3:] == [["rune_panel"]] * 3
 
 
 @pytest.mark.slow

@@ -27,7 +27,11 @@ Files: `types.py` (values shared with the capture), `layout.py`, `glyphs.py`, `b
 
 The search starts again once, at the first picture with an active title bar (`_start_again`): what lay over the game before the click is gone, and the game it gives free would be a window. None counts as "not in front yet", because a program over the title bar gives None. Never do it a second time: a listed window would be forgotten.
 
-`expect` is only stored so far: the rune panel is an unknown window like any other and ends the run when it is listed (piece 2 of B1b-U2b). Masked blocks are left out, not weak as spec 2.6 wants them: a window that lies mostly over a mask is missed (piece 2 too).
+A block under a mask (chat, quickslots, buff icons, gauges) is weak, not blind (spec 2.6): it is evidence for a window, but a region needs `OUTSIDE_MASKS` evidence blocks outside all masks. The HUD does not move with the world, so in `_Search` the memory under a mask is neither moved nor forgotten (`_memory_moved`, `_forget`), rule 2 (`_fixed`) leaves it out, and it counts in no share of the camera (`free`, `free_count`, `_scroll`, `_window_boxes`). Keep it so: what the free blocks say is then the same as without the masks' evidence.
+
+`expect` (spec 2.8): the first picture after the call takes it up, and until `until_ns` an unnamed overlay that lies in the panel's area is `rune_panel`, which holds no key and ends no run, when it was first seen at most 0.3 s after the call, or in the first picture after a hole that belongs to the call (a rune burst), or when the picture of the call already shows it (`_is_panel`). Everything else stays `unknown`, the Lie Detector's title always. An overlay that has counted as the panel stays it while it keeps its `first_seen_ns`. `_Call` holds its own copies (picture, difference to the memory), because `_search` and `_ring` can go back or start again. After `until_ns` a panel that is still listed is `unknown` with its old age and ends the run. What a closing panel gives free can still be listed as a window of its own (B1b-U2a-4).
+
+`python -m src.screen.windows play <recording> --class-key kanna` lists the overlays of a recording with their lives and the shares of `title_active`; without the class key its gauges are not masked. The pictures go through `HudWatch`, about 50 ms each.
 
 The title (LIE DETECTOR, `assets/hud/lie_detector_title.png`, cut from a third-party screenshot; replace it when Hong's client shows a real one):
 
