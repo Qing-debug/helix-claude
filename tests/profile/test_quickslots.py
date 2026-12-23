@@ -136,6 +136,15 @@ def test_flat_picture_gives_none_not_nan(icons, colour):
     assert all(np.isfinite(read.score) and np.isfinite(read.margin) and -1 <= read.score <= 1 for read in reads)
 
 
+@pytest.mark.parametrize(("found", "score"),
+                         [([np.nan, np.inf, 50.0, 0.3], 0.3), ([-np.inf, np.nan], -1.0), ([0.2, 1.0005], 1.0)])
+def test_a_score_that_cannot_be_is_not_taken(monkeypatch, icons, found, score):
+    """A match with a mask divides by zero on a patch of one colour: nan, inf or, by rounding, a number far above 1."""
+    monkeypatch.setattr(quickslots.cv2, "matchTemplate", lambda *args, **kwargs: np.array([found], np.float32))
+    reads = read_quickslots(np.zeros((80, 560, 3), np.uint8), {"one": icons["summon_oni"]})
+    assert [read.score for read in reads] == [pytest.approx(score)] * 32 and max(read.score for read in reads) <= 1
+
+
 def test_two_equal_icons_give_none(bar, icons):
     reads = read_quickslots(bar, {"one": icons["summon_oni"], "two": icons["summon_oni"]})
     at_w = next(read for read in reads if read.key == Key.W)
