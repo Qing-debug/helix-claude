@@ -165,6 +165,69 @@ def test_should_not_block_other_vks(vk):
     assert should_block(vk, False) is False
 
 
+def test_should_block_takes_the_set_of_keys_to_swallow():
+    assert should_block(0x41, True, frozenset({0x41})) is True
+    assert should_block(0x41, False, frozenset({0x41})) is False
+    assert should_block(VK_E, True, frozenset({0x41})) is False  # the given set replaces the seven, it does not add
+    assert should_block(VK_E, True, frozenset()) is False        # an empty set swallows nothing
+
+
+class OneKeyHook:
+    """user32 for `_hook_thread` without a hook: SetWindowsHookExW hands over the callback, GetMessageW calls it once
+    per vk (a key down) as Windows would, then ends the message loop. `passed` are the keys handed on to Windows."""
+
+    def __init__(self, vks):
+        self.vks = list(vks)
+        self.passed = []
+        self.returned = {}
+        self._proc = None
+        self._vk = None
+
+    def PeekMessageW(self, *args):
+        return 0
+
+    def SetWindowsHookExW(self, kind, proc, module, thread):
+        self._proc = proc
+        return 1
+
+    def GetMessageW(self, *args):
+        for self._vk in self.vks:
+            kb = listener_mod.KBDLLHOOKSTRUCT(self._vk, 0, 0, 0, 0)
+            self.returned[self._vk] = self._proc(listener_mod.HC_ACTION, 0, ctypes.addressof(kb))
+        return 0
+
+    def CallNextHookEx(self, *args):
+        self.passed.append(self._vk)
+        return 0
+
+    def UnhookWindowsHookEx(self, hook):
+        return 1
+
+
+@pytest.mark.parametrize("kwargs, swallowed", [
+    ({}, {VK_E}),                                             # the default: the bot's seven, not A
+    ({"block_vks": frozenset({VK_E, 0x41})}, {VK_E, 0x41}),
+    ({"block_vks": frozenset()}, set()),
+    ({"block": False, "block_vks": frozenset({VK_E, 0x41})}, set()),
+])
+def test_the_hook_swallows_exactly_the_given_keys_and_records_all(tmp_path, monkeypatch, kwargs, swallowed):
+    fake = OneKeyHook([VK_E, 0x41])
+    monkeypatch.setattr(listener_mod, "_user32", fake)
+    lst = Listener(out_dir=tmp_path, foreground=FakeForeground(0, True), **kwargs)
+    lst._hook_thread()
+    assert {vk for vk, r in fake.returned.items() if r == 1} == swallowed
+    assert fake.passed == [vk for vk in (VK_E, 0x41) if vk not in swallowed]
+    assert [lst._queue.get_nowait().vk for _ in range(2)] == [VK_E, 0x41]  # swallowed or not, both are recorded
+
+
+def test_start_hands_the_blocked_keys_to_the_listener(tmp_path, monkeypatch):
+    monkeypatch.setattr(Listener, "_start", lambda self: None)
+    monkeypatch.setattr(listener_mod.sys, "setswitchinterval", lambda s: None)
+    assert listener_mod.start(tmp_path).block_vks == listener_mod.BOT_VKS
+    lst = listener_mod.start(tmp_path, block_vks=frozenset({0x41}))
+    assert lst.block_vks == {0x41} and lst.block is True
+
+
 # ---- foreground functions with faked Win32 calls (A-PF I5) ----------------------
 
 class FakeForeground:
