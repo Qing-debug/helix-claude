@@ -139,7 +139,7 @@ def _files(place: Path) -> list[Path]:
 def proofs_done(state_dir: Path = STATE_DIR) -> Result[None, str]:
     """Success: all five parts have passed on this PC, with this code where they rest on it. The Failure names each other
     part and its command."""
-    doubts = {part: doubt for part in _PROOFS if (doubt := _doubt(part, state_dir)) is not None}
+    doubts: dict[Part, str] = {part: doubt for part in _PROOFS if (doubt := _doubt(part, state_dir)) is not None}
     if not doubts:
         return Success(None)
     parts = "; ".join(f"{_PROOFS[part].words}{doubt}: python -m src.farm.measure.focus_check {_PROOFS[part].command}"
