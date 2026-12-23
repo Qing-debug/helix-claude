@@ -41,6 +41,7 @@ from test_walk_cli import (
 from src.classes.classes import Kanna
 from src.input import input_layer, link
 from src.input.link import BleLink
+from src.input.protocol import MoveKeys
 from src.route import runtime, session
 from src.route.harness import record_minimap
 from src.route.harness.record_minimap import INDEX_NAME
@@ -1591,6 +1592,25 @@ class FakeExtras:
         self._called("stop_keys")
         return dict(self.stop_extra)
 
+    # The farm run's seven members, as the rune run has them: each changes nothing, so none is logged.
+    between_moves = None
+    next_rotation = None
+
+    def move_keys(self) -> MoveKeys:
+        return MoveKeys()
+
+    def ready(self):
+        return Success(None)
+
+    def body(self) -> Callable[[], None] | None:
+        return None
+
+    def stop_report(self, trigger_source: str | None) -> session.StopReport | None:
+        return None
+
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
+        pass
+
 
 @pytest.fixture
 def extras(env) -> FakeExtras:
@@ -1664,7 +1684,7 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
         "cleanup:after_keys", "cleanup:after_logs",  # asked while the cleanup builds its list
         "release_all", "step:after_keys", "stop_keys", "step:after_logs", "link.close", "stop.close"]
     assert cleaned == [["release_all", "extras.after_keys", "record", "stop.json", "step_log", "leg_log",
-                        "extras.after_logs", "link.close", "stop.close"]]
+                        "extras.after_logs", "link.close", "extras.ended", "stop.close"]]
     assert at == {"prepare": ["make_positions"],
                   "open": (["make_positions", "start_capture", "wait_first_frame"], True),
                   "stop_keys": False}  # called in the stop.json step, before the file is written

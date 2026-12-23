@@ -111,6 +111,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.input.link import BleLink
+from src.input.protocol import MoveKeys
 from src.route import runtime, session
 from src.route.character import CharacterLocator
 from src.route.walker import BetweenLegs, Clock, PositionSource, RealClock, RunSummary
@@ -118,12 +119,13 @@ from src.rune_solver import attempt_log, spawn, spinning
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.hooks import RuneHooks as RuneHooks  # re-exported: the farm takes it from here (DES-B5a S1)
+from src.rune_solver.policy import RuneView as RuneView, VisitLimit as VisitLimit  # re-exported for the farm too
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import CameraFrameSource, FrameSource, HookSlot, PrintingRuneSink, TripLog
 from src.rune_solver.spawn import RUNE_ICON, RUNE_MASK, RuneLocator
 from src.rune_solver.spinning import SpinSolver, shipped_solver
-from src.rune_solver.trip import RuneTrip
+from src.rune_solver.trip import RuneTrip, TripResult
 from src.rune_solver.trip_graph import TripMap
 from src.rune_solver.watch import RuneWatch
 
@@ -234,6 +236,9 @@ def _warm_up(panel: PanelDetector, arrow: ArrowDetector, now_s: Callable[[], flo
 
 
 # ---- the run's extras (R11) -------------------------------------------------------------------------------------------
+
+_NOT_BUILT = "rune visits are built in B5b V4"
+
 
 class RuneRunExtras:
     """`session.RunExtras` for this CLI (R11); the module docstring gives the order the session calls it in.
@@ -431,6 +436,49 @@ class RuneRunExtras:
             return [("watch.stop", watch.stop)] if watch is not None and self._watch_started else []
         rune_log = self._rune_log
         return [("rune_log", rune_log.close)] if rune_log is not None else []
+
+    # The farm run's seven members of `session.RunExtras` (DES-B2b 2.1). This run farms nothing: each changes nothing.
+    between_moves = None
+    next_rotation = None
+
+    def move_keys(self) -> MoveKeys:
+        return MoveKeys()
+
+    def ready(self) -> Result[None, session.StopReport]:
+        return Success(None)
+
+    def body(self) -> Callable[[], None] | None:
+        return None
+
+    def stop_report(self, trigger_source: str | None) -> session.StopReport | None:
+        return None
+
+    def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
+        pass
+
+    # What a farm run calls (DES-B2b, F1). Stubs until B5b's V4 fills them in; the supervised rune run calls none of them.
+    def farm_hooks(self, hooks: RuneHooks) -> None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def use_running_capture(self) -> None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def view(self) -> RuneView:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def visit(self, ev: BetweenLegs, limit: VisitLimit) -> TripResult:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None:
+        raise NotImplementedError(_NOT_BUILT)
+
+    def watch_fault(self) -> str | None:
+        raise NotImplementedError(_NOT_BUILT)
+
+
+def farm_rune_extras(trips: Path, params: RuneParams = RuneParams()) -> RuneRunExtras:
+    """The rune part of a farm run, whose bursts go under `trips`. A stub until B5b's V4."""
+    raise NotImplementedError(_NOT_BUILT)
 
 
 # ---- main -------------------------------------------------------------------------------------------------------------

@@ -122,9 +122,9 @@ release_all and the `cleanup("after_logs")` steps right after the leg log, and `
 (`on_stop failed: extras: ...`, `cleanup failed: extras: ...`) and the run goes on, so the walker is still stopped
 and the cleanup still runs. `src/route` imports nothing from `src.rune_solver`: the seam's types are `src.route`'s.
 
-The farm run (DES-B2b 2.1; `src/route` imports nothing from `src.farm` either). Its extras have seven members more
-(`FarmMembers`), and `RunSession` two keywords, both off by default. Extras without the seven, and no extras, get
-`_NoFarm`, which changes nothing.
+The farm run (DES-B2b 2.1; `src/route` imports nothing from `src.farm` either). The last seven members of `RunExtras`
+are for it, and two keywords of `RunSession`, both off by default. A rune run's seven change nothing; without extras
+`_NoFarm` has them, which changes nothing either.
 - `ready()` runs after the countdown and before `may_walk`, when nothing has asked for a stop: a `StopReport` as its
   `Failure` ends the run with that code and reason. A stop that came meanwhile wins over the refusal: the check may
   have failed because of it.
@@ -144,7 +144,6 @@ The farm run (DES-B2b 2.1; `src/route` imports nothing from `src.farm` either). 
 
 import contextlib
 import hashlib
-import inspect
 import io
 import json
 import logging
@@ -161,7 +160,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol
 
 import cv2
 import numpy as np
@@ -401,10 +400,7 @@ class RunExtras(Protocol):
         after the leg log. A raise is logged and adds no steps. Also called on extras that were never prepared."""
         ...
 
-
-class FarmMembers(Protocol):
-    """The seven members a farm run's extras have beside `RunExtras` (DES-B2b 2.1), all called on `run()`'s thread. They
-    move into `RunExtras` as soon as `RuneRunExtras` has them too (F1, piece 2)."""
+    # The farm run's seven members (DES-B2b 2.1); a rune run's change nothing, and a plain walk has `_NoFarm`'s.
 
     def move_keys(self) -> MoveKeys:
         """The keys of this class's moves; asked when the `InputLayer` is built."""
@@ -444,7 +440,7 @@ class FarmMembers(Protocol):
 
 
 class _NoFarm:
-    """The seven members of a run that is no farm run: each changes nothing."""
+    """`RunExtras`' last seven members for a run without extras: each changes nothing."""
 
     between_moves = None
     next_rotation = None
@@ -463,22 +459,6 @@ class _NoFarm:
 
     def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
         pass
-
-
-_FARM_MEMBERS = ("move_keys", "between_moves", "next_rotation", "ready", "body", "stop_report", "ended")
-
-
-def _farm_members(extras: RunExtras | None) -> FarmMembers:
-    """`extras` itself when it has the seven members, `_NoFarm` when it has none. Some of them is a TypeError: a member
-    left out by mistake (`ready`, `stop_report`) would otherwise be skipped without a word. Until F1's piece 2."""
-    missing = object()  # getattr_static: a property is looked up, not asked
-    lacks = [name for name in _FARM_MEMBERS if inspect.getattr_static(extras, name, missing) is missing]
-    if len(lacks) == len(_FARM_MEMBERS):
-        return _NoFarm()
-    if lacks:
-        has = ", ".join(name for name in _FARM_MEMBERS if name not in lacks)
-        raise TypeError(f"{type(extras).__name__} has {has} but not {', '.join(lacks)}")
-    return cast("FarmMembers", extras)
 
 
 class _FirstRelease:
@@ -839,7 +819,7 @@ class RunSession:
         self._sigint = sigint
         self._log = log  # every line the run prints, with its error flag (route tab H71, RDO110-D3 A)
         self._extras = extras  # Feature C's seam (R11); None: run() is exactly the walk's
-        self._farm = _farm_members(extras)  # the farm run's seven members; `_NoFarm` in every other run
+        self._farm = _NoFarm() if extras is None else extras  # who has the farm run's seven members
         self._gate_sends = gate_sends      # no send once a stop has been asked for, and the first release after it kept
         self._use_stimulus = use_stimulus  # WalkerConfig's: False where time is not the real clock's (the simulator)
         self._report: StopReport | None = None  # the extras' report that ended the run
@@ -1439,7 +1419,7 @@ class RunSession:
             steps += self._extras_steps("after_logs")  # C20a step 10; none without extras
             if link is not None:
                 steps.append(("link.close", link.close))
-            if prepared and farm is extras:  # after link.close: no key can reach the game while it looks
+            if prepared and extras is not None:  # after link.close: no key can reach the game while it looks
                 def end_farm(sc: runtime.StopControl | None = stop) -> None:
                     if raised:
                         farm.ended(7, None, self._stop_stamp(sc)[1])

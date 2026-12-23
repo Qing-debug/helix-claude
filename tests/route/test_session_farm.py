@@ -1,4 +1,4 @@
-"""DES-B2b unit F1: what `RunSession` gives a farm run (the seven members of `FarmMembers`, `gate_sends`, `use_stimulus`,
+"""DES-B2b unit F1: what `RunSession` gives a farm run (the last seven members of `RunExtras`, `gate_sends`, `use_stimulus`,
 `_FirstRelease`, `StopReport`), over the seams and fakes of test_session.py."""
 import json
 import threading
@@ -400,7 +400,7 @@ def test_the_walk_gets_the_farms_keys_and_hooks(env, farm):
 
 @pytest.mark.parametrize("extras", [False, True])
 def test_defaults_leave_walk_and_rune_run_as_they_are(env, extras, monkeypatch):
-    """A plain walk, and extras without the seven members (the rune run until F1's second piece)."""
+    """A plain walk, and extras whose seven members change nothing (the rune run's): only `ended` is called too."""
     built: list = []
     real = session.InputLayer
     monkeypatch.setattr(session, "InputLayer", lambda *a, **k: (built.append(real(*a, **k)), built[-1])[1])
@@ -415,21 +415,10 @@ def test_defaults_leave_walk_and_rune_run_as_they_are(env, extras, monkeypatch):
     assert (built[0]._stopped, built[0]._keys) == (None, MoveKeys())
     config = walkers[0]._config
     assert (config.use_stimulus, config.between_moves, config.next_rotation) == (True, None, None)
-    assert END not in cleaned[0]
+    assert (END in cleaned[0]) == extras
     assert ("Focus the game window. Starting in 0 s. F12 stops.", False) in env.lines
     assert set(_stop_json(env)) - {"rune_trips"} == {"reason", "trigger_ns", "trigger_source"}
     assert _ended(env.events) == RunEvent("ended", "max_laps/", code=0)
-
-
-def test_extras_with_some_of_the_seven_are_refused(env):
-    """Left out by mistake, `ready` or `stop_report` would be skipped without a word."""
-    class Half(FakeExtras):
-        def ready(self):
-            return Success(None)
-
-    env.extras = Half(env.log)
-    with pytest.raises(TypeError, match="Half has ready but not move_keys, between_moves"):
-        env.build()
 
 
 @pytest.mark.parametrize(("countdown_s", "line"), [(0.0, "Bringing the game to the front. F12 stops."),
