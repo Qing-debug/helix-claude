@@ -70,6 +70,7 @@ from src.route.sim.world import MoveEffect, NoiseConfig, SimParams, SimTerrain, 
 from src.route.walker import WalkerConfig
 from src.rune_solver.arrows import Arrow, ArrowBox
 from src.rune_solver.attempt_log import ATTEMPT_KEYS, AttemptOutcome, MemoryRuneSink, RuneAttempt, attempt_to_json
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.saved_frames import load_frames, load_outcome_cases, save_outcome_case
 from src.rune_solver.trip import ApproachResult, RuneTrip, TripResult, ground_point, in_reach
@@ -241,9 +242,10 @@ def make(rg: RouteGraph, monkeypatch, reads, attempts=(), *, legs=(LegOutcome.RE
     return Rig(trip, clock, stop, positions, walker, layer, watch, sink, scripted, list(reads), built)
 
 
-def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = None) -> tuple[TripResult, list]:
+def run(rig: Rig, rune_pos: tuple[int, int] = RUNE_POS, *, lost: str | None = None,
+        limit: VisitLimit | None = None) -> tuple[TripResult, list]:
     """Runs the trip and checks what every trip keeps (`kept`) and that no path called `release_all`."""
-    result = rig.trip.run(sighting(pos=rune_pos), 1, 2)
+    result = rig.trip.run(sighting(pos=rune_pos), 1, 2, limit)
     records = list(rig.sink.attempts)
     kept(result, records, lost)
     assert rig.layer.released == 0
@@ -857,6 +859,21 @@ def test_a_second_trip_after_a_walk_with_no_attempt_drops_the_no_key_claim(rg, m
     assert rig.walker.route_checks == [OUT, OUT] and len(rig.walker.calls) == 1 and rig.attempts.attempts == []
 
 
+def test_a_new_watch_number_of_the_rune_drops_the_no_key_claim(rg, monkeypatch):
+    """The watch gave one rune the numbers 3, 4 and 5, and only number 4's trip pressed keys. The claim is about the rune,
+    so number 5's no-route line must not make it."""
+    logged: list[str] = []
+    rig = make(rg, monkeypatch, [IN, OUT], [O.SOLVED], no_route=["no path"], log=logged.append)
+    rig.trip.see(sighting())
+    ends = []
+    for number in (4, 5):
+        seen = replace(sighting(number), last_seen_ns=rig.clock.now + S)
+        rig.watch.add(rig.clock.now, seen)
+        ends.append(rig.trip.run(seen, 1, 3).outcome)
+    assert ends == [O.SOLVED, O.NO_ROUTE]
+    assert "the run stops here" in logged[-1] and "no key was pressed" not in logged[-1]
+
+
 T12_RUNE = (90, 56)  # with rune_dy_px 4 its ground point is (90, 63), 7 px below the icon's centre
 
 
@@ -1404,18 +1421,28 @@ def test_a_failed_answer_reaches_every_later_attempt_as_avoid(rg, monkeypatch):
     assert avoid == [frozenset(), one, one, one, one | {(READ_1, KEYS_2)}]
 
 
-def test_a_new_trip_starts_with_no_failed_answers(rg, monkeypatch):
-    """A new trip starts empty (C18's bullet): a second trip of the same rune, as C19's test 9 makes, gets an empty
-    `avoid` at its first attempt and then only its own failed answers."""
+@pytest.mark.parametrize("number, pos, seen_after, known, lines", [
+    (RUNE, RUNE_POS, False, {(READ_1, KEYS_1)}, []),
+    (RUNE, RUNE_POS, True, {(READ_1, KEYS_1), (READ_1, KEYS_2)}, []),  # so the answer judged SOLVED was wrong too
+    (4, (91, 59), True, {(READ_1, KEYS_1), (READ_1, KEYS_2)}, ["rune 4 is rune 3 again (same place)"]),
+    (4, (100, 59), True, set(), []),
+], ids=["same_rune", "same_rune_seen_after_solved", "same_place_new_number", "other_place"])
+def test_failed_answers_stay_with_the_rune(rg, monkeypatch, number, pos, seen_after, known, lines):
+    """DES-B5b 2.2: the answers that failed in one trip are avoided in every later trip of the same rune, also when the
+    watch gave it a new number, which is told once; a rune at another place starts with none."""
+    logged: list[str] = []
     rig = make(rg, monkeypatch, [IN], [tried(READ_1, KEYS_1, O.FAILED), tried(READ_1, KEYS_2, O.SOLVED),
-                                       tried(READ_3, KEYS_3, O.FAILED), tried(READ_1, KEYS_1, O.SOLVED)])
-    first, records = run(rig)
+                                       tried(READ_3, KEYS_3, O.FAILED)], log=logged.append)
+    first, _ = run(rig)
     assert first == TripResult(RUNE, 2, O.SOLVED, IN)
-    second = rig.trip.run(sighting(), 1, 3)
-    kept(second, list(rig.sink.attempts)[len(records):])
-    assert second == TripResult(RUNE, 2, O.SOLVED, IN)
+    seen = replace(sighting(number, pos), last_seen_ns=rig.clock.now + S if seen_after else S)
+    rig.watch.add(rig.clock.now, seen)
+    rig.positions.set([(pos[0], pos[1] + 1)])
+    for _ in range(2):
+        assert rig.trip.run(seen, 1, 3, VisitLimit(1, 60.0)).outcome is O.FAILED
     assert [call["avoid"] for call in rig.attempts.attempts] == [
-        frozenset(), frozenset({(READ_1, KEYS_1)}), frozenset(), frozenset({(READ_3, KEYS_3)})]
+        frozenset(), {(READ_1, KEYS_1)}, known, known | {(READ_3, KEYS_3)}]
+    assert [line for line in logged if "again" in line] == lines
 
 
 # ---- H154: arrows the board refused, or played in part, rule out no answer (DES-B5a 2.2) ----

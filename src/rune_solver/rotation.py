@@ -31,12 +31,8 @@ from typing import Protocol
 
 from src.route.walker import BetweenLegs
 from src.rune_solver.attempt_log import AttemptOutcome
-from src.rune_solver.trip import TripResult
+from src.rune_solver.trip import ENDS_THE_RUN, TripResult
 from src.rune_solver.watch import RuneSighting, RuneWatch
-
-# the trip outcomes that end the run: the rotation stops the walker (R10; BAD_MINIMAP H150, NO_ROUTE H157)
-_ENDS_THE_RUN = frozenset({AttemptOutcome.STOPPED, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
-                           AttemptOutcome.NO_ROUTE})
 
 
 class TripRunner(Protocol):
@@ -85,6 +81,6 @@ class RuneRotation:
         else:
             self._solved_seen.pop(rune, None)
         self._trips.append(result)
-        if result.outcome in _ENDS_THE_RUN:
+        if result.outcome in ENDS_THE_RUN:
             self._ended_by = result.outcome
             self._stop_walker()
