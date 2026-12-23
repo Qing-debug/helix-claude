@@ -141,7 +141,8 @@ def test_a_look_that_the_recording_cuts_off_is_not_judged(bench: Bench, length_s
 
 
 def test_a_start_refused_for_5_s_is_one_alarm(bench: Bench) -> None:
-    bench.add("long", states(20, (7, 13, NO_EXP)))
+    """The start checks use no picture of their first second, so 4.8 s are enough."""
+    bench.add("long", states(20, (7, 11.8, NO_EXP)))
     bench.add("short", states(20, (7, 10, NO_EXP)))
     alarms = bench.result()["alarms"]
     assert [(alarm["recording"], alarm["cause"], alarm["detail"]) for alarm in alarms] \
