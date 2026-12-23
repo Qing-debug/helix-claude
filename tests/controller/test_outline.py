@@ -16,6 +16,7 @@ from src.controller.map_format import WALK_LINK_PX, load_rows
 from src.controller.node import Node
 from src.controller.outline import OutlineNode, Reach, RowRule, complete, mark_gap
 from src.controller.rope_file import RopeMark, near_rope_end, read_ropes, rope_file_for
+from src.farm.plan import PORTAL_KEEP_X_PX
 from src.route.params import MovementParams
 from src.route.terrain import LinkKind, infer_terrain
 
@@ -101,6 +102,7 @@ def test_the_numbers_are_the_walkers():
         agent.edge_y_tolerance_level, params.slope_max_dy_px, params.slope_max_grade)
     assert outline.WAY_NEAR_X_PX == params.near_x_px
     assert outline.END_MARGIN_PX == params.arrive_px + 1
+    assert outline.PORTAL_PX == PORTAL_KEEP_X_PX
 
 
 # --- the two real maps ----------------------------------------------------------------------------------------------
@@ -550,6 +552,25 @@ def test_t9_no_way_at_a_portal():
     done = complete([*row("20L", "36R", y=40), *row(*WIDE, y=55)], (), KANNA, portals=[(28, 55)])
     assert [(n.kind, n.args[2]) for n in done.notes] == [("no_way", "up or down")]
     assert {y for _, y in added(done)} == {55}
+
+
+@pytest.mark.parametrize("upper, lower, portal", [
+    pytest.param(("10L", 28, "46R"), ("0L", "60R"), 20, id="an added point under his"),
+    pytest.param(("8L", "46R"), ("0L", 19, 37, "55R"), 28, id="his point under an added one"),
+])
+def test_no_added_point_starts_a_way_up_beside_a_portal(upper, lower, portal):
+    """O1-D2: the farm check refuses a map with such a way, and he could not move the point: it is not his."""
+    nodes = two_floors(upper, lower)
+    done = complete(nodes, (), KANNA, portals=[(portal, 55)])
+    links, walked = walker_terrain(nodes, done)
+    every = [n.pos for n in nodes] + added(done)
+    assert [every[a] for a, _, kind in links if kind == LinkKind.UP and abs(every[a][0] - portal) <= 10] == []
+    assert len(walked) == 2  # both floors can still be walked from end to end
+
+
+def test_a_floor_with_no_place_away_from_the_portal_gets_a_note():
+    done = complete(two_floors(("10L", 20, 30, 40, "50R"), ("0L", "60R")), (), KANNA, portals=[(30, 55)])
+    assert [(n.kind, n.args) for n in done.notes if n.kind == "hole"] == [("hole", ((0, 55), (60, 55)))]
 
 
 def test_t9_no_way_beside_a_rope():

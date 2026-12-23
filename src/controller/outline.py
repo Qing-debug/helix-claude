@@ -19,7 +19,7 @@ SPACING_PX = 18         # wanted distance of the points on a floor; WALK_LINK_PX
 WAY_EVERY_PX = 38       # each stretch of this length of an overlap gets a way [first value]
 WAY_NEAR_X_PX = 5       # two nodes this near in x are above each other (`MovementParams.near_x_px`)
 END_MARGIN_PX = 3       # a way stands this far inside both floors: `MovementParams.arrive_px` + 1
-PORTAL_PX = 10          # no way this near a portal on its lower floor, Up would enter it (H234) [first value]
+PORTAL_PX = 10          # no way up starts this near a portal, Up would enter it (H234) [first value]
 
 
 @dataclass(frozen=True)
@@ -337,8 +337,8 @@ class _Fill:
             if xs is None:
                 left, right = stretch.left, stretch.right
                 place = ((left[0] + right[0]) // 2, stretch.y((left[0] + right[0]) // 2))
-                text = (f"No points fit between {left} and {right} (a rope is too near, or the slope is too steep for single "
-                        "steps), so she can't walk across there.")
+                text = (f"No points fit between {left} and {right} (a rope or a portal is too near, or the slope is too "
+                        "steep for single steps), so she can't walk across there.")
                 self.notes.append(Note("hole", place, text, (left, right)))
                 continue
             for x in xs:
@@ -399,7 +399,8 @@ class _Fill:
     # --- where a point may stand ---
 
     def _free(self, seat: _Seat) -> bool:
-        return near_rope_end(seat.pos, self.ropes) is None and not self._joins(seat) and not self._breaks(seat)
+        return (near_rope_end(seat.pos, self.ropes) is None and not self._joins(seat) and not self._breaks(seat)
+                and not self._lifts_at_a_portal(seat))
 
     def _joins(self, seat: _Seat) -> bool:
         """F4: the walker would walk between this point and a node of another platform."""
@@ -438,6 +439,19 @@ class _Fill:
                 if goal is not None and goal != new.platform and self._way_from(seat, up, [*around, new]) != goal:
                     return True
         return False
+
+    def _lifts_at_a_portal(self, new: _Seat) -> bool:
+        """With this point an up move could start beside a portal: from the point itself, or from a node below it. The farm
+        check refuses the map for that (`farm/plan.py`), and an added point is not his to move. Any node above counts, also
+        one the walker would not take."""
+        for seat in self.seats:
+            low, high = (new.pos, seat.pos) if seat.pos[1] < new.pos[1] else (seat.pos, new.pos)
+            if abs(low[0] - high[0]) <= WAY_NEAR_X_PX and 0 < low[1] - high[1] <= self.reach.up_px and self._at_portal(low):
+                return True
+        return False
+
+    def _at_portal(self, pos: Pos) -> bool:
+        return any(abs(pos[0] - x) <= PORTAL_PX and abs(pos[1] - y) <= self.rule.slope_px for x, y in self.portals)
 
     # --- ways ---
 
@@ -594,7 +608,7 @@ class _Fill:
         for left, right in self.rows.open_pairs:
             if left[0] < x < right[0] and top < _height(left, right, x) < bottom:
                 return False
-        if any(abs(x - px) <= PORTAL_PX and abs(py - bottom) <= self.rule.slope_px for px, py in self.portals):
+        if self._at_portal(place.lower.pos):
             return False
         new = [seat for seat in (place.upper, place.lower) if not self._stands(seat)]
         if any(near_rope_end(seat.pos, self.ropes) is not None for seat in (place.upper, place.lower)):
