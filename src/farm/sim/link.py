@@ -52,13 +52,15 @@ class FarmLink(SimLink):
         keys = tuple(press.key for press in presses)
         self.sent.append((self._sent_ns, keys))
         if self._ended_ns is not None:
-            self.world.nothing(t_end)
-        elif self._sent_ns < self.farm.lock_until_ns:
+            return
+        if self._sent_ns < self.farm.lock_until_ns:
             self.lost += 1
-            self.world.nothing(t_end)
-        else:
-            self.farm.turn(keys)
-            super()._apply(presses, t_end)
+            return
+        self.farm.before(keys, t_end)
+        in_air = self.world.position_at(t_end) != self.world.pos
+        super()._apply(presses, t_end)
+        if in_air and self.world.effects[-1].kind == "none":
+            self.world.effects.pop()  # a key that moves her nowhere does not end her fall: `SimLink` would land her at once
 
     def release_all(self) -> Result[SendReport, InputError]:
         if self._ended_ns is None:

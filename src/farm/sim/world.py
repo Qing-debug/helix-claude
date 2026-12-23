@@ -60,6 +60,7 @@ class FarmWorld:
         self.exp = 0.0
         self.level = kit.level
         self.facing: Key = Key.RIGHT
+        self._at = sim.pos  # where the newest schedule found her, in the air too
         self.lock_until_ns = 0  # a schedule sent before it is lost (`FarmLink`)
         self.casts: list[SimCast] = []
 
@@ -92,8 +93,9 @@ class FarmWorld:
 
     # --- what the keys do, called by `FarmLink`
 
-    def turn(self, keys: tuple[Key, ...]) -> None:
-        """She faces the way of the last Left or Right of a schedule."""
+    def before(self, keys: tuple[Key, ...], t_end_ns: int) -> None:
+        """Every schedule that the game gets, before it moves her. She faces the way of its last Left or Right."""
+        self._at = self.sim.position_at(t_end_ns)
         for key in keys:
             if key in (Key.LEFT, Key.RIGHT):
                 self.facing = key
@@ -161,8 +163,8 @@ class FarmWorld:
                 for stop in plan.stops for i in range(stop.spawn_points)]
 
     def _in_box(self, reach: Reach) -> set[int]:
-        """The places in `_spawns` that a skill reaches from where she stands, the way she faces."""
-        x, y = self.sim.pos
+        """The places in `_spawns` that a skill reaches from where she is, the way she faces."""
+        x, y = self._at
         way = 1 if self.facing == Key.RIGHT else -1
         return {i for i, (spawn_x, spawn_y) in enumerate(self._spawns)
                 if -reach.behind_px <= (spawn_x - x) * way * self._scale <= reach.ahead_px

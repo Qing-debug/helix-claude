@@ -19,7 +19,7 @@ from src.farm.run_end import take_final_look
 from src.farm.safety import SafetyMonitor, StopCause, WatchRules
 from src.farm.sim.clock import FarmClock
 from src.farm.sim.link import FarmLink
-from src.farm.sim.watches import SimFocus, SimHud, SimHuman, SimPlayers, SyncStop
+from src.farm.sim.watches import READ_NS, SimFocus, SimHud, SimHuman, SimPlayers, SyncStop
 from src.farm.sim.world import FarmParams, FarmWorld
 from src.input.input_layer import InputLayer
 from src.input.link import InputError
@@ -161,6 +161,32 @@ def test_wrong_facing_kills_nothing(face, key, met):
     assert (world.casts[0].met, world.casts[0].kills) == (met, met)
 
 
+def test_an_attack_in_the_air_hits_where_she_is():
+    clock = FarmClock()
+    terrain = SimTerrain((200, 80), (SimPlatform("top", True, ((0, 16), (200, 16))),
+                                     SimPlatform("floor", False, ((0, 40), (200, 40)))))
+    sim = SimWorld(terrain, 20, 20, SimParams(), NoiseConfig.off(), np.random.default_rng(1), (50, 16))
+    stop = StopPlan(index=0, pos=(50, 40), attacks=1, face="right", place=(), spawn_points=4, move_attack=0.0)
+    world = FarmWorld(sim, clock, FarmPlan("made_up.csv", "", (200, 80), "made_up", (stop,), None, (), None), kit(STRIKE))
+    link = FarmLink(world, clock)
+    link.play(press(Key.DOWN, Key.ALT))  # the fall takes 0.65 s
+    link.play(press(Key.S))
+    assert world.casts[0].met == 0 and 16 < sim.position_at(clock.now_ns())[1] < 40  # and she goes on falling
+    clock.sleep(1)
+    link.play(press(Key.S))
+    assert world.casts[1].met == 4
+
+
+def test_another_player_counts_after_2_s():
+    clock, world, _ = farm()
+    began, seen = clock.now_ns(), []
+    SimPlayers(world, clock, on_event=lambda event: seen.append((event.kind, (event.t_ns - began) / S))).start()
+    world.other_player = True
+    clock.at(began + 5 * S, lambda: setattr(world, "other_player", False))
+    clock.sleep(10)
+    assert seen == [("joined", 2.5), ("left", 7.0)]
+
+
 def test_a_wasted_cast_does_nothing_and_says_why():
     clock, world, link = farm(params=FarmParams(mp_per_cast=0.3))
     link.play(press(Key.DOWN, Key.O))  # the fox is not out
@@ -227,18 +253,20 @@ def test_same_script_same_world():
 # --- the watches
 
 
-def test_wait_newer_advances_only_on_the_run_thread(tmp_path):
+def test_wait_newer_advances_only_on_the_run_thread():
     clock, world, link = farm()
     began = clock.now_ns()
     hud = SimHud(world, clock, on_state=lambda state: None, beat=lambda: None)
     hud.start()
     first = hud.wait_newer(0, 5.0)
-    assert first is not None and first.t_ns == clock.now_ns() == began + 200 * MS
-    assert hud.wait_newer(0, 5.0) is first and clock.now_ns() == first.t_ns  # it is there already: no wait
-    assert hud.wait_newer(first.t_ns, 0.05) is None and clock.now_ns() == first.t_ns + 50 * MS
+    assert first is not None and first.t_ns == began + 200 * MS
+    read_ns = clock.now_ns()
+    assert read_ns == first.t_ns + READ_NS  # reading takes time: it shows the past
+    assert hud.wait_newer(0, 5.0) is first and clock.now_ns() == read_ns  # it is there already: no wait
+    assert hud.wait_newer(first.t_ns, 0.05) is None and clock.now_ns() == read_ns + 50 * MS
 
     world.edit = lambda state: None  # no picture comes any more
-    assert hud.wait_newer(first.t_ns, 3.0) is None and clock.now_ns() == first.t_ns + 3_050 * MS
+    assert hud.wait_newer(first.t_ns, 3.0) is None and clock.now_ns() == read_ns + 3_050 * MS
 
 
 def test_recorder_thread_does_not_move_the_clock():
@@ -260,7 +288,7 @@ def test_the_final_look_ends_also_after_the_watch_was_stopped(tmp_path):
     clock.sleep(1)
     began = clock.now_ns()
     look = take_final_look(hud, tmp_path, now_ns=clock.now_ns)
-    assert look.clear and look.pictures >= 10
+    assert look.clear and look.pictures >= 9
     hud.stop()
     look = take_final_look(hud, tmp_path, now_ns=clock.now_ns)
     assert not look.clear and look.pictures == 0

@@ -8,6 +8,7 @@ the class `HudWatch` goes. What they see is `FarmWorld`; a script changes that, 
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -19,9 +20,10 @@ from src.farm.sim.link import FarmLink
 from src.farm.sim.world import FarmWorld
 from src.route import runtime
 from src.screen.types import Box, HudState
-from src.watch.presence import PresenceEvent
+from src.watch.presence import JOIN_S, LEAVE_S, PresenceEvent
 
 PICTURE_NS = 200_000_000  # between two pictures of the screen
+READ_NS = 60_000_000  # from a picture to its state: a look for windows takes 42 to 53 ms (B1b-U2a-2), the numbers the rest
 BEAT_NS = 500_000_000  # of the two other watches
 PASS_S = 1.0  # what `SimFocus` needs to find the game
 EXP_POINTS = 1_000_000  # of a level, every level
@@ -61,6 +63,11 @@ class SimHud:
             t_ns=self._clock.now_ns(), minimap_seen=True, hud_seen=True, game_box=_GAME_BOX,
             title_active=world.title_active, hp=world.hp, mp=world.mp, exp=world.exp, level=world.level,
             exp_points=round(world.exp * EXP_POINTS), dead=world.hp <= 0, overlays=(), summons={}))
+        self._clock.at(self._clock.now_ns() + READ_NS, partial(self._hand_over, state))
+
+    def _hand_over(self, state: HudState | None) -> None:
+        if self._ended:
+            return
         if state is not None:
             self._state = state
             self._on_state(state)
@@ -100,7 +107,8 @@ class SimHud:
 
 
 class SimPlayers:
-    """For `Watcher`, the watch for other players: `world.other_player` is seen at the next beat."""
+    """For `Watcher`, the watch for other players. As the real one it says so only when `world.other_player` has been seen
+    for 2 s: a start that does not wait for it must not look safe here."""
 
     def __init__(self, world: FarmWorld, clock: FarmClock, shared: object = None, *,
                  on_event: Callable[[PresenceEvent], None], on_error: Callable[[str, bool], None] | None = None,
@@ -109,6 +117,7 @@ class SimPlayers:
         self._clock = clock
         self._on_event, self._beat = on_event, beat
         self._present = False
+        self._changed_ns: int | None = None  # since when the dots say otherwise
 
     def start(self) -> None:
         self._clock.every(BEAT_NS, self._turn)
@@ -117,9 +126,14 @@ class SimPlayers:
         self._clock.cancel(self._turn)
 
     def _turn(self) -> None:
-        if self._world.other_player != self._present:
-            self._present = self._world.other_player
-            self._on_event(PresenceEvent("joined" if self._present else "left", self._clock.now_ns(), ()))
+        now_ns = self._clock.now_ns()
+        if self._world.other_player == self._present:
+            self._changed_ns = None
+        elif self._changed_ns is None:
+            self._changed_ns = now_ns
+        elif now_ns - self._changed_ns >= (LEAVE_S if self._present else JOIN_S) * 1e9:
+            self._present, self._changed_ns = not self._present, None
+            self._on_event(PresenceEvent("joined" if self._present else "left", now_ns, ()))
         if self._beat is not None:
             self._beat()
 
