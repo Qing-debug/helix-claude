@@ -375,8 +375,9 @@ def _not_measured(p: StartParts) -> str | None:
 
 
 def _may_scroll(plan: FarmPlan) -> str | None:
-    """H240, until the window finder follows a moving camera: None = the whole map fits into the picture, so the camera
-    stands still. The rule and its reason `camera_scrolls` go when H240 is lifted."""
+    """H240: None = the whole map fits into the picture, so the camera stands still. The rule and its reason
+    `camera_scrolls` stay until a picture from Hong's own client shows that the Lie Detector's title is found there, or
+    he accepts the gap (H249)."""
     scale = plan.game_px_per_minimap_px
     watched = "Start the run from the app with somebody who watches it"
     if scale is None:
