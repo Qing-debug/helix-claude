@@ -11,13 +11,13 @@ A run is ``data/probe/<run>/``; each probe writes a complete C5 run dir ``data/p
    ``arduino-cli board list --format json``), failing: BLOCKED (exit 3). Both come before any listener, link or
    run dir exists.
 2. Per probe, in order: open the writer, record the step-1 answer in `session.json`, start the listener in the
-   probe dir, the start wait (`soak.wait_for_click`: one bring-to-foreground try, then the operator clicks the sink;
+   probe dir (it swallows the probe's `block_vks`, the seven bot keys unless the probe says otherwise), the start wait (`soak.wait_for_click`: one bring-to-foreground try, then the operator clicks the sink;
    a timeout is BLOCKED), connect, then the probe's commands. Each command goes through `soak.run_command` (focus
    policy, `stimulus_ns`, the C5 row, a drain).
 3. A command that ends `FOCUS_LOST` or with a link loss (NOT_CONNECTED / LINK_LOST), a failed connect or
    listener, or Ctrl-C stops probe.py like the soak (PA-rev m15, A-H2-R-D2): `release_all()`,
    `session.json` written, link closed, listener stopped, non-zero exit; the probes after it are not run and are
-   named on stderr.
+   named on stderr. Only `link_loss_hold`, whose subject is a lost link, goes on after LINK_LOST.
 4. After a probe's files are closed its report runs on them; its lines go to stdout and ``report.txt``. A report
    may carry `[review]` items and a `stop` (e.g. a silent drop): a stop ends the run after that probe (exit 4).
 
@@ -48,13 +48,13 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 from scipy import stats
 
-from src.input.harness import analyze, listener, realism, soak
+from src.input.harness import analyze, faults, listener, realism, soak
 from src.input.harness.soak import (EXIT_ABORT, EXIT_INTERRUPTED, EXIT_OK, EXIT_REFUSED, FOCUS_RECHECKS,
                                     START_WAIT_S, Command, CommandOutcome, RunWriter)
 from src.input.actions import Plan
 from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import BleLink, InputError, SendReport, SessionInfo
-from src.input.protocol import MAX_STEPS, Key, Step, validate_schedule
+from src.input.protocol import MAX_STEPS, Key, Step, key_name, validate_schedule
 from src.input.timing import TimingModel, TimingType, truncated_cdf
 
 # Seams the tests monkeypatch (as soak.py); _clock is perf_counter_ns, the clock of every C5 file.
@@ -145,16 +145,18 @@ class ProbeContext:
         self.seq = 0
 
     def command(self, action: str, call: Callable[[int], Result[ActionRecord, InputError]],
-                intended_ms: float | None = None) -> CommandOutcome:
-        """`soak.run_command` with the next seq; FOCUS_LOST and a link loss raise `ProbeAbort` (H2's rules)."""
+                intended_ms: float | None = None, *, link_loss_ok: bool = False) -> CommandOutcome:
+        """`soak.run_command` with the next seq; FOCUS_LOST and a link loss raise `ProbeAbort` (H2's rules). With
+        `link_loss_ok` a LINK_LOST outcome is returned; NOT_CONNECTED, where nothing was sent, still raises."""
         seq = self.seq
         outcome = soak.run_command(self.writer, self.sink, seq, action, call, intended_ms)
         self.seq += 1
-        if outcome.focus_lost:
+        if outcome.result is None:  # focus_lost
             raise ProbeAbort(f"FOCUS_LOST in probe {self.name} at seq {seq}: the sink was not back after "
                              f"{FOCUS_RECHECKS} s")
-        if not is_successful(outcome.result) and outcome.result.failure() in soak.LINK_LOSS:
-            raise ProbeAbort(f"{outcome.result.failure()} in probe {self.name} at seq {seq}: the link was lost")
+        error = None if is_successful(outcome.result) else outcome.result.failure()
+        if error in soak.LINK_LOSS and not (link_loss_ok and error == InputError.LINK_LOST):
+            raise ProbeAbort(f"{error} in probe {self.name} at seq {seq}: the link was lost")
         return outcome
 
     def issue(self, cmd: Command) -> CommandOutcome:
@@ -169,6 +171,7 @@ class Probe:
     report: Callable[[Path], ProbeReport]  # runs on the closed probe dir
     model: Callable[[np.random.Generator], TimingModel] = TimingModel
     duration: str = ""  # expected duration for the run sheet (inferred)
+    block_vks: frozenset[int] = listener.BOT_VKS  # the keys the listener swallows while the probe runs
 
 
 def probe_streams(seed: int, name: str) -> tuple[np.random.Generator, np.random.Generator]:
@@ -459,12 +462,12 @@ def raw_plan(name: str, steps: Sequence[Step]) -> Plan:
     return Plan(name, tuple(steps), ())
 
 
-def play_raw(ctx: ProbeContext, plan: Plan) -> CommandOutcome:
+def play_raw(ctx: ProbeContext, plan: Plan, *, link_loss_ok: bool = False) -> CommandOutcome:
     """One raw plan as a command named after the plan, through `ctx.command` (focus policy, `stimulus_ns`, the C5
     row) and InputLayer's own play path: a REACTION draw and wait from the stimulus (>= 110 ms, so analyze's
     windows apply), `link.play`, and `release_all` after an uncertain failure (PA-adj1b-D1). `_act` is that path's
     entry; no public InputLayer call takes a Plan, and copying it is not allowed (A-PF-D3)."""
-    return ctx.command(plan.name, lambda s: ctx.layer._act(plan, s))
+    return ctx.command(plan.name, lambda s: ctx.layer._act(plan, s), link_loss_ok=link_loss_ok)
 
 
 # ---- probe M5: 3 s arrow holds (OS auto-repeat, the injected bit) ------------------------------------------
@@ -733,12 +736,13 @@ def release_ordering_commands(ctx: ProbeContext) -> None:
                       ctx.link.release_all)
 
 
-def _release_trials(run_dir: Path) -> list[tuple[analyze.Row, analyze.Row | None, list[analyze.Row]]]:
-    """(command row, its releases.jsonl row or None, the key events in its window) per command. Windows are
-    analyze's: from stimulus_ns + WINDOW_OFFSET_NS to the next command's."""
+def _release_trials(run_dir: Path, name: str = RELEASES_FILE
+                    ) -> list[tuple[analyze.Row, analyze.Row | None, list[analyze.Row]]]:
+    """(command row, its row in the probe's own log `name` or None, the key events in its window) per command.
+    Windows are analyze's: from stimulus_ns + WINDOW_OFFSET_NS to the next command's."""
     run = analyze.load_run(run_dir)
     rows = analyze.commands_of(run)
-    path = run_dir / RELEASES_FILE
+    path = run_dir / name
     rel = {r["seq"]: r for r in analyze.read_jsonl(path)} if path.exists() else {}
     qpcs = [e["qpc_ns"] for e in run.keys]
     out = []
@@ -858,6 +862,256 @@ def release_ordering_report(run_dir: Path) -> ProbeReport:
                                            "outcome (P4's abort rules)")
 
 
+# ---- probe keys: every key arrives as its Windows code (B4 2.7, O-B4-3) -------------------------------------
+
+KEYS_TAPS = tuple(key for key in Key for _ in range(2))  # the order of the taps: each key twice, in table order
+
+
+def keys_commands(ctx: ProbeContext) -> None:
+    """Taps every `Key` twice. The listener swallows the whole table meanwhile, so nothing reaches any window; the PC's
+    keyboard is off until the probe ends, Ctrl+C included."""
+    for key in KEYS_TAPS:
+        ctx.issue(Command("tap", (key,)))
+
+
+def _codes(events: Sequence[tuple[int, bool]]) -> str:
+    return ", ".join(f"0x{vk:02X} {'down' if down else 'up'}" for vk, down in events) or "nothing"
+
+
+def keys_report(run_dir: Path) -> ProbeReport:
+    """PASS when each tap gave exactly one down and one up of its `VK_BY_KEY` code and no other code came (the repeats
+    Windows adds to a held key are no transitions). A line per tap that did not: the key, the expected and the seen
+    codes."""
+    run = analyze.load_run(run_dir)
+    dm = analyze.match_delivery(run)
+    rows = {r["seq"]: r for r in analyze.commands_of(run)}
+    seen = {m.seq: [(e["vk"], e["down"]) for e in m.observed] for m in dm.commands}
+    lines, wrong, problems = [], [], []
+    for seq, key in enumerate(KEYS_TAPS):
+        vk = listener.VK_BY_KEY[key]
+        want, got = [(vk, True), (vk, False)], seen.get(seq, [])
+        error = rows[seq]["error"] if seq in rows else "NOT_SENT"
+        if got == want and error is None:
+            continue
+        wrong.append(key_name(key))
+        lines.append(f"{key_name(key)} (tap {seq % 2 + 1}): expected {_codes(want)}; seen {_codes(got)}"
+                     + (f"; the command ended {error}" if error is not None else ""))
+    if wrong:
+        problems.append(f"{len(wrong)} of {len(KEYS_TAPS)} taps wrong: {', '.join(dict.fromkeys(wrong))}")
+    if dm.outside:
+        problems.append("before the first tap: " + _codes([(e["vk"], e["down"]) for e in dm.outside]))
+    if not problems:
+        n = len(KEYS_TAPS)
+        return ProbeReport([f"keys probe: PASS ({n} of {n} taps gave one down and one up of their own code, no other "
+                            "code came)"])
+    reason = "; ".join(problems)
+    return ProbeReport(lines + [f"keys probe: FAIL ({reason})"], [f"keys probe: {reason}"])
+
+
+# ---- probe link_loss_hold: does Windows lift a key that is down when the board vanishes? (B4 2.7, O-B4-1) --------
+
+LINK_LOSS_FILE = "link_loss.jsonl"  # one row per try, next to the C5 files (analyze.py ignores it)
+HOLD_THREAD = "probe-reset"
+HOLD_KEYS = (Key.ALT, Key.RIGHT)
+# 6 s (one step's limit is 6.5535 s). Right goes up first, so that Alt is never tapped alone (Windows opens the menu).
+HOLD_STEPS = (Step(0, Key.ALT), Step(0, Key.ALT | Key.RIGHT), Step(60_000, Key.ALT), Step(0, Key(0)))
+HOLD_N = 5  # counted trials
+HOLD_REPEATS = 3  # tries that tested nothing and are repeated, in the whole probe
+HOLD_RESET_DELAY_S = 1.0  # both downs seen -> esptool starts
+HOLD_LIFT_WAIT_S = 5.0  # after LINK_LOST: how long Windows has to lift the keys before the repair
+HOLD_REPAIR_WAIT_S = 1.0  # after each repair, before the look whether it worked
+HOLD_POLL_S = 0.05
+
+
+def _hold_events(run_dir: Path, since_ns: int = 0) -> list[analyze.Row]:
+    """The transitions of the held keys so far in the running probe's keys.jsonl (the listener flushes it whenever its
+    queue is empty; a line it is in the middle of is left out)."""
+    vks = {listener.VK_BY_KEY[key] for key in HOLD_KEYS}
+    out = []
+    for line in (run_dir / listener.KEYS_FILE).read_text(encoding="utf-8").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if e["vk"] in vks and not e["repeat"] and e["qpc_ns"] >= since_ns:
+            out.append(e)
+    return out
+
+
+def _keys_down(events: Sequence[analyze.Row]) -> list[Key]:
+    """The held keys with a down and no up after it."""
+    left = _left_down(events)
+    return [key for key in HOLD_KEYS if listener.VK_BY_KEY[key] in left]
+
+
+def _key_names(keys: Sequence[Key]) -> str:
+    return ", ".join(key_name(key) for key in keys)
+
+
+def _hold_edges(events: Sequence[analyze.Row], key: Key) -> tuple[int | None, int | None]:
+    """(first down, first up after it) of a held key in one trial's events; the repeats Windows adds are neither."""
+    mine = [e for e in events if e["vk"] == listener.VK_BY_KEY[key] and not e["repeat"]]
+    down = next((e["qpc_ns"] for e in mine if e["down"]), None)
+    if down is None:
+        return None, None
+    return down, next((e["qpc_ns"] for e in mine if not e["down"] and e["qpc_ns"] >= down), None)
+
+
+def _hold_not_tested(row: analyze.Row, loss: analyze.Row, events: Sequence[analyze.Row]) -> str | None:
+    """Why a trial shows nothing about Windows, or None if it counts: the call ended LINK_LOST, esptool started and
+    printed its reset line, and both keys were down when it started."""
+    launch = loss["launch_ns"]
+    for key in HOLD_KEYS:
+        down, up = _hold_edges(events, key)
+        if down is None or (launch is not None and down >= launch):
+            return f"no down of {key_name(key)} before the reset"
+        if up is not None and launch is not None and up < launch:
+            return f"{key_name(key)} went up before the reset"
+    if row["error"] != str(InputError.LINK_LOST):
+        return f"the hold ended {row['error'] or 'OK'}, not LINK_LOST"
+    return "the board was not reset" if launch is None or loss["injected_ns"] is None else None
+
+
+def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
+    """The repair: `connect()` if there is no session, one `release_all()`, and one tap of each key that is down after
+    it. Key name -> what lifted it, "release_all" or "tap", else "none". The taps go past the focus check: a key that
+    is stuck types into whatever window is in front, and its tap only ends that."""
+    released = ctx.link.release_all()
+    if not is_successful(released) and released.failure() in soak.LINK_LOSS:  # no session: nothing was sent
+        connected = ctx.link.connect()
+        if not is_successful(connected):
+            return {key_name(key): f"none, connect failed: {connected.failure()}" for key in down}
+        ctx.link.release_all()
+    _sleep(HOLD_REPAIR_WAIT_S)
+    did = {}
+    for key in down:
+        did[key_name(key)] = "release_all"
+        if key in _keys_down(_hold_events(ctx.run_dir)):
+            ctx.layer.tap(key)
+            _sleep(HOLD_REPAIR_WAIT_S)
+            did[key_name(key)] = "none" if key in _keys_down(_hold_events(ctx.run_dir)) else "tap"
+    return did
+
+
+def hold_trial(ctx: ProbeContext, port: str) -> bool:
+    """One hold, the board reset by a second thread 1 s after both downs are in keys.jsonl, then up to 5 s in which
+    nothing connects, so that only Windows can lift the keys; then the repair if one is still down, the trial's row in
+    link_loss.jsonl, and `close()` and `connect()` as the soak does after a fault. True if the trial counts."""
+    start_ns = _clock()
+    over = threading.Event()  # the hold's call has returned: no reset any more
+    stamps = faults.FaultStamps()
+    resets: list[Result[None, str]] = []
+
+    def second() -> None:
+        while {e["vk"] for e in _hold_events(ctx.run_dir, start_ns) if e["down"]} != {
+                listener.VK_BY_KEY[key] for key in HOLD_KEYS}:
+            if over.wait(HOLD_POLL_S):
+                return
+        if not over.wait(HOLD_RESET_DELAY_S):
+            resets.append(faults.reset_board(stamps, port=port))
+
+    thread = threading.Thread(target=second, name=HOLD_THREAD, daemon=True)
+    thread.start()
+    try:
+        outcome = play_raw(ctx, raw_plan("alt_right_hold", HOLD_STEPS), link_loss_ok=True)
+    finally:
+        over.set()
+        thread.join()  # a reset under way ends first: reset_board() returns after esptool's exit
+    lost_ns = outcome.returned_ns
+    assert lost_ns is not None  # None only for FOCUS_LOST, which play_raw raises
+    deadline_ns = lost_ns + int(HOLD_LIFT_WAIT_S * 1e9)
+    while (down := _keys_down(_hold_events(ctx.run_dir))) and _clock() < deadline_ns:
+        _sleep(HOLD_POLL_S)
+    loss: analyze.Row = {"seq": outcome.row["seq"], "launch_ns": stamps.launch_ns, "injected_ns": stamps.injected_ns,
+                         "lost_ns": lost_ns}
+    not_tested = _hold_not_tested(outcome.row, loss, _hold_events(ctx.run_dir, start_ns))
+    loss |= {"counted": not_tested is None, "not_tested": not_tested,
+             "reset": None if not resets else ("OK" if is_successful(resets[0]) else resets[0].failure()),
+             "repairs": {}}
+    try:
+        if down:
+            loss["repairs"] = lift_held(ctx, down)
+    finally:
+        with open(ctx.run_dir / LINK_LOSS_FILE, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(loss) + "\n")
+    ctx.link.close()
+    connected = ctx.link.connect()
+    if not is_successful(connected):
+        raise ProbeAbort(f"connect after the reset failed: {connected.failure()}")
+    return not_tested is None
+
+
+def link_loss_hold_commands(ctx: ProbeContext) -> None:
+    """5 counted trials, and at most 3 more for those that tested nothing. A key no repair lifts ends them early: with
+    it down a further trial shows nothing. However the probe ends, a held key that is still down is repaired once more,
+    because `_run_probe`'s `release_all()` lifts nothing without a link, and then named if that did not help."""
+    port = faults.find_board_port()  # once: a lookup takes 2 to 3.4 s
+    if not is_successful(port):
+        raise ProbeAbort(f"BLOCKED: {port.failure()}", EXIT_BLOCKED)
+    (ctx.run_dir / LINK_LOSS_FILE).write_bytes(b"")  # a reused run name: no rows of the earlier run
+    counted = not_tested = 0
+    try:
+        while counted < HOLD_N and not_tested <= HOLD_REPEATS and not _keys_down(_hold_events(ctx.run_dir)):
+            if hold_trial(ctx, port.unwrap()):
+                counted += 1
+            else:
+                not_tested += 1
+    finally:
+        down = _keys_down(_hold_events(ctx.run_dir))
+        if down:
+            for name, how in lift_held(ctx, down).items():
+                print(f"link_loss_hold: {name} was down at the end, repair that worked: {how}", file=sys.stderr,
+                      flush=True)
+            down = _keys_down(_hold_events(ctx.run_dir))
+        if down:  # README "Flash session", step 7, stops on these words
+            print(f"[review] link_loss_hold: still down: {_key_names(down)}", file=sys.stderr, flush=True)
+
+
+def link_loss_hold_report(run_dir: Path) -> ProbeReport:
+    """PASS when in 5 counted trials Windows lifted both keys before esptool's reset line (until then the board is
+    silent; a later up may come from its return) and no key needed a repair in any trial. The verdict line and the
+    one after it are read word for word by `focus_check link-loss` (B6b): do not change them."""
+    trials = _release_trials(run_dir, LINK_LOSS_FILE)
+    lines = [f"Link loss with {_key_names(HOLD_KEYS)} held: the board is reset {HOLD_RESET_DELAY_S:g} s after both downs; "
+             "times from LINK_LOST"]
+    reasons: list[str] = []
+    ups_ms: list[float] = []
+    counted, stayed = 0, False
+    for row, loss, events in trials:
+        if loss is None:  # the row is written before anything can end the probe, so only a damaged log has none
+            lines.append(f"seq {row['seq']}: not tested: no row in {LINK_LOSS_FILE}")
+            continue
+        not_tested = _hold_not_tested(row, loss, events)
+        parts = []
+        for key in HOLD_KEYS:
+            name, up = key_name(key), _hold_edges(events, key)[1]
+            repair = loss["repairs"].get(name)
+            if repair is not None or (up is None and not_tested is None):
+                stayed = True
+                parts.append(f"{name} stayed down, repair that worked: {repair or 'none'}")
+                reasons.append(parts[-1])
+            elif up is not None and not_tested is None:
+                ups_ms.append(max(0.0, (up - loss["lost_ns"]) / analyze.NS_PER_MS))
+                parts.append(f"{name} up after {ups_ms[-1]:.0f} ms")
+                if up >= loss["injected_ns"]:
+                    reasons.append(f"{name} went up only after the board was back")
+                    parts.append(reasons[-1])
+        if not_tested is None:
+            counted += 1
+        else:
+            parts.insert(0, f"not tested: {not_tested} (reset_board: {loss['reset']})")
+        lines.append(f"seq {row['seq']}: " + ", ".join(parts))
+    if counted < HOLD_N:
+        reasons.append(f"only {counted} of {HOLD_N} trials tested")
+    still = _keys_down([e for _, _, events in trials for e in events])
+    review = list(dict.fromkeys(reasons))
+    if still:
+        review.append(f"still down: {_key_names(still)}")
+    lines.append("link_loss_hold probe: " + (f"FAIL ({'; '.join(review)})" if review else "PASS"))
+    lines.append("slowest up after LINK_LOST: " + ("none" if stayed or not ups_ms else f"{max(ups_ms):.0f} ms"))
+    return ProbeReport(lines, review)
+
+
 PROBES: dict[str, Probe] = {
     "delivery": Probe("delivery", delivery_commands, delivery_report, duration="~3-4 min"),
     "m2": Probe("m2", m2_commands, m2_report, duration="~1-1.5 min"),
@@ -871,25 +1125,36 @@ PROBES: dict[str, Probe] = {
                               duration="~1.5 min"),
     "release_ordering": Probe("release_ordering", release_ordering_commands, release_ordering_report,
                               duration="~15 s"),
+    "keys": Probe("keys", keys_commands, keys_report, duration="~1.5 min",
+                  block_vks=frozenset(listener.VK_BY_KEY.values())),
+    # blocks nothing: a swallowed key is never down for Windows, so Windows could not lift it and the probe would fail
+    "link_loss_hold": Probe("link_loss_hold", link_loss_hold_commands, link_loss_hold_report, duration="~2 min",
+                            block_vks=frozenset()),
 }
 RUN_ALONE = ("m2_nojitter",)  # needs the probe-only flash before and the HEAD reflash after (plan V1 M2)
+# One switches the PC's whole keyboard off, the other resets the board: only on request, but together with others.
+BY_NAME_ONLY = ("keys", "link_loss_hold")
 
 
 def default_probes() -> tuple[str, ...]:
-    """Every registered probe, in order, except those that must run alone."""
-    return tuple(n for n in PROBES if n not in RUN_ALONE)
+    """Every registered probe, in order, except those that must run alone or be asked for by name."""
+    return tuple(n for n in PROBES if n not in RUN_ALONE + BY_NAME_ONLY)
 
 
 # ---- the V1 live run sheet (printed, never executed) -----------------------------------------------
 
 PLAN_VARS = (
-    "REPO=/c/Users/Qing_programming/Desktop/helix-claude-clone   # plan A's value: the main tree, which has the "
-    ".venv, with p1a-v1 merged into its branch (p1a-input) before the run",
-    "PY=$REPO/.venv/Scripts/python.exe",
+    "MAIN=/c/Users/Qing_programming/Desktop/helix-claude-clone   # the main checkout: it has the .venv and, in "
+    "data/farm, the proofs",
+    "REPO=$(git rev-parse --show-toplevel)   # the checkout you stand in: its branch drives the board, and it is what "
+    "step 2 flashes",
+    "PY=$MAIN/.venv/Scripts/python.exe",
     'CLI="/c/Users/Qing_programming/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/'
     'arduino-cli.exe"',
     "FQBN=esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc",
     "RUN=v1-<YYYYmmdd>; SEED=<N>   # the same two for every probe.py call below",
+    """echo "$REPO: $(grep -o 'VER = [0-9]*' "$REPO/firmware/Helix_BLE/protocol.h")"   # the checkout and the wire """
+    "version of its sketch: if this is not the checkout you mean, stop",
 )
 MAPLE_CHECK = "Check that MapleStory is closed (no game window, no game on the taskbar)."
 PORT_LOOKUP = ('PORT=$("$CLI" board list --format json | "$PY" -c "import json,sys; print(\' \'.join(p[\'port\']'
@@ -902,10 +1167,16 @@ FLASH_NOJITTER = ('"$CLI" compile -b "$FQBN" -u -p "$PORT" --output-dir $REPO/fi
 FLASH_HEAD = '"$CLI" compile -b "$FQBN" -u -p "$PORT" --output-dir $REPO/firmware/build $REPO/firmware/Helix_BLE'
 
 
+# firmware/README.md, "Before every flash": the three proofs that allow unattended runs hold for the old firmware only
+RM_PROOFS = "rm -f $MAIN/data/farm/m1.json $MAIN/data/farm/m2.json $MAIN/data/farm/link_loss.json"
+
+
 def _tee(cmd: str, name: str) -> str:
-    """A flash command whose console output, and exit code, also go to data/probe/$RUN.<name>.txt (A-V3-V)."""
+    """A flash command that first deletes the proofs (if it can't, it flashes nothing); its console output, and exit
+    code, also go to data/probe/$RUN.<name>.txt (A-V3-V)."""
     out = f"$REPO/data/probe/$RUN.{name}.txt"
-    return (f'mkdir -p $REPO/data/probe; {cmd} 2>&1 | tee {out}; echo "exit ${{PIPESTATUS[0]}}" | tee -a {out}')
+    return (f'{RM_PROOFS} && mkdir -p $REPO/data/probe && {cmd} 2>&1 | tee {out}; '
+            f'echo "exit ${{PIPESTATUS[0]}}" | tee -a {out}')
 
 
 def _probe_call(names: Sequence[str]) -> str:
@@ -919,7 +1190,7 @@ def run_sheet() -> list[str]:
         "V1 live run sheet (printed by probe.py --run-sheet; probe.py executes none of it)",
         "Shell: Git Bash at the repo root of $REPO (below). Variables (plan A):",
         *[f"  {v}" for v in PLAN_VARS],
-        "Operator before step 1: run from the main tree (REPO) with p1a-v1 merged into its branch; MapleStory "
+        "Operator before step 1: run from the checkout (REPO) whose branch drives the board; MapleStory "
         "closed; board on its native USB port and running HEAD's firmware (else do steps 2e-2g first); 'Guiness' "
         "paired; session unlocked; nothing else will take the foreground; type no secrets (keys.jsonl logs every "
         "key).",
@@ -931,7 +1202,7 @@ def run_sheet() -> list[str]:
         f"centred, reading '{listener.SINK_LABEL.replace(chr(10), ' / ')}'. It may cover part of this console, so click "
         "it once as soon as it appears (do not wait for the '>>> CLICK the window ...' prompt) and touch no key until "
         "the probe's report prints. If the operator cannot see the screen, the agent raises it at once instead "
-        "(unattended runs only with Hong's explicit go, as H13; no key is ever synthesised): "
+        "(unattended runs under H15; no key is ever synthesised): "
         "PowerShell Get-Process python, take the MainWindowHandle of the process whose MainWindowTitle is the sink's, "
         "then Win32 ShowWindow(SW_MINIMIZE), ShowWindow(SW_RESTORE), SetForegroundWindow (A-V3, A-M6live); "
         "FindWindow by title from a child shell missed it for 90 s (A-V3). Expected durations (inferred, not "
@@ -951,6 +1222,8 @@ def run_sheet() -> list[str]:
         f"   g. {_tee(FLASH_HEAD, 'flash-head')}   # reflash HEAD (V3 step 3's command) before any other probe; "
         "expected exit 0",
         "   Whatever d exits with, do e-g before anything else: the board must not keep the probe-only image. "
+        "Each flash deletes the three proofs in $MAIN/data/farm: no unattended in-game run until `focus_check` has "
+        "written them again (firmware/README.md, 'Flash session', steps 7 to 7d). "
         "Nothing is committed (firmware/build is gitignored). Each flash's console output is kept in "
         "data/probe/$RUN.<name>.txt (gitignored), the record of what was flashed (A-V3-V).",
     ]
@@ -969,6 +1242,7 @@ class ProbeConfig:
     link_debug: bool = False
 
 
+REPORT_FILE = "report.txt"
 LINK_DEBUG_FILE = "link-debug.log"  # --link-debug only (A-M6diag); link.log (WARNING, C5) is unchanged
 
 
@@ -1001,8 +1275,8 @@ def _check_processes(writer: RunWriter, answer: str) -> None:
     writer.session["process_check"] = answer
 
 
-def _run_probe(p: Probe, cfg: ProbeConfig, link: BleLink, start_sink: Callable[[Path], soak._SoakSink],
-               answer: str) -> int:
+def _run_probe(p: Probe, cfg: ProbeConfig, link: BleLink,
+               start_sink: Callable[[Path, frozenset[int]], soak._SoakSink], answer: str) -> int:
     """One probe into ``cfg.out / p.name``; returns EXIT_OK when its commands ran to the end."""
     timing_rng, own_rng = probe_streams(cfg.seed, p.name)
     layer = InputLayer(link, p.model(timing_rng))
@@ -1012,10 +1286,14 @@ def _run_probe(p: Probe, cfg: ProbeConfig, link: BleLink, start_sink: Callable[[
         try:
             _check_processes(writer, answer)
             (writer.run_dir / listener.KEYS_FILE).write_bytes(b"")  # the listener appends: start on a fresh file
+            # A reused run name: the report of the earlier run must not stand for this one if it ends without a report.
+            (writer.run_dir / REPORT_FILE).unlink(missing_ok=True)
             try:
-                sink = start_sink(writer.run_dir)
+                sink = start_sink(writer.run_dir, p.block_vks)
             except OSError as e:
                 raise ProbeAbort(f"listener did not start: {e}") from e
+            if not p.block_vks:  # wait_for_click's prompt, the soak's too, says that the bot keys are blocked
+                print("This probe blocks no key.", file=sys.stderr, flush=True)
             if not soak.wait_for_click(sink):  # PA-rev m15 foreground check, before connect
                 raise ProbeAbort(f"BLOCKED: the sink did not take the foreground within {START_WAIT_S:g} s; every "
                                  "command would end FOCUS_LOST", EXIT_BLOCKED)
@@ -1039,7 +1317,7 @@ def _run_probe(p: Probe, cfg: ProbeConfig, link: BleLink, start_sink: Callable[[
 
 def _emit_report(p: Probe, run_dir: Path, report: ProbeReport) -> None:
     lines = report.lines + [f"[review] {p.name}: {r}" for r in report.review]
-    with open(run_dir / "report.txt", "w", encoding="utf-8", newline="\n") as fh:
+    with open(run_dir / REPORT_FILE, "w", encoding="utf-8", newline="\n") as fh:
         fh.writelines(line + "\n" for line in lines)
     print(f"== probe {p.name} -> {run_dir}", flush=True)
     for line in lines:
@@ -1047,7 +1325,7 @@ def _emit_report(p: Probe, run_dir: Path, report: ProbeReport) -> None:
 
 
 def run_probes(cfg: ProbeConfig, new_link: Callable[[], BleLink],
-               start_sink: Callable[[Path], soak._SoakSink]) -> int:
+               start_sink: Callable[[Path, frozenset[int]], soak._SoakSink]) -> int:
     """Steps 1-2, then each probe in `cfg.probes` order; returns the exit code. Step 1 asks the MapleStory question
     once; each probe records its answer text. Any answer but `y` returns EXIT_REFUSED (2), Ctrl-C at the question
     EXIT_INTERRUPTED (130), both before the board port is looked up and before any link, listener or run dir."""
@@ -1093,8 +1371,8 @@ def run_probes(cfg: ProbeConfig, new_link: Callable[[], BleLink],
 _new_link: Callable[[], BleLink] = BleLink
 
 
-def _start_sink(run_dir: Path) -> soak._SoakSink:
-    return listener.start(run_dir)
+def _start_sink(run_dir: Path, block_vks: frozenset[int]) -> soak._SoakSink:
+    return listener.start(run_dir, block_vks=block_vks)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1102,7 +1380,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                                 description="V1 measurement probes on the board; one C5 run dir per probe.")
     p.add_argument("--probes", default=",".join(default_probes()),
                    help=f"comma-separated, run in this order (default: {','.join(default_probes())}; "
-                        f"{', '.join(RUN_ALONE)} only alone)")
+                        f"{', '.join(RUN_ALONE)} only alone; by name only: keys (every key; the PC's keyboard is "
+                        "off while it runs, Ctrl+C included) and link_loss_hold (resets the board while keys are down))")
     p.add_argument("--run", default=None, help="run name: data/probe/<run>/ (default: YYYYmmdd-HHMMSS)")
     p.add_argument("--out", default=None, help="run directory (overrides --run)")
     p.add_argument("--seed", type=int, default=None, help="timing and probe seed (default: a fresh one, logged)")
