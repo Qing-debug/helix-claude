@@ -24,7 +24,6 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import astuple, dataclass, replace
-from itertools import combinations
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -197,13 +196,19 @@ def trace_rows(draft: MapDraft, stays: Sequence[Sequence[int]]) -> tuple[list[st
     wrong: list[str] = []
     once: list[str] = []
     for (name, other), ranges in near.items():
-        pairs = [(a, b) for a, b in combinations(ranges, 2) if max(a[0], b[0]) - min(a[1], b[1]) <= 3]
-        place = f'surface "{name}" at y {ranges[0][2]}: she stood on y {other} at x {min(r[0] for r in ranges)} to ' \
-                f"{max(r[1] for r in ranges)}"
-        if pairs:
-            wrong.append(f"{place} ({len(ranges)} stays)")
-        else:
-            once.append(f"{place}, seen once")
+        places: list[list[tuple[int, int, int]]] = []   # the stays within 3 px of each other
+        for stay in sorted(ranges):
+            if places and stay[0] - max(last for _, last, _ in places[-1]) <= 3:
+                places[-1].append(stay)
+            else:
+                places.append([stay])
+        for stays_there in places:
+            line = (f'surface "{name}" at y {stays_there[0][2]}: she stood on y {other} at x {stays_there[0][0]} to '
+                    f"{max(last for _, last, _ in stays_there)}")
+            if len(stays_there) > 1:
+                wrong.append(f"{line} ({len(stays_there)} stays)")
+            else:
+                once.append(f"{line}, seen once")
     return wrong, once
 
 
