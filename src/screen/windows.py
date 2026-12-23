@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 import cv2
 import numpy as np
@@ -20,6 +20,30 @@ LIE_DETECTOR_TITLE = Path(__file__).resolve().parents[2] / "assets" / "hud" / "l
 TITLE_FOUND = 0.7        # score of a title that is there (0.99); 3,376 saved pictures without it give at most 0.65
 TITLE_FADING = 0.3       # score at the same place in an older picture that already shows the title while it fades in
 RING = 13                # half-size pictures kept, 2.6 s at the normal pace
+
+# The search by movement (2.2 to 2.5 of the spec B1b). It works on the half-size picture in blocks of 8 x 8 px, which are
+# 16 x 16 px of the game. A share is a share of the blocks that no mask covers.
+BLOCK, GRID_W, GRID_H = 8, 85, 48
+GREY_STEP = 10           # px that differ by more are different; a block is the same when at most 15 % of its px are
+_SAME_LIMIT = 38         # 9 of 64 px at 255 give a mean of 35.9, 10 of 64 give 39.8
+STANDS = 0.75            # the camera stands when this share is the same as before
+SHIFT_BLOCKS = 60        # a shift counts when it explains this many blocks
+SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
+EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
+JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
+_PARTS = tuple(np.s_[rows, columns] for rows in (slice(0, 24), slice(24, 43))
+               for columns in (slice(0, 28), slice(28, 57), slice(57, GRID_W)))
+BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how full its box is, how much lies outside it
+WAIT_NS = 1_000_000_000  # after a jump or a poor scroll a place gets no new memory for this long
+SETTLED_NS = 3_000_000_000                  # a small new thing that stands this long belongs to the world
+FIXED_PX = 16            # game px; a scroll this far tells a window from the world, twice this counts double
+CORE_W, CORE_H, CORE_FULL = 11, 8, 0.80     # blocks; the smallest window, 200 x 150 px less one block
+FRAME_W, FRAME_H, FRAME_FULL, FRAME_SIDE = 12, 9, 0.70, 0.50
+FADE_ALIKE = 0.90        # neighbouring differences to the memory point the same way
+SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
+SAME_WINDOW = 0.3        # a region that covers this much of an overlay is that overlay
+MISSES = 3               # pictures in a row in which an overlay stays listed without a region
+MEMORY_KNOWN = 0.80      # below it a place is undecided
 
 
 @dataclass(frozen=True)
@@ -125,15 +149,408 @@ class _TitleSeen:
     missed: bool                      # not found in the last picture
 
 
+class _Kept(NamedTuple):
+    t_ns: int
+    half: np.ndarray
+    shift: tuple[int, int] | None     # how far the world moved since the picture before, half-size px; None = a jump
+
+
+class _Listed(NamedTuple):
+    box: Box                          # in blocks
+    first_seen_ns: int
+    missed: int                       # pictures in a row without a region
+
+
+def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Per block: two half-size pictures show the same there."""
+    _, differs = cv2.threshold(cv2.absdiff(a, b), GREY_STEP, 255, cv2.THRESH_BINARY)
+    return cv2.resize(differs, (GRID_W, GRID_H), interpolation=cv2.INTER_AREA) <= _SAME_LIMIT
+
+
+def _mean(values: np.ndarray) -> np.ndarray:
+    return cv2.resize(values, (GRID_W, GRID_H), interpolation=cv2.INTER_AREA)
+
+
+def _moved(picture: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
+    """The picture moved by whole px; what comes in from outside is 0."""
+    matrix = np.array([[1, 0, shift[0]], [0, 1, shift[1]]], np.float32)
+    return cv2.warpAffine(picture, matrix, (picture.shape[1], picture.shape[0]), flags=cv2.INTER_NEAREST)
+
+
+def _px(blocks: np.ndarray) -> np.ndarray:
+    """A block mask as a px mask, 0 and 255."""
+    return cv2.resize(blocks.astype(np.uint8) * 255, (GRID_W * BLOCK, GRID_H * BLOCK), interpolation=cv2.INTER_NEAREST)
+
+
+def _moved_blocks(blocks: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
+    """Blocks that lie wholly on moved blocks of the mask."""
+    return _mean(_moved(_px(blocks), shift)) == 255
+
+
+_WINDOW = cv2.createHanningWindow((GRID_W * 4, GRID_H * 4), cv2.CV_32F)
+
+
+def _spectrum(half: np.ndarray) -> np.ndarray:
+    small = cv2.resize(half, (GRID_W * 4, GRID_H * 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return np.fft.rfft2((small - cv2.blur(small, (15, 15))) * _WINDOW)
+
+
+def _peaks(before: np.ndarray, now: np.ndarray) -> list[tuple[int, int]]:
+    """The 4 likeliest shifts between two spectra, in half-size px."""
+    h, w = GRID_H * 4, GRID_W * 4
+    cross = now * np.conj(before)
+    found = np.fft.irfft2(cross / (np.abs(cross) + 1e3), (h, w))
+    found[[0, 0, 1, 0, -1], [0, 1, 0, -1, 0]] = -1                    # standing still
+    out = []
+    for _ in range(4):
+        y, x = divmod(int(found.argmax()), w)
+        found[max(0, y - 2):y + 3, max(0, x - 2):x + 3] = -1
+        out.append((2 * (x if x < w // 2 else x - w), 2 * (y if y < h // 2 else y - h)))
+    return out
+
+
+def _cores(blocks: np.ndarray) -> np.ndarray:
+    """The union of all boxes of the smallest window's size that are full enough."""
+    counts = cv2.boxFilter(blocks.astype(np.float32), -1, (CORE_W, CORE_H), anchor=(0, 0), normalize=False,
+                           borderType=cv2.BORDER_CONSTANT)
+    full = (counts >= CORE_FULL * CORE_W * CORE_H - 1e-3).astype(np.uint8)
+    full[GRID_H - CORE_H + 1:] = 0
+    full[:, GRID_W - CORE_W + 1:] = 0
+    return cv2.dilate(full, np.ones((CORE_H, CORE_W), np.uint8), anchor=(CORE_W - 1, CORE_H - 1)).astype(bool)
+
+
+def _parts(union: np.ndarray) -> list[tuple[np.ndarray, Box]]:
+    """(blocks, box) of each connected part."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(union.astype(np.uint8), connectivity=4)
+    return [(labels == n, (int(x), int(y), int(x + w), int(y + h)))
+            for n, (x, y, w, h, _) in enumerate(stats[1:count], start=1)]
+
+
+def _frame(blocks: np.ndarray) -> Box | None:
+    """The largest box whose outermost ring of blocks is a frame: a window whose inside moves."""
+    rows = np.flatnonzero(blocks.sum(1) >= FRAME_SIDE * FRAME_W)
+    columns = np.flatnonzero(blocks.sum(0) >= FRAME_SIDE * FRAME_H)
+    if len(rows) < 2 or len(columns) < 2:
+        return None
+    # along[y, x] = blocks of row y left of x, down[y, x] = blocks of column x above y
+    along = np.pad(np.cumsum(blocks, 1, dtype=np.int32), ((0, 0), (1, 0)))
+    down = np.pad(np.cumsum(blocks, 0, dtype=np.int32), ((1, 0), (0, 0)))
+    x1, x2 = np.meshgrid(columns, columns, indexing="ij")             # both in the box, like y1 and y2
+    wide = x2 - x1 + 1
+    best, box = 0, None
+    for y1 in rows:
+        for y2 in rows[rows >= y1 + FRAME_H - 1]:
+            high = y2 - y1 + 1
+            top, bottom = along[y1, x2 + 1] - along[y1, x1], along[y2, x2 + 1] - along[y2, x1]
+            left, right = down[y2 + 1, x1] - down[y1, x1], down[y2 + 1, x2] - down[y1, x2]
+            corners = (blocks[y1, x1] * 1 + blocks[y1, x2] + blocks[y2, x1] + blocks[y2, x2])
+            good = ((wide >= FRAME_W) & (np.minimum(top, bottom) >= FRAME_SIDE * wide)
+                    & (np.minimum(left, right) >= FRAME_SIDE * high)
+                    & (top + bottom + left + right - corners >= FRAME_FULL * (2 * (wide + high) - 4)))
+            area = np.where(good, wide * high, 0)
+            at = int(area.argmax())
+            if area.flat[at] > best:
+                best = int(area.flat[at])
+                box = (int(x1.flat[at]), int(y1), int(x2.flat[at]) + 1, int(y2) + 1)
+    return box
+
+
+def _in(box: Box) -> tuple[slice, slice]:
+    return np.s_[box[1]:box[3], box[0]:box[2]]
+
+
+def _overlap(a: Box, b: Box) -> float:
+    """How much of the smaller box the other one covers."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h / smaller if w > 0 and h > 0 else 0.0
+
+
+def _blocks_of(box: Box) -> tuple[slice, slice]:
+    """The blocks that a box in game px touches."""
+    x1, y1, x2, y2 = box
+    return np.s_[max(0, y1 // 16):max(0, -(-y2 // 16)), max(0, x1 // 16):max(0, -(-x2 // 16))]
+
+
+class _Search:
+    """Windows of any look: something else was calmly visible there before, what is there now came without the world
+    bringing it, and it stands still. One value per block; px are kept for the memory and the anchor look only."""
+
+    def __init__(self, masks: Sequence[Box]) -> None:
+        self.free = np.ones((GRID_H, GRID_W), bool)
+        for mask in masks:
+            self.free[_blocks_of(mask)] = False
+        self.free_count = max(1, int(self.free.sum()))
+        self._started = False
+        self.listed: list[_Listed] = []
+        self.shift: tuple[int, int] | None = (0, 0)
+        self.unclear = True                   # the last pair was a jump or a poor scroll, or there was no picture yet
+
+    def _start(self, half: np.ndarray, t_ns: int) -> None:
+        shape = (GRID_H, GRID_W)
+        self._memory, self._anchor, self._first = half.copy(), half.copy(), half.copy()
+        self.known = self.free.copy()                                # the memory is valid here
+        self._since = np.full(shape, t_ns, np.int64)                  # when the block took its present look (the anchor)
+        self._since_picture = np.zeros(shape, np.int32)               # the same as a picture number
+        self._came_new = np.zeros(shape, bool)
+        self._in_scroll = np.zeros(shape, bool)                       # it came while the world scrolled
+        self._faded = np.zeros(shape, bool)                           # rule 5 has seen it fade in
+        self._fixed = np.zeros(shape, np.int32)                       # rule 2: scrolls through which it stood
+        self._waiting = np.zeros(shape, bool)                         # lost its memory in a jump or a poor scroll,
+        self._lost_ns = np.zeros(shape, np.int64)                     # then,
+        self._calm = np.zeros(shape, np.int32)                        # and has been still in so many pictures since
+        self._shifts: list[tuple[int, int]] = []                      # of the pair before
+        self._spectrum: np.ndarray | None = None
+        self._picture = 0
+        self._started, self.unclear = True, False
+
+    def step(self, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> None:
+        """One picture; `ring` holds the ones before it, the newest last."""
+        if not self._started:
+            self._start(half, t_ns)
+            return
+        self._picture += 1
+        before, free = ring[-1].half, self.free
+        still = _same(half, before)
+        shift, moved, out = self._scroll(half, before, still)
+        new = free & ~still & ~moved & ~out
+        boxes = self._window_boxes(new)
+        jump = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
+                and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
+        if jump:
+            shift, moved, out = (0, 0), np.zeros_like(still), np.zeros_like(still)
+        scroll = shift != (0, 0)
+        unexplained = new if boxes is None else new & ~boxes
+        poor = scroll and int(unexplained.sum()) > (1 - EXPLAINED) * self.free_count
+        self.shift, self.unclear = None if jump else shift, jump or poor
+
+        self._count_fixed(before, still, shift)
+        if scroll:
+            self._memory = _moved(self._memory, shift)
+            self.known = _moved_blocks(self.known, shift) & free
+        self._note_changes(half, t_ns, still, new, scroll)
+        covered = self._covered()
+        if jump:
+            self._forget(~still & ~covered, t_ns)
+        elif poor:
+            self._forget(unexplained & ~covered, t_ns)
+        differs = self.known & ~_same(half, self._memory)
+        if poor:
+            old = still & self._came_new & differs & ~covered & (t_ns - self._since > WAIT_NS)
+            self._forget(old, t_ns)
+            differs &= self.known
+        if not jump:
+            self._note_fades(half, ring, shift, still, differs)
+        evidence = still & self._came_new & differs & free
+        fixed = still & (self._fixed >= 2) & free & ~_same(half, self._first)
+        regions = self._regions(evidence, fixed, covered)
+        gone = (self.known & ~differs) | moved | out
+        self.listed = self._list(regions, evidence, fixed, gone, half, t_ns, ring)
+
+        if not jump:
+            wait_over = ~self._waiting | ((t_ns - self._lost_ns >= WAIT_NS) & (self._calm >= 2))
+            settled = still & (t_ns - self._since >= SETTLED_NS)
+            for blocks, _ in regions:
+                settled &= ~blocks
+            enters = (~self.known & still & wait_over) | moved | out | settled
+            enters &= free & ~covered & ~self._covered()
+            np.copyto(self._memory, half, where=_px(enters).astype(bool))
+            self.known |= enters
+            self._waiting &= ~enters
+
+    # --- did the world move? ------------------------------------------------------------------------------------------
+
+    def _scroll(self, half: np.ndarray, before: np.ndarray,
+                still: np.ndarray) -> tuple[tuple[int, int], np.ndarray, np.ndarray]:
+        """(shift of the world, blocks a shift explains, blocks that came in from outside the picture)."""
+        none = np.zeros_like(still)
+        last, self._shifts = self._shifts, []
+        spectrum, self._spectrum = self._spectrum, None
+        if (still & self.free).sum() >= STANDS * self.free_count:
+            return (0, 0), none, none
+        layers: list[tuple[int, tuple[int, int], np.ndarray]] = []
+        explained = still & self.free
+        looked: set[tuple[int, int]] = {(0, 0)}
+
+        def explains_enough(candidate: tuple[int, int]) -> bool:
+            nonlocal explained
+            best = (0, (0, 0), none)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    shift = (candidate[0] + dx, candidate[1] + dy)
+                    if shift in looked:
+                        continue
+                    looked.add(shift)
+                    alike = _same(half, _moved(before, shift)) & ~still & self.free
+                    if (count := int(alike.sum())) > best[0]:
+                        best = (count, shift, alike)
+            if best[0] >= SHIFT_BLOCKS:
+                layers.append(best)
+                explained = explained | best[2]
+            return int(explained.sum()) >= EXPLAINED * self.free_count
+
+        if not any(explains_enough(shift) for shift in last):
+            self._spectrum = _spectrum(half)
+            for shift in _peaks(_spectrum(before) if spectrum is None else spectrum, self._spectrum):
+                if explains_enough(shift):
+                    break
+        if not layers:
+            return (0, 0), none, none
+        layers.sort(key=lambda layer: -layer[0])
+        if layers[0][0] < SHIFT_SHARE * self.free_count:
+            return (0, 0), none, none
+        self._shifts = [shift for _, shift, _ in layers]
+        moved = explained & ~still
+        furthest = max(self._shifts, key=lambda shift: abs(shift[0]) + abs(shift[1]))
+        inside = _moved_blocks(np.ones_like(still), furthest)
+        return layers[0][1], moved, ~inside & ~still & ~moved & self.free
+
+    def _window_boxes(self, new: np.ndarray) -> np.ndarray | None:
+        """The blocks of one or two big windows, when they alone explain what is new; else None."""
+        boxes = np.zeros_like(new)
+        for blocks, box in _parts(_cores(new)):
+            if (new & blocks).sum() < BOX_FULL * (box[2] - box[0]) * (box[3] - box[1]):
+                return None
+            boxes[_in(box)] = True
+        if not boxes.any():
+            return None
+        outside = self.free & ~cv2.dilate(boxes.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        count = int(outside.sum())
+        if count < BOX_OUTSIDE * self.free_count or (new & outside).sum() > (1 - EXPLAINED) * count:
+            return None
+        return boxes
+
+    # --- the values per block -----------------------------------------------------------------------------------------
+
+    def _count_fixed(self, before: np.ndarray, still: np.ndarray, shift: tuple[int, int]) -> None:
+        """Rule 2: it stood while the world moved, and would have changed if it belonged to the world."""
+        px = 2 * max(abs(shift[0]), abs(shift[1]))
+        if px >= FIXED_PX:
+            textured = ~_same(before, _moved(before, shift))
+            self._fixed[still & textured] += 2 if px >= 2 * FIXED_PX else 1
+
+    def _note_changes(self, half: np.ndarray, t_ns: int, still: np.ndarray, new: np.ndarray,
+                      scroll: bool) -> None:
+        self._calm = np.where(still, self._calm + 1, 0)
+        self._faded &= still
+        changed = ~(still & _same(half, self._anchor))
+        self._since[changed] = t_ns
+        self._since_picture[changed] = self._picture
+        self._came_new[changed] = (new | self._faded)[changed]
+        self._in_scroll[changed] = scroll
+        self._fixed[changed] = 0
+        np.copyto(self._anchor, half, where=_px(changed).astype(bool))
+
+    def _forget(self, blocks: np.ndarray, t_ns: int) -> None:
+        self.known &= ~blocks
+        self._waiting |= blocks
+        self._lost_ns[blocks] = t_ns
+        self._calm[blocks] = 0
+
+    def _note_fades(self, half: np.ndarray, ring: Sequence[_Kept], shift: tuple[int, int], still: np.ndarray,
+                    differs: np.ndarray) -> None:
+        """Rule 5: picture = memory + a x (window - memory) with a rising share a, in three pictures in a row."""
+        if len(ring) < 2 or shift != (0, 0) or ring[-1].shift != (0, 0) or not (differs & still).any():
+            return
+        steps = [cv2.subtract(picture, self._memory, dtype=cv2.CV_32F)
+                 for picture in (ring[-2].half, ring[-1].half, half)]
+        sizes = [_mean(step * step) for step in steps]
+        fades = differs & (sizes[2] >= sizes[1]) & (sizes[1] >= sizes[0])
+        for n in (0, 1):
+            fades &= _mean(steps[n] * steps[n + 1]) >= FADE_ALIKE * np.sqrt(sizes[n] * sizes[n + 1] + 1)
+        self._came_new |= fades
+        self._faded |= fades
+
+    # --- from blocks to overlays --------------------------------------------------------------------------------------
+
+    def _covered(self) -> np.ndarray:
+        blocks = np.zeros((GRID_H, GRID_W), bool)
+        for overlay in self.listed:
+            blocks[_in(overlay.box)] = True
+        return blocks
+
+    def _regions(self, evidence: np.ndarray, fixed: np.ndarray, covered: np.ndarray) -> list[tuple[np.ndarray, Box]]:
+        """(blocks, box) of each region. A sky that never moves is given free by a scroll piece by piece, a window comes at
+        once: so what rule 2 found, and what came while the world scrolled, counts together only when it came within one
+        picture. Under an overlay everything counts."""
+        loose = evidence & (covered | ~self._in_scroll)
+        tied = (evidence | fixed) & ~loose
+        groups = [loose] + [loose | (tied & ((self._since_picture == n) | (self._since_picture == n + 1)))
+                            for n in np.unique(self._since_picture[tied])]
+        union = np.zeros_like(evidence)
+        for group in groups:
+            union |= _cores(group)
+            rest = group & ~union
+            while (box := _frame(rest)) is not None:
+                union[_in(box)] = True
+                rest[_in(box)] = False
+        shown = evidence | fixed
+        regions = []
+        for blocks, _ in _parts(union):
+            rows, columns = np.flatnonzero((shown & blocks).any(1)), np.flatnonzero((shown & blocks).any(0))
+            regions.append((blocks, (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)))
+        return regions
+
+    def _list(self, regions: list[tuple[np.ndarray, Box]], evidence: np.ndarray, fixed: np.ndarray, gone: np.ndarray,
+              half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> list[_Listed]:
+        listed = []
+        for blocks, box in regions:
+            older = [o.first_seen_ns for o in self.listed if _overlap(o.box, box) >= SAME_WINDOW]
+            by_look, by_scroll = blocks & evidence, blocks & fixed
+            if older:
+                first_ns = min(older)
+            elif by_scroll.sum() > by_look.sum():
+                first_ns = int(np.median(self._since[by_scroll]))
+            else:
+                first_ns = self._first_shown(by_look, half, t_ns, ring)
+            if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
+                listed.append(_Listed(box, first_ns, 0))
+        for old in self.listed:
+            place = _in(old.box)
+            if (old.missed < MISSES and not any(_overlap(old.box, box) >= SAME_WINDOW for _, box in regions)
+                    and gone[place].sum() < 0.5 * max(1, self.free[place].sum())):
+                listed.append(old._replace(missed=old.missed + 1))
+        return listed
+
+    def _first_shown(self, blocks: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> int:
+        """The stamp of the oldest picture without a break that shows the window which now stands in `blocks`."""
+        first_ns, back = t_ns, self.shift     # back: how far the world has moved since the older picture
+        for older in reversed(ring):
+            if _same(older.half, half)[blocks].mean() < 0.5 and not self._fading(blocks, half, older.half, back):
+                break
+            first_ns = older.t_ns
+            back = None if back is None or older.shift is None else (back[0] + older.shift[0], back[1] + older.shift[1])
+        return first_ns
+
+    def _fading(self, blocks: np.ndarray, half: np.ndarray, older: np.ndarray, back: tuple[int, int] | None) -> bool:
+        """The older picture already differs from what the memory was then, the way the present one does."""
+        if back is None:
+            return False
+        memory, known = self._memory, blocks & self.known
+        if back != (0, 0):
+            memory = _moved(memory, (-back[0], -back[1]))
+            known = known & _moved_blocks(self.known, (-back[0], -back[1]))
+        if not known.any():
+            return False
+        px = _px(known).astype(bool)
+        now = half[px].astype(np.float32) - self._memory[px]
+        then = older[px].astype(np.float32) - memory[px]
+        both, size_now, size_then = float(now @ then), float(now @ now) + 1, float(then @ then) + 1
+        return both >= SHOWS_SIZE * size_now and both >= SHOWS_ALIKE * (size_now * size_then) ** 0.5
+
+
 class OverlayFinder:
-    """The `WindowFinder` of a run. So far it lists one thing, the Lie Detector's window by its title."""
+    """The `WindowFinder` of a run: the Lie Detector's window by its title, and any window of at least 200 x 150 px that
+    comes while the finder looks. The two know nothing of each other, so one window can be listed twice."""
 
     def __init__(self, masks: Sequence[Box] = ()) -> None:
         """`masks` in game px. Raises ValueError when the title picture is missing: no run starts without it."""
         self._masks = tuple(masks)
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
-        self._ring: deque[tuple[int, np.ndarray]] = deque()       # (t_ns, half-size picture), the newest last
+        self._search = _Search(self._masks)
+        self._ring: deque[_Kept] = deque()                        # the newest last
+        self._corner = (0, 0)                                     # screen px of the game picture's top left
         self._expect_lock = threading.Lock()                      # never held during look
         self._expected: tuple[Literal["rune_panel"], Box, int] | None = None
 
@@ -141,17 +558,31 @@ class OverlayFinder:
         if cut is None:
             return WindowLook((), None, False)
         # The oldest picture's array takes the new one, so that a run does not allocate one per picture.
-        spare = self._ring.popleft()[1] if len(self._ring) == RING else None
+        spare = self._ring.popleft().half if len(self._ring) == RING else None
         half = half_grey(cut.bgr[cut.game_y:], spare)
         self._title_seen = self._look_for_title(half, cut.t_ns)
-        self._ring.append((cut.t_ns, half))
-        seen = self._title_seen
-        if seen is None or not seen.listed:
-            return WindowLook((), None, False)
-        x, y = cut.origin[0] + seen.place[0], cut.origin[1] + cut.game_y + seen.place[1]
-        w, h = self._title.size
-        title = Overlay((int(x), int(y), int(x + w), int(y + h)), int(seen.first_seen_ns), "unknown", "lie_detector")
-        return WindowLook((title,), None, False)
+        self._search.step(half, cut.t_ns, self._ring)
+        self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
+        self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
+        overlays, seen = [], self._title_seen
+        if seen is not None and seen.listed:
+            (x, y), (w, h) = seen.place, self._title.size
+            overlays.append(Overlay((left + x, top + y, left + x + w, top + y + h), int(seen.first_seen_ns), "unknown",
+                                    "lie_detector"))
+        for found in self._search.listed:
+            x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
+            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), "unknown", ""))
+        return WindowLook(tuple(overlays), None, False)
+
+    def undecided(self, box: Box) -> bool:
+        """A window that opens now at `box` (screen px) may be missed: the last pair was a jump or a badly explained
+        scroll, or too little is known of the place. For tests, asked on a finder that does not see the window."""
+        if self._search.unclear:
+            return True
+        x, y = self._corner
+        place = _blocks_of((box[0] - x, box[1] - y, box[2] - x, box[3] - y))
+        free = int(self._search.free[place].sum())
+        return free == 0 or int(self._search.known[place].sum()) < MEMORY_KNOWN * free
 
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None:
         with self._expect_lock:
@@ -169,8 +600,8 @@ class OverlayFinder:
         if seen is not None:
             return _TitleSeen(place, seen.first_seen_ns, listed=True, missed=False)
         first_ns = t_ns
-        for older_ns, older in reversed(self._ring):
-            if self._title.score_at(older, hit) < TITLE_FADING:
+        for older in reversed(self._ring):
+            if self._title.score_at(older.half, hit) < TITLE_FADING:
                 break
-            first_ns = older_ns
+            first_ns = older.t_ns
         return _TitleSeen(place, first_ns, listed=first_ns != t_ns, missed=False)
