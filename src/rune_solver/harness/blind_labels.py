@@ -341,6 +341,8 @@ def _group(numbers: Sequence[_Number], rounds: Sequence[_Round]) -> list[_Rune]:
 def _read_run(folder: Path) -> _Run:
     stop_path, attempts_path = folder / "stop.json", folder / ATTEMPTS_FILE
     stop = _object(str(stop_path), _json(stop_path), rune_sightings=list, trigger_ns=int | None, run_end_ns=int | None)
+    if stop.get("rune_watch_fault"):  # from then on nobody saw a wrongly solved rune come back
+        raise _CannotRun(f"{stop_path}: the rune watch stopped working ({stop['rune_watch_fault']}), so this run can't be judged")
     numbers = []
     for entry in stop["rune_sightings"]:
         s = _object(f"{stop_path}, rune_sightings", entry, rune=int, pos=list, first_seen_ns=int, last_seen_ns=int,

@@ -541,9 +541,13 @@ class FarmEngine:
 
     def _cast(self, at: _At, now: int, skill: "ActiveSkill", why: str, stimulus_ns: int) -> InputError | None:
         arrow = self._arrow(at, skill)
-        done_ns, error = self._sent(self._p.layer.cast(skill.key, hold_with=arrow, stimulus_ns=self._stimulus(stimulus_ns)))
+        got = self._p.layer.cast(skill.key, hold_with=arrow, stimulus_ns=self._stimulus(stimulus_ns))
+        done_ns, error = self._sent(got)
+        facing = arrow if done_ns is not None and arrow in (Key.LEFT, Key.RIGHT) else self._facing
         self._write(CastRecord(now, at.lap, at.leg, at.pos, skill.skill.id, key_name(skill.key), why, done_ns,  # pyright: ignore[reportArgumentType]
-                               None if error is None else error.name))
+                               None if error is None else error.name,
+                               None if facing is None else "left" if facing is Key.LEFT else "right",
+                               None if done_ns is None else _down_ns(got.unwrap(), skill.key)))
         if done_ns is None:
             return error
         self._book.cast(skill, done_ns)
@@ -654,6 +658,13 @@ class FarmEngine:
         if not is_successful(self._p.log.write(record)) and not self._log_failed:
             self._log_failed = True
             self._p.say("a line of farm.jsonl could not be written; the run goes on, its log is not complete")
+
+
+def _down_ns(action: "ActionRecord", key: Key) -> int:
+    """When `key` went down, on the PC's clock: the report's end less what the board still had to play after that step."""
+    steps = action.plan.steps
+    first = next(i for i, step in enumerate(steps) if step.mask & key)
+    return action.report.done_ns - sum(step.delta_100us for step in steps[first + 1:]) * 100_000
 
 
 def _went(move: "MoveEntry") -> bool:

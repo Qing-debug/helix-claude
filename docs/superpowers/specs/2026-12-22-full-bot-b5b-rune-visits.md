@@ -187,6 +187,13 @@ def _note_end(self, outcome):                           # RuneRotation's rule, f
 - `use_running_capture()` = `self._camera = self._make_camera()`. The seam already gives `get_camera(0, 1, make=False)`: the app's own wrapper, which has a camera or gets one from the capture thread; nothing is started. A camera that is busy or being remade gives no picture, which is `NO_PANEL` for that round (B5a §2.9).
 - `farm_rune_extras(trips, params=RuneParams())`: `main` and it share one private function that fills in the module's seams, read when called so a test's `setattr` works; `overrides={}`. It loads and starts nothing (`prepare` does).
 
+As built (V4), beyond the lines above:
+- `_note_end` asks the trip's stop event: with a stop set, an outcome that is neither a solve nor an end of the run becomes `STOPPED` (`_finish` and `walk_to` can return just before they would have seen it).
+- `visit` starts no trip for a sighting that was seen in one look only (2.2's rule; the watch may have taken a new number during the `before_rune` skills): `RUNE_GONE`, 0 attempts, no visit counted.
+- `walk_to_stop` raises `RuntimeError` unless the last visit was `SOLVED`.
+- The trip's stop event exists from the start, so a stop before `attach` counts.
+- `stop_keys` has a seventh key, `rune_watch_fault`; `blind_labels signoff` refuses a run in which it is set.
+
 **`walk_to_stop(ev, pos)`** → `self._trip.walk_to(pos, ev.lap, ev.leg)`, then `_note_end`.
 `walk_to`: `_build(pos)` (a map node lies exactly at a stop, so the trip graph is the map's own graph). Then up to `approach_legs` = 2 times: `restart_wait`; one read through `_read`; `walker.no_route(read)` gives a text → log `cannot walk to stop 1 from here: <text>; farming on` and `UNREACHED` (also before the second walk: she may have been knocked to where there is no route, and a walk without one stands still for its 20 s without a potion); `walk_leg(lap, leg, None, node)`:
 

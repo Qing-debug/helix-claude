@@ -57,18 +57,27 @@ class SimHud:
         self._ended = True
         self._clock.cancel(self._turn)
 
-    def _turn(self) -> None:
+    def _state_now(self) -> HudState | None:
         world = self._world
-        state = world.edit(HudState(
+        return world.edit(HudState(
             t_ns=self._clock.now_ns(), minimap_seen=True, hud_seen=True, game_box=_GAME_BOX,
             title_active=world.title_active, hp=world.hp, mp=world.mp, exp=world.exp, level=world.level,
             exp_points=round(world.exp * EXP_POINTS), dead=world.hp <= 0, overlays=(), summons={}))
-        self._clock.at(self._clock.now_ns() + READ_NS, partial(self._hand_over, state))
+
+    _shown_ns = 0  # of the last `show_now`: a picture from before it, still on its way, is dropped
+
+    def show_now(self) -> None:
+        """For a script: a picture of this moment that is read at once."""
+        self._shown_ns = self._clock.now_ns()
+        self._hand_over(self._state_now())
+
+    def _turn(self) -> None:
+        self._clock.at(self._clock.now_ns() + READ_NS, partial(self._hand_over, self._state_now()))
 
     def _hand_over(self, state: HudState | None) -> None:
         if self._ended:
             return
-        if state is not None:
+        if state is not None and state.t_ns >= self._shown_ns:
             self._state = state
             self._on_state(state)
         self._beat()

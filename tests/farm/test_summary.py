@@ -356,3 +356,16 @@ def test_a_broken_summary_is_a_failure_and_never_raises(tmp_path, monkeypatch):
     log.open(tmp_path)
     assert "t_ns" in log.close(TIMER).failure()
     assert not (tmp_path / "farm_summary.json").exists()
+
+
+@pytest.mark.parametrize("then, outcome, solved, visited", [
+    ([visit(60, 70), visit(90, 100, outcome="failed")], "failed", "bad", "ok"),  # the first answer was wrong after all
+    ([visit(60, 70), visit(90, 100)], "solved", "ok", "ok"),
+    ([visit(60, 70), visit(90, 100, outcome="rune_gone")], "solved", "ok", "ok"),
+    ([replace(visit(60, 61, outcome="rune_gone"), rounds=0)], None, "bad", "bad")])  # nobody went there
+def test_a_rune_counts_as_solved_and_as_visited_only_when_it_was(tmp_path, then, outcome, solved, visited):
+    run = good_run()
+    run["lines"] += [seen(55), *then]
+    result = _summary(tmp_path, run)
+    checks = _checks(result)
+    assert (result["runes"][0]["outcome"], checks["runes_solved"], checks["rune_visited"]) == (outcome, solved, visited)

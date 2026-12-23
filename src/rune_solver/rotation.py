@@ -31,6 +31,7 @@ from typing import Protocol
 
 from src.route.walker import BetweenLegs
 from src.rune_solver.attempt_log import AttemptOutcome
+from src.rune_solver.policy import VisitLimit
 from src.rune_solver.trip import ENDS_THE_RUN, TripResult
 from src.rune_solver.watch import RuneSighting, RuneWatch
 
@@ -39,7 +40,7 @@ class TripRunner(Protocol):
     """What the rotation runs a trip with (piece 3d, typing only): `RuneTrip` satisfies it; C20 passes a `TripLog`
     wrapping one."""
 
-    def run(self, sighting: RuneSighting, lap: int, leg: int) -> TripResult: ...
+    def run(self, sighting: RuneSighting, lap: int, leg: int, limit: VisitLimit | None = None) -> TripResult: ...
 
 
 class RuneRotation:

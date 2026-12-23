@@ -42,6 +42,7 @@ if TYPE_CHECKING:  # typing only: these pull in the route stack and cv2, which t
     from src.route.ports import Clock
     from src.route.walker import BetweenLegs
     from src.rune_solver.attempt_log import RuneAttempt, RuneSink
+    from src.rune_solver.policy import VisitLimit
     from src.rune_solver.rotation import TripRunner
     from src.rune_solver.trip import TripResult
     from src.rune_solver.watch import RuneSighting
@@ -207,6 +208,7 @@ class TripLog:
     `SOLVED`, R10, has two): `{"rune", "pos", "first_seen_ns", "prev_look_ns", "lap", "leg", "outcome", "attempts",
     "lost", "end_ns"}`, with `end_ns` read on `clock` after the trip. `stop.json` carries them, because no record holds
     the rune's `first_seen_ns` (R3 stays as it is) and C22's sign-off needs the time from spawn to solve.
+    With a `limit` the trip is a farm's visit (DES-B5b 2.3), one entry per visit.
     One thread only: the walker's runs it; `entries` is read on the same thread or after the walk.
     """
 
@@ -221,10 +223,13 @@ class TripLog:
         """One entry per trip, in order."""
         return tuple(self._entries)
 
-    def run(self, sighting: "RuneSighting", lap: int, leg: int) -> "TripResult":
+    def run(self, sighting: "RuneSighting", lap: int, leg: int, limit: "VisitLimit | None" = None) -> "TripResult":
         x, y = sighting.pos
         self._log(f"rune {sighting.rune} at ({x}, {y}): trip starts after leg ({lap}, {leg})", False)
-        result = self._trip.run(sighting, lap, leg)
+        if limit is None:
+            result = self._trip.run(sighting, lap, leg)
+        else:
+            result = self._trip.run(sighting, lap, leg, limit)
         self._entries.append({
             "rune": sighting.rune,
             "pos": [x, y],

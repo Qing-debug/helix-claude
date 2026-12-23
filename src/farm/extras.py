@@ -162,6 +162,7 @@ class FarmParts:
     focus: Callable[..., Any] | None = None
     rune: Callable[..., Any] | None = None
     idle_seconds: Callable[[], float | None] | None = None
+    end_sound: Callable[[], None] | None = None  # called with nothing, after a run that ends with a needs-a-look note
     state_dir: Path | None = None  # set it: a made-up run that ends well would take away the real needs-a-look note
 
 
@@ -496,7 +497,8 @@ class FarmExtras:
             ("safety.disarm", cfg.safety.disarm),  # again: a run that ended in `ready` never reached `after_walk`
             ("the last look", lambda: close_run(code, reason, trigger_source, detail=self._detail,
                                                 reached_ready=self._reached_ready, hud=self._hud,
-                                                run_folder=cfg.settings.out, state_dir=self._state_dir, now_ns=now_ns)),
+                                                run_folder=cfg.settings.out, state_dir=self._state_dir, now_ns=now_ns,
+                                                end_sound=cfg.parts.end_sound)),
         ]
         if self._recorder is not None:  # after the look, so that its pictures are saved too
             steps.append(("recorder.stop", self._recorder.stop))

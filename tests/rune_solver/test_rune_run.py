@@ -51,7 +51,6 @@ from src.rune_solver import trip as trip_module
 from src.rune_solver.attempt_log import AttemptOutcome, JsonlRuneLog
 from src.rune_solver.detector import ArrowDetector, PanelDetector
 from src.rune_solver.harness import blind_labels
-from src.rune_solver.policy import VisitLimit
 from src.rune_solver.rotation import RuneRotation
 from src.rune_solver.rune_params import RuneParams
 from src.rune_solver.runtime import PrintingRuneSink
@@ -71,7 +70,8 @@ REAL_WARM_UP = run._warm_up
 MODEL_LINES = (("rune models ready", False), ("warning: slow", True))  # a stand-in for `_warm_up`'s console lines
 RUNE_SESSION_KEYS = {"rune_params", "rune_param_overrides", "spinning_method", "accuracy_unverified", "rune_min_score",
                      "trips_dir"}
-RUNE_STOP_KEYS = {"rune_trips", "rune_sightings", "rune_ended_by", "watch_started_ns", "watch_period_s", "run_end_ns"}
+RUNE_STOP_KEYS = {"rune_trips", "rune_sightings", "rune_ended_by", "rune_watch_fault", "watch_started_ns", "watch_period_s",
+                  "run_end_ns"}
 SESSION_STOP_KEYS = {"reason", "error", "trigger_ns", "trigger_source"}  # what the session itself writes in stop.json
 
 
@@ -1194,7 +1194,7 @@ def test_a_stop_at_the_countdown_writes_the_watch_start_and_no_run_end(sim, monk
     assert (stop_json["reason"], stop_json["trigger_source"]) == ("cancelled", "hotkey")
     assert isinstance(stop_json["watch_started_ns"], int)
     assert {k: stop_json[k] for k in RUNE_STOP_KEYS - {"watch_started_ns"}} == {
-        "rune_trips": [], "rune_sightings": [], "rune_ended_by": None, "watch_period_s": run._WATCH_PERIOD_S,
+        "rune_trips": [], "rune_sightings": [], "rune_watch_fault": None, "rune_ended_by": None, "watch_period_s": run._WATCH_PERIOD_S,
         "run_end_ns": None}
 
 
@@ -1485,17 +1485,6 @@ def _bare_extras() -> run.RuneRunExtras:
                              watch_period_s=1.0)
 
 
-@pytest.mark.parametrize(("name", "args"), [
-    ("farm_hooks", (None,)), ("use_running_capture", ()), ("view", ()), ("visit", (None, VisitLimit())),
-    ("walk_to_stop", (None, (10, 20))), ("watch_fault", ()), ("farm_rune_extras", (Path("unused"),))])
-def test_rune_stubs_say_that_they_are_not_built(name, args):
-    """DES-B2b F1: what a farm run calls is there before B5b's V4 fills it in, and says so: an empty answer would make a
-    farm run that never visits a rune look like a good one. V4 deletes this test."""
-    owner = run if name == "farm_rune_extras" else _bare_extras()
-    with pytest.raises(NotImplementedError, match="rune visits are built in B5b V4"):
-        getattr(owner, name)(*args)
-
-
 @pytest.mark.parametrize(("ended_by", "reason", "last_lost", "expected"), [
     (AttemptOutcome.NO_ROUTE, "max_laps", None, "no_route"),  # 13d's mutant: max_laps asked first would end 0
     (AttemptOutcome.NO_ROUTE, "max_laps", "off_map", "no_route"),
@@ -1583,13 +1572,13 @@ def test_attach_before_prepare_start_capture_and_open_raises_before_it_builds_an
 
 def test_the_extras_add_no_cleanup_step_before_they_start_and_their_stop_keys_are_empty_and_null():
     """Before anything runs (a stop before `attach`, e.g. a countdown cancel): no cleanup step, and `stop_keys` gives
-    its six keys with empty lists and nulls, none a key the session writes itself, and does not raise (U25R)."""
+    its seven keys with empty lists and nulls, none a key the session writes itself, and does not raise (U25R)."""
     extras = _bare_extras()
     assert (extras.cleanup("after_keys"), extras.cleanup("after_logs")) == ([], [])
     extras.after_walk()  # before attach: no clock, no raise
     keys = extras.stop_keys()
-    assert keys == {"rune_trips": [], "rune_sightings": [], "rune_ended_by": None, "watch_started_ns": None,
-                    "watch_period_s": 1.0, "run_end_ns": None}
+    assert keys == {"rune_trips": [], "rune_sightings": [], "rune_ended_by": None, "rune_watch_fault": None,
+                    "watch_started_ns": None, "watch_period_s": 1.0, "run_end_ns": None}
     assert SESSION_STOP_KEYS.isdisjoint(keys) and json.loads(json.dumps(keys)) == keys
 
 
@@ -1631,7 +1620,7 @@ def test_before_countdown_stamps_the_watch_start_before_it_starts_the_watch():
 
     extras = _bare_extras()
     extras._clock = SimpleNamespace(now_ns=lambda: now[0])  # pyright: ignore[reportAttributeAccessIssue]
-    extras._watch = SimpleNamespace(start=start, sightings=lambda: ())  # pyright: ignore[reportAttributeAccessIssue]
+    extras._watch = SimpleNamespace(start=start, sightings=lambda: (), fault=lambda: None)  # pyright: ignore[reportAttributeAccessIssue]
     extras.before_countdown()
     assert extras.stop_keys()["watch_started_ns"] == 100
 

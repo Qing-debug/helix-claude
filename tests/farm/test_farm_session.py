@@ -178,8 +178,11 @@ def test_who_starts_the_capture(tmp_path: Path, recorded, monkeypatch):
     assert len(trips) == 2  # a measurement looks for no runes
 
 
-def test_runes_on_before_v4_are_refused_with_a_sentence(tmp_path: Path):
-    assert "set solve_runes to false" in Files(tmp_path, solve_runes=True).build().failure()
+def test_runes_on_builds_the_real_rune_part(tmp_path: Path, recorded, monkeypatch):
+    monkeypatch.setattr(farm_session, "SCREEN_PERIOD_S", 0.2)
+    given = recorded(Files(tmp_path, solve_runes=True)).given(capture_running=False)
+    rune = given["extras"]._cfg.rune
+    assert given["start_capture"] == rune.start_capture and rune._trips == tmp_path / "run" / "runes"
 
 
 def test_the_solver_is_loaded_only_with_runes_on(tmp_path: Path, recorded, monkeypatch):

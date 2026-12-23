@@ -74,6 +74,7 @@ class Board:
         self.clock, self.refuse = clock, list[InputError]()
         self.played: list[tuple[int, Key]] = []  # when, and every key of the schedule
         self.asked = 0
+        self.steps: list[Any] = []  # of the last schedule played
 
     def play(self, steps: Any) -> Result[SendReport, InputError]:
         self.asked += 1
@@ -83,6 +84,7 @@ class Board:
         for step in steps:
             keys |= step.mask
         self.played.append((self.clock.now_ns(), keys))
+        self.steps = list(steps)
         self.clock.sleep(PRESS_S)
         return Success(SendReport(1, 1, 2, 3, self.clock.now_ns(), None, Done(1, 0, None, 0, 0, ())))
 
@@ -711,6 +713,14 @@ def test_she_turns_to_the_face_of_the_stop_once(arrow, keys):
     rig = Rig(skill, stop=dataclasses.replace(NEVER, attacks=2, face="left"))
     rig.turn(1, 0, LegOutcome.REACHED, MoveEntry(rig.clock.now_ns(), (40, 40), "teleport", "RIGHT", None, 1.0, "ok", (50, 40)))
     assert rig.keys == keys
+
+
+def test_a_cast_line_says_which_way_she_faced_and_when_the_key_went_down():
+    rig = Rig(ATTACK, stop=dataclasses.replace(NEVER, attacks=2, face="left"))
+    rig.turn(1, 0, LegOutcome.REACHED, MoveEntry(rig.clock.now_ns(), (40, 40), "teleport", "RIGHT", None, 1.0, "ok", (50, 40)))
+    turning, plain = rig.of(CastRecord)  # the second is a press of the skill's key alone: down, then up at the end
+    assert (turning.facing, plain.facing) == ("left", "left")
+    assert plain.done_ns - plain.down_ns == rig.board.steps[-1].delta_100us * 100_000 > 0
 
 
 # --- runes

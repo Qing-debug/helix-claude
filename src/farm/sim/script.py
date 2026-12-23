@@ -85,6 +85,7 @@ def _order(farm: "SimFarm") -> None:
         if not shown and farm.clock.now_ns() > EVENT_S * 1e9 and max(abs(x - stop[0]), abs(y - stop[1])) <= 3:
             shown.append(True)
             farm.world.hp = 0.3
+            farm.huds[-1].show_now()  # or the HUD shows it up to 260 ms later, when the visit at her arrival has begun
             farm.rune.show(farm.clock.now_ns())
     farm.clock.every(20_000_000, look)
 
@@ -172,7 +173,8 @@ SCRIPTS: dict[str, Script] = {
                          End(29, "watch_dead", "watch_dead", between_s=(EVENT_S, EVENT_S + 4))),
     "link_down": Script("the board does not answer any more",
                         lambda farm: farm.at(EVENT_S, lambda: farm.link.fail_next.extend([InputError.LINK_LOST] * 9)),
-                        End(1, "link_down")),
+                        # the engine or the walker finds the dead board first; only the engine's stop writes a release line (b2b 2.3)
+                        End(1, "link_down", "link_down", or_no_line=True)),
     "no_route": Script("no way leads to the rune", lambda farm: _rune(farm, EVENT_S, AttemptOutcome.NO_ROUTE),
                        End(14, "no_route")),
     "hotkey": Script("a person presses F12", lambda farm: farm.at(EVENT_S, lambda: farm.stop("hotkey")),
