@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
+from src.screen.types import ScreenFrame
 from tools import map_setup as m
 
 REPO = Path(__file__).resolve().parents[2]
@@ -82,6 +83,15 @@ def test_install_takes_only_the_bytes_that_passed(tmp_path: Path, monkeypatch: p
     assert m.main(["prove", folder, "--jobs", "1"]) == 0
     assert m.main(["install", folder]) == 1 and (maps / farm.name).read_bytes() == installed   # not overwritten
     assert m.main(["install", folder, "--replace"]) == 0 and (maps / farm.name).read_bytes() == farm.read_bytes()
+    assert (maps / f"{farm.name}.old1").read_bytes() == installed
+    draft_in(tmp_path, change=lambda data: data["portals"].append([116, 50]))
+    assert m.main(["install", folder]) == 1   # the draft changed since the proof, the files did not
+
+    # a draft that lies among the maps would be built over them
+    before = {path.name: path.read_bytes() for path in maps.iterdir()}
+    draft_in(maps, change=lambda data: data["stops"].reverse())
+    assert m.main(["build", str(maps), *CLASS]) == 1
+    assert {path.name: path.read_bytes() for path in maps.iterdir() if path.name != "draft.json"} == before
 
 
 def test_what_was_written_into_the_farm_file_by_hand_is_not_lost(tmp_path: Path) -> None:
@@ -105,16 +115,23 @@ def test_restamp_refuses_a_changed_minimap_size(tmp_path: Path) -> None:
     assert farm.read_bytes() == before
 
 
-def test_prove_refuses_files_that_are_not_the_drafts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_prove_refuses_files_that_are_not_the_drafts(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    walks_pass(monkeypatch)
     built(tmp_path)
     ropes = tmp_path / "wild_boar_land.ropes.json"
     ropes.rename(tmp_path / "aside")   # the simulator would walk without ropes and say nothing
     assert m.main(["prove", str(tmp_path)]) == 1
     assert "wild_boar_land.ropes.json is missing" in capsys.readouterr().out
     (tmp_path / "aside").rename(ropes)
-    draft_in(tmp_path, change=gapless)   # the draft changed, `build` was not run again
-    assert m.main(["prove", str(tmp_path)]) == 1
-    assert "run `build` again" in capsys.readouterr().out
+    changes: list[Change] = [   # the draft changed, `build` was not run again
+        gapless, lambda data: data["stops"].reverse(), lambda data: data.update(minimap_size=[170, 82]),
+        lambda data: data["portals"].append([116, 50]),   # she would press Up right beside it
+        lambda data: surface(data, "floor").update(spawns=1)]   # the score would rank plans by the old count
+    for change in changes:
+        draft_in(tmp_path, change=change)
+        assert m.main(["prove", str(tmp_path)]) == 1
+        assert "run `build` again" in capsys.readouterr().out
 
 
 def test_prove_names_surfaces_without_a_node_and_still_walks(
@@ -189,14 +206,17 @@ def test_rope_reads_single_stays_and_a_step_contradict_nothing(tmp_path: Path) -
              [29, 20, 22, 9], [29, 55, 57, 9]]          # two places far apart, once each
     wrong, once = m.trace_rows(one_floor(tmp_path), stays)
     assert wrong == [] and len(once) == 2
+    assert m.lost_stays(one_floor(tmp_path), [*stays, [20, 70, 72, 9]]) == [
+        "she stood on y 20 at x 70 to 72, where the draft has no surface"]
 
 
 def test_the_picture_contradicts_a_row_only_when_it_is_more_than_1_px_off(tmp_path: Path) -> None:
     draft = one_floor(tmp_path)
-    for down, listed in ((0, 0), (1, 0), (2, 1)):
+    for down, listed in ((0, (0, 0)), (1, (0, 0)), (2, (1, 0)), (6, (0, 1))):   # 6: too far off to say where it is
         picture = np.full((60, 100, 3), 85, np.uint8)
         picture[33 + down:37 + down, 10:41] = picture[34 + down:38 + down, 41:61] = 160   # ground = node row + 3
-        assert len(m.picture_rows(draft, picture)) == listed, down
+        wrong, unseen = m.picture_rows(draft, picture)
+        assert (len(wrong), len(unseen)) == listed, down
 
 
 def test_look_gives_the_median_and_the_rows_stood_on(tmp_path: Path) -> None:
@@ -219,6 +239,18 @@ def test_look_gives_the_median_and_the_rows_stood_on(tmp_path: Path) -> None:
     assert json.loads((out / "trace.json").read_text())["stays"] == [[23, 20, 30, 6]]   # the dot's centre + 3
     median = cv2.imread(str(out / "minimap.png"))
     assert median is not None and (median[2, 2] == 85).all() and median.shape == (60, 100, 3)
+
+
+def test_look_reads_the_recording_of_a_run_folder_and_not_its_one_picture(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    run = tmp_path / "run"
+    (run / "pictures").mkdir(parents=True)
+    cv2.imwrite(str(run / "minimap.png"), np.zeros((60, 100, 3), np.uint8))   # the walk writes one into every run
+    game = np.full((200, 300, 3), 85, np.uint8)
+    boxes = [(10, 20, 110, 80), None, (10, 20, 110, 80), (10, 20, 60, 70)]
+    monkeypatch.setattr(m, "load_pictures", lambda folder: [ScreenFrame(game, n, box) for n, box in enumerate(boxes)])
+    assert m.main(["look", "--pictures", str(run), "--out", str(tmp_path / "out")]) == 0
+    assert "made from 2 pictures; 1 of another size left out" in capsys.readouterr().out
 
 
 def test_the_tool_names_no_class_and_no_move() -> None:

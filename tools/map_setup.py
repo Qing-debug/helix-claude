@@ -92,31 +92,35 @@ def stays_of(feet: Iterable[tuple[int, int] | None]) -> list[tuple[int, int, int
 
 def _minimaps(source: Path) -> Iterator[np.ndarray]:
     """The minimap pictures (BGR) of one PNG, a folder of minimap PNGs or a screen recording, in the order of time."""
-    files = [source] if source.is_file() else sorted(source.glob("*.png"))
+    # a run folder holds its recording in pictures/ and, beside it, one minimap.png of its own
+    recorded = (source / "pictures").is_dir() or any(source.glob("*.hxp"))
+    files = [source] if source.is_file() else [] if recorded else sorted(source.glob("*.png"))
     for file in files:
         picture = cv2.imread(str(file), cv2.IMREAD_COLOR)
         if picture is not None:
             yield picture
-    if not files:
+    if recorded:
         for frame in load_pictures(source):
             if frame.minimap_box is not None:
                 x1, y1, x2, y2 = frame.minimap_box
-                yield frame.bgr[y1:y2, x1:x2]
+                yield frame.bgr[y1:y2, x1:x2].copy()   # a view would keep the whole picture, 3 MB, in memory
 
 
-def _median(pictures: Iterable[np.ndarray]) -> np.ndarray | None:
-    """Of pictures spread evenly over all, every one of the size of the first."""
+def _median(pictures: Iterable[np.ndarray]) -> tuple[np.ndarray | None, int, int]:
+    """(the median, pictures of its size, pictures of another size, which are left out). It is taken of pictures spread
+    evenly over all, every one of the size of the first."""
     kept: list[np.ndarray] = []
-    step, seen = 1, 0
+    step, seen, other = 1, 0, 0
     for picture in pictures:
         if kept and picture.shape != kept[0].shape:
+            other += 1
             continue
         if seen % step == 0:
             kept.append(picture)
             if len(kept) > _UP_TO_PICTURES:
                 kept, step = kept[::2], step * 2
         seen += 1
-    return np.median(np.stack(kept), axis=0).astype(np.uint8) if kept else None
+    return (np.median(np.stack(kept), axis=0).astype(np.uint8) if kept else None), seen, other
 
 
 def _enlarged(picture: np.ndarray) -> np.ndarray:
@@ -133,7 +137,11 @@ def _enlarged(picture: np.ndarray) -> np.ndarray:
 
 
 def look(pictures: Path, trace: Path | None, out: Path) -> int:
-    median = _median(_minimaps(pictures))
+    for source in (pictures, trace):
+        if source is not None and not source.exists():
+            print(f"{source} does not exist")
+            return 1
+    median, used, other = _median(_minimaps(pictures))
     if median is None:
         print(f"{pictures}: no picture could be read")
         return 1
@@ -144,6 +152,7 @@ def look(pictures: Path, trace: Path | None, out: Path) -> int:
     found = [[rope.x, rope.top_y, rope.bottom_y] for rope in ropes]
     _write(out / "ropes_found.json", json.dumps(found))
     print(f"wrote minimap.png ({median.shape[1]}x{median.shape[0]}), minimap_8x.png and ropes_found.json into {out}")
+    print(f"made from {used} pictures" + (f"; {other} of another size left out: is it one map only?" if other else ""))
     print(f"ropes found: {found or 'none, which does not mean there are none: look at the picture'}")
     if trace is None:
         return 0
@@ -153,13 +162,21 @@ def look(pictures: Path, trace: Path | None, out: Path) -> int:
         return 1
     locator = built.unwrap()
 
+    others = 0
+
     def foot(picture: np.ndarray) -> tuple[int, int] | None:
+        nonlocal others
+        if picture.shape != median.shape:   # another map, or the minimap at another size: its rows are not this map's
+            others += 1
+            return None
         dot = locator.locate(cv2.cvtColor(picture, cv2.COLOR_BGR2RGB))
         return (dot.unwrap()[0], dot.unwrap()[1] + DOT_TO_FOOT_PX) if is_successful(dot) else None
 
     stays = stays_of(foot(picture) for picture in _minimaps(trace))
     _write(out / "trace.json", json.dumps({"stays": stays}))
     print(f"wrote trace.json: {len(stays)} stays; per row (x from, x to, pictures):")
+    if others:
+        print(f"  {others} pictures of the trace have another size than minimap.png and were left out")
     for row in sorted({stay[0] for stay in stays}):
         here = [stay for stay in stays if stay[0] == row]
         print(f"  y {row}: {min(s[1] for s in here)} to {max(s[2] for s in here)}, {sum(s[3] for s in here)}")
@@ -212,12 +229,23 @@ def trace_rows(draft: MapDraft, stays: Sequence[Sequence[int]]) -> tuple[list[st
     return wrong, once
 
 
-def picture_rows(draft: MapDraft, picture: np.ndarray) -> list[str]:
-    """The surfaces whose ground row (the node row + 3, the first bright row of its band) the picture shows more than
-    1 px elsewhere at half of their x or more. Where nothing bright is near, the picture says nothing."""
+def lost_stays(draft: MapDraft, stays: Sequence[Sequence[int]]) -> list[str]:
+    """The stays with no surface of the draft within 3 px above or below and no rope: a surface may be missing there."""
+    return [f"she stood on y {y} at x {first} to {last}, where the draft has no surface" for y, first, last, _ in stays
+            if not any(top < y < bottom and x + ON_ROPE_DX - 1 <= first and last <= x + ON_ROPE_DX + 1
+                       for x, top, bottom in draft.ropes)
+            and not any((row := _row(s, x)) is not None and abs(row - y) <= 3
+                        for s in draft.surfaces for x in range(first - 1, last + 2))]
+
+
+def picture_rows(draft: MapDraft, picture: np.ndarray) -> tuple[list[str], list[str]]:
+    """(surfaces the picture contradicts, surfaces it does not show at their row). A ground row is the node row + 3, the
+    first bright row of its band. Contradicted: more than 1 px elsewhere at half of the surface's x or more. Not shown:
+    a bright row within 1 px at fewer than a third of its x, so the row may be read wrongly or the picture be useless."""
     grey = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
     height, width = grey.shape
     wrong: list[str] = []
+    unseen: list[str] = []
     for surface in draft.surfaces:
         offsets: list[int] = []
         xs = range(surface.points[0][0], min(surface.points[-1][0], width - 1) + 1)
@@ -229,12 +257,15 @@ def picture_rows(draft: MapDraft, picture: np.ndarray) -> list[str]:
                       if grey[r, x] >= BRIGHT_GREY > grey[r - 1, x]]
             if starts:
                 offsets.append(min(starts, key=abs))
-        if offsets:
-            off, count = Counter(offsets).most_common(1)[0]
-            if abs(off) > 1 and count >= max(3, len(xs) / 2):
-                wrong.append(f'surface "{surface.name}": the picture shows its node row {abs(off)} px '
-                             f"{'lower' if off > 0 else 'higher'} than drawn, at {count} of {len(xs)} x")
-    return wrong
+        off, count = Counter(offsets).most_common(1)[0] if offsets else (0, 0)
+        shown = sum(abs(offset) <= 1 for offset in offsets)
+        if abs(off) > 1 and count >= max(3, len(xs) / 2):
+            wrong.append(f'surface "{surface.name}": the picture shows its node row {abs(off)} px '
+                         f"{'lower' if off > 0 else 'higher'} than drawn, at {count} of {len(xs)} x")
+        elif shown < len(xs) / 3:
+            unseen.append(f'surface "{surface.name}": the picture shows its row at only {shown} of {len(xs)} x: look at '
+                          "it again in check.png")
+    return wrong, unseen
 
 
 def _overlay(draft: MapDraft, nodes: Sequence[DraftNode], picture: np.ndarray) -> np.ndarray:
@@ -290,18 +321,24 @@ def check(draft_file: Path) -> int:
     if picture is None:
         print(f"no minimap.png in {folder} (`look` makes it): the picture is not compared")
         picture = np.zeros((draft.minimap_size[1], draft.minimap_size[0], 3), np.uint8)
+    elif (picture.shape[1], picture.shape[0]) != draft.minimap_size:
+        wrong.append(f"minimap.png is {picture.shape[1]}x{picture.shape[0]}, the draft says "
+                     f"{draft.minimap_size[0]}x{draft.minimap_size[1]}: the picture is not compared")
     else:
-        wrong += picture_rows(draft, picture)
+        contradicted, unseen = picture_rows(draft, picture)
+        wrong += contradicted
+        notes += unseen
     trace = folder / "trace.json"
     if trace.is_file():
-        contradicted, once = trace_rows(draft, json.loads(trace.read_text(encoding="utf-8"))["stays"])
+        stays = json.loads(trace.read_text(encoding="utf-8"))["stays"]
+        contradicted, once = trace_rows(draft, stays)
         wrong += contradicted
-        notes += once
+        notes += once + lost_stays(draft, stays)
     else:
         print("no trace.json: the rows are not compared with a recording")
     cv2.imwrite(str(folder / "check.png"), _overlay(draft, nodes, picture))
     print(f"wrote {folder / 'check.png'}: {len(nodes)} nodes")
-    for line in wrong + notes:
+    for line in [*wrong, *(f"note: {note}" for note in notes)]:   # a note fails nothing, but wants a look
         print(line)
     return 1 if wrong else 0
 
@@ -321,7 +358,7 @@ def _keep_copy(path: Path) -> None:
     while (copy := path.with_name(f"{path.name}.old{number}")).exists():
         number += 1
     _write(copy, path.read_bytes())
-    print(f"kept the old farm file as {copy.name}")
+    print(f"kept the old {path.name} as {copy.name}")
 
 
 def _ground(draft: MapDraft) -> dict[str, object]:
@@ -351,6 +388,9 @@ def _load_map(csv: Path, class_key: str, level: int | None) -> Result[tuple[Path
 def build(draft_file: Path, class_key: str, level: int | None) -> int:
     """CSV, rope file, ground file and farm file beside the draft. A farm file with the same stops keeps its facings,
     attacks and scale."""
+    if draft_file.parent.resolve() == MAPS_DIR.resolve():
+        print(f"{draft_file} lies among the maps, where `build` would write over a map: give the draft its own folder")
+        return 1
     loaded = load_draft(draft_file)
     if not is_successful(loaded):
         print(loaded.failure())
@@ -485,6 +525,7 @@ class Walked:
     timeouts: int
     legs: tuple[Leg, ...]
     error: str = ""   # the run could not be made
+    stalls: int = 0
 
 
 class _Legs:
@@ -531,7 +572,8 @@ def _walk(walk: Walk) -> Walked:
     if not is_successful(ran):
         return Walked(0, 0, 0, (), ran.failure())
     report = ran.unwrap()
-    return Walked(report.laps_completed, report.off_map, report.timeouts, tuple(heard.legs))
+    return Walked(report.laps_completed, report.off_map, report.timeouts, tuple(heard.legs),
+                  stalls=report.stalls)
 
 
 def _walks(walks: Sequence[Walk], jobs: int) -> list[Walked]:
@@ -592,6 +634,10 @@ def surface_runs(draft: MapDraft, base: Walk, temp: Path, jobs: int, names: Sequ
     lines: dict[str, tuple[bool, str]] = {}
     for (surface, shift), walked in zip(cases, _walks(walks, jobs), strict=True):
         if surface.name in lines or not _ended(walked, SHIFT_LAPS):
+            continue
+        if walked.error:
+            lines[surface.name] = (True, f"With the surface {surface.name} 1 px {'higher' if shift < 0 else 'lower'} "
+                                         f"the run could not be made: {walked.error}")
             continue
         stop = _end_stop(draft, walked)
         ys = sorted({y for _, y in surface.points})
@@ -664,6 +710,10 @@ def _prove_farm(draft: MapDraft, nodes: Sequence[DraftNode], csv: Path, farm_fil
         if not is_successful(step):
             return [step.failure()]
     graph, loaded = built.unwrap(), plan.unwrap()
+    if (set(loaded.portals) != set(draft.portals) or loaded.minimap_size != draft.minimap_size
+            or tuple(stop.spawn_points for stop in loaded.stops) != spawn_points_for(draft, REACH_PX)):
+        return [f"{farm_file.name} has other portals, spawn points or another minimap size than the draft: "
+                "run `build` again"]
     found = validate_farm(loaded, graph, RopeZones.build(ropes.unwrap().ropes, params), kit.unwrap())
     if found:
         return [f"{problem.where}: {problem.text}" for problem in found]
@@ -685,6 +735,8 @@ def _prove_farm(draft: MapDraft, nodes: Sequence[DraftNode], csv: Path, farm_fil
     print(f"long run, {seeds} seeds of {laps} laps: {'FAIL' if failed else 'PASS'}")
     for line in failed:
         print(f"  {line}")
+    print(f"  {sum(walked.timeouts for walked in results)} timed-out legs, {sum(walked.stalls for walked in results)} "
+          "stalls")
     problems += failed
 
     legs = [leg for walked in results for leg in walked.legs if leg.lap > 0]
@@ -721,7 +773,8 @@ def _sha(path: Path) -> str:
 
 def prove(draft_file: Path, level: int | None = None, seeds: int = MIN_SEEDS, laps: int = MIN_LAPS,
           jobs: int = 12) -> int:
-    """Every farm file beside the draft; `prove_pass.json` records the bytes that passed."""
+    """Every farm file beside the draft; `prove_pass.json` records the bytes that passed, the draft's too."""
+    draft_sha = _sha(draft_file)   # before it is read, so that a change during the walks is seen by `install`
     loaded = load_draft(draft_file)
     if not is_successful(loaded):
         print(loaded.failure())
@@ -748,10 +801,12 @@ def prove(draft_file: Path, level: int | None = None, seeds: int = MIN_SEEDS, la
     if not is_successful(read) or not is_successful(marks):
         print((read if not is_successful(read) else marks).failure())
         return 1
-    in_csv = {(n.nodetype, n.pos, n.can_fall, n.is_left_platform_edge, n.is_right_platform_edge)
-              for n in read.unwrap()[0]}
-    in_draft = {(n.nodetype, n.pos, n.can_fall, n.is_left_platform_edge, n.is_right_platform_edge) for n in nodes}
-    if in_csv != in_draft or set(marks.unwrap().ropes) != set(ropes):
+    # in their order: the stops' is the route, and the others' decides ties between links
+    in_csv = [(n.nodetype, n.pos, n.can_fall, n.is_left_platform_edge, n.is_right_platform_edge)
+              for n in read.unwrap()[0]]
+    in_draft = [(n.nodetype, n.pos, n.can_fall, n.is_left_platform_edge, n.is_right_platform_edge) for n in nodes]
+    if (in_csv != in_draft or read.unwrap()[2].get("minimap_size") != draft.minimap_size
+            or set(marks.unwrap().ropes) != set(ropes)):
         print(f"{csv.name} or its rope file is not what the draft gives now: run `build` again")
         return 1
 
@@ -774,13 +829,13 @@ def prove(draft_file: Path, level: int | None = None, seeds: int = MIN_SEEDS, la
     if seeds < MIN_SEEDS or laps < MIN_LAPS:
         print(f"PASS, but not recorded: `install` wants at least {MIN_SEEDS} seeds of {MIN_LAPS} laps")
         return 0
-    _write(record, json.dumps({"passed": True, "files": hashes}, indent=1))
+    _write(record, json.dumps({"passed": True, "draft": draft_sha, "files": hashes}, indent=1))
     print("PASS")
     return 0
 
 
 def install(draft_file: Path, replace_old: bool) -> int:
-    """CSV, rope file and farm files into `maps/`, when `prove` passed for exactly these bytes."""
+    """CSV, rope file and farm files into `maps/`, when `prove` passed for exactly these bytes and this draft."""
     folder = draft_file.parent
     try:
         record = json.loads((folder / PASS_FILE).read_text(encoding="utf-8"))
@@ -791,6 +846,8 @@ def install(draft_file: Path, replace_old: bool) -> int:
         return 1
     files: dict[str, str] = record["files"]
     changed = [name for name, sha in files.items() if _sha(folder / name) != sha]
+    if record.get("draft") != _sha(draft_file):   # the files would be a map that the draft no longer describes
+        changed.append(draft_file.name)
     if changed:
         print(f"changed since `prove` passed: {', '.join(changed)}. Run `prove` again.")
         return 1
@@ -799,6 +856,8 @@ def install(draft_file: Path, replace_old: bool) -> int:
         print(f"{MAPS_DIR} already has another {', '.join(others)}: nothing was copied. --replace overwrites.")
         return 1
     MAPS_DIR.mkdir(parents=True, exist_ok=True)
+    for name in others:
+        _keep_copy(MAPS_DIR / name)
     for name in files:
         _write(MAPS_DIR / name, (folder / name).read_bytes())
     print(f"copied {', '.join(files)} into {MAPS_DIR}")
