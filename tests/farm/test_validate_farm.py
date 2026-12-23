@@ -364,15 +364,15 @@ def test_island_is_a_note(tmp_path):
 
 
 def test_a_node_the_planner_has_no_place_to_move_from_is_an_island(tmp_path):
-    # a ledge 4 px past the floor's end and 18 px up: the graph links the two ends, but no platform lies straight above
-    # or below the other's end, so no move is ever made
-    rg = _graph(_map(tmp_path, _row(133, 42), _row(145, 42)))
-    floor_end, ledge = (next(n for n in rg.graph if n.minimap_position == p) for p in ((129, 60), (133, 42)))
-    assert is_successful(rg.path(floor_end, ledge))
+    # a ledge 4 px past the floor's end and 10 px down: the graph links the two ends both ways, but no platform lies
+    # straight above or below the other's end, so no move is ever made. No other node is near enough to walk from
+    rg = _graph(_map(tmp_path, _row(133, 70), _row(145, 70)))
+    floor_end, ledge = (next(n for n in rg.graph if n.minimap_position == p) for p in ((129, 60), (133, 70)))
+    assert is_successful(rg.path(floor_end, ledge)) and is_successful(rg.path(ledge, floor_end))
 
     notes = _notes(_plan(), rg)
 
-    assert notes[0].endswith("(133, 42), (145, 42).")
+    assert notes[0].endswith("these nodes and back: (133, 70), (145, 70).")
 
 
 def test_many_cut_off_nodes_are_one_short_line(tmp_path):
