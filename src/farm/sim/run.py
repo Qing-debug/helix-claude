@@ -19,7 +19,6 @@ from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import numpy as np
 from returns.pipeline import is_successful
@@ -27,7 +26,6 @@ from returns.result import Failure, Result, Success
 
 from src.classes.table import CLASS_TABLE
 from src.classes.moves import moves_for
-from src.farm import run_end
 from src.farm.needs_look import read_needs_look
 from src.farm.plan import farm_path_for, read_farm_file
 from src.farm.session import FarmParts, FarmSettings, make_farm_session
@@ -133,7 +131,7 @@ class SimFarm:
             shared, capture_running=True, on_event=self.events.append, log=lambda text, error: self.lines.append(text),
             parts=FarmParts(hud=self._hud, players=partial(SimPlayers, self.world, self.clock),
                             human=partial(SimHuman, self.world, self.clock, self.link), rune=lambda trips: self.rune,
-                            idle_seconds=lambda: 700.0, state_dir=self.state_dir),
+                            idle_seconds=lambda: 700.0, end_sound=lambda: None, state_dir=self.state_dir),
             use_stimulus=False, make_link=lambda: self.link, make_clock=lambda: self.clock, make_stop=self._stop_control,
             sleep=self.clock.sleep, wait_first_frame=lambda shared, timeout_s: Success(None),
             make_positions=lambda shared: SimPositionSource(sim, self.clock, self.noise.miss_p, rngs[1]))
@@ -162,8 +160,7 @@ class SimFarm:
 
     def go(self) -> int:
         assert self.session is not None
-        with patch.object(run_end, "play_end_sound", lambda: None), patch("src.farm.start.play_end_sound", lambda: None):
-            self.code = self.session.run()
+        self.code = self.session.run()
         return self.code
 
     def facts(self) -> Facts:
