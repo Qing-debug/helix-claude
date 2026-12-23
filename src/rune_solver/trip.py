@@ -20,7 +20,7 @@ check. A rope grab on the way is the walker's rope rule (H88, H93), and a `walk_
 lost (H149).
 
 `RuneTrip.run` (C18) is the rune's whole trip: one cycle per attempt record (the retry wait, a fresh read, the
-approach when it is needed, the solve attempt and its outcome read), until the rune is solved or gone, a stop, a
+approach when it is needed, the solve attempt and its judging), until the rune is solved or gone, a stop, a
 link down, a bad minimap, a lost character, or no route to the rune. C18b: the trip graph, its `TripWalker` and its
 `Approach` are built in the first cycle after the stop and gone checks, and again only when the rune's ground point
 has moved (rule 2); a build that fails ends the trip `NO_ROUTE` (`trip graph: <text>`). A fresh read that is out of
@@ -708,8 +708,8 @@ class _Trip:
     #   exact spot (`exact_px`, DES-B5a 2.6); `_round` sets it, and clears it when a panel opened
     panel: int | None = None  # the stamp of the first picture of a rune panel that may still be open (DES-B5a 2.5);
     #   None: no panel is known to be open. `_round` and `_look_again` set it, `_wait_panel_closed` alone clears it
-    unjudged: bool = False  # an answer of this trip ended UNKNOWN and no panel has opened since, so it may have solved
-    #   the rune. `_round` sets it; `_look_again` clears it when the rune is seen
+    unjudged: bool = False  # the trip's last judged answer ended UNKNOWN, so it may have solved the rune. `_round` sets
+    #   it, and clears it on the next judged answer; `_look_again` clears it when the rune is seen
     no_key_yet: bool = True  # C18b rule 4's flag: no trip of this rune number in the run (this one included) has
     #   made a walk_leg or an attempt yet, so its no-route line may say "no key was pressed for this rune"; `run`
     #   starts it from `RuneTrip._keyed` (per rune number, not per trip: Ruling RUNE248-NOKEY-D1 = B)
@@ -877,7 +877,7 @@ class RuneTrip:
         # An answer nobody could judge may have solved the rune. Then the interact key opens nothing, and here, on the
         # icon's place, her own dot keeps the watch from seeing that the rune is gone (DES-B5a 2.5, point 6).
         again_text = ""
-        if res.t_panel_first_ns is not None:
+        if res.outcome is None:  # judged. A panel box alone settles nothing: the model can see one that is not there
             trip.unjudged = outcome is AttemptOutcome.UNKNOWN
         elif trip.unjudged and outcome is AttemptOutcome.NO_PANEL and res.t_space_ns is not None:
             outcome, again_text = self._look_again(trip, approach, walker, lap, leg)

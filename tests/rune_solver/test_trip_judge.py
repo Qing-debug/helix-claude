@@ -265,6 +265,15 @@ def test_a_stop_ends_the_judging_at_once(rg, monkeypatch, after, seconds, closes
     assert rig.clock.alarm_ns is not None and rec.end_ns < rig.clock.alarm_ns + S // 4
 
 
+def test_a_stop_in_the_steps_settle_keeps_her_last_read(rg, monkeypatch):
+    """The stop comes after the settle's first read, 0.15 s after the walk: `TripResult.end_pos` is that read."""
+    rig, world = world_rig(rg, monkeypatch, once=False)
+    at_the_step(rig, world, lambda now: setattr(rig.clock, "alarm_ns", now + 17 * S // 100))
+    result, (rec,) = run(rig, world.icon)
+    assert (result.outcome, rec.detail) == (O.STOPPED, "stopped while stepping away from the rune")
+    assert result.end_pos == (104, 60)
+
+
 def test_a_bad_minimap_before_the_step_ends_the_run(rg, monkeypatch):
     rig, world = world_rig(rg, monkeypatch, once=False, log=lambda text: None)
 

@@ -42,7 +42,7 @@ window. Where the plan is silent or says two things:
 
 `read_outcome` is wrong whenever she stands within 5 px of the icon, because her dot hides it: every wrong answer then
 reads as `SOLVED`. DES-B5a 2.5 replaces it. `wait_outcome` and `judge_look` (U6a) are the two parts that walk nowhere;
-the step away between them, and their use by the trip, are U6b's, and `read_outcome` goes in U7a.
+`trip.RuneTrip._judge` joins them with the step away between them (U6b), and `read_outcome` goes in U7a.
 """
 
 import threading

@@ -7,6 +7,7 @@ The world is test_trip_judge.py's, with the real `RuneWatch` looking at it once 
 that the rune is gone: `RuneRotation` starts no second trip for a rune number that ended `RUNE_GONE`.
 """
 import pytest
+from returns.result import Success
 from rune_fakes import S, RuneWorld, attempt_result, outcome_read
 from test_trip import IN, RUNE, WAIT_NS, O, Rig, _ff2, make, run, sighting
 from test_trip_judge import key_times, keys, world_rig
@@ -137,6 +138,18 @@ def test_pet_on_the_icon_for_2_s_does_not_end_the_trip(rg, monkeypatch):
     assert [seen.rune for seen in watch.sightings()] == [1]
 
 
+def test_a_real_panel_she_could_not_read_costs_one_look(rg, monkeypatch):
+    """The box was real and led to no answer, so the mark stays; the icon she then sees ends it, once."""
+    rig, world, _ = watched(rg, monkeypatch, right=False, minutes=1)
+    real_boxes = rig.trip._b.boxes
+    monkeypatch.setattr(rig.trip._b, "boxes",
+                        lambda crop: real_boxes(crop) if len(keys(rig, "tap")) == 1 else Success(()))
+    rig.sink.on_write = lambda rec: no_panel(world) if rec.attempt == 2 else None  # pyright: ignore[reportAttributeAccessIssue]
+    _, records = play(rig, world)
+    assert [rec.outcome for rec in records[:5]] == [O.UNKNOWN, O.BAD_READ, O.NO_PANEL, O.NO_PANEL, O.NO_PANEL]
+    assert [rec.attempt for rec in records if "looked again" in rec.detail] == [3]
+
+
 def test_a_rune_wrongly_called_gone_comes_back_under_a_new_number(rg, monkeypatch):
     """The pet stays for more than three looks: wrong, but the new number gets a new trip."""
     rig, world, watch = watched(rg, monkeypatch, right=False)
@@ -170,6 +183,24 @@ def test_not_clear_is_looked_at_again(rg, monkeypatch):
     world.gain = 1.0
     second = rig.trip._round(trip, 1, 2)
     assert (second.outcome, second.detail) == (O.NO_PANEL, NO_PANEL + SHOWN) and not trip.unjudged
+
+
+def test_one_false_panel_box_does_not_end_the_looks(rg, monkeypatch):
+    """The answer solved the rune and could not be judged; then the model sees a panel in one picture that has none."""
+    rig, world, _ = watched(rg, monkeypatch)
+    real_find, real_boxes, false_box = world.find, rig.trip._b.boxes, []
+
+    def find(frame):
+        if len(keys(rig, "tap")) == 2 and not false_box:
+            false_box.append(True)
+            return Success(world.BOX)
+        return real_find(frame)
+
+    monkeypatch.setattr(world, "find", find)
+    monkeypatch.setattr(rig.trip._b, "boxes", lambda crop: Success(()) if false_box else real_boxes(crop))
+    result, records = play(rig, world)
+    assert [rec.outcome for rec in records] == [O.UNKNOWN, O.BAD_READ, O.RUNE_GONE]
+    assert result.outcome is O.RUNE_GONE and len(keys(rig, "tap")) == 3
 
 
 # ---- What comes before the step ----
@@ -233,12 +264,12 @@ CUT = (attempt_result(arrows_cut=True), outcome_read(O.UNKNOWN))
     ([O.UNKNOWN, UNCERTAIN], [2]),
     ([O.UNKNOWN, REFUSED, O.NO_PANEL], [3]), ([O.UNKNOWN, O.GUARDED, O.NO_PANEL], [3]),
     ([O.UNKNOWN, NO_BOX, O.NO_PANEL], [3]),
-    ([O.UNKNOWN, O.FAILED, O.NO_PANEL], []), ([O.UNKNOWN, BOX_UNREAD, O.NO_PANEL], []),
+    ([O.UNKNOWN, O.FAILED, O.NO_PANEL], []), ([O.UNKNOWN, BOX_UNREAD, O.NO_PANEL], [3]),
     ([O.UNKNOWN, O.FAILED, O.UNKNOWN, O.NO_PANEL], [4]),
 ])
 def test_no_look_again_without_an_unjudged_answer(rg, monkeypatch, script, looks):
-    """Only after a key that may have reached the game and opened nothing, and only while no panel has opened since the
-    unjudged answer, because a panel says that the rune is there."""
+    """Only after a key that may have reached the game and opened nothing, and only while no later answer was judged. A
+    panel box that was not answered settles nothing: the model can see one that is not there."""
     rig = make(rg, monkeypatch, [IN], [*script, O.SOLVED])
     made: list[int] = []
     monkeypatch.setattr(rig.trip, "_look_again",
