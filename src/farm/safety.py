@@ -182,7 +182,7 @@ class SafetyMonitor:
     def all_reported(self) -> bool:
         """Every watch has beaten at least once."""
         with self._lock:
-            return len(self._first_beat) == len(_WATCHES)
+            return all(watch in self._first_beat for watch in _WATCHES)
 
     def first_beat_ns(self, watch: WatchName) -> int | None:
         """When `watch` beat for the first time."""
@@ -251,7 +251,7 @@ class SafetyMonitor:
         if not stop_asked(self._state_dir):
             return
         with self._lock:
-            if self._agent_asked:  # another thread has seen the file meanwhile
+            if self._agent_asked or self._phase == "over":  # seen by another thread, or the run is over
                 return
             self._agent_asked = True
             first = self._first is None
