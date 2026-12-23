@@ -1,4 +1,4 @@
-"""`python -m src.farm.measure.false_alarms --set <set.json> --class-key kanna --hours 2.5 [--moving-hours 1.0] [--jobs N]`:
+"""`python -m src.farm.measure.false_alarms --set <set.json> --class-key K --hours 2.5 [--moving-hours 1.0] [--jobs N]`:
 the false-alarm budget (DES-B6a 2.9). It plays recordings of the game through the same readers and rules as a run and
 counts how often a farm run would have been ended, kept from starting, or left waiting for a person, for nothing. No key,
 no board, no window; it deletes nothing.
