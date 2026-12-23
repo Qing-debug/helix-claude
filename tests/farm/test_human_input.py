@@ -252,15 +252,17 @@ def test_a_thread_that_hangs_blocks_neither_start_nor_stop(monkeypatch):
             free.wait(WAIT_S)
             return None
 
-    first, monitor = watch_on(HangsInOpen([HERE]))
-    assert first.start().failure() == NOT_ALLOWED
-    assert monitor.said[0] == held(NOT_ALLOWED) and [line[0] for line in monitor.said[1:]] == ["log", "log"]
-    second, monitor = watch_on(HangsInNext([HERE]))
-    assert is_successful(second.start())
-    second.stop()
-    second.stop()
-    assert [line[0] for line in monitor.said] == ["log"]
-    free.set()
+    try:
+        first, monitor = watch_on(HangsInOpen([HERE]))
+        assert first.start().failure() == NOT_ALLOWED
+        assert monitor.said[0] == held(NOT_ALLOWED) and [line[0] for line in monitor.said[1:]] == ["log", "log"]
+        second, monitor = watch_on(HangsInNext([HERE]))
+        assert is_successful(second.start())
+        second.stop()
+        second.stop()
+        assert [line[0] for line in monitor.said] == ["log"]
+    finally:
+        free.set()  # or the threads would still be there in the next test
 
 
 def breaks_after(*batches: list[RawEvent]) -> Iterator[list[RawEvent]]:
