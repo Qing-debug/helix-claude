@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from src.rune_solver.trip import TripResult
     from src.screen.layout import HudLayout
 
-_NO_FINDER = "this version cannot see an unknown window or the game's bot test yet"
+_NO_FINDER = "the window finder is missing, so an unknown window or the game's bot test would not be seen"
 _JOIN_S = 1.0  # a release waits up to 0.8 s for the board; the session's cleanup sends another one in any case
 
 
@@ -336,7 +336,7 @@ class FarmExtras:
             except Exception as exc:
                 self._rune_fault = _text_of(exc)
         assert self._rules is not None and self._recorder is not None
-        if isinstance(getattr(self._hud, "windows", None), NoWindows):  # B1b-U2b makes the real finder the default
+        if isinstance(getattr(self._hud, "windows", None), NoWindows):  # no title picture; `start` names the file
             self._rules.on_watch_error("hud-watch", _NO_FINDER)
         for watch, start in (("hud-watch", self._hud.start), ("human-input", self._human.start),
                              ("watch", self._players.start)):

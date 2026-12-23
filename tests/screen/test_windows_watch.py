@@ -89,6 +89,32 @@ def test_title_bar_that_turns_grey_holds_the_keys_at_once_and_ends_the_run(tmp_p
     assert farm.stops == ["focus_lost"]
 
 
+@pytest.mark.parametrize("over_title", [False, True], ids=["title bar free", "title bar covered"])
+def test_program_that_lay_over_the_game_before_the_click_is_no_window(tmp_path, over_title):
+    game, farm = hud.picture("wb-00000"), Farm(tmp_path)
+    before = wp.paste(game, wp.solid_window(500, 350, "dark"), (480, 0 if over_title else 210))
+    for n in range(STOOD):                                                # the countdown: no rule of a run is on yet
+        picture = frame(before, n, "inactive")
+        if over_title:
+            picture.bgr[AT[1] - 31:AT[1], AT[0] + 480:AT[0] + 980] = 45
+        assert farm.watch.step(picture).title_active is (None if over_title else False)
+    assert [farm.sees(frame(game, STOOD + n)) for n in range(8)] == [None] * 8 and farm.stops == []
+    shown = wp.paste(game, WINDOW, WINDOW_AT)                             # and one that comes afterwards is found
+    for n in range(7):
+        farm.sees(frame(shown, STOOD + 8 + n))
+    assert farm.stops == ["unknown_window"]
+
+
+def test_window_stays_listed_when_another_program_was_in_front_for_a_moment(tmp_path):
+    game, farm = hud.picture("wb-00000"), Farm(tmp_path)
+    for n in range(STOOD):
+        farm.sees(frame(game, n))
+    shown = wp.paste(game, WINDOW, WINDOW_AT)
+    for n in range(7):
+        farm.sees(frame(shown, STOOD + n, "inactive" if n == 2 else "active-blue"))
+    assert farm.stops == ["unknown_window"]
+
+
 def test_finder_that_breaks_in_a_run_ends_it(tmp_path, monkeypatch):
     shared = SharedFrame()
     shared.screen_period_s = 0.2
@@ -159,3 +185,14 @@ def test_window_that_covers_the_minimap_itself_keeps_its_age():
         look = finder.look(wp.game_cut(game if n < STOOD else shown, n * wp.PERIOD_NS), anchored=anchored)
         first.append([over.first_seen_ns // wp.PERIOD_NS for over in look.overlays])
     assert first == [[]] * (STOOD + 1) + [[STOOD]] * 5
+
+
+def test_reading_that_fails_while_the_game_is_visible_makes_no_window():
+    """An animation of three looks, and only every third picture has the anchor. When the pictures between are dropped,
+    the same look comes twice in a row and stands there like a window."""
+    game, finder = wp.made_game((400, 200)), OverlayFinder()
+    for n in range(STOOD + 20):
+        moving = n - STOOD
+        picture = game if moving < 0 else wp.paste(game, wp.noise(256, 192, moving % 3), (800, 256))
+        look = finder.look(wp.game_cut(picture, n * wp.PERIOD_NS), anchored=moving < 0 or moving % 3 == 0)
+        assert look.overlays == (), n

@@ -648,6 +648,8 @@ class OverlayFinder:
         self._minimap_seen = False                                # in this picture or an older one
         self._ring: deque[_Kept] = deque()                        # the newest last
         self._away: tuple[_Search, deque[_Kept]] | None = None    # what was known before something covered the game
+        self._hidden = False                                      # a picture since then did not show the game as it stood
+        self._in_front = False                                    # the title bar was active once
         self._grey: np.ndarray | None = None                      # full size, written over by every picture
         self._corner = (0, 0)                                     # screen px of the game picture's top left
         self._expect_lock = threading.Lock()                      # never held during look
@@ -661,8 +663,11 @@ class OverlayFinder:
         self._grey = game_grey(cut.bgr[cut.game_y:], self._grey)
         half = _half(self._grey, spare)
         self._title_seen = self._look_for_title(half, cut.t_ns)
+        title_active = None if self._layout is None else read_title(cut.bgr[:cut.game_y], self._layout)
+        if title_active and not self._in_front:
+            self._start_again()
         if self._minimap_seen:
-            self._keep_or_go_back(anchored)
+            self._keep_or_go_back(anchored, half)
         # What the search saw first is the HUD to it, so it starts when no window covers the minimap: else the minimap
         # that such a window gives free would be a window for as long as it stands.
         self._minimap_seen |= anchored
@@ -678,20 +683,36 @@ class OverlayFinder:
         for found in self._search.listed:
             x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
             overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), "unknown", ""))
-        title_active = None if self._layout is None else read_title(cut.bgr[:cut.game_y], self._layout)
         return WindowLook(tuple(overlays), title_active, False)
 
-    def _keep_or_go_back(self, anchored: bool) -> None:
+    def _start_again(self) -> None:
+        """The game is in front for the first time. What lay over it before (a terminal, a browser) is gone, and the game
+        that it gives free would be a window for as long as it stands: the start would be refused, or the run end. Also
+        when the title bar could not be read until now: a program that lies over it gives None. Once only: later a listed
+        window must not be forgotten because another program was in front for a moment."""
+        self._in_front = True
+        self._search, self._away, self._minimap_seen = _Search(self._masks), None, False
+        self._ring.clear()
+
+    def _keep_or_go_back(self, anchored: bool, half: np.ndarray) -> None:
         """What the search learns while something covers the game is the cover, and when the game comes back the search
         would know nothing of it for 1.2 s, while the keys go on. So it goes back to what it knew before the cover. Its
-        list does not: a window that covered the minimap itself keeps its age. Nor the title: it needs no memory."""
-        if not anchored and self._away is None:
-            ring = deque(kept._replace(half=kept.half.copy()) for kept in self._ring)     # `look` writes over the old ones
-            self._away = copy.deepcopy(self._search), ring
-        elif anchored and self._away is not None:
-            tracked = self._search._tracked
-            (self._search, self._ring), self._away = self._away, None
-            self._search._tracked = tracked
+        list does not: a window that covered the minimap itself keeps its age. Nor the title: it needs no memory.
+
+        A reading that fails for a moment covers nothing: the game still shows what it showed. Going back then would only
+        drop pictures, and what moved in them (monsters, her own look) would come at once and be listed as a window."""
+        if not anchored:
+            if self._away is None:
+                ring = deque(kept._replace(half=kept.half.copy()) for kept in self._ring)  # `look` writes over the old ones
+                self._away, self._hidden = (copy.deepcopy(self._search), ring), False
+            same = _same(half, self._away[1][-1].half)[self._search.free]
+            self._hidden |= float(same.mean()) < STANDS
+        elif self._away is not None:
+            away, self._away = self._away, None
+            if self._hidden:                              # else nothing covered the game: it looks on with what it has
+                tracked = self._search._tracked
+                self._search, self._ring = away
+                self._search._tracked = tracked
 
     def undecided(self, box: Box) -> bool:
         """A window that opens now at `box` (screen px) may be missed: the last pair was a jump or a badly explained
