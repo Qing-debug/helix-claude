@@ -28,10 +28,12 @@ GREY_STEP = 10           # px that differ by more are different; a block is the 
 _SAME_LIMIT = 38         # 9 of 64 px at 255 give a mean of 35.9, 10 of 64 give 39.8
 STANDS = 0.75            # the camera stands when this share is the same as before
 SHIFT_BLOCKS = 60        # a shift counts when it explains this many blocks
-# Half-size px. The camera sets off and stops this slowly, and `_peaks` leaves these out because they lie beside the peak of
-# what stands still.
-_EASING = tuple((dx, dy) for dx in range(-2, 3) for dy in range(-2, 3) if 0 < abs(dx) + abs(dy) <= 2)
-_BESIDE = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+# All shifts are game px: the camera moves by odd px as often as by even ones, and a half-size picture moved by whole px
+# of its own fits only the even ones. The camera sets off and stops as slowly as `_EASING`, and `_peaks` leaves these out
+# because they lie beside the peak of what stands still.
+_EASING = tuple((2 * dx, 2 * dy) for dx in range(-2, 3) for dy in range(-2, 3) if 0 < abs(dx) + abs(dy) <= 2)
+_BESIDE = tuple((dx, dy) for dx in (-2, 0, 2) for dy in (-2, 0, 2))
+_NEXT = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
 SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
@@ -94,12 +96,20 @@ class NoWindows:
         pass
 
 
-def half_grey(game: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
-    """The game picture grey and at half size, 680 x 384 (its last 6 columns are left out); `into` is written over."""
+def game_grey(game: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
+    """The game picture grey, 1360 x 768 (its last 6 columns are left out); `into` is written over."""
     if game.shape != (768, 1366, 3):          # resize would stretch it, and the title would silently not be found
         raise ValueError(f"the game picture is {game.shape}, not (768, 1366, 3)")
-    grey = cv2.cvtColor(game[:, :1360], cv2.COLOR_BGR2GRAY)
+    return cv2.cvtColor(game[:, :1360], cv2.COLOR_BGR2GRAY, dst=into)
+
+
+def _half(grey: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
     return cv2.resize(grey, (680, 384), dst=into, interpolation=cv2.INTER_AREA)
+
+
+def half_grey(game: np.ndarray, into: np.ndarray | None = None) -> np.ndarray:
+    """The game picture grey and at half size, 680 x 384; `into` is written over."""
+    return _half(game_grey(game), into)
 
 
 @dataclass(frozen=True)
@@ -158,7 +168,7 @@ class _TitleSeen:
 class _Kept(NamedTuple):
     t_ns: int
     half: np.ndarray
-    shift: tuple[int, int] | None     # how far the world moved since the picture before, half-size px; None = a jump
+    shift: tuple[int, int] | None     # how far the world moved since the picture before, game px; None = a jump
 
 
 class _Listed(NamedTuple):
@@ -183,14 +193,28 @@ def _moved(picture: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
     return cv2.warpAffine(picture, matrix, (picture.shape[1], picture.shape[0]), flags=cv2.INTER_NEAREST)
 
 
-def _px(blocks: np.ndarray) -> np.ndarray:
-    """A block mask as a px mask, 0 and 255."""
-    return cv2.resize(blocks.astype(np.uint8) * 255, (GRID_W * BLOCK, GRID_H * BLOCK), interpolation=cv2.INTER_NEAREST)
+def _px(blocks: np.ndarray, block: int = BLOCK) -> np.ndarray:
+    """A block mask as a px mask, 0 and 255; `block` px a side."""
+    return cv2.resize(blocks.astype(np.uint8) * 255, (GRID_W * block, GRID_H * block), interpolation=cv2.INTER_NEAREST)
 
 
 def _moved_blocks(blocks: np.ndarray, shift: tuple[int, int]) -> np.ndarray:
     """Blocks that lie wholly on moved blocks of the mask."""
-    return _mean(_moved(_px(blocks), shift)) == 255
+    return _mean(_moved(_px(blocks, 2 * BLOCK), shift)) == 255
+
+
+class _Before:
+    """The picture before, moved by any game px and then halved. Halving mixes px in pairs, so there are four half-size
+    pictures of it, made when they are first asked for."""
+
+    def __init__(self, grey: np.ndarray, half: np.ndarray) -> None:
+        self._grey, self._halves = grey, {(0, 0): half}
+
+    def moved(self, shift: tuple[int, int]) -> np.ndarray:
+        odd = (shift[0] % 2, shift[1] % 2)
+        if odd not in self._halves:
+            self._halves[odd] = _half(_moved(self._grey, odd))
+        return _moved(self._halves[odd], (shift[0] // 2, shift[1] // 2))
 
 
 _WINDOW = cv2.createHanningWindow((GRID_W * 4, GRID_H * 4), cv2.CV_32F)
@@ -202,7 +226,7 @@ def _spectrum(half: np.ndarray) -> np.ndarray:
 
 
 def _peaks(before: np.ndarray, now: np.ndarray) -> list[tuple[int, int]]:
-    """The 4 likeliest shifts between two spectra, in half-size px."""
+    """The 4 likeliest shifts between two spectra, in game px."""
     h, w = GRID_H * 4, GRID_W * 4
     cross = now * np.conj(before)
     found = np.fft.irfft2(cross / (np.abs(cross) + 1e3), (h, w))
@@ -211,7 +235,7 @@ def _peaks(before: np.ndarray, now: np.ndarray) -> list[tuple[int, int]]:
     for _ in range(4):
         y, x = divmod(int(found.argmax()), w)
         found[max(0, y - 1):y + 2, max(0, x - 1):x + 2] = -1      # no wider: a far layer peaks 2 px beside a slow near one
-        out.append((2 * (x if x < w // 2 else x - w), 2 * (y if y < h // 2 else y - h)))
+        out.append((4 * (x if x < w // 2 else x - w), 4 * (y if y < h // 2 else y - h)))
     return out
 
 
@@ -292,9 +316,11 @@ class _Search:
         self.shift: tuple[int, int] | None = (0, 0)
         self.unclear = True                   # the last pair was a jump or a poor scroll, or there was no picture yet
 
-    def _start(self, half: np.ndarray, t_ns: int) -> None:
+    def _start(self, grey: np.ndarray, half: np.ndarray, t_ns: int) -> None:
         shape = (GRID_H, GRID_W)
-        self._memory, self._anchor, self._first = half.copy(), half.copy(), half.copy()
+        self._memory_grey, self._memory = grey.copy(), half.copy()    # full size, because it moves by odd px too; and half
+        self._anchor, self._first = half.copy(), half.copy()
+        self._grey = grey.copy()                                      # the picture before, full size
         self.known = self.free.copy()                                # the memory is valid here
         self._since = np.full(shape, t_ns, np.int64)                  # when the block took its present look (the anchor)
         self._since_picture = np.zeros(shape, np.int32)               # the same as a picture number
@@ -310,14 +336,14 @@ class _Search:
         self._picture = 0
         self._started, self.unclear = True, False
 
-    def step(self, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> None:
-        """One picture; `ring` holds the ones before it, the newest last."""
+    def step(self, grey: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> None:
+        """One picture, full size and halved; `ring` holds the ones before it, the newest last."""
         if not self._started:
-            self._start(half, t_ns)
+            self._start(grey, half, t_ns)
             return
         self._picture += 1
-        before, free = ring[-1].half, self.free
-        still = _same(half, before)
+        before, free = _Before(self._grey, ring[-1].half), self.free
+        still = _same(half, ring[-1].half)
         shift, moved, out = self._scroll(half, before, still)
         new = free & ~still & ~moved & ~out
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
@@ -334,7 +360,8 @@ class _Search:
 
         self._count_fixed(before, still, shift)
         if scroll:
-            self._memory = _moved(self._memory, shift)
+            self._memory_grey = _moved(self._memory_grey, shift)
+            self._memory = _half(self._memory_grey)
             self.known = _moved_blocks(self.known, shift) & free
         self._note_changes(half, t_ns, still, new, scroll)
         covered = self._covered()
@@ -364,12 +391,14 @@ class _Search:
             enters = (~self.known & still & wait_over) | moved | out | settled
             enters &= free & ~covered & ~self._covered()
             np.copyto(self._memory, half, where=_px(enters).astype(bool))
+            np.copyto(self._memory_grey, grey, where=_px(enters, 2 * BLOCK).astype(bool))
             self.known |= enters
             self._waiting &= ~enters
+        np.copyto(self._grey, grey)
 
     # --- did the world move? ------------------------------------------------------------------------------------------
 
-    def _scroll(self, half: np.ndarray, before: np.ndarray,
+    def _scroll(self, half: np.ndarray, before: _Before,
                 still: np.ndarray) -> tuple[tuple[int, int], np.ndarray, np.ndarray]:
         """(shift of the world, blocks a shift explains, blocks that came in from outside the picture)."""
         none = np.zeros_like(still)
@@ -385,12 +414,19 @@ class _Search:
 
         def explains_enough(candidate: tuple[int, int], beside: Sequence[tuple[int, int]] = _BESIDE) -> bool:
             nonlocal explained
-            tried = {}
-            for dx, dy in beside:
-                shift = (candidate[0] + dx, candidate[1] + dy)
-                if shift not in looked:
-                    looked.add(shift)
-                    tried[shift] = _same(half, _moved(before, shift)) & ~still & self.free
+            tried: dict[tuple[int, int], np.ndarray] = {}
+
+            def look(around: tuple[int, int], steps: Sequence[tuple[int, int]]) -> None:
+                for dx, dy in steps:
+                    shift = (around[0] + dx, around[1] + dy)
+                    if shift not in looked:
+                        looked.add(shift)
+                        tried[shift] = _same(half, before.moved(shift)) & ~still & self.free
+
+            look(candidate, beside)
+            near = max(tried, key=lambda one: int((tried[one] & ~explained).sum()), default=None)
+            if near is not None and (tried[near] & ~explained).sum() >= SHIFT_BLOCKS // 2:
+                look(near, _NEXT)             # beside an odd shift the even ones fit about a third of the blocks
             while tried:                      # more than one can count: a near layer moves by 2 px while a far one moves by 1
                 shift = max(tried, key=lambda one: int((tried[one] & ~explained).sum()))
                 alike = tried.pop(shift)
@@ -402,7 +438,7 @@ class _Search:
 
         if not (any(explains_enough(shift) for shift in last) or explains_enough((0, 0), _EASING)):
             self._spectrum = _spectrum(half)
-            for shift in _peaks(_spectrum(before) if spectrum is None else spectrum, self._spectrum):
+            for shift in _peaks(_spectrum(before.moved((0, 0))) if spectrum is None else spectrum, self._spectrum):
                 if explains_enough(shift):
                     break
         if not layers:
@@ -433,11 +469,11 @@ class _Search:
 
     # --- the values per block -----------------------------------------------------------------------------------------
 
-    def _count_fixed(self, before: np.ndarray, still: np.ndarray, shift: tuple[int, int]) -> None:
+    def _count_fixed(self, before: _Before, still: np.ndarray, shift: tuple[int, int]) -> None:
         """Rule 2: it stood while the world moved, and would have changed if it belonged to the world."""
-        px = 2 * max(abs(shift[0]), abs(shift[1]))
+        px = max(abs(shift[0]), abs(shift[1]))
         if px >= FIXED_PX:
-            textured = ~_same(before, _moved(before, shift))
+            textured = ~_same(before.moved((0, 0)), before.moved(shift))
             self._fixed[still & textured] += 2 if px >= 2 * FIXED_PX else 1
 
     def _note_changes(self, half: np.ndarray, t_ns: int, still: np.ndarray, new: np.ndarray,
@@ -544,7 +580,7 @@ class _Search:
             return False
         memory, known = self._memory, blocks & self.known
         if back != (0, 0):
-            memory = _moved(memory, (-back[0], -back[1]))
+            memory = _half(_moved(self._memory_grey, (-back[0], -back[1])))
             known = known & _moved_blocks(self.known, (-back[0], -back[1]))
         if not known.any():
             return False
@@ -566,6 +602,7 @@ class OverlayFinder:
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
         self._ring: deque[_Kept] = deque()                        # the newest last
+        self._grey: np.ndarray | None = None                      # full size, written over by every picture
         self._corner = (0, 0)                                     # screen px of the game picture's top left
         self._expect_lock = threading.Lock()                      # never held during look
         self._expected: tuple[Literal["rune_panel"], Box, int] | None = None
@@ -575,9 +612,10 @@ class OverlayFinder:
             return WindowLook((), None, False)
         # The oldest picture's array takes the new one, so that a run does not allocate one per picture.
         spare = self._ring.popleft().half if len(self._ring) == RING else None
-        half = half_grey(cut.bgr[cut.game_y:], spare)
+        self._grey = game_grey(cut.bgr[cut.game_y:], self._grey)
+        half = _half(self._grey, spare)
         self._title_seen = self._look_for_title(half, cut.t_ns)
-        self._search.step(half, cut.t_ns, self._ring)
+        self._search.step(self._grey, half, cut.t_ns, self._ring)
         self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
         self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
         overlays, seen = [], self._title_seen

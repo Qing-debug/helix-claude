@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 
+import cv2
 import numpy as np
 import pytest
 import window_pictures as wp
@@ -520,6 +521,18 @@ def test_effect_above_the_bars_does_not_reach_them():
 def test_camera_stop_is_no_window():
     cameras = wp.route(("stand", 2), ("right", 6), ("stand", 7), ("left", 9), ("stand", 7))
     assert windows_seen(OverlayFinder(), film(cameras)) == [[]] * len(cameras)
+
+
+@pytest.mark.parametrize("step", (3, 9, 17, 33))
+def test_camera_steps_of_odd_px_are_followed(step):
+    """The search works at half size, where a step of an odd number of px lies between two of its px. The scenery has
+    edges of full strength every 8 px, as the game's has; the made world's small patches are too faint to show it."""
+    cells = np.random.default_rng(6).integers(40, 220, (96, 190, 3), np.uint8)
+    scenery = cv2.resize(cells, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+    finder = OverlayFinder()
+    for n, x in enumerate((0, 0, 0, step, 2 * step, 3 * step)):
+        assert windows_seen(finder, [scenery[:, x:x + wp.GAME_W]], start=n) == [[]]
+        assert not finder.undecided(box_of(MIDDLE)), n
 
 
 def test_camera_that_stops_slowly_is_followed_to_the_last_step():
