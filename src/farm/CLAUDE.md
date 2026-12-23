@@ -1,6 +1,6 @@
 # src/farm: the farm run
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, a map's draft and a plan's score.
+Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for this file). So far built: the needs-a-look file, the farm file and its checks, the record types of `farm.jsonl`, a map's draft, a plan's score, and the monitor that ends a run (`safety.py`; the rules that watch the screen, the final look and the log's file are still to come).
 
 - `needs_look.py`: the note that blocks the next start after a run whose end somebody must see (H186, H189), the agent's stop file, and the command `python -m src.farm.needs_look show | clear --cause "..." [--second "..."]` (exit 0 done, 1 refused with the reason, 2 usage). It imports nothing else of Helix, because the app imports it.
 - `map_draft.py` (DES-B8 §2.4): the hand-written `draft.json` of a map (`load_draft`; format in the module docstring; a key written twice is refused), `nodes_for` (stops first, then each surface left to right; the order decides `PathGraph` ties), `coverage_gaps` (surfaces with no node), `open_gaps` (neighbours further apart than the spacing or than `WALK_RISE_PX` rows: listed, not refused), `spawn_points_for`. Pure; ropes come in as `blocked(x, y)` and the spacing as a number, because `src/farm` may import only `src.controller.node`. `points` are the node line (ground - 3). An edge mark goes on a surface's outermost node, stop or not: a mark on an inner node cuts the walk link to the stop beyond it.
@@ -8,6 +8,9 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - `plan.py`: the farm file `maps/<stem>.<class_key>.farm.json` (DES-B8 §2.1; format in its docstring): `FarmPlan`, `StopPlan`, `Problem`, read, load, save, `restamp`, `default_plan`, `farm_path_for`, `csv_sha256`. Also a plan's checks before a run (§2.2): `validate_farm(plan, rg, ropes, kit)` = every `Problem` that blocks a start; `farm_notes(plan, rg, kit)` = the log lines that block nothing (the engine adds none). `rg` and `ropes` are the map's, built for the plan's class.
 - `records.py`: one frozen dataclass per kind of line of `farm.jsonl` (DES-B2a 2.10); the field order is part of the contract.
 - `measure/record_game.py` (`python -m src.farm.measure.record_game --minutes M --label L [--out DIR]`, or `list`): records the game picture with a `HudWatch` and a `PictureRecorder` into `<main checkout>/data/farm/pictures/<UTC>-<label>/pictures/`; no link, hook or `StopControl`. Exit 0 saved, 1 none saved or failed or 10 s without a picture, 2 refused (`--out` must be new or empty inside that `data/`), 3 no minimap. `HudRecording` is the load that `tools/screen_cost.py` and `tools/key_timing_check.py --screen` reuse. `PictureRecorder` has no failed flag: a failure is known by its log line "pictures: the recording ended".
+- `safety.py` (DES-B6a 2.1, 2.2, 2.6): `StopCause` (exit code, reason; `cause.report(detail)` makes the `StopReport`), `SafetyMonitor`, `restart_rule`. Only here may a number from 20 to 29 be written.
+- `run_end.py`: so far `FinalLook` and `HOLD_AFTER_S`; `safety.py` imports it, so it must not import `safety`.
+- `farm_log.py`: only `FarmLog`'s three signatures; every call gives a `Failure` until DES-B9's L1 fills it.
 
 ## Seams
 
@@ -15,6 +18,8 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 - The run: `mark_running` (last step before a run; a Failure = no start) → `complete_needs_look` (the end needs a look) or `remove_needs_look` (only when the end may restart). Both give `Failure(OTHER_RUN)` and change nothing when the note names another run folder.
 - After the look: `clear_after_person_looked` only from a person's click; `clear_after_agent_look` for agents, through the command. Both leave a copy `needs_look_cleared.json` in the run folder; a later copy, or one for a note without a run folder (then in `state_dir`), has a time stamp in its name. No copy is ever overwritten.
 - `stop_asked`, `remove_stop_file`: the file `stop_now`. An agent makes it only while the note says "running": `mark_running` removes an older one.
+- `SafetyMonitor`, in this order: `bind(RunSession.stop)`, `use_clock`, `WatchRules`' `add_tick`, start the three watches (each `beat`s at least once a second; 3 s of silence ends the run with 29), `arm()` in the start checks (a `StopReport` = do not start), `check()` from the engine, `disarm()` right after the walk and again in `ended()`. `report` = it happened (before `arm()` forgotten), `hold`/`clear` = a state (what still holds at `arm()` refuses the start).
+- The agent's stop file is obeyed from the first beat on, before `arm()` too: `stop("agent")`, a line `agent_stop`, and `first()` stays None.
 
 ## Farm file
 
@@ -41,6 +46,8 @@ Doubt blocks. `read_needs_look` gives `None` only when there is no file; one tha
 - After a Failure of `complete_needs_look` caused by a reader, `needs_look.json.tmp` holds the end. When the lock was busy or the note could not be opened nothing is written, and the end is only in the log and `stop.json`.
 - `_seems_live` asks each file with `os.stat`. `DirEntry.stat()` is wrong here: Windows brings a folder's list up to date only when the file is closed, so a log that is being written looks old (3 s behind after 3 s, measured).
 - `Path("")` is the current folder: a note with an empty `run_folder` counts as damaged.
+- `SafetyMonitor` never calls `stop`, `FarmLog.write` or a tick while it holds `_lock`: `RunSession` asks `first()` under the lock that `stop` needs, and the two would wait for each other with the keys down. And stop comes before the log line.
+- A tick that raises is caught (it runs inside another watch's beat) and held as `WATCH_DEAD`, because nobody checks the age of the pictures any more.
 
 ## Tests
 
