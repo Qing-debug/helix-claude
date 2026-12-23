@@ -110,7 +110,7 @@ All on route-run. A receiver that raises there would stop the run, so `FarmExtra
 ```python
 class Phase(Enum): NEW; READY; WALK; BODY; OVER       # written on route-run only
 class FarmExtras:                                     # one per run; implements RunExtras
-    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, parts: FarmParts, on_event, say
+    def __init__(self, cfg: FarmConfig) -> None       # FarmConfig: frozen; settings, profile, kit, data: ClassData, moves, shared, layout, rune | None, safety, log: FarmLog, plan | None, measurement | None, parts: FarmParts, on_event, say, seed; as built it, FarmSettings, FarmParts and MeasureParts live in extras.py and there is no Phase
     def bind(self, stop: Callable[[str], None]) -> None    # RunSession.stop; make_farm_session calls it beside SafetyMonitor.bind
 ```
 
@@ -126,7 +126,7 @@ class FarmExtras:                                     # one per run; implements 
 | `ready()` | §2.4 | its `StopReport` |
 | `body()` | `None`, or with a plan a function that runs `plan(MeasureParts(parts, kit, hud, log, engine.before_key, self.link_failed))` inside the release guard. Last field of `MeasureParts`: `link_failed: Callable[[str], None]   # the board refused three keys in a row or the link is gone: ends the run with 1, link_down; then return at once` (B9 S10) | |
 | `between_legs(ev)` | the look at the rune watch (below), then `engine.between_legs(ev)` | |
-| `on_stop()` | `_stop.set()`; `rune.on_stop()`; `guard.stop()`. Nothing else: it must not stop `HudWatch`, which the final look needs | |
+| `on_stop()` | `_stop.set()`; `guard.stop()`; `rune.on_stop()` (last: when it raises, the keys are being let go already). Nothing else: it must not stop `HudWatch`, which the final look needs | |
 | `after_walk()` | `safety.disarm()`; the last look at the rune watch, without the event; `rune.after_walk()`; phase `OVER` | never raises |
 | `end_reason(summary)` | `rune.end_reason(summary)` or `None` without a rune object | |
 | `stop_report(source)` | `None` source → `None`. `"link_down"` with `_link_text` set → `StopReport(1, "link_down", text)`. `safety.first()` when its reason equals the source. Else `None`. Keeps the `detail` it gave for `ended` | never raises |
@@ -198,7 +198,7 @@ self._phase = READY
 with guard:
     checked = run_start_checks(StartParts(run=parts, farm_file, kit, hud, safety, focus, focus_mode=profile.focus, class_key, moves,
                                           measuring=plan is not None, unattended, stopped=_stop.is_set,
-                                          idle_seconds=FarmParts' or the real one, needs_mp=profile.mp_key is not None))      # steps a to e; the first key goes out in e
+                                          idle_seconds=FarmParts' or the real one, needs_mp=data.mp and profile.mp_key is not None))      # steps a to e; the first key goes out in e
     Failure -> remember its detail, return it
     for line in farm_notes(plan, rg, kit): say(line)
     engine = FarmEngine.make(EngineParts(..., measuring=plan is not None))      # measuring: forgotten, no potion is ever drunk in a plan

@@ -42,6 +42,7 @@ from src.route.sim.world import NoiseConfig, SimParams, SimWorld, load_terrain
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.policy import RuneView
 from src.screen.record import PictureRecorder
+from src.screen.windows import NoWindows
 
 ROOT = Path(__file__).resolve().parents[2]
 MAP = ROOT / "tests" / "fixtures" / "fossil_foundry_2.csv"
@@ -450,15 +451,21 @@ def test_what_happens_after_the_walk_does_not_change_its_end(tmp_path: Path):
     assert run.stop_json()["reason"] == "max_laps"
 
 
-def test_a_visit_that_ends_the_run_stops_the_engine_too(tmp_path: Path):
-    """The rune part has stopped the walker by itself then, so no stop comes from outside."""
+def test_a_visit_that_ends_the_run_ends_the_walk_and_the_engine(tmp_path: Path):
+    """No stop comes from outside then, and this rune part does not stop the walker either. On another thread, because
+    a walk that is not ended asks the engine without end."""
     rune = FakeRune()
     rune.seen, rune.outcome, rune.end = RuneView(1, True, 0, 0, 0, None, None), AttemptOutcome.NO_ROUTE, "no_route"
     run = Run(tmp_path, rune=rune)
     extras = run.make()
-    visit = rune.visit
-    rune.visit = lambda ev, limit: (extras._parts.walker.stop_now(), visit(ev, limit))[1]  # type: ignore[method-assign, union-attr]
-    run.go()
+    codes: list[int] = []
+    walk = threading.Thread(target=lambda: codes.append(run.go()), daemon=True)
+    walk.start()
+    walk.join(30)
+    if walk.is_alive():
+        run.f12()
+        pytest.fail("the walk went on after a visit that ended the run")
+    assert codes == [14], run.lines
     assert run.stop_json()["reason"] == "no_route" and rune.calls.count("visit") == 1
     assert extras._stop.is_set()
 
@@ -502,3 +509,48 @@ def test_the_solver_is_not_loaded_without_runes():
             "print([m for m in ('src.rune_solver.run', 'src.rune_solver.solve', 'ultralytics', 'torch') if m in sys.modules])")
     done = subprocess.run([sys.executable, "-I", "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "[]", done.stderr
+
+
+def test_without_a_finder_for_unknown_windows_no_key_goes_out(tmp_path: Path):
+    run = Run(tmp_path, focus="auto")
+    make_hud, sent, play = run.parts.hud, [], run.link.play
+    assert make_hud is not None
+
+    def hud(*args: Any, **kwargs: Any) -> Any:
+        made = make_hud(*args, **kwargs)
+        made.windows = NoWindows()
+        return made
+    run.parts = dataclasses.replace(run.parts, hud=hud)
+    run.link.play = lambda steps: (sent.append(steps), play(steps))[1]  # type: ignore[method-assign]
+    assert run.go() == 29
+    assert sent == [] and run.stop_json()["reason"] == "watch_dead"
+
+
+def test_a_cause_after_a_refused_start_is_not_the_runs(tmp_path: Path):
+    run = Run(tmp_path)
+    run.parts = dataclasses.replace(run.parts, focus=lambda *args, **kwargs: SimpleNamespace(
+        bring_to_front=lambda mode: Failure("not in front")))
+    safety, release = run.make()._cfg.safety, run.link.release_all
+
+    def touched_meanwhile() -> Any:
+        safety.report(StopCause.HUMAN_INPUT, "Somebody used the PC.")
+        return release()
+    run.link.release_all = touched_meanwhile  # type: ignore[method-assign]
+    assert run.go() == 24
+    assert run.stop_json()["trigger_source"] is None
+
+
+def test_a_link_that_is_gone_at_the_stop_writes_no_release_line(run: Run):
+    """The summary's check `keys_released` takes that line as the proof that the keys were up."""
+    def die() -> None:
+        run.link.release_all = lambda: Failure(InputError.NOT_CONNECTED)  # type: ignore[method-assign]
+        run.f12()
+    run.at(12.0, die)
+    assert run.go() == 0
+    assert run.stop_json()["reason"] == "stopped" and run.records("release") == []
+
+
+def test_a_farm_log_that_cannot_be_opened_is_told_once(run: Run):
+    run.log.open = lambda out: Failure("farm.jsonl: the disk is full")  # type: ignore[method-assign]
+    assert run.go() == 2
+    assert [line for line in run.lines if "farm" in line and "json" in line and "disk" not in line] == []

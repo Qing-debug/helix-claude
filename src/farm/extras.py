@@ -38,6 +38,7 @@ from src.rune_solver.hooks import RuneHooks
 from src.rune_solver.policy import RunePolicy, RuneView, VisitLimit
 from src.screen.record import PictureRecorder
 from src.screen.watch import HudWatch
+from src.screen.windows import NoWindows
 from src.watch.watcher import Watcher
 
 if TYPE_CHECKING:
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from src.rune_solver.trip import TripResult
     from src.screen.layout import HudLayout
 
+_NO_FINDER = "this version cannot see an unknown window or the game's bot test yet"
 _JOIN_S = 1.0  # a release waits up to 0.8 s for the board; the session's cleanup sends another one in any case
 
 
@@ -185,12 +187,13 @@ class FarmConfig:
 
 
 class _Runes:
-    """The run's rune object as the engine sees it. After some outcomes it has ended the run without any stop from
-    outside; the flag then tells everybody who asks whether the run is ending. Once its watch has failed there is no rune
-    to go to."""
+    """The run's rune object as the engine sees it. An outcome that ends the run comes without any stop from outside:
+    the flag then tells everybody who asks that the run is ending, and the walker is stopped. Once its watch has failed
+    there is no rune to go to."""
 
-    def __init__(self, rune: "RuneRunExtras", stop: threading.Event, watching: Callable[[], bool]) -> None:
-        self._rune, self._stop, self._watching = rune, stop, watching
+    def __init__(self, rune: "RuneRunExtras", stop: threading.Event, watching: Callable[[], bool],
+                 end_walk: Callable[[], None]) -> None:
+        self._rune, self._stop, self._watching, self._end_walk = rune, stop, watching, end_walk
 
     def view(self) -> RuneView:
         return self._rune.view() if self._watching() else RuneView(None, False, None, 0, 0, None, None)
@@ -198,14 +201,21 @@ class _Runes:
     def visit(self, ev: BetweenLegs, limit: VisitLimit) -> "TripResult":
         result = self._rune.visit(ev, limit)
         if result.outcome in _ENDS_THE_RUN:
-            self._stop.set()
+            self._ended()
         return result
 
     def walk_to_stop(self, ev: BetweenLegs, pos: tuple[int, int]) -> AttemptOutcome | None:
         outcome = self._rune.walk_to_stop(ev, pos)
         if outcome in _ENDS_THE_RUN:
-            self._stop.set()
+            self._ended()
         return outcome
+
+    def _ended(self) -> None:
+        """The walk ends here too. The engine answers `HELD` from now on, and held time is outside a leg's limit: a
+        walker left going would ask for ever and send no key, no potion either. The rune part stops it as well (twice is
+        fine); this does not rest on it."""
+        self._stop.set()
+        self._end_walk()
 
 
 class FarmExtras:
@@ -234,6 +244,7 @@ class FarmExtras:
         self._rune_fault: str | None = None  # why the rune watch never started
         self._runes_lost = False
         self._rune_told: tuple[int | None, int] = (None, 0)  # the rune and its visits in the last `rune` event
+        self._log_open = False  # a log that was never opened is not closed
         self._write_failed = self._post_failed = False
 
     def bind(self, stop: Callable[[str], None]) -> None:
@@ -263,7 +274,8 @@ class FarmExtras:
 
     def open(self, out: Path) -> Result[None, str]:
         opened = self._cfg.log.open(out)
-        if is_successful(opened) and self._cfg.rune is not None:
+        self._log_open = is_successful(opened)
+        if self._log_open and self._cfg.rune is not None:
             return self._cfg.rune.open(out)
         return opened
 
@@ -321,6 +333,8 @@ class FarmExtras:
             except Exception as exc:
                 self._rune_fault = _text_of(exc)
         assert self._rules is not None and self._recorder is not None
+        if isinstance(getattr(self._hud, "windows", None), NoWindows):  # B1b-U2b makes the real finder the default
+            self._rules.on_watch_error("hud-watch", _NO_FINDER)
         for watch, start in (("hud-watch", self._hud.start), ("human-input", self._human.start),
                              ("watch", self._players.start)):
             try:
@@ -359,6 +373,7 @@ class FarmExtras:
                 measuring=cfg.plan is not None, unattended=cfg.settings.unattended, stopped=self._stop.is_set,
                 idle_seconds=self._idle, needs_mp=cfg.data.mp and profile.mp_key is not None))
             if not is_successful(checked):
+                cfg.safety.disarm()  # the end is known: a cause during the cleanup is not this run's any more
                 self._detail = checked.failure().detail
                 return Failure(checked.failure())
             plan = checked.unwrap()
@@ -367,11 +382,13 @@ class FarmExtras:
             made = FarmEngine.make(EngineParts(
                 layer=parts.layer, clock=parts.clock, hud=self._hud, safety=cfg.safety, plan=plan, kit=cfg.kit,
                 profile=profile, has_mp=cfg.data.mp, policy=self._policy,
-                rune=None if cfg.rune is None else _Runes(cfg.rune, self._stop, lambda: not self._runes_lost),
+                rune=None if cfg.rune is None else _Runes(cfg.rune, self._stop, lambda: not self._runes_lost,
+                                                          parts.walker.stop_now),
                 log=cfg.log, say=self._say, on_status=self._on_status, link_failed=self.link_failed, stop=self._stop,
                 use_stimulus=parts.config.use_stimulus, rng=np.random.default_rng([cfg.seed, 0xFA12]),
                 measuring=cfg.plan is not None))
             if not is_successful(made):
+                cfg.safety.disarm()
                 self._detail = made.failure()
                 return Failure(StopReport(5, "farm_file", made.failure()))
             engine = self._engine = made.unwrap()
@@ -468,8 +485,8 @@ class FarmExtras:
         return steps
 
     def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
-        """The last look at the game, then the note for the next start, the logs and the watches. Every step has its own
-        time limit, because the session gives none."""
+        """The last look at the game, then the note for the next start, the logs and the watches. The session gives no time
+        limit, so every step has its own, but for the farm log's: that one takes as long as reading farm.jsonl."""
         cfg = self._cfg
         now_ns = time.perf_counter_ns if self._parts is None else self._parts.clock.now_ns
         steps: list[tuple[str, Callable[[], object]]] = [
@@ -564,6 +581,8 @@ class FarmExtras:
             self._say(f"farm.jsonl: {wrote.failure()}", True)
 
     def _close_log(self, end: StopReport) -> None:
+        if not self._log_open:
+            return
         closed = self._cfg.log.close(end)
         if not is_successful(closed):
             self._say(f"farm_summary.json: {closed.failure()}", True)
