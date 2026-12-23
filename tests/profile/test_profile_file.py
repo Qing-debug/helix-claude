@@ -11,7 +11,7 @@ import pytest
 from made_up_kits import HERO
 from returns.pipeline import is_successful
 
-from src.classes.moves import NO_SIDE, NO_UP, MoveNumber, UpKind, UpMove
+from src.classes.moves import NO_SIDE, NO_UP, MoveNumber, SideKind, UpKind, UpMove
 from src.classes.table import CLASS_TABLE
 from src.input.protocol import Key, MoveKeys
 from src.profile import KEY_NAMES, Profile, SkillSetting, load_profile, new_profile, save_profile
@@ -204,6 +204,9 @@ def _many(*changes):
     pytest.param(_set("loot", "drone"), ["loot", "pet"], id="wrong word for loot"),
     pytest.param(_set("focus", "never"), ["focus", "manual"], id="wrong word for focus"),
     pytest.param(_set("keys.summon_oni", "QQ"), ["keys.summon_oni", "unknown key 'QQ'"], id="unknown key name"),
+    pytest.param(_set("keys.summon_oni", "["), ["keys.summon_oni", "unknown key '['", "a digit", "LEFT_BRACKET"],
+                 id="a sign for a key"),
+    pytest.param(_set("level", None), ["level", "not null"], id="null in the file's own word"),
     pytest.param(_set("hp_key", "F12"), ["hp_key", "F12"], id="F12"),
     pytest.param(_set("keys.summon_oni", "UP"), ["keys.summon_oni", "arrow"], id="arrow as a skill key"),
     pytest.param(_set("move_keys.jump", "LEFT"), ["move_keys.jump", "arrow"], id="arrow as the jump key"),
@@ -225,6 +228,25 @@ def _many(*changes):
     pytest.param(_many(_set("skills.evils_end", {"on": False}), _set("mp_key", "R")), ["mp_key", "keys.evils_end"],
                  id="a switched off skill holds its key"),
     pytest.param(_set("interact_key", "ALT"), ["interact_key", "move_keys.jump"], id="interact on jump"),
+    pytest.param(_set("class_key", 4), ["class_key", "a text"], id="class_key as a number"),
+    pytest.param(_set("interact_key", 4), ["interact_key", "a text"], id="interact_key as a number"),
+    pytest.param(_set("pickup_key", 4), ["pickup_key", "a text"], id="pickup_key as a number"),
+    pytest.param(_set("hp_key", 4), ["hp_key", "a text"], id="hp_key as a number"),
+    pytest.param(_set("mp_key", 4), ["mp_key", "a text"], id="mp_key as a number"),
+    pytest.param(_set("loot", 4), ["loot", "a text"], id="loot as a number"),
+    pytest.param(_set("focus", 4), ["focus", "a text"], id="focus as a number"),
+    pytest.param(_set("move_keys", []), ["move_keys", "an object"], id="move_keys as a list"),
+    pytest.param(_set("skills", []), ["skills", "an object"], id="skills as a list"),
+    pytest.param(_set("move_numbers", []), ["move_numbers", "an object"], id="move_numbers as a list"),
+    pytest.param(_set("rune", []), ["rune", "an object"], id="rune as a list"),
+    pytest.param(_set("move_keys.jump", None), ["move_keys.jump", "a text"], id="jump null"),
+    pytest.param(_set("skills.evils_end", {"on": None}), ["skills.evils_end.on", "true or false"], id="on null"),
+    pytest.param(_set("move_numbers.walk_px_per_s", 12), ["move_numbers.walk_px_per_s", "an object"],
+                 id="a bare number"),
+    pytest.param(_set("move_numbers.walk_px_per_s", {"value": "12", "source": "M9"}), ["move_numbers.walk_px_per_s.value", "a number"],
+                 id="a number as text"),
+    pytest.param(_set("pickup_key", "QQ"), ["pickup_key", "unknown key 'QQ'"], id="unknown name for pickup_key"),
+    pytest.param(_set("mp_key", "QQ"), ["mp_key", "unknown key 'QQ'"], id="unknown name for mp_key"),
 ])
 def test_refuses(tmp_path, change, wanted):
     """`wanted`: the entry the message starts with, then words of the reason."""
@@ -342,6 +364,7 @@ def test_save_keeps_the_old_file_when_writing_fails(tmp_path, monkeypatch):
                  id="walk speed 0"),
     pytest.param({"class_key": "bowman"}, "class_key", id="unknown class"),
     pytest.param({"rune": {"max_tries": object()}}, "JSON", id="not JSON"),
+    pytest.param({"move_numbers": {"walk_px_per_s": MoveNumber(12, "\ud800")}}, "JSON", id="half a character"),
 ])
 def test_save_refuses_what_load_would_refuse(tmp_path, change, wanted):
     path = tmp_path / "kanna-main.json"
@@ -356,6 +379,14 @@ def test_save_refuses_a_file_of_another_name(tmp_path):
     saved = save_profile(KANNA_FIRST, tmp_path / "other.json")
     assert not is_successful(saved)
     assert "other.json" in saved.failure() and "kanna-main" in saved.failure()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["kanna:2", "a/b", "a?"])
+def test_save_refuses_a_name_that_no_file_can_have(tmp_path, name):
+    """`kanna:2.json` would be a hidden stream of a new empty file `kanna`."""
+    saved = save_profile(dataclasses.replace(KANNA_FIRST, name=name), tmp_path / f"{name}.json")
+    assert not is_successful(saved) and "another name" in saved.failure()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -402,6 +433,15 @@ def test_a_class_that_only_teleports_down_needs_the_teleport_key(tmp_path, monke
     assert _loaded(_write(tmp_path, measured, "hero")).move_keys.teleport is None  # this character has none
 
 
+@pytest.mark.parametrize("part", ["side", "up"])
+def test_one_teleport_move_is_enough_to_need_the_key(monkeypatch, part):
+    moves = dataclasses.replace(HERO.moves[0], side=NO_SIDE, up=NO_UP)
+    kind = SideKind.TELEPORT if part == "side" else UpKind.TELEPORT
+    moves = dataclasses.replace(moves, **{part: dataclasses.replace(getattr(moves, part), kind=kind)})
+    monkeypatch.setitem(CLASS_TABLE, "hero", dataclasses.replace(HERO, moves=(moves,)))
+    assert new_profile("hero", "hero", 200).unwrap().move_keys.teleport == Key.E
+
+
 @pytest.mark.parametrize("name", ["", " kanna", "kanna ", "a/b", "a\\b", "a.b", "con:x", "x" * 61, "a\tb", "a\n"])
 def test_new_profile_bad_name(name):
     made = new_profile("kanna", name, 53)
@@ -416,7 +456,7 @@ def test_new_profile_good_name(name):
 
 @pytest.mark.parametrize(("class_key", "level", "wanted"),
                          [("bowman", 53, "kanna"), ("kanna", 0, "1 to 300"), ("kanna", 301, "1 to 300"),
-                          ("kanna", 9, "level 10")])
+                          ("kanna", True, "whole number"), ("kanna", 53.5, "whole number"), ("kanna", 9, "level 10")])
 def test_new_profile_refuses(class_key, level, wanted):
     made = new_profile(class_key, "new", level)
     assert not is_successful(made)

@@ -138,6 +138,11 @@ def test_refuses(profile, wanted):
     _refused(profile, *wanted)
 
 
+def test_a_skill_she_cannot_have_is_named_before_a_key_given_twice():
+    made = kit_for(KANNA_KIT, _profile(keys=_keys(summon_tengu=Key.W)))
+    assert made.failure().startswith("Summon Tengu has the key W, but it starts at level 60"), made.failure()
+
+
 @pytest.mark.parametrize("level", [30, 59])
 def test_a_key_is_taken_at_the_first_and_the_last_level_of_its_skill(level):
     keys = {"soul_shatter_icon": Key.Q}  # a row from level 30 to 59

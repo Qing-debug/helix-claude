@@ -28,7 +28,9 @@ VERSION = 1
 MAX_LEVEL = 300  # the highest character level
 KEY_NAMES: tuple[str, ...] = tuple(key_name(key) for key in Key)  # every name a file may hold, the arrows included
 _ARROWS = (Key.LEFT, Key.RIGHT, Key.UP, Key.DOWN)  # refused everywhere: the walker moves her with them
+_LONG_KEY_NAMES = ", ".join(key_name(key) for key in Key if key not in _ARROWS and len(key_name(key)) > 1)
 _NAME = re.compile(r"[\w\- ]{1,60}")
+_NOT_IN_A_FILE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,9 @@ def save_profile(profile: Profile, path: Path) -> Result[None, str]:
         return Failure(f"{path}: the profile cannot be written as JSON ({error}); nothing was written")
     if not is_successful(checked):
         return Failure(f"{path}: {checked.failure()}. Nothing was written.")
+    if _NOT_IN_A_FILE_NAME.search(profile.name):
+        return Failure(f"{path}: the name {profile.name!r} cannot be a file name; give the profile another name. "
+                       "Nothing was written.")
     if path.stem != profile.name:
         return Failure(f"{path}: the profile is named '{profile.name}', so it is saved as {profile.name}.json; "
                        "nothing was written")
@@ -188,7 +193,7 @@ def _read(document: Any, name: str) -> Result[Profile, str]:
         return Failure("the file does not hold an object of entries, as {...}; correct it in a text editor")
     version = document.get("version")
     if not _is_whole(version) or version != VERSION:
-        return Failure(f"version: it must be {VERSION}, not {version!r}")
+        return Failure(f"version: it must be {VERSION}, not {_shown(version)}")
     problem = _shape_problem(document)
     if problem is None:
         document = {**_DEFAULTS, **document}
@@ -290,7 +295,8 @@ def _first_of_wrong_type(wanted: list[tuple[str, Any, str]]) -> str | None:
 
 
 def _shown(value: Any) -> str:
-    text = repr(value)
+    """As it stands in the file: null and true, not None and True."""
+    text = json.dumps(value, ensure_ascii=False)
     return text if len(text) <= 40 else f"{text[:40]}..."
 
 
@@ -332,7 +338,7 @@ def _key_name_problem(document: dict[str, Any]) -> str | None:
             continue
         key = key_from_name(name)
         if not is_successful(key):
-            return f"{entry}: {key.failure()}"
+            return f"{entry}: {key.failure()}; write a letter, a digit or one of {_LONG_KEY_NAMES}"
         if key.unwrap() in _ARROWS:
             return f"{entry}: {_shown(name)} is an arrow key, and the walker moves her with the arrows; pick another key"
     return None
