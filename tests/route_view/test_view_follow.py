@@ -28,7 +28,7 @@ from src.route_view.model import FRAME_INDEX, FRAMES_DIR
 from src.route_view.window import RouteViewWindow
 
 SILENT = "no new steps for 10 s: the walk is still running or has crashed"
-HINT = "if the walk has ended or crashed, see the messages on the Setup tab"  # plan choice 11, H71
+HINT = "if the walk has ended or crashed, press History in Helix to see the messages"  # plan choice 11, H71
 HEADER = header_line(default_header()).unwrap()
 LINES = event_lines(G)  # 26 lines; the last is `end`
 

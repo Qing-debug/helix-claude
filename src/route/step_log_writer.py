@@ -40,7 +40,7 @@ class StepLog:
 
     def __init__(self, *, log: Callable[[str], None] = _print_error,
                  frame_ns: Callable[[], int | None] | None = None) -> None:
-        self._log = log  # the app run's log goes to the console box (route tab H71); the CLI's prints on stderr
+        self._log = log  # the app run's log goes to the message list (route tab H71); the CLI's prints on stderr
         self._frame_ns = frame_ns
         self._queue: queue.SimpleQueue[object] = queue.SimpleQueue()
         self._closed = False

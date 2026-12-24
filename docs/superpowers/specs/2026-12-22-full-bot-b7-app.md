@@ -48,7 +48,7 @@ One `tk.Frame` in the window, no Notebook. Default size stays 1120x1000. Order f
 | 2 | Row "Map" | `Map: ellinel_1.csv` · `[Choose map...]` · `[Edit map]` · `Farm points: 5 stops, made for Kanna` or the reason they are missing · `[Edit farm points]` (P2) | always |
 | 3 | Row "Run" | `What to run: (o) Farm ( ) Only walk the route` · `Minutes [30]` · `Laps [ ]`, each with its hint (2.3) · `Countdown [5] s` | always; Countdown only where 2.4 says so |
 | 4 | Row "Control" | `[Start] [Stop]` · `[x] Also count party members as other players` (moved here because row 3 is full with the hints and Countdown) · right: for "Only walk" `Recording: on (about 1.0 GB per hour)` as today; for "Farm" `Recording: on (about 5.6 GB per hour)`, the sum of `session.RECORD_GB_PER_HOUR` (minimap video, 1.0) and the game pictures (4.6, B1a §2.8; a constant beside the first one) | always |
-| 5 | Status line | `Status: <one text>` (wraps at 1000 px) · right: `[History]` | always |
+| 5 | Status line | `Status: <one text>` (wraps at the width that the button leaves) · right: `[History]` | always |
 | 6 | Numbers row | live numbers of 2.6 | from the first `farm` event of a run until the next Start |
 | 7 | Needs-a-look panel | 2.5 | while a file exists and no run is live, whatever is chosen under "What to run" |
 | 8 | Picture area | idle live minimap / live route view / kept view, with "Back to live minimap" as today | always |
@@ -117,7 +117,7 @@ class SetupRows:
 |---|---|
 | Character | `Choose a character first.` |
 | Map | `Choose a map first.` |
-| Profile, none exists | `There is no profile for <Kanna> yet. A profile says which key each skill is on. ` + P1: `Ask Claude to make one.` / P2: `Press Edit profile to make one.` |
+| Profile, none exists | P1: `There is no profile for <Kanna> yet: the file that says which key each skill is on belongs in the folder <full path of profiles/>. Ask Claude to make it there.` / P2: `There is no profile for <Kanna> yet. A profile says which key each skill is on. Press Edit profile to make one.` |
 | Profile, not chosen | `Choose a profile first.` |
 | Profile broken | `This profile cannot be used: <error>` |
 | Farm points, file missing | `There are no farm points for this map and <Kanna> yet. ` + P1: `Ask Claude to make them.` / P2: `Press Edit farm points to make them.` |
@@ -133,6 +133,8 @@ class SetupRows:
 `validate_farm` is **not** run for the readiness line: it needs the route graph and the kit and is part of `ready()` (B6b step a). Its sentences reach the user as the end text of that start.
 
 ### 2.4 Start, states, stop
+*As built (A3):* until M2 has proved the Alt+Tab, `ALT_TAB_PROVED = False` in `setup_rows.py` makes the app run `focus = "auto"` as "manual" (`FarmSettings.focus="manual"`), and the row "What to run" says so; the auto rules below are built and wait for that constant. The ready and the running text of a farm run also ask him to watch the game and to press F12 at a bot test Helix does not know (H252). "What to run" has a row of its own, because with it the limits were 1281 px wide in a window of 1120. The recording label says 5.2 GB per hour (0.6 measured for the minimap, RT-13, and 4.6). B7-4: the build costs 0.1 s once (the import of the rune part), so it stays on Tk.
+
 **Start** (`startRun`) for "Farm": the same guards in the same order as today (no worker, not closing, elevated, capture has not given up, `problem()`, minimap not lost, character found, disk space, run folder free). New between "capture" and `problem()`, for both kinds of run: the needs-a-look file is read again (2.5). Then, for "Farm":
 
 ```python
@@ -213,9 +215,9 @@ The flag `app_has_keyboard` itself is always kept up to date, because `_mayWalk`
 
 When `look` ends with `; something lay over the game`, ` Something lay over the game as well.` is added.
 
-- The start time comes from `session.json` of the run folder like the labels of Saved runs, the end from the file time of `stop.json`; one that cannot be read is left out.
+- The start time comes from `session.json` of the run folder like the labels of Saved runs, the end from the file time of `stop.json`; one that cannot be read is left out. The panel of a run that was cut off has this line too, so that two such runs don't look the same; a run that ended before it wrote `session.json` shows the note's `written_at` as its start.
 - The picture is `needs.picture`, shrunk to fit 480x270 (aspect kept), loaded with PIL in a `try`; missing or damaged → `There is no picture of the end.` It is loaded once per file content, not per refresh.
-- Button `I have looked at the game` → `clear_after_person_looked()`. After the click `read_needs_look()` is asked again, whatever the answer was; `None` → the panel goes (an agent may have removed the file meanwhile) and the readiness text comes back. A file is still there after a `Failure(text)`: `tell("The note about the last run could not be removed. Press the button again.", error=True)`; `<text>`, a Windows error, goes to the list with `note`; the panel stays.
+- Button `I have looked at the game` → `clear_after_person_looked()`. Just before it the note is read once more: when it is not the one the panel shows (cleared elsewhere and written by another run meanwhile, or ended while the panel said "running"), the panel takes the new one, nothing is cleared, and he is told `The note about the last run has just changed. Read it again before you press the button.` The same when the panel itself took another note since his last click (the click that brings the window back reads the note before the button is let go). After the click `read_needs_look()` is asked again, whatever the answer was; `None` → the panel goes (an agent may have removed the file meanwhile) and the readiness text comes back. A file is still there after a `Failure(text)`: `tell("The note about the last run could not be removed. Press the button again.", error=True)`; `<text>`, a Windows error, goes to the list with `note`; the panel stays.
 - The panel stands above the picture area and pushes it down; the live minimap stays visible, so he sees both the end of the run and the game now.
 - Pressing Start, for either kind, while the file exists (it appeared since the last read): the panel shows, status line `Not started: look at the game first, then press "I have looked at the game".` Nothing else happens.
 - `clear_after_person_looked` is called from this button only. No agent presses it (H186): the app takes a click for a person, so every mode of `tools/route_tab_sim.py` and every test that builds a `RouteTab` uses a temporary `state_dir`. Otherwise a real block on this PC would turn them red.
@@ -238,7 +240,7 @@ Saved runs: a farm folder's label gets ` · farm, <minutes> min, +<exp> EXP` fro
 ### 2.7 Every end in one plain sentence
 Rule (H151, H196): first what happened, then what Hong can do. No exit code, no reason word, no command, no file name of a code kind. `run_texts.py` builds it as `Ended: <happened> <do>`, `Could not start: <happened> <do>` or, for a sentence that begins with `Not started:`, that sentence alone.
 
-`endedText(code, text, folder, first_error, looks: bool, ran: bool, auto: bool)`; `ran` = a `running` event came in this run; `auto` = a farm run with `focus = "auto"` (asked for by the rows `cancelled` and `countdown_focus`). The start of the sentence: a row that begins with `Not started:` stands alone; else `Ended:` when `ran` or `code == 0`; else `Could not start:`.
+`endedText(code, text, folder, first_error, looks: bool, ran: bool, farm: bool, auto: bool)`; `ran` = a `running` event came in this run; `farm` = a farm run of either kind (asked for by the row `cancelled`); `auto` = one with `focus = "auto"` (asked for by the row `countdown_focus`). The start of the sentence: a row that begins with `Not started:` stands alone; else `Ended:` when `ran` or `code == 0`; else `Could not start:`.
 The sentence itself is looked up in this order; the first match wins:
 1. `code is None` or the watchdog: as today, "the console box on the Setup tab" becomes `Press History to see the details.`
 2. `stop.json` has a `detail` (shared change 1): `<detail> <advice for the reason>`; for `farm_file` the detail goes through `farmSentence` (2.3).
@@ -262,7 +264,7 @@ Rows marked D without a `detail`: `other_player` → `Another player was seen on
 | 0 | `stopped`/`timer` | `The time limit was reached.` | |
 | 0 | `plan_done` | `The measurement is finished.` | |
 | 0 | `stopped` by `hotkey`, `button` | `You pressed F12.` / `You pressed Stop.` | |
-| 0 | `cancelled` by `hotkey`, `button` | `You pressed F12 before the first key.` / `You pressed Stop before the first key.` With `auto` Alt+Tab and a few arrow keys may already have gone out, so there `... before the bot began to farm.` | |
+| 0 | `cancelled` by `hotkey`, `button` | `You pressed F12 before the first key.` / `You pressed Stop before the first key.` In a farm run the arrow keys of the focus proof (with `auto` also Alt+Tab) may already have gone out, so there `... before the bot began to farm.` By `sigint`: `The run was stopped with Ctrl+C before the first key.`, in a farm run `... before the bot began to farm.`; `stopped` by `sigint`: `The run was stopped with Ctrl+C in its console.` (a run from the command line; the panel shows it) | |
 | 0 | by `window_close` | no text, as today: the window closes | |
 | 0 | by `app_focus` | `You clicked this app, so the run stopped.` | `Press Start to run again.` |
 | 0 | by `countdown_focus` | auto: `Not started: this Helix window was in front instead of the game.` manual and walk: `Not started: the game was not in front when the countdown ended.` | auto: `Press Start, then take your hands off the mouse and the keyboard.` manual and walk: `Press Start, then click the game before the countdown ends.` |
@@ -282,7 +284,7 @@ Rows marked D without a `detail`: `other_player` → `Another player was seen on
 | 10 | `off_graph` | `The character stood at a place from where the map has no way on.` | `Add a node there in the map editor.` |
 | 10 | `no_position` | `The character was not found on the minimap any more.` | `Check that the minimap is open and not covered.` |
 | 12 | `bad_minimap` | `The minimap picture was unusable for 10 s in a row.` With sizes in `error`: `The minimap changed size during the run: it was <w>x<h>, now it is <w>x<h>.` (H162) | `Check that the minimap is open, not covered and has its old size.` |
-| 12 | `capture_broken` | today's sentence with the error (H156) | `Close Helix and start it again if the minimap does not come back.` |
+| 12 | `capture_broken` | today's sentence with the error (H156); a farm run's leaves out `No key was sent while it was down.`, because it may press on a picture up to 2 s old | `Close Helix and start it again if the minimap does not come back.` |
 | 13 | `unreached` | `The character did not reach stop 5 in 3 tries of 20 s each.` | `Check that the game is in front and that nothing holds the character, or move that stop in the map editor.` |
 | 14 | `no_route` | today's sentence, "rune_dy_px" left out | `Add a node near the rune in the map editor.` |
 | 15 | `other_player` | D | `Press Start again when you are alone on the map, or change the channel first. If it was a member of your party, untick "Also count party members as other players" before you press Start.` |
@@ -297,7 +299,7 @@ Rows marked D without a `detail`: `other_player` → `Another player was seen on
 | 28 | `hud_unreadable` | D | `Check that the whole game is visible, with its status bar at the bottom.` |
 | 29 | `watch_dead` | D | `Press Start again. If it comes back, press History and send the text to Claude.` |
 
-- When the needs-a-look file exists after the end (`looks`), ` Look at the game, then press "I have looked at the game".` is added, unless the row's advice names the button already (rows `agent` and `unknown_window`, and the sentence of 2.11 for code 5).
+- When the needs-a-look file exists after the end (`looks`), ` Look at the game, then press "I have looked at the game".` comes between what happened and the row's advice (Start is grey until that click), unless the row's advice names the button already (rows `agent` and `unknown_window`, and the sentence of 2.11 for code 5).
 - **The number of the stop (13).** Stops are counted from 1 everywhere the user sees them, as the walker's line, the editor and B8's sentences do. The session writes `"stop": 5` into `stop.json` (shared change 1); without the field the sentence says `its next stop`.
   The number is `(0 if lap == 0 else (leg + 1) % len(rotation)) + 1` of the last `LegRecord`, the same rule as `FarmPlan.stop_for`. A leg walked again keeps its numbers (H153), so all three tries give the same stop.
 - Warnings while running are today's warnings (H160, and H164's when the player watch failed) and, for a farm run, one more: `Helix cannot look for runes in this run, so it will not solve any.` when the rune watch failed (B2b posts it as `warning`).
@@ -351,7 +353,7 @@ Adding Hero (B10: `hero_moves.py`, `hero_kit.py`, one line in `CLASS_TABLE`) cha
 | Code 5 without a reason while `read_needs_look()` is not `None` (the file appeared between Start and B6b's `refuse_start`, whose text names a folder, and the advice of code 5 names no repair that exists) | `Not started: look at the game first, then press "I have looked at the game".`; `first_error` is in the list |
 
 ### 2.12 Mock-ups (`b7-mock/`, open in a browser; all share `style.css`)
-`index.html` links to: `01-first-start.html` (nothing chosen, game not found), `02-ready.html`, `03-starting.html`, `04-running-farm.html`, `05-running-rune.html` (with a warning), `06-running-history.html` (message list open during a run), `07-ended-time-limit.html`, `08-ended-stop5.html`, `09-needs-look.html`, `10-needs-look-crash.html`, `11-refused-farm-points.html`, `12-only-walk.html`, `13-profile-editor.html`, `14-farm-editor.html`, `15-no-farm-points.html` (the usual first sight on a new map), `16-only-walk-needs-look.html` (the panel blocks the walk too). They fix order, words and what is greyed out; colours and fonts are Tk's own. All but 13 and 14 show phase 1, so `Edit profile` and `Edit farm points` are not in them; phase 2 puts them at the end of rows 1 and 2. Numbers and coordinates are examples.
+`index.html` links to: `01-first-start.html` (nothing chosen, game not found), `02-ready.html`, `03-starting.html`, `04-running-farm.html`, `05-running-rune.html` (with a warning), `06-running-history.html` (message list open during a run), `07-ended-time-limit.html`, `08-ended-stop5.html`, `09-needs-look.html`, `10-needs-look-crash.html`, `11-refused-farm-points.html`, `12-only-walk.html`, `13-profile-editor.html`, `14-farm-editor.html`, `15-no-farm-points.html` (the usual first sight on a new map), `16-only-walk-needs-look.html` (the panel blocks the walk too). They fix order, words and what is greyed out, except that 03 to 06 show `History` (`Saved runs`), `Open`, `Refresh` and `Clear` usable during a run by mistake: every button but Stop is greyed out then (H64), and messages that were open at Start stay open; colours and fonts are Tk's own. All but 13 and 14 show phase 1, so `Edit profile` and `Edit farm points` are not in them; phase 2 puts them at the end of rows 1 and 2. Numbers and coordinates are examples.
 
 ## 3. Traps in the code it touches
 - `MapleGUI.minimap_canvas is not None` is the test for "minimap found" (`RouteTab._minimapFound`, `_minimapReady`, `_readinessInputs`), and the canvas is a child of the Setup tab's scroll frame. With one tab there must be one minimap picture, not two: `LiveMinimap` (`src/gui/live_minimap.py`) stays the shown one, and "a first frame came" becomes a flag of its own (`MapleGUI.minimap_seen`). Do this first (A2a); everything else hangs on it.

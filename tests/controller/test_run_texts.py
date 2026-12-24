@@ -9,21 +9,23 @@ import pytest
 from returns.result import Failure
 
 from src.farm import plan as farm_plan
+from src.farm.needs_look import NeedsLook
 from src.farm.safety import StopCause
+from src.farm.start import _words
 from src.gui import run_texts
-from src.gui.run_texts import detailText, endedText, farmSentence, stopText
+from src.gui.run_texts import detailText, endedText, farmSentence, happenedText, lookText
 from src.input.link import VER, InputError, _wrong_version
 from src.route import session
 
-DETAILS = "Open the Setup tab to see the details."
+DETAILS = "Press History to see the details."
 LOOK = 'Look at the game, then press "I have looked at the game".'
 CLICKED = "Ended: You clicked this app, so the run stopped. Press Start to run again."
 OTHER_ADVICE = ("Press Start again when you are alone on the map, or change the channel first. If it was a member of your "
                 'party, untick "Also count party members as other players" before you press Start.')
 
 
-def _ended(code, text, folder=None, first_error="", *, looks=False, ran=True, auto=False):
-    return endedText(code, text, folder, first_error, looks=looks, ran=ran, auto=auto)
+def _ended(code, text, folder=None, first_error="", *, looks=False, ran=True, farm=False, auto=False):
+    return endedText(code, text, folder, first_error, looks=looks, ran=ran, farm=farm, auto=auto)
 
 
 @pytest.fixture
@@ -70,8 +72,8 @@ def test_cancelled_and_not_started_read_as_one_sentence(text, walk, auto):
      "Open the map in the map editor. It marks the place without a way, and every place where it needs an answer "
      "from you."),
     (5, "farm_file", "The farm points of this map cannot be used.", "Ask Claude to correct the farm points of this map."),
-    (6, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),
-    (7, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),
+    (6, "error", "Helix itself failed during the run.", "Press History and send the text to Claude."),
+    (7, "error", "Helix itself failed during the run.", "Press History and send the text to Claude."),
     (10, "off_map", "The character stood at a place the map does not know.",
      "Check that the right map is chosen and that the character is on it."),
     (10, "off_graph", "The character stood at a place from where the map has no way on.",
@@ -100,7 +102,7 @@ def test_cancelled_and_not_started_read_as_one_sentence(text, walk, auto):
     (26, "rune_unsolved", None, "Solve the rune by hand, then press Start."),
     (27, "supplies", None, "Fill up the potions and check the potion key in the profile."),
     (28, "hud_unreadable", None, "Check that the whole game is visible, with its status bar at the bottom."),
-    (29, "watch_dead", None, "Press Start again. If it comes back, open the Setup tab and send the text to Claude."),
+    (29, "watch_dead", None, "Press Start again. If it comes back, press History and send the text to Claude."),
 ])
 def test_every_code_and_reason_has_a_sentence(code, reason, happened, advice, stopped):
     """The reason decides, whatever the code. A farm's end brings its own words (`detail`); without them the run stopped
@@ -219,7 +221,8 @@ def test_a_board_with_another_firmware_has_its_own_sentence(board):
 
 
 def test_the_file_of_a_look_that_is_due_is_named_once():
-    assert _ended(1, "link_down/", looks=True).endswith(f"then press Start. {LOOK}")
+    said = _ended(1, "link_down/", looks=True)  # Start is grey until he has looked, so that comes before "press Start"
+    assert said.startswith(f"Ended: The keyboard board stopped answering. {LOOK} Check") and said.endswith("press Start.")
     assert _ended(0, "stopped/agent", looks=True).count("I have looked at the game") == 1
     assert _ended(0, "stopped/window_close", looks=True) == ""
     # the file appeared between Start and the session's own check, whose text names a folder
@@ -231,14 +234,6 @@ def test_an_exception_shows_its_text_as_before(tmp_path):
     assert _ended(None, "the run stopped unexpectedly: RuntimeError: x", tmp_path, ran=False) == (
         f"Ended: The run stopped unexpectedly: RuntimeError: x. {DETAILS}")
     assert run_texts.UNEXPECTED_END_TEXT == f"Ended: The run stopped unexpectedly. {DETAILS}"
-
-
-def test_stop_text_is_the_status_text_of_a_clean_stop_only():
-    for text in ("stopped/button", "cancelled/countdown_focus", "stopped/window_close"):
-        assert stopText(0, text) == _ended(0, text)
-    for code, text in [(0, "max_laps/"), (0, "stopped/other"), (0, "other/button"), (3, "stopped/button"),
-                       (None, "stopped/button")]:
-        assert stopText(code, text) is None
 
 
 # ---- a farm's own words ------------------------------------------------------------------------------------------------
@@ -288,9 +283,9 @@ def test_no_farm_sentence_names_a_command(tmp_path, stopped):
     ("C:/maps/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed since this farm file was made\n"
      "How to fix it: run python tools/map_setup.py.", "the map file a.csv has changed since this farm file was made."),
     ("a cannot be used:\n  - first; as it is\n  - second\n  - ... and 3 more\nHow to fix it: x.",
-     "first; as it is. And 4 more: open the Setup tab."),
+     "first; as it is. And 4 more: press History."),
     ("This stop is not the same as in the map file. Make the farm file again with python tools/map_setup.py farm.\n"
-     "The portal is outside.", "This stop is not the same as in the map file. And 1 more: open the Setup tab."),
+     "The portal is outside.", "This stop is not the same as in the map file. And 1 more: press History."),
     ("Skill 'x' is unknown. Correct the name; then save.", "Skill 'x' is unknown. Correct the name."),
 ])
 def test_farm_sentence_shows_the_first_problem_and_counts_the_others(text, sentence):
@@ -311,3 +306,77 @@ def test_a_farm_file_that_refuses_the_start(stopped):
     detail = "C:/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed\nHow to fix it: run python x."
     assert stopped(5, "farm_file", detail=detail) == (
         "Ended: The map file a.csv has changed. Ask Claude to correct the farm points of this map.")
+
+
+# -- the panel about an end nobody has looked at (DES-B7 2.5) ---------------------------------------------------------------
+
+@pytest.fixture
+def noted(tmp_path):
+    """`noted(code, reason, detail, stop, session)`: what the panel says for a note with these; no `stop` = no stop.json."""
+    def say(code, reason, detail="", stop=None, session=None):
+        for name, content in (("stop.json", stop), ("session.json", session)):
+            (tmp_path / name).unlink(missing_ok=True)
+            if content is not None:
+                (tmp_path / name).write_text(json.dumps(content), encoding="utf-8")
+        return happenedText(NeedsLook("ended", str(tmp_path), "", code, reason, detail, "", None))
+
+    return say
+
+
+@pytest.mark.parametrize("code, reason, detail, stop, said", [
+    (20, "died", "She died.", {"reason": "died", "detail": "She died (HP_ZERO)."}, "She died."),
+    (20, "died", "She died.", None, "She died."),  # stop.json was never written
+    (20, "died", "The run ended with died (exit 20).", None, "The run stopped for safety."),
+    (0, "stopped", "The run ended with stopped (exit 0).", None, "The run had ended as planned."),
+    (0, "stopped", "The run ended with stopped (exit 0).", {"trigger_source": "timer"}, "The time limit was reached."),
+    (0, "stopped", "An agent asked for the stop.", {"trigger_source": "timer"}, "An agent asked for the stop."),
+    (0, "stopped", "", {"trigger_source": "window_close"}, "The Helix window was closed."),
+    (0, "cancelled", "", {"trigger_source": "countdown_focus"}, "The game was not in front when the countdown ended."),
+    (6, None, "The run crashed or ended without a reason (exit 6).", None, "Helix itself failed during the run."),
+    (13, "unreached", "", {"stop": 5}, "The character did not reach stop 5 in 3 tries of 20 s each."),
+    (None, None, "", None, "The run stopped for safety."),
+])
+def test_the_panel_says_what_happened_without_advice(code, reason, detail, stop, said, noted):
+    assert noted(code, reason, detail, stop) == said
+
+
+def test_a_farm_run_does_not_say_that_no_key_went_out_while_the_capture_was_down(noted):
+    """It may still press keys on a picture up to 2 s old."""
+    assert noted(12, "capture_broken", "", {"error": "OSError: gone"}) == (
+        "Helix's screen capture stopped working (OSError: gone) and starting it again kept failing, so the run stopped.")
+    assert "No key was sent while it was down." in _ended(12, "capture_broken/")
+
+
+def test_the_panel_knows_who_brought_the_game_to_the_front(noted):
+    assert noted(0, "cancelled", "", {"trigger_source": "hotkey"}) == "You pressed F12 before the bot began to farm."
+    stop = {"trigger_source": "countdown_focus"}
+    assert noted(0, "cancelled", "", stop, {"farm": {"focus": "auto"}}) == (
+        "This Helix window was in front instead of the game.")
+
+
+def test_the_panel_never_shows_a_reason_word(noted):
+    """Every end there is, with the words `close_run` fills in for one without its own."""
+    ends = {(code, None) for code in range(1, 16)} | {(cause.code, cause.reason) for cause in StopCause}
+    ends |= {(code, reason) for reason in run_texts._BY_REASON for code in (5, 12)}
+    ends |= {(0, reason) for reason in ("max_laps", "plan_done", "stopped", "cancelled")}
+    for code, reason in ends:
+        for stop in (None, {"reason": reason, "trigger_source": reason}):
+            said = noted(code, reason, _words(code, reason), stop)
+            assert said.endswith(".") and not re.search(r"\(exit |_|[{}]|Ended:|Not started", said), (code, reason, said)
+
+
+@pytest.mark.parametrize("look, said", [  # the texts of src/farm/run_end.py
+    ("clear", "In the 2 s after the end nothing lay over the game."),
+    ("clear (one picture could not be read)", "In the 2 s after the end nothing lay over the game."),
+    ("not clear: window 420x310 at (470, 210)", "In the 2 s after the end a window lay over the game."),
+    ("not clear: covered: the minimap", "In the 2 s after the end a part of the game's display was covered."),
+    ("not clear: no fresh picture", "After the end no new picture of the game came."),
+    ("not clear: the pictures stopped; something lay over the game",
+     "After the end no new picture of the game came. Something lay over the game as well."),
+    ("not clear: the character is dead", "The character was dead at the end."),
+    ("not clear: cannot tell whether the character is alive", "Helix could not see whether the character was alive."),
+    ("not clear: the look broke off: KeyError: 'x'", "The look at the game after the end was not clear."),
+    ("", ""),
+])
+def test_every_look_text_has_a_sentence(look, said):
+    assert lookText(look) == said

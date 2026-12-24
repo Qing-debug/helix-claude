@@ -1,6 +1,6 @@
 """A bad map file (decision H16): `MapleAgent.loadMap` returns the checker's message as a Failure, keeps nothing of
 the file (the CSV_file rule in the root CLAUDE.md, "Controller"), and the main window shows the message in a message
-box. No test drives Tk: `MapleGUI._loadMapBrowse` runs on a stand-in `self` with the dialogs patched."""
+box. No test drives Tk: `MapleGUI.chooseMap` runs on a stand-in `self` with the dialogs patched."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -77,7 +77,7 @@ def _gui(monkeypatch, path: Path, agent: MapleAgent):
                         lambda title, message, **kwargs: shown.append((title, message)))
     fake = SimpleNamespace(gui=None, controller=SimpleNamespace(loadMap=agent.loadMap),
                            tell=lambda text, error=False: console.append(text))
-    gui_module.MapleGUI._loadMapBrowse(fake)
+    gui_module.MapleGUI.chooseMap(fake)
     return shown, console
 
 

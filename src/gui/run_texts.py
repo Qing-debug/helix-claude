@@ -1,5 +1,6 @@
 """What the app says about the end of a run, or about one that did not start (DES-B7 2.7; H151, H196): first what
-happened, then what Hong can do. No Tk, and no exit code, reason word or command in any sentence.
+happened, then what Hong can do. No Tk, and no exit code, reason word or command in any sentence. `happenedText` and
+`lookText` say the same end again in the panel about a run nobody has looked at (2.5).
 
 `endedText` finds the sentence: `stop.json`'s `detail` (the farm's own words for its end) wins over the reason, the
 reason over the exit code. The farm's causes (`StopCause`, src/farm/safety.py) are typed here as words, so that the window
@@ -8,18 +9,23 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from src.route import session
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 
-DETAILS_STEP = "Open the Setup tab"  # what he does to see the messages; every sentence that sends him there is built with it
+if TYPE_CHECKING:
+    from src.farm.needs_look import NeedsLook
+
+DETAILS_STEP = "Press History"  # what he does to see the messages; every sentence that sends him there is built with it
 COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 
 _DETAILS_STEP_INSIDE = DETAILS_STEP[0].lower() + DETAILS_STEP[1:]  # inside a sentence
 _SEE_DETAILS = f"{DETAILS_STEP} to see the details."
-_LOOKED_BUTTON = '"I have looked at the game"'
+LOOKED_BUTTON_TEXT = "I have looked at the game"  # the panel's button
+_LOOKED_BUTTON = f'"{LOOKED_BUTTON_TEXT}"'
 _LOOK_FIRST = f"Look at the game, then press {_LOOKED_BUTTON}."
+LOOK_FIRST_TEXT = f"Look at the game first, then press {_LOOKED_BUTTON}."  # why Start is grey
 _NOT_STARTED = "Not started:"  # a sentence that begins so stands without `Ended:` or `Could not start:` before it
 
 UNEXPECTED_END_TEXT = f"Ended: The run stopped unexpectedly. {_SEE_DETAILS}"  # the run's thread ended and said nothing
@@ -40,20 +46,27 @@ _ON_PURPOSE = {  # exit 0: `ended`'s "<reason>/<source>"
     "stopped/timer": _End("The time limit was reached."),
     "stopped/hotkey": _End("You pressed F12."),
     "stopped/button": _End("You pressed Stop."),
+    "stopped/sigint": _End("The run was stopped with Ctrl+C in its console."),  # a run from the command line
     "stopped/app_focus": _CLICKED_THE_APP,
     "stopped/agent": _ANOTHER_PROGRAM,
     "stopped/window_close": _WINDOW_CLOSES,
     "cancelled/hotkey": _End("You pressed F12 before the first key."),
     "cancelled/button": _End("You pressed Stop before the first key."),
+    "cancelled/sigint": _End("The run was stopped with Ctrl+C before the first key."),
     "cancelled/app_focus": _CLICKED_THE_APP,
     "cancelled/agent": _ANOTHER_PROGRAM,
     "cancelled/window_close": _WINDOW_CLOSES,
     "cancelled/countdown_focus": _End(f"{_NOT_STARTED} the game was not in front when the countdown ended.",
                                       "Press Start, then click the game before the countdown ends."),
 }
-_ON_PURPOSE_AUTO = _ON_PURPOSE | {  # a farm run that brings the game to the front itself has pressed keys by then
+# Every farm run may have pressed keys by then: the arrows that prove the game has the keyboard go out while `starting`,
+# also when he clicks the game himself (`FocusKeeper._prove`, src/farm/focus.py)
+_ON_PURPOSE_FARM = _ON_PURPOSE | {
     "cancelled/hotkey": _End("You pressed F12 before the bot began to farm."),
     "cancelled/button": _End("You pressed Stop before the bot began to farm."),
+    "cancelled/sigint": _End("The run was stopped with Ctrl+C before the bot began to farm."),
+}
+_ON_PURPOSE_AUTO = _ON_PURPOSE_FARM | {  # a farm run that brings the game to the front itself: no countdown, no click
     "cancelled/countdown_focus": _End(f"{_NOT_STARTED} this Helix window was in front instead of the game.",
                                       "Press Start, then take your hands off the mouse and the keyboard."),
 }
@@ -73,6 +86,7 @@ _NO_ROUTE = _End("The map has no route to a rune, so the bot could not go to it 
 _OTHER_PLAYER = _End("Another player was seen on the map.",
                      "Press Start again when you are alone on the map, or change the channel first. If it was a member of "
                      f'your party, untick "{COUNT_PARTY_TEXT}" before you press Start.')
+_NO_KEY_WHILE_DOWN = " No key was sent while it was down."
 _FOR_SAFETY = "The run stopped for safety."  # a farm's end whose own words are missing
 _BY_REASON = {  # stop.json's reason, whatever the exit code
     "link_down": _LINK_DOWN,
@@ -90,7 +104,7 @@ _BY_REASON = {  # stop.json's reason, whatever the exit code
                         "Check that the minimap is open and not covered."),
     "bad_minimap": _BAD_MINIMAP,
     "capture_broken": _End("Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
-                           "stopped. No key was sent while it was down.",
+                           f"stopped.{_NO_KEY_WHILE_DOWN}",
                            "Close Helix and start it again if the minimap does not come back."),
     "unreached": _UNREACHED,
     "no_route": _NO_ROUTE,
@@ -134,10 +148,12 @@ _WRONG_FIRMWARE = _End("The program on the keyboard board does not fit this vers
                        "Ask Claude to update the board.")
 _FIRMWARE_ERRORS = ("The board has older firmware", "The board has newer firmware")  # `src/input/link.py` words them
 _NOT_LOADED = "The map, the route or the picture of the character did not load."
-_LOOK_BEFORE_START = _End(f"{_NOT_STARTED} look at the game first, then press {_LOOKED_BUTTON}.")
+LOOK_BEFORE_START_TEXT = f"{_NOT_STARTED} look at the game first, then press {_LOOKED_BUTTON}."
+_LOOK_BEFORE_START = _End(LOOK_BEFORE_START_TEXT)
 _UNKNOWN = _End("The run ended for a reason this window does not know.", _SEE_DETAILS)
 
-_STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
+STOP_FILE = "stop.json"  # the run folder's stop record (session.py `_STOP`)
+SESSION_FILE = "session.json"  # its settings (session.py `_SESSION`)
 _SIZE_ERROR_RE = re.compile(r"it was (\d+x\d+) pixels, it is now (\d+x\d+)")  # `session.size_change_error` words it
 # What the session puts before the text of an early return
 _ERROR_FRONT_RE = re.compile(r"^error: (?:connect failed: |no first frame: |character not found on the minimap: )?")
@@ -147,39 +163,111 @@ _ERROR_BEHIND_RE = re.compile(r" stopped working: .*", re.DOTALL)
 _FARM_PATH_RE = re.compile(r"^.*?\.farm\.json: ")
 _FARM_REPAIR = "\nHow to fix it:"
 _FARM_PROBLEM = "  - "
+_FARM_WHERE = "the farm file: "  # in front of a problem that belongs to no one stop (`_FARM_FILE`, src/farm/plan.py)
+# A farm run ends at any touch once Helix checks the game picture (DES-B6b 1.3), so he has read it before that: these
+# texts stand from the ready line on. The pairs are (the game comes to the front by itself, he clicks it himself).
+_ANY_TOUCH = "any touch stops the bot."
+_HANDS_OFF = f"your hands off the mouse and the keyboard: {_ANY_TOUCH}"
+# Told before and during every farm run started here, because a person watches it (H252)
+_WATCH_IT = ("Watch the game until the run ends: Helix may miss a bot test (Lie Detector) that looks different from the ones "
+             "it knows. If you see one, press F12.")
+_FARM_TEXTS = {
+    "ready": (f"Ready. Press Start, then take {_HANDS_OFF} Helix brings the game to the front by itself. {_WATCH_IT}",
+              f"Ready. Press Start, click the game before the countdown ends, then take {_HANDS_OFF} {_WATCH_IT}"),
+    "connecting": ("Connecting to the board. Take your hands off the mouse and the keyboard now: " + _ANY_TOUCH,
+                   "Connecting to the board. After that a countdown starts: click the game then."),
+    "starting": (f"Starting: Helix checks the game picture and brings the game to the front. Keep {_HANDS_OFF}",
+                 f"Starting: Helix checks the game picture. Keep {_HANDS_OFF}"),
+    "running": (f"Running. Keep {_HANDS_OFF} {_WATCH_IT}",) * 2,
+}
+FARM_CLICK_TEXT = f"Click the game now, then take {_HANDS_OFF}"  # in front of the countdown's numbers
+
+
+def farmText(state: Literal["ready", "connecting", "starting", "running"], auto: bool) -> str:
+    """The status line of a farm run in `state`. `auto`: Helix brings the game to the front itself."""
+    return _FARM_TEXTS[state][0 if auto else 1]
+
+
 # Words of a refusal that itself says what Hong can do; the farm points are then not what is wrong. The first two are
 # of `src/farm/start.py`, the last of `src/farm/plan.py`.
 _NAMES_ITS_REPAIR = ("the game shows", "Helix has no picture of the minimap", "in the map editor and save the map")
 _MORE_PROBLEMS_RE = re.compile(r"\.\.\. and (\d+) more")  # the last line of a list that was cut
 
 
+# What the panel says about the look at the game after the end, by the start of `NeedsLook.look` (src/farm/run_end.py)
+_LOOKS = (
+    ("clear", "In the 2 s after the end nothing lay over the game."),
+    ("not clear: window", "In the 2 s after the end a window lay over the game."),
+    ("not clear: covered", "In the 2 s after the end a part of the game's display was covered."),
+    ("not clear: no fresh picture", "After the end no new picture of the game came."),
+    ("not clear: the pictures stopped", "After the end no new picture of the game came."),
+    ("not clear: the character is dead", "The character was dead at the end."),
+    ("not clear: cannot tell", "Helix could not see whether the character was alive."),
+)
+_LOOK_NOT_CLEAR = "The look at the game after the end was not clear."
+_COVERED_TOO = "; something lay over the game"
+_AGENT_ASKED = "An agent asked for the stop."  # `close_run` (src/farm/start.py) words it, whatever else ended the run
+_WITH_CODE = "(exit "  # in what `close_run` writes for an end without words of its own: no sentence for Hong
+_AS_PLANNED = "The run had ended as planned."
+_WINDOW_CLOSED = "The Helix window was closed."
+
+
 def endedText(code: int | None, text: str, folder: Path | None, first_error: str, *, looks: bool, ran: bool,
-              auto: bool) -> str:
+              farm: bool = False, auto: bool = False) -> str:
     """The status line for a run that has ended ("" when the app is closing). `code` and `text` are the `ended` event's:
     `text` is `"<stop.json's reason, or none>/<source of the first stop, or empty>"`, and with no code the text of the
     exception that left the run. `folder` is the run folder. `first_error` is this run's first line "error: ...", in
     which the session says why it ends early, "" for none. `looks`: the needs-a-look file exists, so the next Start
-    waits for a person. `ran`: a `running` event came. `auto`: a farm run that brings the game to the front itself."""
+    waits for a person. `ran`: a `running` event came. `farm`: it was a farm run; `auto`: one that brings the game to the
+    front itself."""
     if code is None:
         end = _End(_sentence(text), _SEE_DETAILS)
     else:
-        end = _end(code, text, folder, first_error, looks, auto)
+        record = {} if folder is None else readRecord(folder / STOP_FILE)
+        end = _end(code, text, record, folder, first_error, looks, farm, auto)
     if not end.happened:
         return ""
-    said = " ".join(part for part in end if part)
-    if looks and _LOOKED_BUTTON not in said:
-        said = f"{said} {_LOOK_FIRST}"
+    parts = [end.happened, end.advice]
+    if looks and not any(_LOOKED_BUTTON in part for part in parts):
+        parts.insert(1, _LOOK_FIRST)  # before an advice that ends in "press Start": Start is grey until that click
+    said = " ".join(part for part in parts if part)
     if said.startswith(_NOT_STARTED):
         return said
     return f"{'Ended' if ran or not code else 'Could not start'}: {said}"
 
 
-def stopText(code: int | None, text: str) -> str | None:
-    """The status line of a clean end by a stop or a stop before the walk ("" when the app is closing), or None for any
-    other end; `code` and `text` as for `endedText`. The tab writes these to the console box too (QB186, H83)."""
-    if code != 0 or text.partition("/")[0] not in ("stopped", "cancelled") or text not in _ON_PURPOSE:
-        return None
-    return endedText(code, text, None, "", looks=False, ran=True, auto=False)
+def unexpectedEndText(looks: bool) -> str:
+    """The status line when the run's thread ended and said nothing. `looks` as in `endedText`."""
+    return f"{UNEXPECTED_END_TEXT} {_LOOK_FIRST}" if looks else UNEXPECTED_END_TEXT
+
+
+def happenedText(needs: "NeedsLook") -> str:
+    """What ended the farm run of a note with state "ended", for the panel: `endedText`'s sentence without its beginning
+    and without advice, from the note and the run folder."""
+    if needs.detail == _AGENT_ASKED:
+        return needs.detail
+    folder = Path(needs.run_folder)
+    record = readRecord(folder / STOP_FILE)
+    if not record:
+        if needs.detail and _WITH_CODE not in needs.detail:
+            record = {"detail": needs.detail}
+        elif needs.code == 0:
+            return _AS_PLANNED
+    if needs.code is None:
+        return _FOR_SAFETY
+    farm = readRecord(folder / SESSION_FILE).get("farm")
+    auto = isinstance(farm, dict) and farm.get("focus") == "auto"
+    ended_by = f"{needs.reason or 'none'}/{record.get('trigger_source') or ''}"
+    said = _end(needs.code, ended_by, record, folder, "", looks=False, farm=True, auto=auto).happened
+    return _sentence(said.removeprefix(_NOT_STARTED)) if said else _WINDOW_CLOSED
+
+
+def lookText(look: str) -> str:
+    """The panel's sentence for `NeedsLook.look`, which is written for agents; "" when nobody looked."""
+    if not look:
+        return ""
+    said = next((text for start, text in _LOOKS if look.startswith(start)), _LOOK_NOT_CLEAR)
+    return f"{said} Something lay over the game as well." if look.endswith(_COVERED_TOO) else said
 
 
 def detailText(detail: str) -> str:
@@ -203,14 +291,15 @@ def farmSentence(text: str) -> str:
 
 def _without_command(line: str) -> str:
     """The command always stands in the last sentence, so everything from that sentence on goes."""
-    said = _FARM_PATH_RE.sub("", line).split(";")[0]
+    said = _FARM_PATH_RE.sub("", line).removeprefix(_FARM_WHERE).split(";")[0]
     before, command, _ = said.partition("python ")
     return before[:before.rfind(". ") + 1] if command else said
 
 
-def _end(code: int, text: str, folder: Path | None, first_error: str, looks: bool, auto: bool) -> _End:
+def _end(code: int, text: str, record: dict, folder: Path | None, first_error: str, looks: bool, farm: bool,
+         auto: bool) -> _End:
+    """`record` is the run folder's stop.json, empty when there is none."""
     reason = text.partition("/")[0]
-    record = _stop_record(folder)
     detail = record.get("detail")
     if isinstance(detail, str) and detail:
         said = farmSentence(detail) if reason == "farm_file" else detail
@@ -219,9 +308,9 @@ def _end(code: int, text: str, folder: Path | None, first_error: str, looks: boo
             advice = ""
         return _End(detailText(said), advice)
     if reason in _BY_REASON:
-        return _by_reason(reason, record, folder)
+        return _by_reason(reason, record, folder, farm)
     if code == 0:
-        table = _ON_PURPOSE_AUTO if auto else _ON_PURPOSE
+        table = _ON_PURPOSE_AUTO if auto else _ON_PURPOSE_FARM if farm else _ON_PURPOSE
         return table.get(reason) or table.get(text) or _UNKNOWN
     said_first = _ERROR_FRONT_RE.sub("", first_error)
     if code == 4 and said_first.startswith(_FIRMWARE_ERRORS):
@@ -231,7 +320,7 @@ def _end(code: int, text: str, folder: Path | None, first_error: str, looks: boo
     return _with_stop(_BY_CODE.get(code, _UNKNOWN), record)
 
 
-def _by_reason(reason: str, record: dict, folder: Path | None) -> _End:
+def _by_reason(reason: str, record: dict, folder: Path | None, farm: bool) -> _End:
     """The table's sentence, with what the run folder knows of this end filled in."""
     end = _BY_REASON[reason]
     error = record.get("error")
@@ -239,7 +328,9 @@ def _by_reason(reason: str, record: dict, folder: Path | None) -> _End:
     if reason == session.NO_WAY and error:
         return end._replace(happened=_sentence(error))  # it names both stops
     if reason == "capture_broken":
-        return end._replace(happened=end.happened.format(error=f" ({error})" if error else ""))
+        happened = end.happened.format(error=f" ({error})" if error else "")
+        # A farm run may still press keys on a picture up to 2 s old (`STATE_MAX_AGE_S`, src/farm/safety.py)
+        return end._replace(happened=happened.removesuffix(_NO_KEY_WHILE_DOWN) if farm else happened)
     if reason == "bad_minimap" and (sizes := _SIZE_ERROR_RE.search(error)):
         return end._replace(happened=f"The minimap changed size during the run: it was {sizes[1]}, now it is {sizes[2]}.")
     if reason == session.OTHER_PLAYER and (seen := _other_player_seen(folder)):
@@ -263,12 +354,10 @@ def _not_loaded(said_first: str) -> _End:
     return _End(_sentence(first.split(";")[0]) if first else _NOT_LOADED, f"{advice} {_SEE_DETAILS}" if rest else advice)
 
 
-def _stop_record(folder: Path | None) -> dict:
-    """The run folder's stop.json; empty when there is no folder, no such file or no JSON object in it."""
-    if folder is None:
-        return {}
+def readRecord(path: Path) -> dict:
+    """The JSON object of a run folder's file; empty when there is no such file or no object in it."""
     try:
-        record = json.loads((folder / _STOP_FILE).read_text(encoding="utf-8"))
+        record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}

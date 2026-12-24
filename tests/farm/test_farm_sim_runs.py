@@ -13,13 +13,14 @@ from src.classes.table import CLASS_TABLE, ClassData
 from src.farm import engine, start
 from src.farm.choose import ActionKind, choose
 from src.farm.needs_look import read_needs_look
-from src.farm.plan import csv_sha256, default_plan, farm_path_for, save_farm_file
+from src.farm.plan import csv_sha256, default_plan, farm_path_for, read_farm_file, save_farm_file
 from src.farm.sim import run as sim_run
 from src.farm.sim.judge import Facts, Verdict, judge_end, judge_order, judge_ordinary
 from src.farm.sim.link import FarmLink
 from src.farm.sim.run import SimFarm
 from src.farm.sim.script import SCRIPTS
 from src.farm.sim.world import FarmParams
+from src.gui.run_texts import endedText
 from src.input import link_repair
 from src.input.protocol import Key
 from src.profile.profile import new_profile, save_profile
@@ -86,6 +87,23 @@ def test_every_script_ends_as_it_must(tmp_path: Path, name: str, monkeypatch: py
     verdicts = _run(tmp_path, SCRIPTS[name].minutes, name).verdicts()
     assert not sounds  # a made-up run is silent also when it leaves a needs-a-look note
     assert all(verdict.result == "PASS" for verdict in verdicts), verdicts
+
+
+def test_farm_file_problems_end_before_the_first_key(tmp_path: Path):
+    """A safe spot that is no place of the map: `validate_farm` refuses it in the start checks (DES-B8, unit U5), and
+    the window names it."""
+    csv, profile = _files(tmp_path)
+    farm_file = farm_path_for(csv, "kanna")
+    plan = read_farm_file(farm_file, "kanna").unwrap()
+    assert is_successful(save_farm_file(dataclasses.replace(plan, safe_spot=(1, 1)), farm_file))
+    farm = _run(tmp_path, files=(csv, profile))
+    facts = farm.facts()
+    assert (facts.code, facts.stop["reason"]) == (5, "farm_file") and "(1, 1)" in facts.stop["detail"]
+    assert facts.sent == [] and facts.casts == [] and not any(event.kind == "running" for event in farm.events)
+    ended = farm.events[-1]
+    said = endedText(ended.code, ended.text, farm.out, "", looks=facts.note, ran=False, auto=False)
+    assert said == ("Could not start: The safe spot (1, 1) is not a point of the map file. Use the position of a point that is "
+                    "in the file, or leave it out. Ask Claude to correct the farm points of this map.")
 
 
 def test_a_class_that_only_walks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

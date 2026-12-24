@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from src.gui.run_texts import endedText, stopText
+from src.gui.run_texts import endedText
 
 
 @pytest.mark.parametrize("source", ["", "button", "hotkey"])
@@ -13,9 +13,3 @@ def test_no_way_names_both_stops(tmp_path, source):
     assert endedText(5, f"no_way/{source}", tmp_path, f"error: {error}", looks=False, ran=False, auto=False) == (
         f"Could not start: {error}. Open the map in the map editor. It marks the place without a way, and every place "
         "where it needs an answer from you.")
-
-
-def test_no_way_is_no_clean_end():
-    """`stopText` is what the tab also writes to the console box, for a stop only."""
-    assert stopText(5, "no_way/") is None
-    assert stopText(5, "no_way/button") is None  # Stop pressed while the map loaded

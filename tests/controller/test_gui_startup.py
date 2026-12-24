@@ -1,17 +1,19 @@
 """The main window's startup (issue 1, decision H18): it appears at once instead of sleeping and looping until the
-game's minimap exists, and the minimap area is built by `_updateCanvas` when the first frame arrives.
+game's minimap exists, and the buttons that need the minimap work from the first frame on.
 
 Unlike the other GUI tests, these build a real `MapleGUI` on a real Tk root (withdrawn, never shown, no mainloop), so
-they are skipped where Tk cannot open a display. `after` callbacks never run; `_updateCanvas` is called by hand."""
+they are skipped where Tk cannot open a display. `after` callbacks never run; the run control's drain is called by hand."""
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import src.gui.gui as gui_module
+import src.gui.setup_rows as setup_rows
 from src.controller.controller import Controller
 
 FRAME_H, FRAME_W = 20, 30
@@ -44,7 +46,7 @@ def _open_window(shared, **options):
             threading.Event().wait(0.3)  # not time.sleep: one test patches it to prove the window never sleeps
 
 
-_FACTORY_DEFAULT = object()  # "not given": MapleGUI's own default applies; None is a real value (no Route tab)
+_FACTORY_DEFAULT = object()  # "not given": MapleGUI's own default applies; None is a real value (no run control)
 
 
 @pytest.fixture
@@ -52,13 +54,14 @@ def make_gui(monkeypatch):
     """A set-up window (its `_setupGUI` run) with no minimap frame yet; `after` only records, so nothing is re-run.
     `time.sleep` raises for the whole test: the old startup wait (sleep 5 s, then retry every 10 s) must make a test
     fail at once, not hang it. `make(route_tab_factory=...)` is handed to `MapleGUI` only when given, so the tests of
-    the Route tab can pass a fake and the rest get MapleGUI's default (src/gui/CLAUDE.md)."""
+    the run control can pass a fake and the rest get MapleGUI's default (src/gui/CLAUDE.md)."""
     made = []
 
     def no_sleep(seconds):
         raise AssertionError(f"the main window slept {seconds} s")
 
     monkeypatch.setattr(time, "sleep", no_sleep)
+    monkeypatch.setattr(setup_rows, "PROFILES_DIR", Path("no such folder"))  # not the PC's own profiles
 
     def make(frame=None, route_tab_factory=_FACTORY_DEFAULT):
         shared = _shared(frame)
@@ -81,87 +84,17 @@ def _console(gui) -> str:
     return "".join(f"{message.text}\n" for message in gui.message_log.since(0)) + "\n"
 
 
-def test_setup_returns_at_once_without_a_minimap(make_gui):
-    started = time.perf_counter()
-    gui, shared, _ = make_gui()
-    assert time.perf_counter() - started < 5
-
-    assert gui.minimap_canvas is None
-    assert gui.minimap_status_label is not None
-    assert gui.minimap_status_label.cget("text") == gui_module.MINIMAP_NOT_FOUND_LABEL
-    assert "Minimap not found yet" in gui.minimap_status_label.cget("text")
-    assert _lock_is_free(shared)
-
-
-def test_update_without_a_frame_keeps_waiting_and_holds_nothing(make_gui):
-    gui, shared, scheduled = make_gui()
-
-    gui._updateCanvas()
-
-    assert gui.minimap_canvas is None
-    assert gui.minimap_status_label.winfo_exists()
-    assert scheduled == [(10, gui._updateCanvas)]
-    assert _lock_is_free(shared)
-
-
-def test_first_frame_builds_the_minimap_area_in_place_of_the_label(make_gui):
-    gui, shared, scheduled = make_gui()
-    gui._updateCanvas()
-    label = gui.minimap_status_label
+def test_the_window_is_there_without_a_minimap_and_notices_the_first_frame(make_gui):
+    gui, shared, _ = make_gui()  # its patched `time.sleep` raises, so a window that waits for the game fails here
+    gui.route_tab.drainEvents()
+    assert not gui.minimap_seen and _lock_is_free(shared)
 
     shared.minimap_frame = _frame()
-    gui._updateCanvas()
-
-    assert gui.minimap_canvas is not None
-    assert int(gui.minimap_canvas.cget("width")) == FRAME_W and int(gui.minimap_canvas.cget("height")) == FRAME_H
-    assert (gui.minimap_canvas_width, gui.minimap_canvas_height) == (FRAME_W, FRAME_H)
-    assert gui.minimap_status_label is None and not label.winfo_exists()
-    assert gui.minimap_canvas.winfo_parent() == str(gui.scrollable_frame)
-    assert gui.minimap_canvas_bg_img_id is not None
-    assert len(gui.minimap_canvas.find_all()) == 1
-    assert scheduled[-1] == (10, gui._updateCanvas)
-    assert _lock_is_free(shared)
+    gui.route_tab.drainEvents()
+    assert gui.minimap_seen and _lock_is_free(shared)
 
 
-def test_later_frames_update_the_same_canvas_and_image(make_gui):
-    gui, shared, _ = make_gui(frame=_frame())
-    gui._updateCanvas()
-    canvas, image_id, first_image = gui.minimap_canvas, gui.minimap_canvas_bg_img_id, gui.minimap_canvas.image
-
-    shared.minimap_frame = _frame(200)
-    gui._updateCanvas()
-
-    assert gui.minimap_canvas is canvas
-    assert gui.minimap_canvas_bg_img_id == image_id
-    assert len(canvas.find_all()) == 1
-    assert canvas.image is not first_image
-
-
-def test_drawing_happens_outside_the_frame_lock(make_gui, monkeypatch):
-    """The lock is held only to read the frame reference, never across PIL or Tk work (it starves the vision thread)."""
-    gui, shared, _ = make_gui(frame=_frame())
-    checked = []
-
-    def lock_free_then(real):
-        def wrapper(*args, **kwargs):
-            checked.append(_lock_is_free(shared))
-            return real(*args, **kwargs)
-        return wrapper
-
-    monkeypatch.setattr(gui, "_createMinimapCanvas", lock_free_then(gui._createMinimapCanvas))
-    monkeypatch.setattr(gui_module, "Image", SimpleNamespace(fromarray=lock_free_then(gui_module.Image.fromarray)))
-    monkeypatch.setattr(gui_module, "ImageTk", SimpleNamespace(PhotoImage=lock_free_then(gui_module.ImageTk.PhotoImage)))
-
-    gui._updateCanvas()  # first frame: canvas, PIL image, PhotoImage, create_image
-    shared.minimap_frame = _frame(200)
-    gui._updateCanvas()  # later frame: PIL image, PhotoImage, itemconfig
-
-    assert len(checked) == 5  # create canvas once; PIL image and PhotoImage twice each
-    assert all(checked)
-
-
-@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter",
-                                    "_clearDrawnNodesOnGUIMinimap", "_openMapEditor"])
+@pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter", "openMapEditor"])
 def test_buttons_that_need_the_minimap_say_so_before_it_exists(make_gui, monkeypatch, button):
     gui, _, _ = make_gui()
 
@@ -180,27 +113,30 @@ def test_buttons_that_need_the_minimap_say_so_before_it_exists(make_gui, monkeyp
 
 def test_draw_and_clear_buttons_work_once_the_first_frame_has_arrived(make_gui, monkeypatch):
     gui, _, _ = make_gui(frame=_frame())
-    gui._updateCanvas()
+    gui.watchMinimap()
     monkeypatch.setattr(gui, "_findCharacter", lambda: (5, 6))  # where the finder works is test_gui_character_buttons.py
 
-    gui.drawBlueNodeOnCharacter()
-    gui.drawOrangeNodeOnCharacter()
+    minimap = gui.route_tab.live_minimap
+    minimap.draw_blue_button.invoke()
+    minimap.draw_orange_button.invoke()
 
     assert gui.node_count == 2
     assert gui_module.MINIMAP_NOT_FOUND_MESSAGE not in _console(gui)
     assert "Identifier: 2, Type of Node: Orange Node | Character Position: (5,6)" in _console(gui)
-    assert len(gui.minimap_canvas.find_withtag("node")) == 2
-    assert len(gui.minimap_canvas.find_withtag("node_tag")) == 2
+    minimap.draw()
+    assert len(minimap.canvas.find_withtag("drawn")) == 2
+    assert [minimap.canvas.itemcget(item, "text") for item in minimap.canvas.find_withtag("drawn_label")] == ["1", "2"]
 
-    gui._clearDrawnNodesOnGUIMinimap()
+    minimap.clear_nodes_button.invoke()
+    minimap.draw()
 
-    assert gui.minimap_canvas.find_withtag("node") == () and gui.minimap_canvas.find_withtag("node_tag") == ()
-    assert len(gui.minimap_canvas.find_all()) == 1  # the minimap image stays
+    assert minimap.canvas.find_withtag("drawn") == () and minimap.canvas.find_withtag("drawn_label") == ()
+    assert minimap.canvas.find_withtag("bg")  # the picture stays
 
 
 def test_map_editor_opens_once_the_first_frame_has_arrived(make_gui, monkeypatch):
     gui, _, _ = make_gui(frame=_frame())
-    gui._updateCanvas()
+    gui.watchMinimap()
     opened = []
 
     def fake_editor(root, controller, shared):
@@ -209,7 +145,7 @@ def test_map_editor_opens_once_the_first_frame_has_arrived(make_gui, monkeypatch
 
     monkeypatch.setattr(gui_module, "MapEditor", fake_editor)
 
-    gui._openMapEditor()
+    gui.openMapEditor()
 
     assert len(opened) == 1 and gui.map_editor is not None
     assert gui_module.MINIMAP_NOT_FOUND_MESSAGE not in _console(gui)

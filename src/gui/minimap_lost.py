@@ -11,7 +11,7 @@ the recorder's, test fakes) have none, and then nothing is lost and the capture 
 LOST_TEXT = "Minimap lost: searching for it"
 CAPTURE_DOWN_TEXT = "Screen capture stopped: starting it again"  # G1: the capture broke and Helix is restarting it
 CAPTURE_GAVE_UP_TEXT = "Screen capture stopped. Close Helix and start it again."  # G2: the tries ran out
-# What the console box says once, outside a run, when the capture gave up: T3's sentence (src/vision/minimap_follow.py)
+# What the message list says once, outside a run, when the capture gave up: T3's sentence (src/vision/minimap_follow.py)
 # with the error of the break and without its try count, which only the capture thread knows.
 CAPTURE_GAVE_UP_CONSOLE = ("Screen capture could not be started again ({error}). Helix no longer sees the screen: "
                            "close Helix and start it again.")
@@ -46,15 +46,15 @@ def message_under_lock(shared):
 
 
 def is_lost(shared):
-    """True while the capture has lost the minimap: that flag only, read under `minimap_frame_lock`. The Route tab's Start
+    """True while the capture has lost the minimap: that flag only, read under `minimap_frame_lock`. Start
     asks it. A capture that broke (H156) with the minimap in sight is not "lost": Start refuses only after the give-up,
-    while the Setup buttons and Find ropes refuse on any message of `read_minimap` (`REFUSAL_TEXTS`)."""
+    while the draw buttons and Find ropes refuse on any message of `read_minimap` (`REFUSAL_TEXTS`)."""
     with shared.minimap_frame_lock:
         return bool(getattr(shared, "minimap_lost", False))
 
 
 def capture_gave_up_line(shared):
-    """The console box's sentence for a capture that gave up: `CAPTURE_GAVE_UP_CONSOLE` with the error of the break that
+    """The message list's sentence for a capture that gave up: `CAPTURE_GAVE_UP_CONSOLE` with the error of the break that
     started the stretch (`capture_down`, which the give-up does not clear), read under `minimap_frame_lock`."""
     with shared.minimap_frame_lock:
         error = getattr(shared, "capture_down", None)

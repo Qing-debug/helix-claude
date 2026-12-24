@@ -8,11 +8,10 @@ from types import SimpleNamespace
 import pytest
 import test_gui_startup
 import test_live_minimap
-from test_gui_character_buttons import _nothing_drawn, _window, _with_icons
+from test_gui_character_buttons import _drawn, _nothing_drawn, _window, _with_icons
 from test_gui_startup import FRAME_H, FRAME_W, _console, _frame, _lock_is_free
 from test_map_editor_ropes import RecordingLock
 
-from src.gui.gui import MINIMAP_NOT_FOUND_LABEL
 from src.gui.live_minimap import NOT_FOUND_PX, NOT_FOUND_TEXT
 from src.gui.map_editor import MapEditor
 from src.gui.minimap_lost import (CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT,
@@ -64,35 +63,6 @@ def test_the_capture_texts_are_these_words():
     shared = SimpleNamespace(minimap_frame_lock=threading.Lock(), capture_down="COMError: lost")
     assert capture_gave_up_line(shared) == ("Screen capture could not be started again (COMError: lost). Helix no longer "
                                             "sees the screen: close Helix and start it again.") and _lock_is_free(shared)
-
-
-def test_main_window_shows_lost_in_place_of_the_frozen_picture_and_gets_the_picture_back(make_gui):
-    gui, shared, scheduled = make_gui(frame=_frame(), route_tab_factory=None)
-    gui._updateCanvas()
-    canvas, image_id, first_image = gui.minimap_canvas, gui.minimap_canvas_bg_img_id, gui.minimap_canvas.image
-    assert len(canvas.find_all()) == 1 and not canvas.find_withtag(LOST_TAG)
-
-    shared.minimap_lost = True
-    gui._updateCanvas()
-    gui._updateCanvas()  # drawn once, not again every 10 ms
-    assert _texts(canvas, LOST_TAG) == [LOST_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
-    assert canvas.find_all()[-2:] == canvas.find_withtag(LOST_TAG)  # over the picture
-    assert canvas.image is first_image  # the frozen picture is not redrawn
-    assert scheduled[-1] == (10, gui._updateCanvas) and _lock_is_free(shared)
-
-    shared.minimap_lost = False
-    shared.minimap_frame = _frame(200)
-    gui._updateCanvas()
-    assert not canvas.find_withtag(LOST_TAG) and len(canvas.find_all()) == 1
-    assert gui.minimap_canvas_bg_img_id == image_id and canvas.image is not first_image
-
-
-def test_main_window_builds_its_canvas_from_a_lost_frame_too(make_gui):
-    """The window opened after the minimap was lost: the frame in `shared` is the last one, the flag is up."""
-    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
-    shared.minimap_lost = True
-    gui._updateCanvas()
-    assert gui.minimap_canvas is not None and _texts(gui.minimap_canvas, LOST_TAG) == [LOST_TEXT]
 
 
 def test_live_minimap_shows_lost_in_place_of_the_frozen_picture(make_minimap):
@@ -193,67 +163,30 @@ def test_map_editor_redraw_that_raises_frees_the_lock_and_schedules_the_next_pas
 
 # ---- CAPRST241 C3: the capture's own texts (H156) -------------------------------------------------------------------
 
-def test_main_window_shows_the_capture_texts_over_the_picture_and_clears_them_with_the_next_picture(make_gui):
-    gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
-    gui._updateCanvas()
-    canvas, first_image = gui.minimap_canvas, gui.minimap_canvas.image
-    shared.minimap_lost = True
-    gui._updateCanvas()
-    assert _texts(canvas, LOST_TAG) == [LOST_TEXT]
-
-    shared.capture_down = "ValueError: Invalid Region"  # G1 wins over the lost text, in place
-    gui._updateCanvas()
-    assert _texts(canvas, LOST_TAG) == [CAPTURE_DOWN_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
-    shared.capture_gave_up = True  # G2 after the tries ran out
-    gui._updateCanvas()
-    assert _texts(canvas, LOST_TAG) == [CAPTURE_GAVE_UP_TEXT] and len(canvas.find_withtag(LOST_TAG)) == 2
-    assert canvas.image is first_image and _lock_is_free(shared)  # the frozen picture is not redrawn
-
-    shared.capture_down, shared.capture_gave_up, shared.minimap_lost = None, False, False  # the next picture
-    shared.minimap_frame = _frame(200)
-    gui._updateCanvas()
-    assert not canvas.find_withtag(LOST_TAG) and canvas.image is not first_image
-
-
-def test_main_window_before_the_first_frame_says_the_capture_state_on_its_label(make_gui):
-    gui, shared, _ = make_gui(route_tab_factory=None)
-    label = gui.minimap_status_label
-    assert label.cget("text") == MINIMAP_NOT_FOUND_LABEL
-    shared.capture_down = "COMError: x"
-    gui._updateCanvas()
-    assert label.cget("text") == CAPTURE_DOWN_TEXT and gui.minimap_canvas is None
-    shared.capture_gave_up = True
-    gui._updateCanvas()
-    assert label.cget("text") == CAPTURE_GAVE_UP_TEXT
-    shared.capture_down, shared.capture_gave_up = None, False  # working again, still no minimap found
-    gui._updateCanvas()
-    assert label.cget("text") == MINIMAP_NOT_FOUND_LABEL
-
-
-def test_the_console_box_says_once_outside_a_run_that_the_capture_gave_up(make_gui):
+def test_the_messages_say_once_outside_a_run_that_the_capture_gave_up(make_gui):
     gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
     sentence = ("Screen capture could not be started again (COMError: lost). Helix no longer sees the screen: close "
                 "Helix and start it again.")
     shared.capture_down = "COMError: lost"
-    gui._updateCanvas()
-    assert sentence not in _console(gui)  # restarting: the minimap area says it, the box waits
+    gui.watchMinimap()
+    assert sentence not in _console(gui)  # restarting: the picture area says it, the messages wait
     shared.capture_gave_up = True
-    gui._updateCanvas()
-    gui._updateCanvas()
+    gui.watchMinimap()
+    gui.watchMinimap()
     assert _console(gui).count(sentence) == 1
 
 
-def test_the_console_box_waits_for_the_run_to_end_before_saying_the_give_up(make_gui):
-    """During a run its own lines say it (`RunSession`); the box's sentence comes once the run is not live."""
+def test_the_messages_wait_for_the_run_to_end_before_saying_the_give_up(make_gui):
+    """During a run its own lines say it (`RunSession`); the messages' sentence comes once the run is not live."""
     gui, shared, _ = make_gui(frame=_frame(), route_tab_factory=None)
     live = [True]
-    gui.route_tab = SimpleNamespace(isRunLive=lambda: live[0])  # type: ignore[assignment]
+    gui.route_tab = SimpleNamespace(isRunLive=lambda: live[0], refreshMessages=lambda: None)  # type: ignore[assignment]
     shared.capture_down, shared.capture_gave_up = "COMError: lost", True
-    gui._updateCanvas()
+    gui.watchMinimap()
     assert "Helix no longer sees the screen" not in _console(gui)
     live[0] = False
-    gui._updateCanvas()
-    gui._updateCanvas()
+    gui.watchMinimap()
+    gui.watchMinimap()
     assert _console(gui).count("Helix no longer sees the screen") == 1
 
 
@@ -372,11 +305,12 @@ def test_the_draw_buttons_refuse_while_the_minimap_is_lost_and_work_again_with_t
 
 
 def test_a_lost_minimap_does_not_stop_the_buttons_that_read_no_frame(make_gui):
-    """Clearing the drawn nodes and the editor's open button look at no frame: the lost message is the main window's own."""
+    """Clearing the drawn nodes and the editor's open button look at no frame: neither says that the minimap is lost."""
     gui, shared = _window(make_gui, _with_icons(ICON_AT))
     gui.drawBlueNodeOnCharacter()
     shared.minimap_lost = True
 
-    gui._clearDrawnNodesOnGUIMinimap()
+    gui.clearDrawnNodes()
 
-    assert gui.minimap_canvas.find_withtag("node") == () and LOST_REFUSAL_TEXT not in _console(gui)
+    shared.minimap_lost = False
+    assert _drawn(gui) == [] and LOST_REFUSAL_TEXT not in _console(gui)

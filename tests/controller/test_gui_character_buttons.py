@@ -51,14 +51,20 @@ def _centre(top_left):
 
 def _window(make_gui, frame):
     gui, shared, scheduled = make_gui(frame=frame)
-    gui._updateCanvas()  # the first frame builds the minimap area the buttons draw on
+    gui.watchMinimap()  # the first frame came: the buttons work
     return gui, shared
+
+
+def _drawn(gui) -> list[list[float]]:
+    """Where the live minimap shows the nodes of the two buttons, after a redraw (4 canvas pixels for one)."""
+    minimap = gui.route_tab.live_minimap
+    minimap.draw()
+    return [minimap.canvas.coords(item) for item in minimap.canvas.find_withtag("drawn")]
 
 
 def _nothing_drawn(gui):
     assert gui.node_count == 0
-    assert gui.minimap_canvas.find_withtag("node") == () and gui.minimap_canvas.find_withtag("node_tag") == ()
-    assert len(gui.minimap_canvas.find_all()) == 1  # the minimap image stays
+    assert _drawn(gui) == []
 
 
 @pytest.mark.parametrize("button, node_type", [("drawBlueNodeOnCharacter", "Blue Node"),
@@ -73,9 +79,7 @@ def test_a_found_character_gets_a_dot_at_the_centre_of_its_icon(make_gui, button
     assert gui.node_count == 1
     assert f"Identifier: 1, Type of Node: {node_type} | Character Position: ({x},{y})" in _console(gui)
     assert "Character not found" not in _console(gui)
-    (oval,) = gui.minimap_canvas.find_withtag("node")
-    assert gui.minimap_canvas.coords(oval) == [x - 2, y - 2, x + 2, y + 2]
-    assert len(gui.minimap_canvas.find_withtag("node_tag")) == 1
+    assert _drawn(gui) == [[4 * x - 8, 4 * y - 8, 4 * x + 8, 4 * y + 8]]
 
 
 @pytest.mark.parametrize("button", ["drawBlueNodeOnCharacter", "drawOrangeNodeOnCharacter"])
@@ -111,7 +115,7 @@ def test_the_count_only_moves_when_a_dot_is_drawn(make_gui):
     assert gui.node_count == 2
     assert "Identifier: 2, Type of Node: Orange Node" in _console(gui)
     assert _console(gui).count("Character not found") == 1
-    assert len(gui.minimap_canvas.find_withtag("node")) == 2
+    assert len(_drawn(gui)) == 2
 
 
 def test_the_locator_is_built_once_and_searches_outside_the_frame_lock(make_gui, monkeypatch):

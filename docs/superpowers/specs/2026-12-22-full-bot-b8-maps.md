@@ -89,7 +89,7 @@ Texts of the `Problem`s. `where` is "stop 3 at (81, 40)" for a rule about one st
 | stop on a rope | "This stop lies on the rope at x {x}, so she would hang on the rope there. Move the stop to x {lo} or less, or to x {hi} or more, {save}" ({x} = the drawn column; {lo}, {hi} = `rope_file.free_x`: nearer to a rope's end the editor blocks Save) |
 | up move at a portal | "She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move this node more than 10 pixels away from the portal, or delete it, {save}" |
 | portal outside | "The portal at {pos} is outside the minimap ({w} x {h}). Correct it in the farm file." |
-| `safe_spot` is no node of the map file | "The safe spot {pos} is not a point of the map file. Use the position of a point that is in the file, or null." |
+| `safe_spot` is no node of the map file | "The safe spot {pos} is not a point of the map file. Use the position of a point that is in the file, or leave it out." |
 | `place`: unknown | "The skill '{id}' is not a skill of {class name}. Correct the name in the farm file, or remove it." |
 | `place`: not a placed skill | "{skill name} does not stay where it is cast, so it cannot belong to one stop. Remove it from this stop; Helix casts it by itself when it is due." |
 | attacks without an attack | "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, or set attacks and move_attack of every stop to 0." |
