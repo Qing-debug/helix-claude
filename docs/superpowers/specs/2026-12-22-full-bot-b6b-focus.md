@@ -15,7 +15,7 @@ Out: causes, monitor, rules, `unsure`, the files (B6a); the reader of `title_act
 | `src/farm/focus.py` | `FocusKeeper` | `src.farm.safety`, `src.input`, `src.screen` types, `src.route.ports` |
 | `src/farm/start.py` | `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` (re-export), `[own]` `proofs_done`, `proof_sum`, `write_proof`, `forget_proof` | `safety`, `needs_look`, `run_end`, `focus`, `human_input`, `plan`, `src.classes.moves`, `src.route.leg_check` |
 | `src/farm/measure/focus_check.py` | M1 and M2: `windows`, `pass`, `title`, `link-loss` | those above, `src.route.runtime`, `src.input.harness.soak` (imported only by `windows` and `pass`, after the arguments are read), `src.farm.measure.false_alarms` (`load_old`, imported only by `title`) |
-| `src/farm/measure/preflight.py` | the machine's half of the checklist | `needs_look`, `start`, `human_input`, `src.route.runtime` |
+| `src/farm/measure/preflight.py` | the machine's half of the checklist | `needs_look`, `start`, `human_input`, `src.farm.measure.false_alarms` (`reader_sum`), `src.route.runtime` |
 | `docs/superpowers/in-game-session.md` | the checklist, text of 2.8 | |
 
 ### 1.3 Gives
@@ -310,6 +310,13 @@ Time: `windows` about 15 minutes, 10 of them the quiet part [estimate].
 Two halves: `python -m src.farm.measure.preflight --minutes <L> [--gate] --look <file.png>` checks what a program can check, the agent does the rest by eye. Text of `docs/superpowers/in-game-session.md`; each line is done or the session does not start.
 
 **`preflight`** prints one line per point (`ok`, `NO`, what to do) and gives exit 0 only when all are ok, 2 on wrong use. It opens no board, sends nothing, asks nothing about the game. Points: runs as administrator (`runtime.is_elevated`, else the start gives 11); `refuse_start(unattended=True, looked_at=now)`, that is no needs-a-look file, all five parts of the proofs (each named that is missing or was made with other code), 10 minutes idle, with the remaining minutes printed; the budget's `result.json` (B6a 2.9) is made from today's readers and rules (`sha256`), its list `alarms` is empty and `covered_passed` is true; its hours are at least 1.0 without `--gate`, and with `--gate` at least 5 x L, 2 x L of them moving. It reads these numbers, not the verdict, which belongs to the hours of the command line: the first sessions exist to collect the moving hours, so they cannot be asked for them; free space on the drive of `data/` at least 5 GB per hour (B1a) plus 5 GB; display and standby time-outs on mains power are 0 (`powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` and `SUB_SLEEP STANDBYIDLE`; the last two hex numbers of the output are mains and battery, so the language of Windows does not matter; *run*: both 0 here). `--look` last: `PIL.ImageGrab.grab(all_screens=True)` (*run*: both monitors, 0.3 s) into the named file, also when other points say NO, then the line `looked_at=<time.time()>`. The file goes to the agent's scratch folder, never to `data/`; `preflight --forget <file.png>` deletes it.
+
+**As built (B6b-5; the sheet itself is the text that counts, the list below is its source):**
+- `--watched` (H250): for a run Hong watches. Only administrator, the needs-a-look note, disk and the two time-outs are checked; when all are ok it asks five questions on its console (he watches to the end; the game free and the minimap whole; where the character stands; no other player; pet and potions). Only `y` is a yes, and only from a real console (`isatty`), so an agent's shell cannot answer for him. Without `--watched` nothing is asked: nobody is there.
+- The start without a person has one more point: `BOT_TEST_SEEN` in `preflight.py`, False as long as the Lie Detector is known only from pictures of other players (H249). So it says NO today, whatever the rest says. Set it True when H249 falls.
+- The note, the proofs and the idle time are asked one by one, not through one `refuse_start(unattended=True)`, which would name only the first.
+- `result.json` is read from `data/farm/budget/` of the main folder, or `--result <file>`. A gate needs 5 x L hours, but never under the 1.0 that every start needs.
+- `--look` writes only a new file and marks it inside the PNG; `--forget` deletes only a file with that mark, younger than a day.
 
 ```
 A. Once per sitting
