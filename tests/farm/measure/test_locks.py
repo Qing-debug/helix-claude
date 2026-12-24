@@ -173,6 +173,20 @@ def test_results_are_kept_when_the_time_ends(tmp_path: Path, monkeypatch: pytest
 
 
 @pytest.mark.usefixtures("elevated")
+def test_a_watched_run_on_a_map_without_farm_points(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    files = Files(tmp_path, keys={"soul_shatter_icon": Key.S})
+    _true_locks(files.world, {STRIKE: 640})
+    files.farm_file.unlink()
+    simulated(files, monkeypatch)
+    assert cli.main(locks.WHAT, _argv(files, "--watched", "--out", str(files.out))) == 0, files.lines
+    farm = json.loads((files.out / "session.json").read_text(encoding="utf-8"))["farm"]
+    assert farm["watched"] and farm["after_move_skill"] and files.stop_json()["reason"] == "plan_done"
+    written = json.loads((files.out / "measure_M6.json").read_text(encoding="utf-8"))
+    assert written["complete"] and 640 <= written["results"]["soul_shatter_icon"]["lock_ms"] <= 740
+    assert [cast.skill_id for cast in files.world.casts] == ["strike"] * 12  # no attack after a teleport: only the trials
+
+
+@pytest.mark.usefixtures("elevated")
 @pytest.mark.parametrize("more", [["--trials", "1"], ["--trials", "x"], ["--skills", "a,,b"]])
 def test_wrong_arguments(tmp_path: Path, more):
     assert cli.main(locks.WHAT, _argv(Files(tmp_path), "--looked-at", "1", *more)) == 2

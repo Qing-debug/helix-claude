@@ -18,6 +18,7 @@ from test_farm_session import Files
 
 from src.classes.classes import Kanna
 from src.classes.moves import SideKind
+from src.farm import run as farm_command
 from src.farm.measure import cli
 from src.farm.measure.toolkit import MeasureEnd, Tool
 from src.farm.needs_look import read_needs_look
@@ -309,8 +310,23 @@ def test_what_is_wrong_is_refused_before_there_is_a_run(tmp_path: Path, monkeypa
     monkeypatch.setattr(runtime, "is_elevated", lambda: False)
     assert cli.main(WHAT, _argv(files, "--looked-at", "1")) == 11
     monkeypatch.setattr(runtime, "is_elevated", lambda: True)
-    files.farm_file.unlink()
+    files.farm_file.write_text("{", encoding="utf-8")
     assert cli.main(WHAT, _argv(files, "--looked-at", "1")) == 5
+
+
+@pytest.mark.usefixtures("elevated")
+def test_watched_starts_as_the_farm_command_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    files, calls = Files(tmp_path), []
+
+    def make(settings: Any, shared: Any, **kwargs: Any) -> Any:
+        calls.append(settings)
+        return Success(SimpleNamespace(run=lambda: 24))
+    monkeypatch.setattr(cli, "make_farm_session", make)
+    assert cli.main(WHAT, _argv(files, "--watched")) == 24
+    [settings] = calls
+    assert not settings.unattended and settings.looked_at is None
+    assert (settings.focus, settings.countdown_s) == ("manual", 5.0)  # no Alt+Tab: he clicks the game
+    assert farm_command._WATCHED in capsys.readouterr().out  # the farm command's words
 
 
 def simulated(files: Files, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,7 +1,7 @@
 """M6: how long she can't act after each skill, `lock_ms` of its row in the class's kit (DES-B9 2.9). **It presses keys in
-the game**, with every start check and watch of a farm run with nobody at the PC (`cli.py`):
+the game**, with every start check and watch of a farm run (`cli.py`, which says what the two starts mean):
 
-    python -m src.farm.measure.locks --map maps/<map>.csv --profile <profile file> --looked-at <time.time()>
+    python -m src.farm.measure.locks --map maps/<map>.csv --profile <profile file> (--looked-at <time.time()> | --watched)
                                      [--skills ID,ID] [--trials N] [--minutes 3] [--out DIR]
 
 One trial: she stands still, casts, and some time after the cast she gets the key of a small step to the side. When she
