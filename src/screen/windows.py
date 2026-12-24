@@ -5,7 +5,7 @@
 lists every overlay that a run would have got from the pictures of a recording, with its life, and how often the title
 bar was active. Run it from the repo root. It reads files only.
 
-    python -m src.screen.windows learn <recording> --at 12.4 80.2 151 --box 336 144 1008 288 --name rune_curse
+    python -m src.screen.windows learn <recording> --at 12.4 80.2 151 --box 528 32 864 176 --name multikill
 
 adds a notice of the game to assets/hud/windows.json, so that it ends no run. Only for a notice that is known by name:
 first look at the pictures. `--at`: seconds as `play` prints them, at least three, with another world behind the window
