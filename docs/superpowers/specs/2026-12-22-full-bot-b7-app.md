@@ -133,6 +133,8 @@ class SetupRows:
 `validate_farm` is **not** run for the readiness line: it needs the route graph and the kit and is part of `ready()` (B6b step a). Its sentences reach the user as the end text of that start.
 
 ### 2.4 Start, states, stop
+*As built (A3):* until M2 has proved the Alt+Tab, `ALT_TAB_PROVED = False` in `setup_rows.py` makes the app run `focus = "auto"` as "manual" (`FarmSettings.focus="manual"`), and the row "What to run" says so; the auto rules below are built and wait for that constant. The ready and the running text of a farm run also ask him to watch the game and to press F12 at a bot test Helix does not know (H252). "What to run" has a row of its own, because with it the limits were 1281 px wide in a window of 1120. The recording label says 5.2 GB per hour (0.6 measured for the minimap, RT-13, and 4.6). B7-4: the build costs 0.1 s once (the import of the rune part), so it stays on Tk.
+
 **Start** (`startRun`) for "Farm": the same guards in the same order as today (no worker, not closing, elevated, capture has not given up, `problem()`, minimap not lost, character found, disk space, run folder free). New between "capture" and `problem()`, for both kinds of run: the needs-a-look file is read again (2.5). Then, for "Farm":
 
 ```python
