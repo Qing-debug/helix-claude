@@ -551,11 +551,12 @@ def test_clouds_that_drift_on_in_a_hole_are_no_window_and_a_window_that_opens_in
 
 def test_busy_chat_under_something_new_is_no_window():
     """A strip above the chat comes and stays; the chat's lines go on changing. The strip alone is too low for a window."""
-    empty, (x1, y1, x2, y2) = wp.made_game((400, 200)), wp.CHAT
-    games = [empty] * 3
-    for n in range(12):
-        game = wp.paste(empty, wp.solid_window(x2 - x1, 48, "light"), (x1, y1 - 48))
-        games.append(wp.paste(game, wp.noise(x2 - x1, y2 - y1, n // 2), (x1, y1)))
+    (x1, y1, x2, y2), letters = wp.CHAT, np.random.default_rng(5)
+    chats = [cv2.resize(np.where(letters.random(((y2 - y1) // 4, (x2 - x1) // 4, 1)) < 0.5, 200, 40).astype(np.uint8).repeat(3, 2),
+                        (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST) for _ in range(7)]
+    empty = wp.paste(wp.made_game((400, 200)), chats[-1], (x1, y1))
+    strip = wp.paste(empty, wp.solid_window(x2 - x1, 48, "light"), (x1, y1 - 48))
+    games = [empty] * 3 + [wp.paste(strip, chats[n // 2], (x1, y1)) for n in range(12)]
     seen = windows_seen(OverlayFinder(wp.LAYOUT_MASKS), games)
     assert all(n - o.first_seen_ns // wp.PERIOD_NS < 5 for n, overlays in enumerate(seen) for o in overlays)
 

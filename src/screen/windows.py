@@ -62,7 +62,7 @@ FADE_RISES = 6           # and grow by this many grey levels over the three pict
 FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
 FADE_RESTS = 2           # and then its look has held for so many pictures: a window stops, a drifting cloud goes on
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
-CHAT_ALIKE = 0.70        # the same where most of it lies under a mask: the older lines of a chat are a little like the new ones
+CHAT_ALIKE = 0.85        # the same where most of it lies under a mask: the older lines of a chat are a little like the new ones
 SAME_WINDOW = 0.3        # a region and an overlay are one window when they share this much of the smaller of the two
 HOLDS_NS = 400_000_000   # under a mask a tracked overlay goes on only with blocks that hold their look since so near its age
 WORLD_LEFT, WORLD_ALIKE = 0.35, 0.60        # a window has gone: what is left of its difference to the world, and how like it
@@ -753,7 +753,8 @@ class _Search:
                 # What makes a core without the masks is no chat.
                 outside = int((by_look & self.free).sum())
                 chat = outside < min(int(by_look.sum()) - outside, CORE_FULL * CORE_W * CORE_H)
-                first_ns = self._first_shown(by_look, half, t_ns, ring, CHAT_ALIKE if chat else SHOWS_ALIKE)
+                first_ns = (self._first_shown(by_look & ~self.free, half, t_ns, ring, CHAT_ALIKE) if chat else
+                            self._first_shown(by_look, half, t_ns, ring, SHOWS_ALIKE))
             if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
                 behind = before[0].behind if before else next(
                     (kept.half.copy() for kept in reversed(ring) if kept.t_ns < first_ns), None)
