@@ -4,7 +4,7 @@
 its newline waits for the next poll). `LiveController` polls it every `POLL_MS` from Tk's event loop, grows the model,
 redraws only when something changed (decoding only the newest frame), says so when no step has come for `SILENT_S`,
 and at `end` stops following and leaves the window as last drawn, still live (no replay bar, the live picture kept),
-with its title's mode set to `ended: <reason>` (route tab H68, H69, plan RT-8c; it makes no call on the root). With a
+with its title's mode set to `ended` (route tab H68, H69, plan RT-8c; it makes no call on the root). With a
 `live_frame` callable (route tab spec 5.8, plan choice 12) the picture behind the view is the newest frame it returns,
 not a recorded file. `stop()` ends the ticks: after it `tick()` and `update()` return at once, because a tick already
 queued with `after` can still fire.
@@ -120,7 +120,6 @@ class LiveController:
         self._skipped = 0  # events skipped so far (RV-9 review m2)
         self._frames: list[tuple[int, str]] = []
         self._end_read = False  # an `end` line has been read (whether or not it reached the model)
-        self._end_reason: str | None = None  # that line's reason, for the title (the model may not have taken it)
         self._printed: str | None = None
         self._stopped = False
 
@@ -156,7 +155,7 @@ class LiveController:
         new_picture = self._read_live_frame()
         for event in polled.events:
             if event.ev == "end":
-                self._end_read, self._end_reason = True, event.data.get("reason")
+                self._end_read = True
         self._pending.extend(polled.events)
         if polled.frames:
             self._background = polled.frames[-1][1]
@@ -241,13 +240,13 @@ class LiveController:
     def _end(self) -> None:
         """`end` read (spec 5.4; route tab spec 5.2, H68, H69): stop following and leave the window as last drawn. It
         stays live, so no replay bar shows and its last live picture, panel and why lines stay; only the title's mode
-        part becomes `ended: <reason>` (`ended: no reason` for an `end` without one), as a replay's title reads. No
-        call on the root and no callback: the owner learns of the end from `ended`. Runs at most once: if a call in it
-        raises, `update`'s error path does not run it again (RV-9 review m3)."""
+        part becomes `ended`: the reason is a code word, and the app says above the view in plain words why the run ended
+        (H151, H196); the why lines keep it. No call on the root and no callback: the owner learns of the end from
+        `ended`. Runs at most once: if a call in it raises, `update`'s error path does not run it again (RV-9 review m3)."""
         if self.ended:
             return
         self.ended = True
-        self.window.set_mode(f"ended: {self._end_reason or 'no reason'}")
+        self.window.set_mode("ended")
 
     def _report(self, text: str) -> None:
         self.window.set_status(text)

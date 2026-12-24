@@ -2303,7 +2303,7 @@ def test_zoom_buttons_stay_hidden_while_a_close_waits(make_rig, tmp_path):
 def test_end_freezes_the_live_view(make_rig, tmp_path, end_line):
     """Spec 5.2 (H68, H69): at the end no replay opens and nothing is loaded; the run's live view stays in
     `view_frame`, frozen: still live (no replay bar), its last live picture kept, its controller stopped, its title's
-    mode `ended: <reason>` (`ended` when no `end` line was read), and "Back to live minimap" shows between the top
+    mode `ended`, with or without an `end` line, and "Back to live minimap" shows between the top
     area and the view."""
     rig = _hosting_rig(make_rig, tmp_path)
     tab = rig.tab
@@ -2317,7 +2317,7 @@ def test_end_freezes_the_live_view(make_rig, tmp_path, end_line):
     _finish(rig, made, thread, "stopped/button")
     assert tab.view is view and view is rig.views[0] and view.live is True and view.bar.winfo_manager() != "pack"
     assert tab.live is None and rig.log == ["live0.stop"] and rig.loads == [] and _one_view(tab)
-    assert view.title_label.cget("text").split(" · ")[1] == ("ended: max_laps" if end_line else "ended")
+    assert view.title_label.cget("text").split(" · ")[1] == "ended"
     assert view.shown_background == "live" and len(view.model.events) == len(G) - (0 if end_line else 1)
     assert tab.status_var.get() == "Ended: You pressed Stop."
     assert tab._backShown() and tab.back_button.cget("text") == "Back to live minimap"
