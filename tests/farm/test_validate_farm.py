@@ -262,7 +262,7 @@ def test_a_portal_on_the_last_pixel_is_on_the_map():
 def test_a_safe_spot_that_is_no_node_is_a_problem():
     def no_node(x: int, y: int) -> list[Problem]:
         return [Problem("the farm file", (
-            f"The safe spot ({x}, {y}) is not a point of the map file. Use the position of a point that is in the file, or null."))]
+            f"The safe spot ({x}, {y}) is not a point of the map file. Use the position of a point that is in the file, or leave it out."))]
 
     assert _check(_plan(safe_spot=(49, 61))) == no_node(49, 61)
     assert _check(_plan(safe_spot=(48, 61))) == []

@@ -28,7 +28,7 @@ from src.route_view.model import FRAME_INDEX, FRAMES_DIR
 from src.route_view.window import RouteViewWindow
 
 SILENT = "no new steps for 10 s: the walk is still running or has crashed"
-HINT = "if the walk has ended or crashed, see the messages on the Setup tab"  # plan choice 11, H71
+HINT = "if the walk has ended or crashed, press History in Helix to see the messages"  # plan choice 11, H71
 HEADER = header_line(default_header()).unwrap()
 LINES = event_lines(G)  # 26 lines; the last is `end`
 
@@ -235,7 +235,7 @@ def test_1_following_a_folder_while_a_writer_thread_writes_it(tmp_path, roots, m
     model = t.window.model
     assert model is not None and len(model.events) == 26 and model.ended and t.live.ended
     assert t.window.bar.winfo_manager() != "pack" and t.window.live  # left as last drawn, no replay bar (H69)
-    assert _title(t.window).startswith("Route view · ended: max_laps")
+    assert _title(t.window).startswith("Route view · ended · ")
     assert t.window.shown_background == "frames/frame_000024.png"
     scheduled = len(t.after)
     assert scheduled < ticks  # the tick that read `end` scheduled nothing
@@ -367,7 +367,7 @@ def test_end_freezes_the_window_without_window_calls(tmp_path, roots, monkeypatc
     assert t.window.live is True and t.live.ended is True
     assert t.log == []  # neither `withdraw` nor `deiconify` was called on the root
     assert t.window.bar.winfo_manager() != "pack" and t.window.index == len(t.window.model.events) - 1
-    assert _title(t.window).startswith("Route view · ended: max_laps · ")
+    assert _title(t.window).startswith("Route view · ended · ")
     assert len(t.after) == 1  # no further tick
     t.live.tick()
     assert len(t.after) == 1 and t.log == []
@@ -394,7 +394,7 @@ def test_a_folder_that_ended_before_the_first_poll_touches_no_window_call(tmp_pa
     t = _live(roots, monkeypatch, folder)
     t.live.tick()
     assert t.log == [] and t.window.live and t.after == []
-    assert _title(t.window).startswith("Route view · ended: max_laps · ")
+    assert _title(t.window).startswith("Route view · ended · ")
 
 
 # 7 ----------------------------------------------------------------------------------------------------------------
@@ -484,18 +484,18 @@ def test_m2_an_error_on_the_tick_that_reads_end_still_ends_the_run(tmp_path, roo
     t.live.tick()
     assert t.live.ended and len(t.after) == 1  # no further tick
     assert t.window.live and t.log == [] and "follow error: RuntimeError: x" in capsys.readouterr().out
-    assert not t.window.model.ended and _title(t.window).startswith("Route view · ended: max_laps · ")
+    assert not t.window.model.ended and _title(t.window).startswith("Route view · ended · ")
 
 
-@pytest.mark.parametrize("reason", [None, ""])
-def test_an_end_line_without_a_reason_reads_ended_no_reason(tmp_path, roots, monkeypatch, reason):
-    """RDO110-R m5: an `end` line with a null (or empty) reason still ends the run, and the title's mode part reads
-    `ended: no reason` (a replay's title does too)."""
+@pytest.mark.parametrize("reason", [None, "", "unknown_window"])
+def test_the_title_of_an_ended_run_shows_no_code_word(tmp_path, roots, monkeypatch, reason):
+    """The app shows the kept view under its own sentence on why the run ended (H151): no `unknown_window` above it. An
+    `end` line with a null or empty reason still ends the run (RDO110-R m5)."""
     lines = [*LINES[:25], *event_lines([("end", 9.0, reason, 0)])]
     t = _live(roots, monkeypatch, _live_folder(tmp_path, lines))
     t.live.tick()
     assert t.live.ended and t.window.live and len(t.after) == 0 and t.log == []
-    assert _title(t.window).split(" · ")[1] == "ended: no reason"
+    assert _title(t.window).split(" · ")[1] == "ended"
 
 
 def test_m2b_an_event_the_model_rejects_every_time_is_retried_once_then_skipped_and_said(tmp_path, roots, monkeypatch,
@@ -547,10 +547,10 @@ def test_m3_end_runs_at_most_once_even_if_a_call_inside_it_raises(tmp_path, root
     _append(folder / STEPS_FILE, LINES[25])
     t.live.tick()
     assert t.live.ended and len(t.after) == 1
-    assert calls == ["ended: max_laps"] and t.log == []
+    assert calls == ["ended"] and t.log == []
     assert capsys.readouterr().out == "follow error: RuntimeError: x\n"
     t.live.update()  # an ended controller does nothing more
-    assert calls == ["ended: max_laps"] and t.log == []
+    assert calls == ["ended"] and t.log == []
 
 
 # the live picture (route tab plan C3, choice 12; spec 5.8) ---------------------------------------------------------

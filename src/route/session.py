@@ -109,7 +109,7 @@ exit 5. A route that does not load is exit 5 with no stop.json, as before.
 
 Every line the session prints goes through its `log` keyword (route tab H71, RDO110-D3 A): the default,
 `_print_line`, prints it as walk always has (an error line on stderr, the rest on stdout), so the CLI is unchanged; the
-Route tab passes its own, which queues the line for the app's console box. The components below the session (runtime's
+Route tab passes its own, which queues the line for the app's message list. The components below the session (runtime's
 `run_cleanup` and stop control, the walker, the step log) get `_error_line`, the same `log` with the error flag set,
 through their own `log` keyword (RT-8c piece 4b, ruling orch 111).
 
@@ -259,6 +259,9 @@ _LINK_OTHER = "the link reported a problem"
 _LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
 _KEY_WORDS = {Key.LEFT: "left arrow", Key.RIGHT: "right arrow", Key.UP: "up arrow", Key.DOWN: "down arrow",
               Key.ALT: "left Alt", Key.CTRL: "left Ctrl", Key.SHIFT: "left Shift"}  # of the PC's keyboard, for Hong
+# `_keys_left`'s words around the keys; it ends a `detail`, and the app takes it off again (`src/gui/run_texts.py`)
+KEYS_LEFT = "These keys may still be down for Windows: "
+PRESS_KEYS = "Press and release each of them once on this PC's own keyboard."
 
 
 def _key_words(keys: Sequence[Key]) -> str:
@@ -1058,8 +1061,7 @@ class RunSession:
         repair = self._repair
         if repair is None or not repair.left:
             return ""
-        return (f"These keys may still be down for Windows: {_key_words(repair.left)} ({repair.why}). Press and release "
-                "each of them once on this PC's own keyboard.")
+        return f"{KEYS_LEFT}{_key_words(repair.left)} ({repair.why}). {PRESS_KEYS}"
 
     def _keys_up(self, kept: _FirstRelease | None) -> SendReport | None:
         """`RunParts.released`: the board's answer from which on all keys were up after the stop. After a repair that is

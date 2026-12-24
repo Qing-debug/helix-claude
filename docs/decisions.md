@@ -4516,3 +4516,27 @@ Ruling: `solve_runes` may be on in a watched run. Two faults are accepted there,
 For up to 12 s after the panel was seen, another window in the panel's place can be taken for the panel: one that opens over the panel itself, or a dark one when the camera moved before the panel closed. Hong sees it, and F12 ends the run. All of this goes to B1b-U2a-4, before any run with nobody at the PC (H253).
 
 Cost if wrong: a watched run ends for no reason and is started again. Undo: `solve_runes` false in the profile. He may overturn it.
+
+## H256 (2026-12-24): The button "I have looked at the game" asks for no cause (ruled by the orchestrator)
+
+`notes/B7-A4.md`, `notes/B7-A4R-opus.md`; B7 spec 2.5. After a farm run whose end somebody must see, the app shows a panel with what happened, and Start stays grey until a person presses the button (H186).
+
+Ruling: one press is enough; the panel has no field for what he saw. The copy of the note in the run's folder keeps the reason of the end and "cleared by person". An agent still has to name the cause, on the command line (H186).
+
+Cost if wrong: one text field is added later. Undo: add it. He may overturn it.
+
+## H257 (2026-12-24): A supervised walk from the command line may start while the needs-a-look note stands (ruled by the orchestrator)
+
+`notes/B7-A4R-fable.md`, m3. While the note stands, the app starts neither a farm run nor "Only walk the route" (H200), and the farm command refuses. `python -m src.route.walk --supervised` never reads the note.
+
+Ruling: it stays so, because H186 blocks unattended runs, and a supervised walk starts only with Hong's go and with him at the PC. H200's stricter reading (no key at all while the note stands) holds for the app only.
+
+Cost if wrong: a walk that Hong himself starts although an old note still stands. Undo: one check in `src/route/walk.py`. He may overturn it.
+
+## H258 (2026-12-24): `focus_check link-loss` starts before the probe that cuts the Bluetooth link, not after it (ruled by the orchestrator)
+
+`notes/B6b-4a.md` (B6b-4a-D1), `notes/B6b-4b.md`; B6b spec 2.7, B4 spec 2.8 steps 7 and 7a. The check has to show that the watch for a person does not take a broken link for a person. It can show that only when it listens while the probe `link_loss_hold` cuts the link, and the probe cannot listen itself, because `src/input` may import nothing of `src/farm`.
+
+Ruling: `focus_check link-loss` starts first, waits up to 20 minutes for the probe's report and then reads it. It refuses when the report's folder is already there, so every run of the probe gets a `--run` name that was never used.
+
+Cost if wrong: one step of the sitting with the game closed is repeated. Undo: `_link_loss` of 77cb17d reads a finished report. He may overturn it.

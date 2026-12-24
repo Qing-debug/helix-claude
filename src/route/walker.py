@@ -306,7 +306,7 @@ class RouteWalker:
         self._guard: threading.Thread | None = None
         self._sink_failure_printed = False
         self._observer = observer
-        self._log_line = log  # the app run's log goes to the console box (route tab H71); `_log` is the sink check
+        self._log_line = log  # the app run's log goes to the message list (route tab H71); `_log` is the sink check
         self._ropes = ropes  # the map's rope zones (H88); `RopeZones.EMPTY` for a map with no rope file
         self._wait_frame = wait_frame  # wakes the walker's idle waits on a new picture (QB283 2a); None: sleep `poll_s`
 

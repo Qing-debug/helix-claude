@@ -33,19 +33,19 @@ def two_classes(monkeypatch):
 
 def test_the_picker_offers_the_table_and_no_other_class(make_gui, two_classes):
     gui, _, _ = make_gui()
-    assert tuple(gui.character_picker.cget("values")) == ("Kanna", "Short Teleport")
+    assert tuple(gui.rows.character_picker.cget("values")) == ("Kanna", "Short Teleport")
 
 
 def test_picking_the_class_that_is_set_builds_nothing_again(make_gui, two_classes, monkeypatch):
     gui, _, _ = make_gui()
-    gui._character_picker_var.set("Short Teleport")
-    gui._onCharacterPickerChange()
+    gui.rows.character_var.set("Short Teleport")
+    gui.onCharacterPicked()
     assert type(gui.controller.agent.characterClass) is ShortTeleport
     assert "Character class set to Short Teleport" in _console(gui)
 
     calls = []
     monkeypatch.setattr(gui.controller, "setCharacterClass", calls.append)
-    gui._onCharacterPickerChange()
+    gui.onCharacterPicked()
     assert calls == []
 
 
