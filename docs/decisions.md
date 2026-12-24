@@ -4540,3 +4540,29 @@ Cost if wrong: a walk that Hong himself starts although an old note still stands
 Ruling: `focus_check link-loss` starts first, waits up to 20 minutes for the probe's report and then reads it. It refuses when the report's folder is already there, so every run of the probe gets a `--run` name that was never used.
 
 Cost if wrong: one step of the sitting with the game closed is repeated. Undo: `_link_loss` of 77cb17d reads a finished report. He may overturn it.
+
+## H260 (2026-12-24): A map without a farm file is farmed with one attack after every teleport; one potion key may fill HP and MP (Hong; details settled by the orchestrator)
+
+`notes/TELE-ATTACK-plan.md`.
+
+Hong's words: "you dont have to worry about figuring out when to attack, etc. We'll just be implementing a simple idea for that where you attack after every teleport". "q is the main attack, 2 is a att sped buff which eneds to be casted everytime it runs out, summon oni is a summon that needs to be casted when it is off cooldown, use d whenever available". "letsj ust do wild pig land". "kanna does use mp now". He also says key 1 heals both HP and MP, and every key in the profile's table is right.
+
+His general rule (chat, 2026-12-24 about 09:40, dictated, kept as said): "Here's the general rule you can follow for how sort of skills, summons, and attacks work. We will main attack after movement abilities such as teleport or say during a double jump (which lets you propel your character further in a given arrow direction) Secondly, summons that I have to place in certain areas will be something that we have to select as a node on the map for the character to know where it should go. these sort of summer nodes are something that you will periodically rotate to so that you can replace the summons. But how we determine that periodically is something that is still not yet sort of decided or defined. deals with certain classes. It would just be used every time they are available 4, every time the skill has run out. For example, Buffs with no cooldowns should be used when the buff has run out. Buffs with cooldowns, or skills with cooldowns, should be used when skill or buff has its cooldown off."
+
+His rule for a skill with a cooldown (chat, 2026-12-24 09:38): "for skills or buffs with a cooldown. When the bot uses it depends. So if the skill / buff duration is longer than the cooldown, then it should be used when the duration is ended. If the skill / buff duration is shorter than the cooldown, then it should be used when the cooldown is finished." So such a skill is due again at the longer of its duration and its cooldown, counted from the cast.
+
+Today's build does the first and the last part of the general rule for Kanna. The nodes for placed summons (his "summer nodes" are summon nodes) are a later unit, SUMMON-NODES, and how often she goes back to one is open.
+
+So the walker walks the map's rotation as before and the farm presses: Q (the main attack) after every teleport; 2 again when the buff has run out; W (Oni) when its cooldown is over; D whenever it is available; R never. Potions, alarms and every watch that stops the run stay as they are.
+
+Settled by the orchestrator:
+
+- The switch is the missing farm file. A map with no farm file beside it gets its plan from the CSV (its blue nodes are the stops) and attacks once after every teleport. A map with a farm file farms exactly as before. No new setting and no change of the profile's or the farm file's format. The checks a farm file does not carry stay: the minimap size, at least two stops, a way for every leg, no stop on a rope.
+- The app starts such a map like the command line does, and the row beside the map says before Start which way the run attacks (TELE-APP). A profile without a usable attack is refused on such a map. When the last run on the map had a farm file and now there is none, the start says so on the console and beside "Running"; nothing new is stored for that, it is read from the saved runs, so a farm file that no saved run ever used can go unnoticed. In the app, farm points that were there since the map was chosen and are gone at Start refuse the start, until he chooses the map again (TELE-APP-R-D1).
+- Q goes out only after a teleport that moved her. A teleport that did nothing (swallowed during a cast's lock) gets no Q, or the Q would swallow the next one too.
+- D goes out beside the Q, not in place of it. 2, W and D are due by Helix's own clock, not by the picture.
+- R (Evil's End) is taken out of the run's profile.
+- One key may be both `hp_key` and `mp_key`, because one potion fills both bars. Every other key bound twice is still refused.
+- Hong's `wild pig land` files stay byte for byte as he saved them. The run uses a corrected copy of the map, because as saved the run ends off the map after about 16 to 21 seconds in the simulator; the copy also lets her walk down the steps (the plan, answer 7).
+
+Cost if wrong: one short run, which Hong watches and ends with F12. Undo: give the map a farm file, or revert the unit TELE-ATTACK. He may overturn any of the settled points.

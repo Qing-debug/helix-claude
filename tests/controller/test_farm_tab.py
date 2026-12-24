@@ -18,6 +18,7 @@ from src.gui import run_texts
 from src.gui.farm_panel import OLD_COLOR, SUMMARY_FILE
 from src.gui.profiles import list_profiles
 from src.gui.route_tab import FARM_BUILD_FAULT_TEXT, FARM_RECORDING_TEXT, READY_TEXT, RECORDING_TEXT, savedRuns
+from src.input.protocol import Key
 from src.profile.profile import new_profile, save_profile
 from src.route.session import RunEvent, RunSession
 from src.rune_solver.policy import RuneView
@@ -100,7 +101,7 @@ def test_a_farm_run_is_ready_with_one_profile_and_farm_points(farm):
     rows = rig.gui.rows
     assert rig.tab.state == "ready" and rig.tab.start_button.cget("state") == "normal"
     assert rig.tab.status_var.get() == run_texts.farmText("ready", False)
-    assert rows.farm_points_var.get() == "Farm points: 6 stops, made for Kanna"
+    assert rows.farm_points_var.get() == "Farm points: 6 stops, made for Kanna. Attacks: as the farm points say"
     assert (rows.profile_var.get(), rows.minutes_var.get(), rows.laps_var.get()) == ("main", "30", "")
     assert rows.minutes_hint_var.get() == "(empty = 30, from the profile)"
 
@@ -204,8 +205,16 @@ def test_missing_and_unusable_farm_points_have_their_own_sentence(farm, monkeypa
     farm_file.unlink()
     rows.recheck_files()
     tab.drainEvents()
-    assert tab.status_var.get() == "There are no farm points for this map and Kanna yet. Ask Claude to make them."
-    assert rows.farm_points_var.get() == "Farm points: none"
+    assert tab.state == "not_ready" and tab.status_var.get().startswith("The farm points of this map are gone since you")
+    assert is_successful(rig.gui.controller.loadMap(rig.csv))  # he chooses the map again: farmed without them (H260)
+    tab.drainEvents()
+    assert tab.state == "ready"
+    assert rows.farm_points_var.get() == "Farm points: none. Attacks: once after every teleport"
+    rig.csv.write_text(rig.csv.read_text(encoding="utf-8").replace("# minimap_size=", "# "), encoding="utf-8")
+    rows.recheck_files()
+    tab.drainEvents()
+    assert tab.state == "not_ready" and "Open it in the map editor" in tab.status_var.get()
+    shutil.copy(FIXTURES / f"{MAP}.csv", rig.csv)
     farm_file.write_bytes(good)
     rows.recheck_files()
     tab.drainEvents()
@@ -237,9 +246,13 @@ def test_a_proved_alt_tab_goes_by_the_profile_and_has_no_countdown(farm):
     assert (rig.builds[0][0].focus, rig.builds[0][0].countdown_s) == (None, 0.0)
 
 
-def test_the_real_factory_takes_what_the_window_gives(farm):
+@pytest.mark.parametrize("farm_file", [True, False])
+def test_the_real_factory_takes_what_the_window_gives(farm, farm_file):
     """`make_farm_session` itself builds the run (it opens no link and starts nothing); the worker is a fake."""
-    rig = farm()
+    rig = farm(keys={"soul_shatter_icon": Key.S})
+    if not farm_file:
+        rig.csv.with_name(f"{MAP}.kanna.farm.json").unlink()
+        assert is_successful(rig.gui.controller.loadMap(rig.csv))  # chosen again, without its farm points
     rig.shared.screen_period_s = 0.2
     rig.tab._make_farm = make_farm_session
     rig.tab.startRun()
@@ -266,7 +279,9 @@ def test_farm_points_that_went_after_the_last_look_refuse_the_start(farm):
     rig = farm()
     rig.csv.with_name(f"{MAP}.kanna.farm.json").unlink()
     rig.tab.startRun()
-    assert rig.builds == [] and rig.tab.status_var.get().startswith("There are no farm points")
+    assert rig.builds == [] and rig.tab.status_var.get() == (
+        f"The farm points of this map are gone since you chose it. Put {MAP}.kanna.farm.json back, or choose the map "
+        "again to farm without them.")
 
 
 @pytest.mark.parametrize("auto", [True, False])
@@ -454,7 +469,7 @@ def test_a_made_up_class_runs_through(farm, monkeypatch):
     path = write_profile(rig.profiles, "his", class_key="hero")
     rig.gui.rows.recheck_files()
     rig.tab.drainEvents()
-    assert rig.tab.status_var.get().startswith("There are no farm points for this map and Hero yet.")
+    assert rig.gui.rows.farm_points_var.get().startswith("Farm points: none.")
     plan = json.loads(rig.csv.with_name(f"{MAP}.kanna.farm.json").read_text(encoding="utf-8"))
     plan["class_key"] = "hero"
     rig.csv.with_name(f"{MAP}.hero.farm.json").write_text(json.dumps(plan), encoding="utf-8")

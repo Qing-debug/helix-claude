@@ -1,12 +1,10 @@
 """When each skill may be pressed again (DES-B2a 2.4). route-run only.
 
-An attack is due again its cooldown after the end of its cast, a keep-up skill after the longer of cooldown and
-duration, each plus a drawn reaction time, so never early. The timer is trusted: nothing here reads the screen. A cast
+A skill is due again after the longer of its cooldown and its duration, counted from the end of its cast (Hong, 24
+December 2026), plus a drawn reaction time, so never early. The timer is trusted: nothing here reads the screen. A cast
 whose send failed is not told to the book, so the skill stays due.
 """
 from typing import TYPE_CHECKING
-
-from src.classes.kit import SkillKind
 
 if TYPE_CHECKING:
     from src.input.timing import TimingModel
@@ -34,7 +32,7 @@ class CooldownBook:
 
     def cast(self, skill: "ActiveSkill", done_ns: int) -> None:
         lasts_s = skill.duration_s or 0.0
-        wait_s = skill.cooldown_s if skill.skill.kind is SkillKind.ATTACK else max(skill.cooldown_s, lasts_s)
+        wait_s = max(skill.cooldown_s, lasts_s)
         late_ms = self._model.reaction() if wait_s > 0 else 0.0  # a skill without a wait has its reaction in the send
         self._ready_ns[skill.skill.id] = done_ns + round(wait_s * 1e9 + late_ms * 1e6)
         if lasts_s:

@@ -42,7 +42,7 @@ from src.farm.needs_look import (
     remove_stop_file,
     stop_asked,
 )
-from src.farm.plan import BLUE_NODE, FarmPlan, load_farm_file, validate_farm
+from src.farm.plan import BLUE_NODE, FarmPlan, load_farm_file, plan_of_map, validate_farm
 from src.farm.run_end import FinalLook, play_end_sound, take_final_look
 from src.farm.safety import (
     DEATHS_IN_A_ROW,
@@ -328,7 +328,8 @@ def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]:
 
 def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
     """Step a: the farm file fits the map, the class and the kit, and nothing speaks against walking there unwatched."""
-    loaded = load_farm_file(p.farm_file, p.run.node_map, p.class_key)
+    loaded = (load_farm_file(p.farm_file, p.run.node_map, p.class_key) if p.farm_file.exists()
+              else plan_of_map(p.farm_file, p.class_key))
     if not is_successful(loaded):
         return Failure(StopReport(5, "farm_file", loaded.failure()))
     plan = loaded.unwrap()
@@ -342,22 +343,24 @@ def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
         unknown = None if p.measuring else _not_measured(p)
         if unknown is not None:
             return Failure(StopReport(5, "not_measured", unknown))
-        scrolls = _may_scroll(plan)
+        scrolls = _may_scroll(plan, p.farm_file.name)
         if scrolls is not None:
             return Failure(StopReport(5, "camera_scrolls", scrolls))
     return Success(plan)
 
 
 def _other_minimap(plan: FarmPlan, run: RunParts) -> str | None:
+    what = "map" if plan.after_move_skill else "farm points"
     with run.shared.minimap_frame_lock:
         frame = run.shared.minimap_frame
     if not isinstance(frame, np.ndarray):
-        return "Helix has no picture of the minimap to hold the farm file against. Open the minimap in the game."
+        return f"Helix has no picture of the minimap to hold the {what} against. Open the minimap in the game."
     height, width = frame.shape[:2]
     if (width, height) == plan.minimap_size:
         return None
     made_for = "x".join(map(str, plan.minimap_size))
-    return (f"This farm file is for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
+    made = "This map is" if plan.after_move_skill else "These farm points are"
+    return (f"{made} for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
             f"{plan.map_csv} and open its whole minimap, or choose the map she stands on.")
 
 
@@ -374,15 +377,18 @@ def _not_measured(p: StartParts) -> str | None:
             f"--class {p.class_key} measures most of them.")
 
 
-def _may_scroll(plan: FarmPlan) -> str | None:
+def _may_scroll(plan: FarmPlan, file: str) -> str | None:
     """H240: None = the whole map fits into the picture, so the camera stands still. The rule and its reason
     `camera_scrolls` stay until a picture from Hong's own client shows that the Lie Detector's title is found there, or
     he accepts the gap (H249)."""
     scale = plan.game_px_per_minimap_px
     watched = "Start the run from the app with somebody who watches it"
+    if scale is None and plan.after_move_skill:
+        return ("Without farm points Helix does not know how big this map is, so it cannot tell whether the camera scrolls "
+                f"there. {watched}.")
     if scale is None:
-        return ("The farm file does not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
-                f"whether the camera scrolls there. {watched}. Or measure the number and write it into the farm file: the "
+        return ("The farm points do not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
+                f"whether the camera scrolls there. {watched}. Or measure the number and write it into {file}. It is the "
                 "distance of two places in the game's picture, divided by their distance on the minimap. That helps only on a "
                 f"small map, which fits whole into the game's {GAME_PICTURE[0]}x{GAME_PICTURE[1]} pixels.")
     width, height = (round(side * scale) for side in plan.minimap_size)

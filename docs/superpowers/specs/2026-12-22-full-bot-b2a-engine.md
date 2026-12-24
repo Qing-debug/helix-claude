@@ -1,6 +1,8 @@
 # DES-B2a: the farming engine (walker hooks, choice of action, cooldowns, pace, records)
 
 Base: design 3c6aa6b (`p2-design`), code `p2-bot`. Sibling: DES-B2b (`FarmExtras`, `session.py`, start order, `make_farm_session`, `src/farm/sim/`, import contracts) starts from §1.3 here.
+H260 (2026-12-24) replaces, on a map with no farm file only, the attacks at a stop and the drawn attack before a move (`attacks`, `move_attack`, `face` in 2.6): there one attack goes out after every teleport that moved her. A map with a farm file is as written here.
+
 "Run" = executed by this unit on an export of `p2-bot` (2026-12-22). "[first value]" = nobody measured it. `§` with a number above 2.9 means the design.
 
 ## 1. Scope, inputs, what it gives and takes

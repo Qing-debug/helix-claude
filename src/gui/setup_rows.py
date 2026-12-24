@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from returns.pipeline import is_successful
 
 from src.classes.table import CLASS_TABLE, class_data_of
-from src.farm.plan import farm_path_for, load_farm_file
+from src.farm.plan import farm_path_for, load_farm_file, plan_of_map
 from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
 from src.gui.run_texts import farmSentence
 
@@ -138,6 +138,7 @@ class SetupRows:
         self._farm_for: tuple | None = None  # the map as loaded and the class the farm points were read for
         self._farm_problem: str | None = None  # why a farm run has no usable farm points
         self._farm_noted: str | None = None  # the refusal that the messages have already
+        self._had_points = False  # farm points were seen since this map was loaded for this class
         self.farm_points_var = tk.StringVar(master=parent)
         tk.Label(row, textvariable=self.farm_points_var).pack(side=tk.LEFT, padx=(8, 0))
 
@@ -218,6 +219,7 @@ class SetupRows:
         loaded = (csv, class_key, tuple(self._node_map())) if csv is not None and class_key else None
         if loaded != self._farm_for:
             self._farm_for = loaded
+            self._had_points = False
             self._read_farm_points()
         profile = self._profile.profile if self._profile is not None else None
         farm = self.kind_var.get() == "farm"
@@ -276,15 +278,28 @@ class SetupRows:
         if csv is None or class_key is None:
             self._set(self.farm_points_var, "")
             return
-        path, name = farm_path_for(csv, class_key), CLASS_TABLE[class_key].name
+        path, data = farm_path_for(csv, class_key), CLASS_TABLE[class_key]
+        if not path.exists():  # farmed all the same (H260)
+            if self._had_points:  # shown to him and gone since: the way of attacking does not change unseen
+                self._farm_problem = (f"The farm points of this map are gone since you chose it. Put {path.name} back, or "
+                                      "choose the map again to farm without them.")
+                self._set(self.farm_points_var, "Farm points: gone")
+                return
+            planned = plan_of_map(path, class_key)
+            if is_successful(planned):
+                self._set(self.farm_points_var, f"Farm points: none. Attacks: once after every {data.movement_skill}")
+            else:
+                self._farm_problem = (f"This map cannot be farmed yet: {farmSentence(planned.failure())} Open it in the map "
+                                      "editor with the minimap open in the game, and save it.")
+                self._set(self.farm_points_var, "Farm points: none")
+            return
+        self._had_points = True
         read = load_farm_file(path, self._node_map(), class_key)
         if is_successful(read):
             count = len(read.unwrap().stops)
             self._farm_noted = None
-            self._set(self.farm_points_var, f"Farm points: {count} {'stop' if count == 1 else 'stops'}, made for {name}")
-        elif not path.exists():
-            self._farm_problem = f"There are no farm points for this map and {name} yet. Ask Claude to make them."
-            self._set(self.farm_points_var, "Farm points: none")
+            self._set(self.farm_points_var, f"Farm points: {count} {'stop' if count == 1 else 'stops'}, made for "
+                                            f"{data.name}. Attacks: as the farm points say")
         else:
             said = farmSentence(read.failure())
             self._farm_problem = (f"The farm points of this map cannot be used: {said}{'' if said.endswith('.') else '.'} "

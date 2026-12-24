@@ -125,7 +125,7 @@ class FakeHud:
 class Rig:
     def __init__(self, *skills: Any, stop: Any = NEVER, opened: bool = True, rune: Any = None, stimulus: bool = False,
                  measuring: bool = False, stops: Any = None, board: Any = None, policy: RunePolicy | None = None,
-                 profile: Profile = PROFILE) -> None:
+                 profile: Profile = PROFILE, after_move_skill: bool = False) -> None:
         self.clock = StopClock()
         self.stop = self.clock.stop
         self.board = Board(self.clock) if board is None else board(self.clock)
@@ -137,7 +137,8 @@ class Rig:
         self.check: Callable[[], None] = lambda: None
         safety = SimpleNamespace(check=lambda: self.check(), report=self._report)
         log = SimpleNamespace(write=lambda record: Success(self.lines.append(record)))
-        plan = FarmPlan("m.csv", "", (200, 100), "made_up", stops or (stop, stop), None, (), None)
+        plan = FarmPlan("m.csv", "", (200, 100), "made_up", stops or (stop, stop), None, (), None,
+                        after_move_skill)
         self.layer = InputLayer(self.board, TimingModel(np.random.default_rng(1)), stopped=self.stop.is_set)
         parts = EngineParts(self.layer, self.clock, cast(Any, self.hud), cast(Any, safety), plan, kit(*skills), profile, True,
                             policy or RunePolicy(), rune, cast(Any, log), self.said.append, lambda status: None, self.lost.append,
@@ -169,6 +170,11 @@ class Rig:
     def ask(self, sent: int = 0, direction: Key | None = Key.LEFT, *, settled: bool = True) -> HookDid:
         return self.engine.between_moves(BetweenMoves(1, 0, sent, (50, 40), self.clock.now_ns(),
                                                       Move(MoveKind.TELEPORT, direction, None), settled))
+
+    def at(self, sent: int, pos: tuple[int, int], move: Move) -> HookDid:
+        """A call of `between_moves` where she stands at `pos` and `move` comes next."""
+        self.clock.sleep(PERIOD_S)
+        return self.engine.between_moves(BetweenMoves(1, 0, sent, pos, self.clock.now_ns(), move, True))
 
     def of(self, kind: type) -> list[Any]:
         return [line for line in self.lines if type(line) is kind]
@@ -221,6 +227,44 @@ def test_one_attack_per_planned_move_and_one_draw():
     assert len(rig.of(HoldRecord)) == moves
     assert {cast.why for cast in rig.of(CastRecord)} == {"move_attack"}
     assert 0.47 * moves <= len(rig.keys) <= 0.53 * moves
+
+
+# --- no farm file: one attack after every teleport (H260)
+
+FILLER = active("q", role=Role.FILLER)
+LEFT, WALK = Move(MoveKind.TELEPORT, Key.LEFT, None), Move(MoveKind.WALK, Key.LEFT, 300.0)
+
+
+@pytest.mark.parametrize("move, end, attacks", [
+    (LEFT, (37, 40), 1), (Move(MoveKind.TELEPORT, Key.UP, None), (50, 28), 1),
+    (Move(MoveKind.TELEPORT, Key.DOWN, None), (50, 52), 1), (LEFT, (48, 40), 0), (WALK, (37, 40), 0),
+    (Move(MoveKind.DROP, None, None), (50, 52), 0),
+], ids=["left", "up", "down", "did-nothing", "walk", "drop"])
+def test_one_attack_after_a_teleport_that_moved_her(move, end, attacks):
+    rig = Rig(FILLER, stop=ALWAYS, after_move_skill=True)
+    assert rig.at(0, (50, 40), move) is HookDid.NOTHING  # she has not teleported yet
+    assert [rig.at(1, end, LEFT) for _ in range(3)].count(HookDid.ACTED) == attacks
+    assert rig.keys == [Key.A] * attacks  # no arrow turns her
+
+
+def test_the_last_teleport_of_a_leg_gets_its_attack_at_the_stop():
+    rig = Rig(FILLER, after_move_skill=True)
+    for lap, end, attacks in ((1, 37, 1), (2, 49, 1), (3, 37, 2)):
+        rig.engine.between_moves(BetweenMoves(lap, 0, 0, (50, 40), rig.clock.now_ns(), LEFT, True))
+        rig.turn(lap, 0, LegOutcome.REACHED, MoveEntry(1, (50, 40), "teleport", "LEFT", None, 1.0, "ok", (end, 40)))
+        assert len(rig.keys) == attacks
+    rig.turn(4, 0, LegOutcome.REACHED)  # she stood there already
+    assert len(rig.keys) == 2
+
+
+def test_a_skill_with_a_cooldown_does_not_take_the_place_of_the_attack():
+    rig = Rig(FILLER, active("d", cooldown_s=12.0), after_move_skill=True)
+    assert rig.at(0, (50, 40), LEFT) is HookDid.ACTED  # no teleport yet
+    assert rig.at(0, (50, 40), LEFT) is HookDid.NOTHING
+    rig.clock.sleep(13)
+    while rig.at(1, (37, 40), LEFT) is HookDid.ACTED:
+        pass
+    assert [line.skill for line in rig.of(CastRecord)] == ["d", "d", "q"]
 
 
 def test_no_cast_while_she_still_moves():

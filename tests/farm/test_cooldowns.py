@@ -25,9 +25,10 @@ def test_nothing_cast_all_is_due_but_what_needs_it():
     assert due(book(SUMMON, ORDER, FILLER), DONE) == {"summon", "filler"}
 
 
-# the wait: an attack's cooldown (its duration does not count), for a keep-up the longer of cooldown and duration
+# the wait: the longer of cooldown and duration, for an attack as for a skill that is kept up
 @pytest.mark.parametrize("skill, wait_s", [
-    (active("area", cooldown_s=10.0, duration_s=30.0), 10),
+    (active("area", cooldown_s=10.0, duration_s=30.0), 30),
+    (active("long", SkillKind.KEEP_UP, cooldown_s=60.0, duration_s=90.0), 90),
     (SUMMON, 60),
     (active("buff", SkillKind.KEEP_UP, Role.BUFF, duration_s=200.0), 200),
 ])

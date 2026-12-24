@@ -34,7 +34,7 @@ SIZE = (162, 82)
 STOPS = ((113, 60), (82, 60), (48, 61), (58, 46), (49, 28), (101, 24), (105, 42))
 NOT_REACHED = "reach not measured, spawn points not checked"
 REMAKE = "python tools/map_setup.py farm --map maps/fossil_foundry_2.csv --class kanna"
-SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
+SAVE_MAP = "in the map editor and save the map. If the farm points have to change too, the next start says how."
 
 
 def _row(x: int, y: int, nodetype: str = "orange_node", can_fall: bool = False) -> str:
@@ -97,7 +97,7 @@ def test_the_plan_of_the_map_has_no_problem():
 
 # --- the stops are the map's blue nodes ------------------------------------------------------------------------------
 
-OTHER_STOP = f"This stop is not the same as in the map file. Make the farm file again with {REMAKE}."
+OTHER_STOP = f"This stop is not the same as in the map file. Make the farm points again with {REMAKE}."
 
 
 def test_a_moved_stop_is_a_problem():
@@ -126,7 +126,7 @@ def _too_few(n: int) -> Problem:
     return Problem("the route", (
         f"The map has only {n} stop(s). Helix needs at least two, because it casts nothing until a move has shown that "
         "its keys reach the game, and with one stop she never moves. Add a second stop (a blue node) in the map editor "
-        f"and save the map. Then make the farm file again with {REMAKE}."))
+        f"and save the map. Then make the farm points again with {REMAKE}."))
 
 
 @pytest.mark.parametrize("count", [0, 1])
@@ -195,9 +195,9 @@ def test_the_rope_rule_is_the_walkers_zone_round_the_read_column(column, on_it):
 # --- no upward move at a portal --------------------------------------------------------------------------------------
 
 def _at_portal(node: str, portal: str) -> Problem:
-    return Problem("the farm file", (
+    return Problem("the farm points", (
         f"She would press Up at the node {node}, right next to the portal at {portal}, and could leave the map. Move "
-        f"this node more than 10 pixels away from the portal, or delete it, {SAVE_MAP}"))
+        f"this node more than 10 minimap pixels away from the portal, or delete it, {SAVE_MAP}"))
 
 
 def test_up_from_portal():
@@ -251,8 +251,8 @@ def test_down_link_at_portal_is_fine(portal):
 
 @pytest.mark.parametrize("portal", [(162, 10), (10, 82), (-1, 10), (10, -1)])
 def test_a_portal_outside_the_minimap_is_a_problem(portal):
-    assert _check(_plan(portals=(portal,))) == [Problem("the farm file", (
-        f"The portal at {portal} is outside the minimap (162 x 82). Correct it in the farm file."))]
+    assert _check(_plan(portals=(portal,))) == [Problem("the farm points", (
+        f"The portal at {portal} is outside the minimap (162 x 82). Correct it in fossil_foundry_2.kanna.farm.json."))]
 
 
 def test_a_portal_on_the_last_pixel_is_on_the_map():
@@ -261,7 +261,7 @@ def test_a_portal_on_the_last_pixel_is_on_the_map():
 
 def test_a_safe_spot_that_is_no_node_is_a_problem():
     def no_node(x: int, y: int) -> list[Problem]:
-        return [Problem("the farm file", (
+        return [Problem("the farm points", (
             f"The safe spot ({x}, {y}) is not a point of the map file. Use the position of a point that is in the file, or leave it out."))]
 
     assert _check(_plan(safe_spot=(49, 61))) == no_node(49, 61)
@@ -279,7 +279,7 @@ def test_an_unknown_skill_in_place_is_a_problem():
     plan = _stop_changed(_plan(), 2, place=("warp",))
 
     assert _check(plan) == [Problem("stop 2 at (82, 60)", (
-        "The skill 'warp' is not a skill of Kanna. Correct the name in the farm file, or remove it."))]
+        "The skill 'warp' is not a skill of Kanna. Correct the name in fossil_foundry_2.kanna.farm.json, or remove it."))]
 
 
 def test_a_skill_that_is_not_placed_in_place_is_a_problem():
@@ -295,9 +295,9 @@ def test_a_skill_that_is_not_placed_in_place_is_a_problem():
 
 # --- attacks without an attack ---------------------------------------------------------------------------------------
 
-NO_ATTACK = Problem("the farm file", (
-    "The farm file asks for attacks, but the profile has no attack with a key. Give an attack a key in the profile, "
-    "or set attacks and move_attack of every stop to 0."))
+NO_ATTACK = Problem("the farm points", (
+    "The farm points ask for attacks, but the profile has no attack with a key. Give an attack a key in the profile, "
+    "or set attacks and move_attack of every stop to 0 in fossil_foundry_2.kanna.farm.json."))
 
 
 def test_attacks_without_an_attack_skill_are_a_problem():
@@ -345,7 +345,7 @@ def test_made_up_class(hero, tmp_path):
     kit = _kit("soul_blade", "raging_blow", skills=HERO_KIT)
 
     assert _check(plan, kit=kit) == [Problem("stop 2 at (82, 60)", (
-        "The skill 'summon_oni' is not a skill of Hero. Correct the name in the farm file, or remove it."))]
+        "The skill 'summon_oni' is not a skill of Hero. Correct the name in fossil_foundry_2.hero.farm.json, or remove it."))]
     csv = _map(tmp_path, _row(140, 10, "blue_node"))
     far = _check(_plan((*STOPS, (140, 10)), class_key="hero"), _graph(csv), kit=kit)
     assert far[0].text.startswith("Hero cannot get from stop 7 ")
@@ -361,6 +361,16 @@ def _notes(plan: FarmPlan, rg: RouteGraph | None = None, kit: ActiveKit = ATTACK
 
 def test_a_sound_plan_with_nothing_measured_has_one_note():
     assert _notes(_plan()) == [NOT_REACHED]
+
+
+def test_without_a_farm_file_the_way_of_attacking_is_said_and_no_text_names_the_file(tmp_path):
+    mode, portals, _reach = _notes(_plan(after_move_skill=True))
+    assert mode == "No farm points for this map: the bot attacks once after every teleport."
+    assert portals.startswith("Helix does not know where this map's portals are.")
+    far = _check(_plan((*STOPS, (140, 10)), after_move_skill=True), _graph(_map(tmp_path, _row(140, 10, "blue_node"))))
+    other = _check(_plan(STOPS[:-1], after_move_skill=True))
+    assert far and other
+    assert not [problem.text for problem in (*far, *other) if "farm points" in problem.text]
 
 
 def test_a_measured_plan_has_no_note():
@@ -382,7 +392,7 @@ def test_a_skill_that_is_no_attack_needs_no_reach():
 def test_an_empty_kit_is_a_note():
     plan = _stop_changed(_plan(game_px_per_minimap_px=16.0), 2, place=("warp",))
 
-    assert _notes(plan, kit=_kit()) == ["The profile has no skills: the attacks and casts of the farm file are left out."]
+    assert _notes(plan, kit=_kit()) == ["The profile has no skills: the attacks and casts of the farm points are left out."]
 
 
 def test_island_is_a_note(tmp_path):

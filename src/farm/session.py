@@ -23,7 +23,7 @@ from src.farm.extras import FarmSettings as FarmSettings
 from src.farm.extras import MeasureParts as MeasureParts
 from src.farm.farm_log import FARM_LOG, FarmLog
 from src.farm.needs_look import STATE_DIR
-from src.farm.plan import farm_path_for, read_farm_file
+from src.farm.plan import farm_path_for, plan_of_map, read_farm_file
 from src.farm.safety import SafetyMonitor
 from src.farm.status import FarmStatus as FarmStatus
 from src.farm.status import Mode as Mode
@@ -67,8 +67,8 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     minutes = profile.minutes if settings.minutes is None else settings.minutes
     if minutes is not None and not 0 < minutes <= MOST_MINUTES:  # false for nan too, which a profile may hold
         return Failure(f"minutes must be above 0 and at most {MOST_MINUTES:g}, not {minutes}")
-    if (settings.unattended and plan is None and settings.laps is None and minutes is None
-            and all(active.skill.kind is not SkillKind.ATTACK for active in kit.unwrap().skills)):
+    has_attack = any(active.skill.kind is SkillKind.ATTACK for active in kit.unwrap().skills)
+    if settings.unattended and plan is None and settings.laps is None and minutes is None and not has_attack:
         # without an attack the engine's NO_EXP end is off, so nothing would ever end this run
         return Failure("the profile has no attack with a key, so with nobody at the PC the run needs an end: give --laps or "
                        "--minutes, or give an attack its key in the profile")
@@ -77,9 +77,14 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     farm_file = farm_path_for(settings.map_csv, profile.class_key)
     if settings.farm_file.resolve() != farm_file.resolve():
         return Failure(f"the farm file of this map and class is {farm_file}")
-    farm_plan = read_farm_file(farm_file, profile.class_key)  # only for the portals: the route is built round them
+    # only for the portals: the route is built round them
+    farm_plan = (read_farm_file if farm_file.exists() else plan_of_map)(farm_file, profile.class_key)
     if not is_successful(farm_plan):
         return Failure(farm_plan.failure())
+    if plan is None and farm_plan.unwrap().after_move_skill and not has_attack:
+        return Failure("the profile has no attack that can be used, and on a map without farm points the bot attacks once "
+                       f"after every {data.movement_skill}. Give the main attack its key in the profile and switch it on, "
+                       "then start again")
     free = runtime.check_out(settings.out, (*session.OUT_FILES, ATTEMPTS_FILE, FARM_LOG, SUMMARY))
     if not is_successful(free):
         return Failure(free.failure())

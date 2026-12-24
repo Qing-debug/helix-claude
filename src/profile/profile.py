@@ -154,7 +154,7 @@ def save_profile(profile: Profile, path: Path) -> Result[None, str]:
 
 def key_twice(profile: Profile) -> str | None:
     """The first key that is bound in two places, as a sentence that names both; a skill that is switched off counts,
-    because the game has one thing on a key."""
+    because the game has one thing on a key. `hp_key` and `mp_key` may be the same key: one potion fills both bars."""
     moves = profile.move_keys
     places: Iterable[tuple[str, Key | None]] = (
         *((f"keys.{id}", key) for id, key in profile.keys.items()),
@@ -166,6 +166,8 @@ def key_twice(profile: Profile) -> str | None:
         if key is None:
             continue
         if key in first:
+            if (first[key], place) == ("hp_key", "mp_key"):
+                continue
             return (f"{place}: the key {key_name(key)} is also bound at {first[key]}; "
                     "give one of the two another key")
         first[key] = place

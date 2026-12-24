@@ -23,6 +23,7 @@ from src.farm.plan import (
     default_plan,
     farm_path_for,
     load_farm_file,
+    plan_of_map,
     read_farm_file,
     restamp,
     save_farm_file,
@@ -80,6 +81,20 @@ def edit(farm: Path, change: Callable[[dict], Any]) -> None:
 def refused(result: Result[Any, str]) -> str:
     assert not is_successful(result), result
     return result.failure()
+
+
+# --- a map without a farm file (H260)
+
+def test_a_map_without_a_farm_file_has_a_plan(tmp_path: Path):
+    csv_path = make_map(tmp_path)
+    farm = farm_path_for(csv_path, "kanna")
+    plan = plan_of_map(farm, "kanna").unwrap()
+    assert (plan.minimap_size, plan.after_move_skill) == ((100, 60), True)
+    assert [(stop.pos, stop.attacks) for stop in plan.stops] == [((10, 5), 0), ((30, 5), 0), ((50, 20), 0)]
+    assert is_successful(save_farm_file(plan, farm))
+    assert load(farm, csv_path).unwrap() == dataclasses.replace(plan, after_move_skill=False)
+    make_map(tmp_path, text=CSV_TEXT.replace("# minimap_size=100,60\n", ""))
+    assert "map editor" in refused(plan_of_map(farm, "kanna"))
 
 
 # --- names, hash, round trip -----------------------------------------------------------------------------------------
@@ -154,7 +169,7 @@ def test_changed_map_is_refused(tmp_path):
     message = refused(load(farm, csv_path))
 
     assert message.startswith(str(farm))
-    assert "  - the map file test_map.csv has changed since this farm file was made" in message.splitlines()
+    assert "  - the map file test_map.csv has changed since these farm points were made" in message.splitlines()
     assert f"python tools/map_setup.py restamp --map {csv_path} --class kanna" in message
     assert "python tools/map_setup.py farm" in message   # for a stop that moved
 
@@ -219,7 +234,7 @@ def test_a_missing_file_says_how_to_make_one(tmp_path):
     message = refused(load(farm, csv_path))
 
     assert message.startswith(str(farm))
-    assert "no farm file for this map and class" in message
+    assert "no farm points for this map and class" in message
     assert f"python tools/map_setup.py farm --map {csv_path} --class kanna" in message
 
 
@@ -258,8 +273,8 @@ def test_a_file_that_cannot_be_read_is_refused(tmp_path):
     assert message.startswith(str(farm)) and "could not be read" in message and "How to fix it" in message
 
 
-DAMAGED = "the file is damaged or half written: it cannot be read as a farm file"
-NOT_A_FARM_FILE = "the file is not a farm file"
+DAMAGED = "the file is damaged or half written: its farm points cannot be read"
+NOT_A_FARM_FILE = "the file does not hold farm points"
 
 
 @pytest.mark.parametrize("content, expected", [
@@ -473,8 +488,8 @@ def test_stops_must_match_index_and_pos(tmp_path):
 
     check(lambda data: data["stops"][2].update(pos=[51, 20]), "stop 3 is (51, 20) here and (50, 20) in the map")
     check(lambda data: data["stops"][1].update(index=2), "stop 2 has index 2", "must be 1")
-    check(lambda data: data["stops"].pop(), "the farm file has 2 stops, the map has 3")
-    check(lambda data: data["stops"].append(dict(data["stops"][2], index=3)), "the farm file has 4 stops, the map has 3")
+    check(lambda data: data["stops"].pop(), "the farm points have 2 stops, the map has 3")
+    check(lambda data: data["stops"].append(dict(data["stops"][2], index=3)), "the farm points have 4 stops, the map has 3")
 
 
 def test_the_order_of_the_stops_is_the_order_of_the_blue_nodes(tmp_path):
@@ -547,7 +562,7 @@ def test_restamp_keeps_or_refuses(tmp_path):
 
     one_less = make_map(tmp_path, text=CSV_TEXT.replace('blue_node,"(50, 20)",TRUE,FALSE,FALSE,FALSE\n', ""))
     message = refused(restamp(plan, node_map_of(one_less), csv_sha256(one_less)))
-    assert "stop 3 at (50, 20) is only in the farm file" in message
+    assert "stop 3 at (50, 20) is only in the farm points" in message
 
 
 def test_restamp_takes_the_new_height_of_a_stop_up_to_6_px(tmp_path):

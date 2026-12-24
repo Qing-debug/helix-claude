@@ -22,7 +22,7 @@ from src.classes.classes import Kanna
 from src.classes.kit import Role
 from src.classes.table import CLASS_TABLE
 from src.farm import start
-from src.farm.extras import FarmConfig, FarmExtras, FarmParts, FarmSettings, MeasureParts
+from src.farm.extras import FarmConfig, FarmExtras, FarmParts, FarmSettings, MeasureParts, _had_farm_file
 from src.farm.farm_log import FarmLog
 from src.farm.needs_look import read_needs_look
 from src.farm.plan import csv_sha256, default_plan, farm_path_for, save_farm_file
@@ -493,6 +493,22 @@ def test_an_app_that_raises_does_not_end_the_run(run: Run):
     extras._cfg = dataclasses.replace(extras._cfg, on_event=broken)
     assert run.go() == 0, run.lines
     assert sum("the window is gone" in line for line in run.lines) == 1
+
+
+def test_a_farm_file_that_was_lost_since_the_last_run_is_said_once(run: Run, tmp_path: Path):
+    def earlier(name: str, day: int, sha: str | None, legs: str) -> None:
+        folder = tmp_path / name
+        folder.mkdir()
+        farm = {"farm_file": f"..\\maps\\{run.farm_file.name}", "farm_file_sha256": sha}
+        (folder / "session.json").write_text(json.dumps({"start_utc": f"2026-01-0{day}T00:00:00+00:00", "farm": farm}))
+        (folder / "legs.jsonl").write_text(legs)
+
+    earlier("with farm points, refused before its first leg", 1, "ab", "")
+    earlier("without, refused before its first leg", 2, None, "")
+    run.farm_file.unlink()
+    assert run.go() == 0, run.lines
+    assert [text for text in run.texts("warning") if "had farm points, and now there are none" in text]
+    assert not _had_farm_file(run.farm_file, {tmp_path})  # the run just made had none either
 
 
 def test_session_json_holds_what_the_summary_reads(run: Run):

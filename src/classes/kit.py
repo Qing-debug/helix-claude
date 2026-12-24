@@ -46,7 +46,7 @@ class Reach:
 
 @dataclass(frozen=True)
 class KitSkill:
-    """One skill. It is due again after `cooldown_s` (ATTACK) or `max(cooldown_s, duration_s)` (KEEP_UP) from the cast;
+    """One skill. It is due again after `max(cooldown_s, duration_s)` from the cast;
     a `needs` target counts as active for its `duration_s`."""
 
     id: str  # snake_case, never changed later: profiles, farm files and logs use it
