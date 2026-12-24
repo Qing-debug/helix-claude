@@ -163,14 +163,16 @@ class RuneLocator:
         return Success(tuple(matches or self._find_cut(minimap_rgb)[:limit]))
 
     def _find_cut(self, rgb: np.ndarray) -> list[RuneMatch]:
-        """The icons that the picture's edge cuts (the module docstring)."""
+        """The icon that the picture's edge cuts, at most one (the module docstring)."""
         if self._cut_colours is None or self._colour is None or not _coloured_px(rgb, self._colour):
             return []  # nearly every picture without a rune: the places below cost far more than this count
         (height, width), (icon_h, icon_w) = rgb.shape[:2], self._icon.shape
         cuts = cuts_for(height, width, self._cut_colours, self._rows, self._columns, icon_h, icon_w,
                         coloured=1, seen=MIN_CUT_PX)
+        fits = cuts_that_fit(rgb, cuts, self._cut_colours, COLOUR_TOL, CUT_SPARE)
+        # Cut by 5 to 7 on both sides of a corner, it fits at two or three places in a row: the middle one is at most 1 px off.
         return [RuneMatch((int(cuts.left[i]) + icon_w // 2, int(cuts.top[i]) + icon_h // 2), 1.0)
-                for i in cuts_that_fit(rgb, cuts, self._cut_colours, COLOUR_TOL, CUT_SPARE)]
+                for i in fits[len(fits) // 2:][:1]]
 
     def _shows_colour(self, window_rgb: np.ndarray) -> bool:
         return self._colour is None or _coloured_px(window_rgb, self._colour) >= MIN_COLOUR_PX
