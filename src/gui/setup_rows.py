@@ -2,11 +2,13 @@
 points, what to run and its limits.
 
 `SetupRows` keeps the widgets and their variables; the run control (`RouteTab`) reads them only as one frozen `Choice`
-and asks `problem()` what is still missing. The buttons call `MapleGUI`, which loads the map, sets the class and opens
-the editor. It is the only file of the tab with a `ttk.Combobox` (spec route-tab 5.12).
+and asks `problem()` what is still missing. The map's buttons call `MapleGUI`, which loads the map, sets the class and
+opens the map editor; "Edit profile" opens the profile editor, which is kept here. It is the only file of the tab with a
+`ttk.Combobox` (spec route-tab 5.12).
 """
 import math
 import re
+import textwrap
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
@@ -18,8 +20,10 @@ from returns.pipeline import is_successful
 
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.farm.plan import farm_path_for, load_farm_file, plan_of_map
+from src.gui.profile_editor import NEW_SAID, ProfileEditor, make_profile
 from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
 from src.gui.run_texts import farmSentence
+from src.profile.profile import load_profile
 
 if TYPE_CHECKING:  # gui.py imports this module
     from src.classes.classes import CharacterClass
@@ -32,6 +36,7 @@ NO_CLASS_TEXT = "Choose a character first."
 NO_KEY_TEXT = "This character cannot walk a route yet."
 NO_MAP_TEXT = "Choose a map first."
 EDITOR_OPEN_TEXT = "Close the map editor before Start."
+PROFILE_EDITOR_OPEN_TEXT = "Close the profile editor before Start."
 NO_MAP_NAME = "(none)"  # the Map row before a map is loaded
 NO_PROFILE_CHOSEN_TEXT = "Choose a profile first."
 PROFILE_GONE_TEXT = "its file is gone, or it is for another character now. Choose another one."
@@ -127,6 +132,9 @@ class SetupRows:
                                            postcommand=self._read_profiles)
         self.profile_picker.pack(side=tk.LEFT, padx=4)
         self.profile_picker.bind("<<ComboboxSelected>>", self._on_profile_picked)
+        self.profile_editor: ProfileEditor | None = None  # the last one opened; its window may be closed
+        self.edit_profile_button = tk.Button(row, text="Edit profile", command=self.edit_profile)
+        self.edit_profile_button.pack(side=tk.LEFT, padx=(4, 0))
 
         row = self._row()
         self.map_var = tk.StringVar(master=parent)
@@ -253,10 +261,64 @@ class SetupRows:
         chosen = next((entry for entry in self._profiles if entry.path == before), None)
         if chosen is None and before is not None and self._profiles and class_key == listed_before:
             chosen = ProfileEntry(before, before.stem, None, PROFILE_GONE_TEXT)
-        usable = [entry for entry in self._profiles if entry.profile is not None]
+        # with none usable the only one is taken all the same: the status line then says what is wrong with it
+        usable = [entry for entry in self._profiles if entry.profile is not None] or self._profiles
         if chosen is None and len(usable) == 1:
             chosen = usable[0]
         self._choose_profile(chosen)
+
+    def edit_profile(self) -> None:
+        """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time, so that
+        of another profile closes first. A broken one says why; with no usable one at all it asks for a new one, and says
+        above the question what is wrong with those that are there."""
+        class_key, entry, editor = self._class_key(), self._profile, self.profile_editor
+        if editor is not None and editor.window.winfo_exists() and (
+                entry is None or entry.path == editor.path or not editor.close()):
+            editor.show()
+            return
+        if class_key is None:
+            self._gui.tell(NO_CLASS_TEXT if self._character() is None else NO_KEY_TEXT, error=True)
+            return
+        if (entry is None or entry.profile is None) and all(other.profile is None for other in self._profiles):
+            why = "".join(textwrap.fill(f"The file {other.path.name} in Helix's folder {PROFILES_DIR.name} cannot be "
+                                        f"used: {other.error}", 90) + "\n\n" for other in self._profiles)
+            made = make_profile(self._gui.gui, PROFILES_DIR, class_key, why=why)
+            if not is_successful(made):
+                self._gui.tell(made.failure(), error=True)
+            elif (path := made.unwrap()) is not None:
+                self._open_made(path, NEW_SAID)
+            return
+        if entry is None or entry.profile is None:
+            self._gui.tell(self._profile_missing(CLASS_TABLE[class_key].name) or NO_PROFILE_CHOSEN_TEXT, error=True)
+            return
+        read = load_profile(entry.path)
+        if not is_successful(read):
+            self._gui.tell(f"This profile cannot be used: {read.failure().removeprefix(f'{entry.path}: ')}", error=True)
+            return
+        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self._after_save, self._open_made)
+
+    def _open_made(self, path: Path, said: str) -> None:
+        """A profile that was just written becomes the chosen one, and its editor opens, saying `said`."""
+        self._read_profiles()
+        self._choose_profile(next((entry for entry in self._profiles if entry.path == path), None))
+        self.refresh()
+        self.edit_profile()
+        editor = self.profile_editor
+        if editor is not None and editor.path == path:
+            editor.status_var.set(said)
+
+    def _after_save(self) -> None:
+        """The editor saved: read the files again, and show a time limit that the save changed (`_choose_profile`
+        refills Minutes for another profile only)."""
+        before = self._profile
+        self.recheck_files()
+        after = self._profile
+        if (before is not None and before.profile is not None and after is not None and after.profile is not None
+                and before.path == after.path and after.profile.minutes != before.profile.minutes):
+            self._fill_minutes(after.profile.minutes)
+
+    def _fill_minutes(self, minutes: float | None) -> None:
+        self.minutes_var.set("" if minutes is None else _number(minutes))
 
     def _on_profile_picked(self, _event: tk.Event | None = None) -> None:
         self._choose_profile(self._profiles[self.profile_picker.current()])
@@ -268,8 +330,7 @@ class SetupRows:
         self._set(self.profile_var, entry.label if entry is not None else "")
         if entry is not None and entry.profile is not None and (
                 before is None or before.profile is None or before.path != entry.path):
-            minutes = entry.profile.minutes
-            self.minutes_var.set("" if minutes is None else _number(minutes))
+            self._fill_minutes(entry.profile.minutes)
 
     def _read_farm_points(self) -> None:
         """The farm points beside the map for this class: the text in the row, and the sentence for the status line."""
@@ -331,23 +392,27 @@ class SetupRows:
         editor = self._gui.map_editor
         if editor is not None and editor.window.winfo_exists():
             return EDITOR_OPEN_TEXT
+        if self.profile_editor is not None and self.profile_editor.window.winfo_exists():
+            return PROFILE_EDITOR_OPEN_TEXT
         return self._farm_missing(CLASS_TABLE[choice.class_key].name) if choice.kind == "farm" else None
 
     def _farm_missing(self, class_name: str) -> str | None:
+        return self._profile_missing(class_name) or self._farm_problem
+
+    def _profile_missing(self, class_name: str) -> str | None:
+        """Why there is no profile to run with, as a sentence; None with one."""
         if self._profile is not None:
-            if self._profile.error is not None:
-                return f"This profile cannot be used: {self._profile.error}"
-            return self._farm_problem
+            return None if self._profile.error is None else f"This profile cannot be used: {self._profile.error}"
         if self._profiles:
             return NO_PROFILE_CHOSEN_TEXT
-        return (f"There is no profile for {class_name} yet: the file that says which key each skill is on belongs in the "
-                f"folder {PROFILES_DIR}. Ask Claude to make it there.")
+        return (f"There is no profile for {class_name} yet. A profile says which key each skill is on. Press Edit profile "
+                "to make one.")
 
     def lock(self, locked: bool) -> None:
         """Grey everything out for a run, or bring it back (H64)."""
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
-        for widget in (self.choose_map_button, self.edit_map_button, self.minutes_entry, self.laps_entry,
-                       self.countdown_spinbox, self.farm_button, self.walk_button):
+        for widget in (self.choose_map_button, self.edit_map_button, self.edit_profile_button, self.minutes_entry,
+                       self.laps_entry, self.countdown_spinbox, self.farm_button, self.walk_button):
             widget.configure(state=state)
         for picker in (self.character_picker, self.profile_picker):
             picker.configure(state="disabled" if locked else "readonly")
