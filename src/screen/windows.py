@@ -312,17 +312,22 @@ def _frame(blocks: np.ndarray) -> Box | None:
     # along[y, x] = blocks of row y left of x, down[y, x] = blocks of column x above y
     along = np.pad(np.cumsum(blocks, 1, dtype=np.int32), ((0, 0), (1, 0)))
     down = np.pad(np.cumsum(blocks, 0, dtype=np.int32), ((1, 0), (0, 0)))
-    x1, x2 = np.meshgrid(columns, columns, indexing="ij")             # both in the box, like y1 and y2
-    wide = x2 - x1 + 1
     best, box = 0, None
     for y1 in rows:
-        for y2 in rows[rows >= y1 + FRAME_H - 1]:
-            high = y2 - y1 + 1
+        lower = rows[rows >= y1 + FRAME_H - 1]
+        # Only columns that are full enough between the two rows can be a side: a few of up to 85, and the pairs of columns
+        # are the cost of a look while the camera moves.
+        side = down[np.ix_(lower + 1, columns)] - down[y1, columns] >= (FRAME_SIDE * (lower - y1 + 1))[:, None]
+        for y2, full in zip(lower, side):
+            sides, high = columns[full], y2 - y1 + 1
+            if len(sides) < 2 or sides[-1] - sides[0] + 1 < FRAME_W or (sides[-1] - sides[0] + 1) * high <= best:
+                continue
+            x1, x2 = np.meshgrid(sides, sides, indexing="ij")         # both in the box, like y1 and y2
+            wide = x2 - x1 + 1
             top, bottom = along[y1, x2 + 1] - along[y1, x1], along[y2, x2 + 1] - along[y2, x1]
             left, right = down[y2 + 1, x1] - down[y1, x1], down[y2 + 1, x2] - down[y1, x2]
             corners = (blocks[y1, x1] * 1 + blocks[y1, x2] + blocks[y2, x1] + blocks[y2, x2])
             good = ((wide >= FRAME_W) & (np.minimum(top, bottom) >= FRAME_SIDE * wide)
-                    & (np.minimum(left, right) >= FRAME_SIDE * high)
                     & (top + bottom + left + right - corners >= FRAME_FULL * (2 * (wide + high) - 4)))
             area = np.where(good, wide * high, 0)
             at = int(area.argmax())
@@ -635,14 +640,12 @@ class _Search:
         loose = evidence & (covered | ~self._in_scroll)
         tied = (evidence | fixed) & ~loose
         groups = [loose] + [loose | (tied & ((self._since_picture == n) | (self._since_picture == n + 1)))
-                            for n in np.unique(self._since_picture[tied & self.free])]        # a gauge alone is no window
+                            for n in np.unique(self._since_picture[tied])]
         union = np.zeros_like(evidence)
         for group in groups:
-            if (group & self.free).sum() < OUTSIDE_MASKS:         # looked for in vain, and a moving camera gives many
-                continue
             union |= _cores(group)
             rest = group & ~union
-            while (rest & self.free).sum() >= OUTSIDE_MASKS and (box := _frame(rest)) is not None:
+            while (box := _frame(rest)) is not None:
                 union[_in(box)] = True
                 rest[_in(box)] = False
         shown = evidence | fixed

@@ -480,6 +480,28 @@ def test_moving_inside_still_frame():
     assert ages(seen, box_of(MIDDLE)) == [None] * 4 + [1, 2, 3, 4, 5, 6, 7, 8]
 
 
+def test_frame_is_the_largest_box_by_its_definition():
+    """The search leaves out most pairs of columns; the answer is that of a look at every box, the first of equal ones."""
+    def by_definition(blocks):
+        best, found = 0, None
+        for y1, y2, x1, x2 in ((y1, y2, x1, x2) for y1 in range(14) for y2 in range(y1 + windows.FRAME_H, 15)
+                               for x1 in range(18) for x2 in range(x1 + windows.FRAME_W, 19)):
+            box = blocks[y1:y2, x1:x2]
+            sides = (box[0], box[-1], box[:, 0], box[:, -1])
+            ring = int(box.sum()) - int(box[1:-1, 1:-1].sum())
+            if (all(side.sum() >= windows.FRAME_SIDE * len(side) for side in sides)
+                    and ring >= windows.FRAME_FULL * (2 * (y2 - y1 + x2 - x1) - 4) and box.size > best):
+                best, found = box.size, (x1, y1, x2, y2)
+        return found
+
+    made, found = np.random.default_rng(1), []
+    for n in range(60):
+        blocks = made.random((14, 18)) < (0.3, 0.6, 0.8)[n % 3]
+        found.append(by_definition(blocks))
+        assert windows._frame(blocks) == found[-1]
+    assert None in found and len(set(found)) > 10
+
+
 def test_look_changes_age_stays():
     """Every page of a window that is leafed through at 0.4 s."""
     pages = [wp.solid_window(*MIDDLE, "light"), wp.noise(*MIDDLE, 1), wp.solid_window(*MIDDLE, "dark"),
