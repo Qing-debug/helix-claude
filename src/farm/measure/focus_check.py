@@ -720,7 +720,8 @@ def _board(parts: Parts, desk: Desk, facts: dict[str, object], *, idle: bool) ->
             _keeps_idle(parts, facts, "a release with no key down", release)
         yield _Tools(layer, human, heard, desk, parts)
     finally:
-        run_cleanup([("release", link.release_all), ("keys left down", lambda: _lift(link, layer, desk)),
+        # The layer's release, as in a run: only so does it learn of a link whose loss shows first here
+        run_cleanup([("release", layer.release_all), ("keys left down", lambda: _lift(link, layer, desk)),
                      ("input watch", human.stop), ("link", link.close)])
 
 

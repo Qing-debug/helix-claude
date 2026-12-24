@@ -673,6 +673,29 @@ def test_a_link_that_breaks_in_a_hold_leaves_no_key_down(tmp_path, monkeypatch, 
     assert ("on this PC's own keyboard: RIGHT (the board did not come back" in capsys.readouterr().out) is not back
 
 
+@pytest.mark.slow
+def test_a_lost_link_that_shows_only_at_the_last_release_leaves_no_key_down(tmp_path, monkeypatch):
+    """The board has gone, and Windows says so only after the arrow and the layer's own release have timed out."""
+    room = Room()
+    played: list[Any] = []
+    play, release = room.play, room.release_all
+    answers = iter([InputError.ACK_TIMEOUT, InputError.NOT_CONNECTED])
+
+    def breaks(steps):
+        played.append(steps)
+        return Failure(InputError.ACK_TIMEOUT) if len(played) == 1 else play(steps)
+
+    def lost():
+        answer = next(answers, None) if played else None
+        return release() if answer is None else Failure(answer)
+
+    monkeypatch.setattr(room, "play", breaks)
+    monkeypatch.setattr(room, "release_all", lost)
+    monkeypatch.setattr(link_repair, "LIFT_PAUSE_S", 0.05)
+    assert rehearse(monkeypatch, tmp_path, room, ["windows"]) == 1
+    assert len(played) == 2 and all(step.mask in (Key(0), Key.RIGHT) for step in played[1])
+
+
 def person(room: Room, **other) -> None:
     room.acts = {"mouse": lambda: room.touch(MOUSE_NO, "mouse"), "letter": lambda: room.touch(KEYBOARD_NO, "keyboard"),
                  "volume": lambda: room.touch(KEYBOARD_NO, "media"), "F12": lambda: room.f12(), **other}

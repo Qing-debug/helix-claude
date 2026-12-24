@@ -305,15 +305,17 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 
 **In every step:**
 - `cd "$REPO"` first. `probe` is `"$PY" -m src.input.harness.probe`, `soak`, `analyze` and `realism` are in the same
-  package, `focus_check` is `"$PY" -m src.farm.measure.focus_check`.
+  package, `focus_check` is `"$PY" -m src.farm.measure.focus_check`. An agent's next shell call knows none of the
+  variables of the one before: write the paths and the `--run` name out in every line.
 - A step with a test window runs in the background with the answer to its MapleStory question, only on Hong's word as
   above: `printf 'y\n' | "$PY" -m ...`. Steps 7b, 7d and 8 last longer than an agent's shell allows in the foreground.
 - Run the probes of one step in one call, as the table gives them: the question then comes once, and each probe still
   opens its own window. `focus_check` asks it once in each of 7b, 7c and 7d; the same word of Hong answers it.
 - The test window must be in front. With Hong's word (the request above asks for it) raise it as soon as it appears, as
   `probe --run-sheet`, step 1, says: by the handle that the tool itself holds, never by a list of the running programs or
-  windows (H56). Without his word he clicks each window once. If it is not in front after 120 s, the tool stops with exit 3 (the
-  soak with 1) and has sent nothing: run that step once more, then stop.
+  windows (H56); for `focus_check` by the handle it prints ("Its window handle is <n>"), never by the title, because
+  the window of `pass` is titled MapleStory. Without his word he clicks each window once. If it is not in front after
+  120 s, the tool stops with exit 3 (the soak with 1) and has sent nothing: run that step once more, then stop.
 - If a step fails twice, take the way back in its last column and report.
 
 | # | Step | Expected | If not |
@@ -326,11 +328,11 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 | 4 | `connect()`, still with the old pairing | PONG bonded, encrypted, subscribed | go to step 6; the pairing is renewed anyway. Then do step 5 before step 7: no other step tests all keys |
 | 5 | `probe --probes keys,delivery,release_mid_hold,release_ordering` | exit 0; `keys` and `delivery` say PASS; no `[review]` line (the two release probes have no PASS line) | a wrong key: the key table in `src/input/protocol.py`; anything else: flash `v1`, stop. The pairing is still the old one, so this is the last point with a cheap way back |
 | 6 | Pair again ("Pairing": the script, a reset, the keyboard entry), then `connect()` | ids contain `VID&0102E5_PID&0000_REV&0200`; PnP bytes `01e50200000002`; `connect()` succeeds | "Pairing fails" |
-| 7 | `probe --probes delivery,link_loss_hold` | both PASS; keep the run folder, step 7a reads its report within the hour | `link_loss_hold` FAIL: the run's own repair did not lift the keys: report it (2.7a in the spec), no unattended in-game run; do 7a all the same, then go on with 7b. If the report or the printed lines say `still down`: do 7a, stop, and tell Hong "Please press and release the left Alt key and the right arrow key once each, on the PC's own keyboard." `delivery` FAIL: flash `v1`, stop. Exit 3 with `BLOCKED: <file> was not written by probe.py ...` or `BLOCKED: <file> cannot be removed ...`: nothing ran and an older report still lies there: move that file away first, then do 7a (it must end with exit 1), then this step again. |
-| 7a | `focus_check link-loss --report data/probe/<run of step 7>/link_loss_hold/report.txt` (sends nothing), after **every** run of the probe, also a failed one or one without a report (then the path it would have had) | exit 0; `link_loss.json` is there. After a FAIL or without a report: exit 1, and `link_loss.json` is gone | read the report's verdict line: FAIL: as in step 7; PASS but refused: a fault of the command, report it. No unattended in-game run until the file is written |
+| 7 | Only when 7a listens: `probe --probes delivery,link_loss_hold --run <a name never used>` | both PASS; keep the run folder, step 7a reads its report within the hour | `link_loss_hold` FAIL: the run's own repair did not lift the keys: report it (2.7a in the spec), no unattended in-game run; let 7a end (exit 1), then go on with 7b. If the report or the printed lines say `still down`: let 7a end or end it, stop, and tell Hong "Please press and release the left Alt key and the right arrow key once each, on the PC's own keyboard." `delivery` FAIL: flash `v1`, stop. Exit 3 with `BLOCKED: <file> was not written by probe.py ...` or `BLOCKED: <file> cannot be removed ...`: nothing ran and an older report still lies there: end 7a, move that file away, then 7a and this step again with a new name. |
+| 7a | **Started BEFORE step 7**, in the background, from a shell of its own: `focus_check link-loss --report data/probe/<run of step 7>/link_loss_hold/report.txt` (sends nothing; it listens for a person while the probe cuts the link, then reads the report and ends by itself). When it says "Listening", start step 7 with `--run <run of step 7>`, a name never used before, also when step 7 is done again: with an old name it refuses, exit 1. The probe aborted, so no report comes: end it with Ctrl+C. Steps 7 and 7a run from the same checkout: the proof holds the sum of `src/input/link_repair.py` of the checkout in which 7a runs. | exit 0; `link_loss.json` is there. After a FAIL or without a report: exit 1, and `link_loss.json` is gone | read the report's verdict line: FAIL: as in step 7; PASS but refused: its text says whether the watch heard a person (7a and 7 once more, hands off) or nothing at all; else a fault of the command, report it. No unattended in-game run until the file is written |
 | 7b | `focus_check windows` (about 15 minutes, 10 of them without a key) | exit 0; the part `windows` in `m1.json` | once more after exit 3 or "close some windows" (only Hong can close his: ask him in step 7c, then run it after that); else keep the output, report it, go on. If Windows does not list the board under its own name, the pairing is not right: step 6 once more, then 1b, 7 and 7a again |
 | 7c | Write to Hong that he is needed now for half a minute; when he says that he is at the PC: `focus_check windows --person`. Then ask him to leave mouse and keyboard alone, and go on when he has answered | exit 0; the part `person` in `m1.json` | once more while he is there; else report it, go on. If he does not come within 15 minutes: do 7d and 8 first and 7c after step 8, never during it |
-| 7d | `focus_check pass` (about 12 minutes) | exit 0; the part `pass` in `m2.json` | once more; else keep the output, report it, go on |
+| 7d | `focus_check pass --pictures $MAIN/data/farm/pictures/20261223-134625-patch-check/pictures` (about 12 minutes; any recording of `record_game` that shows the game free will do) | exit 0; the part `pass` in `m2.json` | once more; else keep the output, report it, go on |
 | 8 | `soak --commands 3200 --seed 1` (about 45 minutes, nobody touches the PC), then `analyze` and `realism` on its folder. Fewer commands cannot pass: `realism` needs 1,000 samples of each judged type | both exit 0. Known: `analyze` ends with 1 by "Connection drops" alone, because it wants 2 h without a drop and this soak lasts 0.7 h | compare with `$MAIN/data/soak/v3-1`, the last long version 1 soak, before judging |
 | 9 | Write date, ids and results into "Board identity" above; tell Hong that the sitting is over and he can use the PC again | | |
 
@@ -354,7 +356,7 @@ bytes of globals (9%), `v1` 578,069 and 32,764. Compile `v2` again from the comm
 **The way back** (the undo image): delete the proofs, flash `v1`, verify it. The pairing stays valid, and the old ids
 come back only with another new pairing. Then only version 1 programs reach the board: tell Hong that the Helix in the
 main folder works as before. Do 7 to 7d again after the next flash of `v2`
-(7a needs the report of a new run of the probe), and `focus_check title`.
+(7a starts first and needs a new run of the probe), and `focus_check title`.
 
 ## Protocol v2
 

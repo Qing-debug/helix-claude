@@ -4532,3 +4532,11 @@ Cost if wrong: one text field is added later. Undo: add it. He may overturn it.
 Ruling: it stays so, because H186 blocks unattended runs, and a supervised walk starts only with Hong's go and with him at the PC. H200's stricter reading (no key at all while the note stands) holds for the app only.
 
 Cost if wrong: a walk that Hong himself starts although an old note still stands. Undo: one check in `src/route/walk.py`. He may overturn it.
+
+## H258 (2026-12-24): `focus_check link-loss` starts before the probe that cuts the Bluetooth link, not after it (ruled by the orchestrator)
+
+`notes/B6b-4a.md` (B6b-4a-D1), `notes/B6b-4b.md`; B6b spec 2.7, B4 spec 2.8 steps 7 and 7a. The check has to show that the watch for a person does not take a broken link for a person. It can show that only when it listens while the probe `link_loss_hold` cuts the link, and the probe cannot listen itself, because `src/input` may import nothing of `src/farm`.
+
+Ruling: `focus_check link-loss` starts first, waits up to 20 minutes for the probe's report and then reads it. It refuses when the report's folder is already there, so every run of the probe gets a `--run` name that was never used.
+
+Cost if wrong: one step of the sitting with the game closed is repeated. Undo: `_link_loss` of 77cb17d reads a finished report. He may overturn it.
