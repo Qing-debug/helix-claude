@@ -810,8 +810,11 @@ def test_the_real_window_of_the_stand_in_goes_on_drawing_her_where_its_keys_take
 
 
 @pytest.mark.slow
+@pytest.mark.alone  # on the rope one Down and one Up must each show within 0.5 s of real time
 def test_pass_brings_the_stand_in_to_the_front_in_every_good_case_and_in_no_bad_one(tmp_path, monkeypatch, recording):
     room = Room()
+    # A drawn hold can be so short that Up moves her 1 px on the picture: about 15 of 1000 tries on the rope fail by chance
+    monkeypatch.setattr(focus_check.TimingModel, "walk", lambda model, intended_ms: intended_ms)
     monkeypatch.setattr(focus, "STILL_S", 0.3)
     assert rehearse(monkeypatch, tmp_path, room, ["pass", "--pictures", str(recording)], TRIES=1, SCREEN_PERIOD_S=0.1) == 0
     tries = proof(tmp_path, "m2")["pass"]["facts"]["tries"]
