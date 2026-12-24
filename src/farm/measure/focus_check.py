@@ -1,0 +1,742 @@
+"""The proofs without which no farm run starts with nobody at the PC (DES-B6b 2.7).
+
+    python -m src.farm.measure.focus_check link-loss --report data/probe/<run>/link_loss_hold/report.txt
+    python -m src.farm.measure.focus_check windows [--second-monitor X,Y]
+    python -m src.farm.measure.focus_check windows --person
+
+`windows` and `windows --person` SEND KEYS through the board: with MapleStory closed only (they ask once, H60, H66), on an
+idle PC, as administrator, with a real Bluetooth link. They press Alt+Tab and hold the right arrow, and an arrow goes out
+only while one of the tool's own windows is known to be in front. `link-loss` sends nothing and asks nothing.
+
+Every subcommand first takes its old proof away, so a repeat that fails, is refused or is killed leaves none, and only a
+full pass writes the new one (`start.write_proof`), with the sum of the code from before the test. What was measured goes
+into <STATE_DIR>/focus_check/ either way. Exit codes: 0 passed and written, 1 not, 2 wrong use or an answer other than y,
+3 none of the tool's windows in front, 11 not administrator.
+
+`link-loss` starts BEFORE the probe `link_loss_hold` (or while a probe listed before it runs) and ends after it: the watch
+for a person listens while the board is cut off five times, and must not take the board's last keys for a person's. Then
+it reads the probe's verdict, which is about the run's own repair, reconnecting included.
+
+Who is in front is known from Tk's <FocusIn> of the tool's own windows alone; Windows is never asked (H56).
+"""
+
+import argparse
+import queue
+import random
+import re
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from functools import partial
+from itertools import pairwise
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+import numpy as np
+from returns.pipeline import is_successful
+from returns.result import Result
+
+from src.farm.farm_log import FarmLog
+from src.farm.focus import SWITCH_PAUSE_S
+from src.farm.human_input import HumanInputWatch, RawSource, WindowsRawSource, idle_seconds
+from src.farm.needs_look import STATE_DIR, _now, _write
+from src.farm.safety import SafetyMonitor, StopCause
+from src.farm.start import Part, ProofFile, forget_proof, proof_sum, write_proof
+from src.input.actions import MAX_TABS
+from src.input.input_layer import ActionRecord, InputLayer, Link
+from src.input.link import BleLink, InputError
+from src.input.protocol import Key
+from src.input.timing import TimingModel
+from src.route.runtime import StopControl, is_elevated, run_cleanup
+
+if TYPE_CHECKING:
+    import tkinter as tk
+
+EXIT_OK, EXIT_NOT_PASSED, EXIT_REFUSED, EXIT_NOT_IN_FRONT, EXIT_NOT_ELEVATED = 0, 1, 2, 3, 11
+
+FRONT_WAIT_S = 120.0  # so long the agent has to bring the window to the front (B4 2.8)
+
+# link-loss
+PASS_LINE = "link_loss_hold probe: PASS"  # these two lines are B4's (2.7), word for word
+SLOWEST_LINE = re.compile(r"slowest up after LINK_LOST: ([0-9]+) ms")
+PROBE_S = 1200.0  # [first value] for the probes `delivery` and `link_loss_hold`, with both waits for their windows
+REPORT_MAX_AGE_S = 3600.0
+SETTLE_S = 1.0  # after the report has appeared: until it is written to its end
+
+# windows
+WINDOWS = ("Helix test window 1", "Helix test window 2", "Helix test window 3", "Helix test window 4")
+MINIMISED = WINDOWS[2]
+SECOND_MONITOR = (3840, 563)  # its top left corner on this PC (sitting of 2026-12-23)
+PASSES = 10
+REPEAT_MS = 1500.0  # a held key, long enough for Windows to repeat it
+SLOW_S = 2.0  # [first value] a window that has not come up this long after the switch belongs to another program
+QUIET_S = 600.0
+IDLE_SLACK_S = 0.5
+
+# --person
+PERSON_WINDOW = "Helix input test"
+HOLDS = 3  # per prompt
+READY_S = 3.0
+HOLD_MS = 3000.0
+RELEASE_MAX_S = 0.2  # from the touch to the key up (H169)
+LATE_S = 0.5  # after a hold: until the last events are in
+
+BOARD_KEYS = ("Alt_L", "Tab", "Right", "Left", "Down", "Up")  # the six that may go out here (B6b 2.2)
+
+_clock = time.perf_counter_ns
+
+
+def _ns(seconds: float) -> int:
+    return round(seconds * 1e9)
+
+
+class _End(Exception):
+    """The test ends here without a proof."""
+
+    def __init__(self, text: str, code: int = EXIT_NOT_PASSED) -> None:
+        super().__init__(text)
+        self.code = code
+
+
+class Heard(SafetyMonitor):
+    """What the watch for a person says, kept in order; no run hangs on it. `on_touch` is called at each touch."""
+
+    def __init__(self) -> None:
+        super().__init__(FarmLog())
+        self.touches: list[tuple[int, str]] = []  # when, and the sentence for the user
+        self.dead: str | None = None
+        self.on_touch: Callable[[], None] = lambda: None
+
+    def beat(self, watch: object) -> None:
+        pass
+
+    def report(self, cause: StopCause, detail: str) -> None:
+        self.touches.append((_clock(), detail))
+        self.on_touch()
+
+    def hold(self, cause: StopCause, detail: str) -> None:
+        self.dead = detail
+
+    def end_if_dead(self) -> None:
+        if self.dead is not None:
+            raise _End(self.dead)
+
+    def words(self) -> str:
+        return "; ".join(dict.fromkeys(detail for _, detail in self.touches))
+
+
+# --- the tool's own windows -------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Seen:
+    what: Literal["front", "back", "down", "up"]
+    window: str
+    key: str  # Tk's keysym when it is one of `BOARD_KEYS`, "other" for a person's: never which; "" for front and back
+    t_ns: int
+
+
+class Desk:
+    """The tool's windows. Tk lives on the thread that calls `run`; the test runs beside it on a thread of its own, and
+    changes windows only through `do`."""
+
+    def __init__(self) -> None:
+        import tkinter as tk
+
+        self._own_pixels()
+        self._root = tk.Tk()
+        self._root.withdraw()
+        self._tops: dict[str, tk.Toplevel] = {}
+        self._labels: dict[str, tk.Label] = {}
+        self._todo: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self.seen: list[Seen] = []  # written on Tk's thread only
+        self._front: str | None = None
+        self.stopping = threading.Event()  # the test shall end: no further key
+
+    def _own_pixels(self) -> None:
+        """The places are pixels of the screen, whatever the scaling of a monitor. Before the first window."""
+        import ctypes
+
+        with suppress(AttributeError, OSError):
+            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+
+    # --- on Tk's thread
+
+    def run(self, test: Callable[[], None]) -> None:
+        """Runs `test` on its thread until it has ended, and raises what it raised."""
+        raised: list[BaseException] = []
+
+        def body() -> None:
+            try:
+                test()
+            except BaseException as error:
+                raised.append(error)
+
+        thread = threading.Thread(target=body, name="focus-check", daemon=True)
+
+        def turn() -> None:
+            while not self._todo.empty():
+                self._todo.get()()
+            if thread.is_alive():
+                self._root.after(5, turn)
+            else:
+                self._root.quit()
+
+        thread.start()
+        try:
+            self._root.after(0, turn)
+            self._root.mainloop()
+        finally:  # Ctrl+C comes out of the mainloop while the test still runs: it lets go of the keys before we leave
+            self.stopping.set()
+            thread.join()
+            self._root.destroy()
+        if raised:
+            raise raised[0]
+
+    def _open(self, name: str, at: tuple[int, int], size: tuple[int, int], text: str, letters: int) -> None:
+        import tkinter as tk
+
+        top = tk.Toplevel(self._root)
+        top.title(name)
+        top.geometry(f"{size[0]}x{size[1]}+{at[0]}+{at[1]}")
+        top.protocol("WM_DELETE_WINDOW", lambda: None)
+        label = tk.Label(top, text=text, font=("Segoe UI", letters), wraplength=size[0] - 40)
+        label.pack(expand=True)
+        top.bind("<FocusIn>", partial(self._event, name, "front"))
+        top.bind("<FocusOut>", partial(self._event, name, "back"))
+        top.bind("<KeyPress>", partial(self._event, name, "down"))
+        top.bind("<KeyRelease>", partial(self._event, name, "up"))
+        self._tops[name], self._labels[name] = top, label
+
+    def _event(self, name: str, what: Literal["front", "back", "down", "up"], event: "tk.Event[Any]") -> None:
+        now = _clock()
+        if what == "front":
+            self._front = name
+        elif what == "back" and self._front == name:
+            self._front = None
+        key = "" if what in ("front", "back") else event.keysym if event.keysym in BOARD_KEYS else "other"
+        self.seen.append(Seen(what, name, key, now))
+
+    def _to_front(self, name: str) -> None:
+        self._tops[name].deiconify()
+        self._tops[name].lift()
+        self._tops[name].focus_force()
+
+    def _minimise(self, name: str) -> None:
+        self._tops[name].iconify()
+
+    def _is_open(self, name: str) -> bool:
+        return self._tops[name].state() == "normal"
+
+    # --- on the test's thread
+
+    def do[T](self, change: Callable[[], T]) -> T:
+        """Runs `change` on Tk's thread and waits for it."""
+        done = threading.Event()
+        result: list[T] = []
+        raised: list[Exception] = []
+
+        def on_tk() -> None:
+            try:
+                result.append(change())
+            except Exception as error:
+                raised.append(error)
+            done.set()
+
+        self._todo.put(on_tk)
+        while not done.wait(0.05):
+            self.end_if_stopping()
+        if raised:
+            raise raised[0]
+        return result[0]
+
+    def end_if_stopping(self) -> None:
+        if self.stopping.is_set():
+            raise _End("broken off")
+
+    def open(self, name: str, at: tuple[int, int], size: tuple[int, int] = (480, 240), text: str = "",
+             letters: int = 14) -> None:
+        self.do(lambda: self._open(name, at, size, text or name, letters))
+
+    def show(self, name: str, text: str) -> None:
+        self.do(lambda: self._labels[name].configure(text=text))
+
+    def to_front(self, name: str) -> None:
+        self.do(lambda: self._to_front(name))
+
+    def minimise(self, name: str) -> None:
+        self.do(lambda: self._minimise(name))
+
+    def is_open(self, name: str) -> bool:
+        return self.do(lambda: self._is_open(name))
+
+    def front(self) -> str | None:
+        """Which of our windows has the keyboard; None = a window of another program."""
+        return self._front
+
+    def first(self, what: str, since_ns: int, key: str | None = None) -> Seen | None:
+        return next((seen for seen in list(self.seen)
+                     if seen.what == what and seen.t_ns >= since_ns and key in (None, seen.key)), None)
+
+
+# --- what every subcommand does ---------------------------------------------------------------------------------------
+
+
+class Board(Link, Protocol):
+    def connect(self) -> Result[Any, str]: ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class Parts:
+    """What a test puts in the place of the PC."""
+
+    state_dir: Path = STATE_DIR
+    elevated: Callable[[], bool] = is_elevated
+    link: Callable[[], Board] = BleLink
+    source: Callable[[], RawSource] = WindowsRawSource
+    idle: Callable[[], float | None] = idle_seconds
+    desk: Callable[[], Desk] = Desk
+    stop_control: Callable[..., StopControl] = StopControl
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], int] = _clock
+
+
+def _say(text: str) -> None:
+    print(text, flush=True)
+
+
+def _prove(name: ProofFile, part: Part, parts: Parts, test: Callable[[dict[str, object]], None]) -> int:
+    """The order of 2.7: the old proof goes, the sum is taken, the test runs, the proof is written after a full pass."""
+    forgotten = forget_proof(part, parts.state_dir)
+    if not is_successful(forgotten):
+        _say(f"NOT RUN: the old proof could not be taken away: {forgotten.failure()}")
+        return EXIT_NOT_PASSED
+    facts: dict[str, object] = {}
+    code, text = EXIT_NOT_PASSED, "broken off"
+    try:
+        made_with = proof_sum(part)
+        test(facts)
+        written = write_proof(name, part, facts, parts.state_dir, made_with=made_with)
+        code, text = (EXIT_OK, "") if is_successful(written) else (EXIT_NOT_PASSED, written.failure())
+    except _End as end:
+        code, text = end.code, str(end)
+    except Exception as error:
+        traceback.print_exc()
+        text = f"{type(error).__name__}: {error}"
+    finally:  # after Ctrl+C too
+        _keep(part, parts.state_dir, {"part": part, "at": _now(), "exit": code, "why": text, "facts": facts})
+    _say(f"{part}: PASS, the proof is written" if code == EXIT_OK else f"{part}: NOT PASSED: {text}")
+    return code
+
+
+def _keep(part: Part, state_dir: Path, result: dict[str, object]) -> None:
+    folder = state_dir / "focus_check"
+    path = folder / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{part}.json"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        _write(path, result, "xb")
+        _say(f"measured: {path}")
+    except OSError as error:
+        _say(f"[review] the result could not be kept: {error}")
+
+
+# --- link-loss --------------------------------------------------------------------------------------------------------
+
+
+def _link_loss(report: Path, parts: Parts, facts: dict[str, object]) -> None:
+    heard, human = _listen_before_the_probe(report, parts)
+    try:
+        _say("Listening. Start the probe link_loss_hold now, if it does not run yet; nobody touches this PC until this "
+             "command has ended.")
+        until = parts.clock() + _ns(PROBE_S)
+        while not report.is_file():
+            heard.end_if_dead()
+            if parts.clock() >= until:
+                raise _End(f"no report within {PROBE_S / 60:.0f} minutes: {report}")
+            parts.sleep(0.25)
+        parts.sleep(SETTLE_S)
+        heard.end_if_dead()
+    finally:
+        human.stop()
+    facts.update(report=str(report), board_events=human.board_events(), touches=[text for _, text in heard.touches])
+    facts["slowest_up_ms"] = _slowest_up_ms(report)
+    if heard.touches:
+        raise _End("the watch for a person heard input that is not the board's while the link was cut, so a broken link "
+                   f"would end a run as a person's touch: {heard.words()}")
+    if human.board_events() == 0:
+        raise _End("the watch for a person did not hear one key of the board, so its silence proves nothing")
+
+
+def _listen_before_the_probe(report: Path, parts: Parts) -> tuple[Heard, HumanInputWatch]:
+    """The watch hears from before the first cut. Windows may list the board only once a probe has connected."""
+    until = parts.clock() + _ns(PROBE_S)
+    while True:
+        _not_begun(report)
+        heard = Heard()
+        human = HumanInputWatch(heard, source=parts.source)
+        started = human.start()
+        if is_successful(started):
+            break
+        if parts.clock() >= until:
+            raise _End(started.failure())
+        parts.sleep(1.0)
+    try:
+        _not_begun(report)
+    except _End:
+        human.stop()
+        raise
+    return heard, human
+
+
+def _not_begun(report: Path) -> None:
+    if report.parent.exists():
+        raise _End(f"the probe has already begun ({report.parent} is there), so nobody listened while it cut the link. "
+                   "Start this command first, then the probe with a --run name that was never used")
+
+
+def _slowest_up_ms(report: Path) -> int:
+    """The number after a PASS; everything else is no pass."""
+    if time.time() - report.stat().st_mtime > REPORT_MAX_AGE_S:
+        raise _End(f"the report is older than an hour: {report}")
+    for line, after in pairwise(report.read_text(encoding="utf-8").splitlines()):
+        slowest = SLOWEST_LINE.fullmatch(after)
+        if line == PASS_LINE and slowest is not None:
+            return int(slowest[1])
+    raise _End(f"the report does not say PASS with a time: {report}")
+
+
+# --- the board, for `windows` and `--person` --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Tools:
+    layer: InputLayer
+    human: HumanInputWatch
+    heard: Heard
+    desk: Desk
+    parts: Parts
+
+    def pause(self, seconds: float) -> None:
+        until = self.parts.clock() + _ns(seconds)
+        while (left := until - self.parts.clock()) > 0:
+            self.desk.end_if_stopping()
+            self.heard.end_if_dead()
+            self.parts.sleep(min(0.05, left / 1e9))
+
+    def until(self, true: Callable[[], bool], seconds: float) -> bool:
+        until = self.parts.clock() + _ns(seconds)
+        while not true():
+            if self.parts.clock() >= until:
+                return False
+            self.pause(0.01)
+        return True
+
+    def played(self, what: str, result: Result[ActionRecord, InputError]) -> ActionRecord:
+        if not is_successful(result):
+            self.desk.end_if_stopping()
+            raise _End(f"{what}: the board answered {result.failure()}")
+        return result.unwrap()
+
+    def wait_for_front(self, name: str) -> None:
+        _say(f">>> Bring the window '{name}' to the front, without a key and without the mouse. Waiting up to "
+             f"{FRONT_WAIT_S:.0f} s; no key goes out before that.")
+        if not self.until(lambda: self.desk.front() == name, FRONT_WAIT_S):
+            raise _End(f"the window '{name}' did not come to the front", EXIT_NOT_IN_FRONT)
+
+
+@contextmanager
+def _board(parts: Parts, desk: Desk, facts: dict[str, object], *, idle: bool) -> Iterator[_Tools]:
+    """The board connected and the watch for a person listening; at the end no key is down. `idle`: also proves that
+    neither the connection nor a release without a key resets Windows' idle time, or no start would ever be allowed."""
+    link = parts.link()
+    heard = Heard()
+    human = HumanInputWatch(heard, source=parts.source)
+    layer = InputLayer(link, TimingModel(np.random.default_rng()), stopped=desk.stopping.is_set)
+
+    def connect() -> None:
+        connected = link.connect()
+        if not is_successful(connected):
+            raise _End(f"the board did not connect: {connected.failure()}")
+
+    def release() -> None:
+        released = link.release_all()
+        if not is_successful(released):
+            raise _End(f"a release with no key down: the board answered {released.failure()}")
+
+    try:
+        _keeps_idle(parts, facts, "connecting the board", connect) if idle else connect()
+        started = human.start()
+        if not is_successful(started):
+            raise _End(started.failure())
+        if idle:
+            _keeps_idle(parts, facts, "a release with no key down", release)
+        yield _Tools(layer, human, heard, desk, parts)
+    finally:
+        run_cleanup([("release", link.release_all), ("input watch", human.stop), ("link", link.close)])
+
+
+def _keeps_idle(parts: Parts, facts: dict[str, object], what: str, do: Callable[[], None]) -> None:
+    before, began = parts.idle(), parts.clock()
+    do()
+    after, took = parts.idle(), (parts.clock() - began) / 1e9
+    facts[f"idle_s, {what}"] = [before, after]
+    if before is None or after is None:
+        raise _End("Windows did not say how long this PC has been idle")
+    if after < before + took - IDLE_SLACK_S:
+        raise _End(f"{what} reset Windows' idle time ({before:.1f} s before, {after:.1f} s after), so every unattended "
+                   "start would be refused as if somebody were at the PC: `start.py` must read it before that")
+
+
+def _question() -> None:
+    from src.input.harness import soak  # it imports the question for the front window: only here, after the arguments
+
+    ok, text = soak.maple_check()
+    if not ok:
+        raise _End(text, EXIT_REFUSED)
+    _say(text)
+
+
+def _with_keys(parts: Parts, facts: dict[str, object], test: Callable[[_Tools], None], *, idle: bool) -> None:
+    if not parts.elevated():
+        raise _End("the game and the runs that rest on this proof run as administrator: start this from an "
+                   "administrator terminal", EXIT_NOT_ELEVATED)
+    _question()
+    desk = parts.desk()
+
+    def body() -> None:
+        with _board(parts, desk, facts, idle=idle) as tools:
+            test(tools)
+
+    desk.run(body)
+
+
+# --- windows ----------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Pass:
+    """One way through the windows, from `start` with 1, 2, ... presses of Tab."""
+
+    start: str
+    came: list[str | None] = field(default_factory=list)  # per try: our window that came up, None = another program's
+    slowest_ms: float = 0.0  # from the board's "done" to <FocusIn>
+    opened: bool = True  # the minimised one, when it came
+    touches: int = 0
+    board_events: int = 0
+
+
+def judge_pass(one: Pass) -> str | None:
+    """Why this pass is none."""
+    if one.touches:
+        return "the watch for a person took the board for one"
+    if not one.board_events:
+        return "the watch for a person did not hear the board"
+    left = set(WINDOWS) - {one.start}
+    for name in one.came:
+        if not left:
+            break
+        if name is not None and name not in left:
+            return f"{name} came up again before every window had been there"
+        left.discard(name or "")
+    if left:
+        return (f"{', '.join(sorted(left))} did not come up in {len(one.came)} tries: close some windows and browser "
+                "tabs, the list of Alt+Tab is too long")
+    if not one.opened:
+        return f"{MINIMISED} came up but stayed minimised"
+    if one.slowest_ms >= SWITCH_PAUSE_S * 1000:
+        return (f"a window came up only {one.slowest_ms:.0f} ms after the switch: SWITCH_PAUSE_S in src/farm/focus.py "
+                f"must become {one.slowest_ms / 1000 + 0.2:.1f} s")
+    return None
+
+
+def _windows(second: tuple[int, int], tools: _Tools, facts: dict[str, object]) -> None:
+    desk = tools.desk
+    for name, at in zip(WINDOWS, ((200, 200), (second[0] + 100, second[1] + 100), (900, 200),
+                                  (second[0] + 800, second[1] + 100)), strict=True):
+        desk.open(name, at)
+    tools.wait_for_front(WINDOWS[0])
+    passes: list[Pass] = []
+    for number in range(1, PASSES + 1):
+        one = _one_pass(tools)
+        passes.append(one)
+        facts["passes"] = [asdict(each) for each in passes]
+        why = judge_pass(one)
+        if why is not None:
+            raise _End(f"pass {number}: {why}")
+        _say(f"pass {number} of {PASSES}: all windows came, the slowest {one.slowest_ms:.0f} ms after the switch")
+    facts["slowest_ms"] = max(one.slowest_ms for one in passes)
+    _say(f"Now {QUIET_S / 60:.0f} minutes without a key. Nobody touches this PC.")
+    before = len(tools.heard.touches)
+    tools.pause(QUIET_S)
+    facts["quiet_s"] = QUIET_S
+    if len(tools.heard.touches) > before:
+        raise _End(f"the watch for a person heard something while nobody was there: {tools.heard.words()}")
+
+
+def _one_pass(tools: _Tools) -> Pass:
+    desk, layer = tools.desk, tools.layer
+    one = Pass(random.choice([name for name in WINDOWS if name != MINIMISED]))
+    touches, events = len(tools.heard.touches), tools.human.board_events()
+    _one_of_ours_in_front(tools)  # only then does Windows let us choose which of them is
+    desk.minimise(MINIMISED)
+    desk.to_front(one.start)
+    if not tools.until(lambda: desk.front() == one.start, SLOW_S):
+        raise _End(f"the window '{one.start}' did not come to the front", EXIT_NOT_IN_FRONT)
+    tools.played("the held arrow", layer.walk(Key.RIGHT, REPEAT_MS))
+    for n in range(1, MAX_TABS + 1):
+        name, ms = _switch(tools, n)
+        one.came.append(name)
+        one.slowest_ms = max(one.slowest_ms, ms)
+        if name == MINIMISED:
+            one.opened = one.opened and desk.is_open(MINIMISED)
+    one.touches = len(tools.heard.touches) - touches
+    one.board_events = tools.human.board_events() - events
+    return one
+
+
+def _switch(tools: _Tools, n: int) -> tuple[str | None, float]:
+    """One Alt+Tab with n Tabs: which of our windows came up, and how long after the board was done."""
+    asked = tools.parts.clock()
+    done_ns = tools.played("Alt+Tab", tools.layer.switch_window(n)).report.done_ns
+    came = tools.until(lambda: tools.desk.first("front", asked) is not None, SLOW_S)
+    tools.pause(max(0.0, SWITCH_PAUSE_S - (tools.parts.clock() - done_ns) / 1e9))  # not faster than a start does it
+    seen = tools.desk.first("front", asked)
+    if not came or seen is None:
+        return None, 0.0
+    return seen.window, max(0.0, (seen.t_ns - done_ns) / 1e6)
+
+
+def _one_of_ours_in_front(tools: _Tools) -> None:
+    """The last try of a pass may have ended at another program; the same way through the list leads back."""
+    for n in range(1, MAX_TABS + 1):
+        if tools.desk.front() is not None:
+            return
+        _switch(tools, n)
+    if tools.desk.front() is None:
+        raise _End("none of the test windows came back to the front")
+
+
+# --- windows --person -------------------------------------------------------------------------------------------------
+
+_SAYS = "Someone used the {} of this PC."  # `HumanInputWatch`
+PROMPTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (  # what, the words for the user, the devices that count
+    ("mouse", "Move the mouse.", ("mouse",)),
+    ("letter", "Press a letter key once, for example A.", ("keyboard",)),
+    # many keyboards send their volume keys like any other key (sitting of 2026-12-23, A1)
+    ("volume", "Press a volume key once.", ("volume or media keys", "keyboard")),
+    ("F12", "Press F12 once.", ()),
+)
+FINISHED = "Finished, thank you. Please leave the mouse and keyboard alone."
+FAILED = "It did not work. Please wait for the agent."
+
+
+def _person(tools: _Tools, facts: dict[str, object]) -> None:
+    desk = tools.desk
+    desk.open(PERSON_WINDOW, (200, 200), (1200, 500), "Please click this window once. The test starts then.", 32)
+    try:
+        tools.wait_for_front(PERSON_WINDOW)
+        for what, words, devices in PROMPTS:
+            for _ in range(HOLDS):
+                touched = _one_hold(tools, words, devices)
+                if touched is not None:
+                    break
+            else:
+                raise _End(f"{what}: nothing of that kind came in {HOLDS} holds")
+            facts[what] = {"heard": touched[0], "release_ms": touched[1]}
+            _say(f"{what}: {touched[0]}, the key was up {touched[1]:.0f} ms after it")
+            if touched[1] >= RELEASE_MAX_S * 1000:
+                raise _End(f"{what}: the key came up only {touched[1]:.0f} ms after the touch")
+    except BaseException:
+        with suppress(_End):
+            desk.show(PERSON_WINDOW, FAILED)
+            tools.parts.sleep(5.0)
+        raise
+    desk.show(PERSON_WINDOW, FINISHED)
+    tools.pause(5.0)
+
+
+def _one_hold(tools: _Tools, words: str, devices: tuple[str, ...]) -> tuple[str, float] | None:
+    """The board holds the right arrow until the person's touch, as in a run: the touch triggers a `StopControl`, whose
+    thread lets go. (what was heard, ms to the key up); None = nothing of the kind came, or before the arrow was down.
+    No `devices` = F12: its hook must stop the hold, and the watch must not take it for a touch."""
+    desk, heard = tools.desk, tools.heard
+    desk.show(PERSON_WINDOW, f"Get ready, wait for the word NOW.\n\n{words}")
+    tools.pause(READY_S)
+    if desk.front() != PERSON_WINDOW:
+        raise _End(f"the window '{PERSON_WINDOW}' is no longer in front", EXIT_NOT_IN_FRONT)
+    stop = tools.parts.stop_control(tools.layer.release_all, log=_say)
+    try:
+        started = stop.start(sigint=False)
+        if not is_successful(started):
+            raise _End(f"F12 cannot be watched: {started.failure()}")
+        began, touches = tools.parts.clock(), len(heard.touches)
+        heard.on_touch = partial(stop.trigger, "human_input")
+        desk.show(PERSON_WINDOW, f"NOW\n\n{words}")
+        held = tools.layer.walk(Key.RIGHT, HOLD_MS)
+        if not (is_successful(held) or held.failure() is InputError.ABORTED):
+            tools.played("the held arrow", held)
+        tools.pause(LATE_S)
+    finally:
+        heard.on_touch = lambda: None
+        stop.close()
+    said = heard.touches[touches:]
+    if stop.trigger_source is None or stop.trigger_ns is None:
+        return None
+    if not devices:
+        if any(detail == _SAYS.format("keyboard") for _, detail in said):
+            raise _End("F12 was heard as a person's key, so F12 would end a run as a person's touch")
+        if stop.trigger_source != "hotkey":
+            return None
+    elif not said or stop.trigger_source == "hotkey" or said[0][1] not in [_SAYS.format(device) for device in devices]:
+        return None
+    touch_ns = said[0][0] if devices else stop.trigger_ns
+    down, up = desk.first("down", began, "Right"), desk.first("up", touch_ns, "Right")
+    if down is None or down.t_ns > touch_ns:
+        return None
+    if up is None:
+        raise _End("the arrow did not come up after the touch")
+    return said[0][1] if devices else "F12", (up.t_ns - touch_ns) / 1e6
+
+
+# --- the command ------------------------------------------------------------------------------------------------------
+
+
+def _point(text: str) -> tuple[int, int]:
+    x, y = text.split(",")
+    return int(x), int(y)
+
+
+def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m src.farm.measure.focus_check", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    link_loss = commands.add_parser("link-loss", help="listens through the probe link_loss_hold and reads its report")
+    link_loss.add_argument("--report", type=Path, required=True, help="where the probe WILL write it")
+    windows = commands.add_parser("windows", help="Alt+Tab, and that the board is no person; about 15 minutes; SENDS KEYS")
+    windows.add_argument("--person", action="store_true", help="only the part for a person at the PC; SENDS KEYS")
+    windows.add_argument("--second-monitor", type=_point, default=SECOND_MONITOR, metavar="X,Y",
+                         help=f"its top left corner (default {SECOND_MONITOR[0]},{SECOND_MONITOR[1]})")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None, parts: Parts | None = None) -> int:
+    args = _arguments(argv)  # wrong use ends here with 2 and changes nothing
+    parts = parts or Parts()
+    if args.command == "link-loss":
+        return _prove("link_loss", "link_loss", parts, partial(_link_loss, args.report, parts))
+    if args.person:
+        return _prove("m1", "person", parts,
+                      lambda facts: _with_keys(parts, facts, lambda tools: _person(tools, facts), idle=False))
+    return _prove("m1", "windows", parts, lambda facts: _with_keys(
+        parts, facts, lambda tools: _windows(args.second_monitor, tools, facts), idle=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
