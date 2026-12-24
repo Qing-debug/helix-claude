@@ -43,7 +43,8 @@ NO_PICKUP_KEY = ("Loot: Helix is to pick up, so choose a key at Pick up, or choo
                  "Nothing was saved.")
 # names Windows keeps for devices, also with an extension (learn.microsoft.com, "Naming Files, Paths, and Namespaces")
 _DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{device}{n}" for device in ("COM", "LPT") for n in "123456789¹²³")}
-NEW_SAID = "New profile. Choose the key of each skill, check the other keys, then press Save."
+NEW_SAID = ("New profile. Choose the key of each skill, and of the potions if no pet drinks them. Check the move keys and "
+            "Interact: they are guesses. Then press Save.")
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 _SCREEN_USED = 85  # per cent of the screen's height the window takes at most; the rest is the title bar and the taskbar
 _TITLE_BAR = 16  # about half its height: a point in it, below the window's y
@@ -89,9 +90,9 @@ def _file_for(folder: Path, class_key: str, name: str) -> Result[Path, str]:
     return Success(path)
 
 
-def _ask_file(parent: tk.Misc, title: str, folder: Path, class_key: str) -> Path | None:
-    """Asks for the name of a new profile until its file can be made; None = Cancel."""
-    name, why = "", ""
+def _ask_file(parent: tk.Misc, title: str, folder: Path, class_key: str, why: str = "") -> Path | None:
+    """Asks for the name of a new profile until its file can be made; None = Cancel. `why` stands above the question."""
+    name = ""
     while True:
         name = simpledialog.askstring(title, f"{why}Name of the new profile:", initialvalue=name, parent=parent)
         if name is None:
@@ -110,10 +111,11 @@ def _write_new(profile: Profile, path: Path) -> Result[None, str]:
     return save_profile(profile, path)
 
 
-def make_profile(parent: tk.Misc, folder: Path, class_key: str, level: int | None = None) -> Result[Path | None, str]:
+def make_profile(parent: tk.Misc, folder: Path, class_key: str, level: int | None = None,
+                 why: str = "") -> Result[Path | None, str]:
     """"New": asks for a name and a level (`level` stands in its box) and writes a profile with no skill keys yet.
-    Success(None) = Cancel."""
-    path = _ask_file(parent, "New profile", folder, class_key)
+    Success(None) = Cancel. `why` stands above the first question."""
+    path = _ask_file(parent, "New profile", folder, class_key, why)
     if path is None:
         return Success(None)
     why = ""
@@ -162,6 +164,7 @@ class ProfileEditor:
         self.save_button = tk.Button(bottom, text="Save", command=self.save)
         self.save_button.pack(side=tk.RIGHT, padx=8)
         self.status_var = tk.StringVar(master=self.window)
+        self.status_var.trace_add("write", self._on_said)  # before the label: Tcl runs the newest trace first
         tk.Label(bottom, textvariable=self.status_var, justify=tk.LEFT, wraplength=420).pack(side=tk.LEFT)
 
         self._view = tk.Canvas(self.window, highlightthickness=0)  # all the rest scrolls in it
@@ -238,6 +241,14 @@ class ProfileEditor:
     def _on_level(self, *_trace: str) -> None:
         self._follow_level()
         self._settle(self.window)  # more rows: it moves up where it stands, so that Save stays on the screen
+
+    def _on_said(self, *_trace: str) -> None:
+        """A text of several lines makes the row of Save higher, so the window settles again. A text that needs no more
+        room ("Saved.") leaves it where he put it."""
+        before = self._bottom.winfo_reqheight()
+        self.window.update_idletasks()
+        if self._bottom.winfo_reqheight() > before:
+            self._settle(self.window)
 
     def _fit(self, _event: tk.Event | None = None) -> None:
         """The window asks for the size of its rows, but never for more than the screen has (`_SCREEN_USED`)."""

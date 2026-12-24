@@ -8,6 +8,7 @@ opens the map editor; "Edit profile" opens the profile editor, which is kept her
 """
 import math
 import re
+import textwrap
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
@@ -260,14 +261,16 @@ class SetupRows:
         chosen = next((entry for entry in self._profiles if entry.path == before), None)
         if chosen is None and before is not None and self._profiles and class_key == listed_before:
             chosen = ProfileEntry(before, before.stem, None, PROFILE_GONE_TEXT)
-        usable = [entry for entry in self._profiles if entry.profile is not None]
+        # with none usable the only one is taken all the same: the status line then says what is wrong with it
+        usable = [entry for entry in self._profiles if entry.profile is not None] or self._profiles
         if chosen is None and len(usable) == 1:
             chosen = usable[0]
         self._choose_profile(chosen)
 
     def edit_profile(self) -> None:
         """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time, so that
-        of another profile closes first. With none that can be chosen it asks for a new one; a broken one says why."""
+        of another profile closes first. A broken one says why; with no usable one at all it asks for a new one, and says
+        above the question what is wrong with those that are there."""
         class_key, entry, editor = self._class_key(), self._profile, self.profile_editor
         if editor is not None and editor.window.winfo_exists() and (
                 entry is None or entry.path == editor.path or not editor.close()):
@@ -276,8 +279,10 @@ class SetupRows:
         if class_key is None:
             self._gui.tell(NO_CLASS_TEXT if self._character() is None else NO_KEY_TEXT, error=True)
             return
-        if entry is None and all(other.profile is None for other in self._profiles):  # none to choose: the first one
-            made = make_profile(self._gui.gui, PROFILES_DIR, class_key)
+        if (entry is None or entry.profile is None) and all(other.profile is None for other in self._profiles):
+            why = "".join(textwrap.fill(f"The file {other.path.name} in Helix's folder {PROFILES_DIR.name} cannot be "
+                                        f"used: {other.error}", 90) + "\n\n" for other in self._profiles)
+            made = make_profile(self._gui.gui, PROFILES_DIR, class_key, why=why)
             if not is_successful(made):
                 self._gui.tell(made.failure(), error=True)
             elif (path := made.unwrap()) is not None:

@@ -310,6 +310,37 @@ def test_new_makes_a_profile_with_no_skill_keys(farm, boxes, answers):  # noqa: 
     assert rows.profile_editor.path.stem == rows.profile_var.get() == "other"
 
 
+def test_with_only_a_broken_profile_he_reads_why_and_can_make_a_new_one(farm, boxes):  # noqa: F811
+    rig = farm(keys=KEYS, skills={})
+    rows = rig.gui.rows
+    rig.profile.write_text("{", encoding="utf-8")
+    rows._profile = None  # as at a start of Helix: none was chosen before
+    rows.recheck_files()
+    rig.tab.drainEvents()
+    assert rig.tab.status_var.get().startswith("This profile cannot be used: this is not a UTF-8 JSON file")
+    boxes.answers = [None]
+    rows.edit_profile_button.invoke()
+    assert boxes.asked[0].replace("\n", " ").startswith(
+        "The file main.json in Helix's folder profiles cannot be used: this is not a UTF-8 JSON file")
+    assert boxes.asked[0].endswith("\n\nName of the new profile:") and max(map(len, boxes.asked[0].split("\n"))) <= 90
+    assert [path.name for path in rig.profiles.iterdir()] == ["main.json"]
+
+
+def test_a_long_text_beside_save_does_not_push_it_off_the_screen_and_saved_moves_nothing(farm, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tk.Toplevel, "winfo_screenheight", lambda self: 1080)
+    _, editor = opened(farm, level=200)
+    before = editor._bottom.winfo_reqheight()
+    editor.parts["mp_low"].set("12,5")
+    assert not editor.save()
+    assert editor._bottom.winfo_reqheight() > before  # else this shows nothing
+    assert editor.window.winfo_reqheight() <= 1080 * 0.87
+    places = []
+    monkeypatch.setattr(tk.Toplevel, "geometry", lambda self, new=None: places.append(new))
+    editor.parts["mp_low"].set("12")  # which takes the long text away
+    editor.status_var.set("Saved.")
+    assert places == []  # it stays where he dragged it
+
+
 def test_another_profile_chosen_takes_the_place_of_the_first(farm, answers, monkeypatch):  # noqa: F811
     rig, first = opened(farm)
     rows, shown = rig.gui.rows, []
