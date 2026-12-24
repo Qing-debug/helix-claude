@@ -174,7 +174,9 @@ class InputLayer:
         self._plays = n
         if not is_successful(played):
             error = played.failure()
-            if error in _NOTHING_PRESSED or error is InputError.ABORTED:  # aborted: never written, or let go by a release
+            # Not after ABORTED: the board also says that when its one all-up for the cut schedule was refused, or when the
+            # release that cut it answers NOTIFY_FAILED. The next release that works strikes it off
+            if error in _NOTHING_PRESSED:
                 self._unconfirmed.pop(n, None)
             if error in _LINK_GONE:
                 self._link_lost = True

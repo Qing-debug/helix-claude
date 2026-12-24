@@ -201,7 +201,7 @@ def test_a_stop_is_asked_before_the_connect_and_before_each_tap(clock, asked_aft
 
 def test_over_made_up_runs_no_key_stays_down_and_none_that_was_surely_up_is_tapped(clock):
     rng = random.Random(8)
-    errors = [None] * 8 + [E.REJECTED, E.ACK_TIMEOUT, E.WRITE_FAILED, E.NOTIFY_FAILED, E.LINK_LOST]
+    errors = [None] * 8 + [E.REJECTED, E.ABORTED, E.ACK_TIMEOUT, E.WRITE_FAILED, E.NOTIFY_FAILED, E.LINK_LOST]
     lost = lifted = 0
     for _ in range(400):
         board = Board()
