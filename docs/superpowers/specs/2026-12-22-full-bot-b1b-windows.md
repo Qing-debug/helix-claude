@@ -129,6 +129,8 @@ The time runs from the first picture that shows a change, after a hole from the 
 
 **The first time the game is in front.** At the first picture whose title bar is active (2.9) the search starts again, with an empty list and an empty ring, once per watch: what lay over the game before the click (a terminal, a browser) is gone, and the game it gives free is no window. A window of the game that stands open at that moment is not found, as under rule 7; the title search forgets nothing.
 
+**Frozen (B1b-U2a-4, before its judging).** WORLD_LEFT 0.35, WORLD_ALIKE 0.60, WORLD_KEEPS 0.6, SAME_CLOUD 0.5, HOLDS_NS 0.4 s, CHAT_ALIKE 0.85, ARROWS_LARGEST 480 x 130; every other constant as in B1b-U2a-3-5. A change after the judging is a decision and needs new play.
+
 ### 2.6 Masks
 
 `HudLayout` gets a field `masks`: `{"all": [...], "<class_key>": [...]}` in `gms_hud.json`; `for_class` keeps `all` and that class's. Checked by `load_layout`: at most 15 % of 1366x768.
