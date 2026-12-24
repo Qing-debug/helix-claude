@@ -66,6 +66,7 @@ Design: `docs/superpowers/specs/2026-12-22-full-bot-system-design.md` (§4.6 for
 
 ## Farm file
 
+- A map without a farm file: one attack after every teleport (H260). The plan is then made from the CSV (`plan.plan_of_map`: the blue nodes are the stops, no attacks at a stop) with `FarmPlan.after_teleport`, which is never written to a file; Q goes out only after a teleport that moved her. A map with a farm file farms as before.
 - A run calls `load_farm_file` (file, map hash, stops). `read_farm_file` skips the map and is only for `restamp`'s callers.
 - `csv_sha256` reads CRLF as LF; comments count. `restamp` keeps the plan's `minimap_size`: its caller compares it with the CSV's `# minimap_size`. It gives each stop the y of its blue node (same x, up to 6 px: `RESTAMP_RISE_PX`), so a caller that wants to say which stops moved compares the old plan with the new one. A safe spot is never a node with `added` (`outline.py`).
 - `save_farm_file` runs the reader's value checks, refuses a path whose name is not the plan's own, and writes nothing on a problem. It fsyncs before the replace.
