@@ -26,6 +26,7 @@ import src.gui.live_minimap as live_minimap_module
 import src.gui.messages as messages_module
 import src.gui.route_tab as route_tab_module
 import src.gui.run_texts as run_texts_module
+import src.gui.setup_rows as setup_rows_module
 import test_gui_character_buttons
 import test_gui_startup
 import tk_bans
@@ -176,7 +177,7 @@ class FakeThread:
 def make_rig(make_gui, monkeypatch, tmp_path):
     """`make(frame=True, drain=True, cls=RouteTab, **keywords)`: a real window with a `cls` tab on fakes (`keywords`
     replace the defaults: `make_session`, `make_thread`, `run_root`, `disk_free`, `new_out`, `git_head`, `elevated`, ...), a map and
-    a class chosen, the minimap area built (`frame=False`: no frame, so no minimap area) and the character found, after
+    a class chosen, a first frame seen (`frame=False`: no frame) and the character found, after
     one drain. So the tab is Ready, and a test breaks one thing. `rig.sessions` records the `FakeSession`s the fake
     `make_session` built and `rig.threads` the `FakeThread`s; `rig.free` is what the default `disk_free` reports.
     The "Close anyway?" box is never a real one here (it would block the test): `gui.askCloseAnyway` appends 1 to
@@ -216,7 +217,7 @@ def make_rig(make_gui, monkeypatch, tmp_path):
         agent.CSVParser.CSV_file = rig.csv
         agent.characterClass = Kanna()
         monkeypatch.setattr(gui, "_findCharacter", lambda: (10, 10))
-        gui.watchMinimap()  # builds the minimap area when there is a frame
+        gui.watchMinimap()
         if drain:
             rig.tab.drainEvents()
         return rig
@@ -969,7 +970,7 @@ def _state(widget):
 def _run_controls(tab):
     """Spec 5.2's Enabled column apart from Start and Stop: the settings and the saved runs."""
     return (tab.rows.laps_entry, tab.rows.minutes_entry, tab.rows.countdown_spinbox, tab.count_party_check, tab.open_button,
-            tab.refresh_button, tab.runs_list)
+            tab.refresh_button, tab.runs_list, tab.history_button)
 
 
 def _start(rig):
@@ -991,6 +992,14 @@ class SpyTab(RouteTab):
         self.calls.append(("ended", code, text, self.state, self.status_var.get()))
 
 
+def _clickable(widget):
+    """Every control of the window under `widget`, so that a new one that nobody greys out is found too."""
+    for child in widget.winfo_children():
+        if child.winfo_class() in ("Button", "Checkbutton", "Radiobutton", "Entry", "Spinbox", "Listbox", "TCombobox"):
+            yield child
+        yield from _clickable(child)
+
+
 def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     rig = make_rig()
     tab = rig.tab
@@ -1004,8 +1013,10 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     assert (thread.target, thread.args, thread.name, thread.daemon) == (tab._work, (made,), "route-run", True)
     assert thread.started == 1 and tab.worker is thread
     assert (tab.state, tab.status_var.get()) == ("connecting", CONNECTING)
-    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
+    assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 8
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("disabled", "normal")
+    usable = {str(w) for w in _clickable(rig.gui.gui) if _state(w) != "disabled"}
+    assert usable == {str(tab.stop_button), str(tab.back_button)} and not tab._backShown()  # H64: Stop alone can be seen
     tab.drainEvents()  # readiness gives nothing back during a run
     assert _state(tab.start_button) == "disabled"
 
@@ -1019,7 +1030,7 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     tab.drainEvents()
 
     assert locks == [True, False] and tab.worker is None
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 8
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")  # the Ready row's controls
     assert (tab.state, tab.status_var.get()) == ("ended", "Ended: You pressed Stop.")  # the text stays (choice 8)
 
@@ -1316,7 +1327,7 @@ def test_worker_that_ends_without_ended(make_rig, folder_made):
     assert tab.status_var.get() == UNEXPECTED
     assert tab.state == "ended" and tab.worker is None
     assert (_state(tab.start_button), _state(tab.stop_button)) == ("normal", "disabled")
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 8
 
 
 def test_worker_that_ends_without_ended_race_order(make_rig):
@@ -1612,7 +1623,7 @@ def test_a_worker_that_cannot_start_ends_the_run(make_rig, gc_calls, failing):
     assert tab.status_var.get() == UNEXPECTED
     assert tab.calls == [("ended", None, "", "ended", CONNECTING)]  # `_onEnded` once, as for the watchdog
     assert _state(rig.gui.rows.choose_map_button) == "normal"
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 8 and _state(tab.stop_button) == "disabled"
     assert gc.isenabled()
     assert [name for name, _ in gc_calls] == ([] if failing == "make_thread"
                                               else ["collect", "disable", "freeze", "unfreeze", "collect", "enable"])
@@ -1642,7 +1653,7 @@ def test_a_dead_worker_is_cleared_when_on_ended_raises(make_rig, gc_calls):
 
     assert tab.worker is None and tab.state == "ended"
     assert gc.isenabled() and gc.get_freeze_count() == 0 and gc_calls[-3:] == [("unfreeze", MAIN), ("collect", MAIN), ("enable", MAIN)]
-    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
+    assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 8 and _state(tab.stop_button) == "disabled"
     assert rig.scheduled[-1][1] == tab.drainEvents  # the loop goes on
     tab.drainEvents()  # nothing left to end: `_onEnded` is not called again, and Start comes back
     assert len(tab.calls) == 1 and _state(tab.start_button) == "normal"
@@ -1805,7 +1816,7 @@ def test_close_during_countdown_cancels_then_destroys(make_rig, monkeypatch, cap
         tab.drainEvents()
         assert tab.worker is None and tab.status_var.get() == CLOSING
         assert _state(rig.gui.rows.choose_map_button) == "disabled" and _state(tab.start_button) == "disabled"
-        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
+        assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 8
     tab.startRun()  # no new run while the window waits to close
     assert len(rig.sessions) == 1 and len(rig.threads) == 1
 
@@ -2047,12 +2058,13 @@ def test_no_window_style_or_focus_call_during_a_run(make_rig, monkeypatch):
     assert called == ["Misc.focus", "Wm.attributes"]
 
 
-@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module, messages_module, run_texts_module],
-                         ids=["route_tab", "live_minimap", "messages", "run_texts"])
+@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module, messages_module, run_texts_module, setup_rows_module],
+                         ids=["route_tab", "live_minimap", "messages", "run_texts", "setup_rows"])
 def test_route_tab_source_has_no_focus_or_dialog_names(module):
     """Spec 5.12's source scan covers the tab and the idle minimap it hosts, which is drawn during Connecting and the
     countdown (RDO110-R m3)."""
-    assert tk_bans.focus_problems(inspect.getsource(module)) == []
+    allowed = [".Combobox"] if module is setup_rows_module else []  # the character box, grey during a run
+    assert [problem.split(": ")[1] for problem in tk_bans.focus_problems(inspect.getsource(module))] == allowed
 
 
 @pytest.mark.parametrize("snippet, problem", [

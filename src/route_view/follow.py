@@ -15,7 +15,7 @@ Where the plan is silent (each decided here, local and reversible):
 - "A new line" for the silence clock is a new step event (a bad line or a frame is not a step).
 - Leaving the silence clears the status line (`REPLAY_HINT`) before the redraw, which sets any read error again.
 - An error is reported once per distinct message (a repeat of the last one is not reported again): printed on stdout
-  by default, or passed to the `report` keyword (the Route tab passes its console-box writer: route tab H71, RDO110-D3
+  by default, or passed to the `report` keyword (the Route tab passes its message-list writer: route tab H71, RDO110-D3
   A).
 - An event the model rejects is tried again on the next tick, then skipped, and the status line says how many were
   skipped (RV-9 review m2, orchestrator ruling 88); the lines behind it go in.

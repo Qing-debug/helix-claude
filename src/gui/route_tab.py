@@ -381,7 +381,7 @@ class RouteTab:
 
     def toggleHistory(self) -> None:
         """The History button: the messages in place of the saved runs, or the saved runs again. No window opens (spec
-        5.12). It works during a run too; the click itself stops a walk, as any click on the app does (H64)."""
+        5.12). Grey during a run like every button but Stop (H64); messages open at Start stay open and go on."""
         if self._historyShown():
             self.message_list.pack_forget()
             self._saved_frame.pack(side=tk.TOP, fill=tk.X)
@@ -954,13 +954,13 @@ class RouteTab:
         self.stop_button.configure(state="disabled")
 
     def _lockControls(self, locked: bool) -> None:
-        """During a run only Stop works (H64), and History, which changes nothing; at the end everything else comes back,
-        Stop goes grey and Start is left to the readiness refresh that follows in the drain."""
+        """During a run only Stop works (H64); at the end everything else comes back, Stop goes grey and Start is left to
+        the readiness refresh that follows in the drain."""
         self.rows.lock(locked)
         self.live_minimap.lock(locked)
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
         for widget in (self.count_party_check, self.open_button, self.refresh_button, self.runs_list,
-                       self.message_list.clear_button):
+                       self.history_button, self.message_list.clear_button):
             widget.configure(state=state)
         if locked:
             self.start_button.configure(state="disabled")
