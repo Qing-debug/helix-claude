@@ -14,6 +14,7 @@ from typing import Any, Literal
 from src.classes.kit import SkillKind
 from src.farm.plan import FarmPlan
 from src.farm.sim.world import REFILL_NS, SimCast
+from src.input.protocol import key_name
 from src.profile.active_kit import ActiveKit, ActiveSkill
 
 MOST = 0.9  # of the planned attacks went out; of the attacks at stops met a spawn point
@@ -225,9 +226,11 @@ def judge_end(facts: Facts, end: End) -> Verdict:
     # `>=`: simulated time stands still between the stop and a key that the engine sends right after it
     # where the walker found the cause itself (`or_no_line`) there was no stop: then no key after its last leg
     stop_ns = facts.legs[-1]["end_ns"] if facts.trigger_ns is None and end.or_no_line and facts.legs else facts.trigger_ns
-    late = [] if stop_ns is None else [t_ns for t_ns, _ in facts.sent if t_ns >= stop_ns]
-    if late:
-        faults.append(f"{len(late)} schedules began after the stop")
+    late = [] if stop_ns is None else [[key_name(key) for key in keys] for t_ns, keys in facts.sent if t_ns >= stop_ns]
+    # the one exception, by name (B4 2.7a): after a lost link one tap of each key that stop.json says was tapped, no more
+    repair = [[name] for name in facts.stop.get("link_repair", {}).get("tapped", ())]
+    if late != repair:
+        faults.append(f"{len(late)} schedules began after the stop" + (f", expected the taps {repair}" if repair else ""))
     if end.between_s is not None:
         at_s = None if facts.trigger_ns is None else facts.trigger_ns / _NS
         if at_s is None or not end.between_s[0] <= at_s <= end.between_s[1]:
@@ -236,7 +239,8 @@ def judge_end(facts: Facts, end: End) -> Verdict:
     if releases != ([] if end.source is None else [(end.source, True)]) and not (end.or_no_line and not releases):
         faults.append(f"release lines {releases}, expected {'none' if end.source is None else 'one of ' + end.source}")
     return _verdict("e", faults, f"exit {end.code}, {end.reason}, "
-                    + ("no key after the stop" if stop_ns is not None else "ended without a stop"))
+                    + ("ended without a stop" if stop_ns is None else
+                       "after the stop only the taps that lift keys after a lost link" if repair else "no key after the stop"))
 
 
 def judge_order(facts: Facts) -> Verdict:

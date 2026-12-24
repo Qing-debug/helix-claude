@@ -3,7 +3,7 @@
 Plan: docs/superpowers/plans/2026-10-23-p1b-route-walking.md, "Hard rules for every task".
 - Rule 4, "Reach stays in one place": no module under `src/route/` writes 19 or 23 as an integer literal.
 - Rule 6, "Imports": every module imports only the standard library, numpy, networkx, returns, cv2,
-  `src.input.{protocol,timing,actions,input_layer,link}`, `src.controller.*`, `src.classes.*` and `src.route.*`.
+  `src.input.{protocol,timing,actions,input_layer,link,link_repair}`, `src.controller.*`, `src.classes.*` and `src.route.*`.
   The exceptions are `src/route/harness/*`, `src/route/runtime.py` and `src/route/walk.py` (not `walker.py`), which may
   also import `src.vision` and Windows-only modules, and use `ctypes.windll` and friends. Ruling orch 182 (Feature D
   plan Task 6): `src/route/session.py` and `src/route/walk.py`, and no other route module, may also import `src.watch`,
@@ -26,7 +26,7 @@ ROUTE = REPO / "src" / "route"
 
 THIRD_PARTY = frozenset({"numpy", "networkx", "returns", "cv2"})
 CONTROLLER_PREFIXES = ("src.controller", "src.classes", "src.route")
-INPUT_MODULES = ("protocol", "timing", "actions", "input_layer", "link")
+INPUT_MODULES = ("protocol", "timing", "actions", "input_layer", "link", "link_repair")
 # Windows-only modules, by top-level name. Most of these are in `sys.stdlib_module_names` on every platform, so the
 # stdlib test must not see them first.
 WINDOWS_ONLY_TOP = frozenset({

@@ -79,6 +79,11 @@ def _print_error(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+# the sources of a stop that somebody at this PC asks for: F12, Ctrl+C, the Stop button, the window's close box, a click on
+# the app. Only these end the repair after a lost link (B4 2.7a)
+AT_THE_PC = frozenset({"hotkey", "sigint", "button", "window_close", "app_focus"})
+
+
 class StopControl:
     def __init__(self, on_stop: Callable[[], None], hotkey_vk: int = 0x7B, *,  # 0x7B = F12 (PB-D2)
                  log: Callable[[str], None] = _print_error) -> None:
@@ -98,6 +103,9 @@ class StopControl:
         self._prev_sigint: object = _NOT_INSTALLED
         self.trigger_ns: int | None = None
         self.trigger_source: str | None = None
+        # calls of trigger() by somebody at this PC (`AT_THE_PC`), the later ones too: a stop asked for during the clean-up
+        # is one of those. A watch that fires (another player) is not: nobody is there to lift a key by hand
+        self.asked = 0
 
     def start(self, sigint: bool = True) -> Result[None, str]:
         """Install the hotkey hook, then the SIGINT handler (only with `sigint`; the app has no console and
@@ -121,6 +129,8 @@ class StopControl:
     def trigger(self, source: str = "hotkey") -> None:
         """Ask for a stop. Idempotent and returns at once; only the first call records its time and source."""
         with self._lock:
+            if source in AT_THE_PC:
+                self.asked += 1
             if self._triggered:
                 return
             self._triggered = True
@@ -220,6 +230,7 @@ def _install_keyboard_hook(vk: int, on_key: Callable[[], None], *,
 
     ready = threading.Event()
     state: dict[str, object] = {"tid": None, "error": None}
+    held = [False]  # the hotkey is down: Windows repeats a held key's down, and that is one press, not many
 
     def run() -> None:
         state["tid"] = threading.get_native_id()
@@ -231,7 +242,8 @@ def _install_keyboard_hook(vk: int, on_key: Callable[[], None], *,
             if n_code == hc_action:
                 kb = ctypes.cast(l_param, ctypes.POINTER(Kbdllhookstruct)).contents
                 if kb.vkCode == vk:
-                    if w_param in (wm_keydown, wm_syskeydown):
+                    was_held, held[0] = held[0], w_param in (wm_keydown, wm_syskeydown)
+                    if held[0] and not was_held:
                         on_key()  # trigger(): a lock and an Event, returns at once
                     return 1  # swallow the hotkey (PB-D2)
             return user32.CallNextHookEx(hook, n_code, w_param, l_param)

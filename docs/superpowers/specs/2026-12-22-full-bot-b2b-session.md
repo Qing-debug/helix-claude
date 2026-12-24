@@ -136,7 +136,7 @@ class FarmExtras:                                     # one per run; implements 
 
 `link_failed(text)` (for the engine and for a measurement plan; route-run) = `self._link_text = text; self._stop_run("link_down")`. If F12 came first, the source is `hotkey` and the text is not used: right, because the first trigger wins.
 
-**The release record** (`ReleaseRecord`, B6b's change 10, with B9 S11). `_write_release` runs on route-run as the first step after the session's own `release_all`, so when all keys are up, and never in `on_stop`:
+**The release record** (`ReleaseRecord`, B6b's change 10, with B9 S11). `_write_release` runs on route-run as the first step after the session's own `release_all`, so when all keys are up, and never in `on_stop` (after a lost link that is the last tap of the repair, B4 2.7a, which runs between the two; no record while a key may still be down):
 
 ```python
 def _write_release(self) -> None:
@@ -264,6 +264,7 @@ No lock is held while calling `session.stop`: `ReleaseGuard._lock` is taken insi
 | rune icon or models do not load; a wrong name or number under `rune` in the profile | exit 5 before capture (as the rune run) |
 | the rune watch stops working in the run, or does not start | farming goes on without runes; one `runewatch` line, one console line, one `warning` (§2.3); B9 calls both rune checks unknown |
 | the board confirms no release after a stop | no `release` line; B9's `keys_released` is `bad` |
+| the link is lost while keys may be down | the cleanup step `link repair` (B4 2.7a) connects once more and taps each once: `release` line with the last tap's time, `link_repair` in `stop.json`. Board gone for good or a further stop: no `release` line, and `detail` and the note tell Hong which keys to press once |
 | `farm.jsonl` cannot be written | one line, the run goes on; `open` failing at the start is exit 2 |
 | `needs_look.json` cannot be written | `mark_running` fails: exit 5. At the end: the file stays "running" and blocks |
 
@@ -276,7 +277,7 @@ A whole `RunSession` from `make_farm_session` on virtual time, no board, no key,
 | Part | What it is |
 |---|---|
 | `FarmClock(SimClock)` | `every(period_ns, fn)`, `at(t_ns, fn)`, `cancel(fn)`. `advance(ns)` walks through the due events in order of time: sets the clock to the event's time, calls it, goes on to the target. An event may not advance the clock (`RuntimeError`), else it would nest |
-| `FarmLink(SimLink)` | adds `connect`, `close`; built with `keys=profile.move_keys, on_other=world.on_keys`. A schedule sent before `lock_until` is lost: `world.nothing`, counted in `lost`. A `release_all` during its `advance` gives `Failure(ABORTED)`, as the board does. Keeps `(t_ns, keys)` of each schedule, for "no key after the stop", and counts the steps it played, for `SimHuman` |
+| `FarmLink(SimLink)` | adds `connect`, `close`; built with `keys=profile.move_keys, on_other=world.on_keys`. A schedule sent before `lock_until` is lost: `world.nothing`, counted in `lost`. A `release_all` during its `advance` gives `Failure(ABORTED)`, as the board does. Keeps `(t_ns, keys)` of each schedule, for "no key after the stop" (one exception, by name: the taps that stop.json's `link_repair` lists, B4 2.7a; `connect` after a lost link brings the board back), and counts the steps it played, for `SimHuman` |
 | `FarmWorld` | wraps `SimWorld`; keeps the time of the first move of 3 px or more and the refills. **Monsters:** `spawn_points` of every stop spread evenly over the box ahead of its `face` (RIGHT when `None`), all alive again at each multiple of 7.56 s (R1b §1b). **Cast:** key → `ActiveKit` row; box = its `reach`, when `None` 100 game px ahead (B2a), divided by the plan's `game_px_per_minimap_px`, 16 when `None` [first value, simulator only]; every living monster in it dies and gives `exp_per_kill`. A cast during its cooldown, or without its `needs`, is `wasted`. `lock_until = done + lock_ms`. **Facing:** last LEFT or RIGHT of any schedule. **HP and MP:** script gives hits per second and cost per cast; a potion adds 0.4 after 0.5 s. **Level-up** when `exp` passes 1 |
 | `SimHud` | stands for `HudWatch` (same arguments). `start()` keeps the thread's id and registers `every(0.2 s)`: build a `HudState` from world and script, `on_state`, `beat` |
 | `SimPlayers`, `SimHuman` | beat every 0.5 s; a script line makes "joined" or `report(HUMAN_INPUT)`. `SimHuman.board_events()` = the steps `FarmLink` has played so far; without it the real `FocusKeeper` ends every start as `DEAF` (29) |
@@ -580,6 +581,7 @@ The ids S9 to S12 are B9's and are not used here for anything else.
 | S14 | B5b, V4 (`run.py`, and `src/rune_solver/watch.py`, which B5a's U3 has changed before) | text below |
 | S15 | B9 §2.1, §2.4, §2.5, §4 L1 | text below |
 | S16 | §4.10, `RunParts` | two last fields with defaults, `trigger` and `released` (§2.1) |
+| B4-U8 | §4.10, `RunParts` | one more last field with a default, `keys_left: Callable[[], str]`: the sentence about keys a person has to press once, "" for none; `FarmExtras.ended` adds it to the note's words |
 
 **S14. Exact text, for B5b.** "`RuneWatch.fault() -> str | None`, any thread: a sentence once the watch has stopped working, and the same one for the rest of the run. (a) `BROKEN_LOOKS = 5` [first value] looks in a row have failed, by an exception or by a `Failure` of `locate_all`: `every look failed: <last text>`. A look without a new picture neither counts nor resets; one that worked resets. (b) `start()` was called, `stop()` was not, and the thread is not alive: `its thread has ended`. `RuneRunExtras.watch_fault()` gives it, `None` before the watch started. `view()` gives the empty view from the first fault on: `latest()` keeps its last sighting with `present=True`, so without this the engine would go to the same place after every round." Tests for V4: `test_five_failed_looks_are_a_fault_and_a_good_one_resets`; `test_a_thread_that_ended_is_a_fault_and_a_stopped_one_is_not`; `test_a_frozen_picture_is_no_fault`; `test_view_is_empty_after_a_fault`. With about one look a second the fault is known after 5 s.
 

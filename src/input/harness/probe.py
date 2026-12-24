@@ -15,10 +15,10 @@ A run is ``data/probe/<run>/``; each probe writes a complete C5 run dir ``data/p
 2. Per probe, in order: open the writer, record the step-1 answer in `session.json`, start the listener in the
    probe dir (it swallows the probe's `block_vks`, the seven bot keys unless the probe says otherwise), the start wait (`soak.wait_for_click`: one bring-to-foreground try, then the operator clicks the sink;
    a timeout is BLOCKED), connect, then the probe's commands. Each command goes through `soak.run_command` (focus
-   policy, `stimulus_ns`, the C5 row, a drain). One key press does not: the tap with which `link_loss_hold` lifts a
-   held key that stayed down (`lift_held`). It asks the same focus question (`soak.check_focus`) and is not sent
-   unless the test window is in front; it has no row in `commands.jsonl` (a trial's repair is in `link_loss.jsonl`,
-   the clean-up's on stderr).
+   policy, `stimulus_ns`, the C5 row, a drain). The taps with which `link_loss_hold` lifts a held key do not: those of
+   the run's own repair, which it judges (`lift_after_link_loss`), and of its clean-up (`lift_held`). Both ask the same
+   focus question (`soak.check_focus`) and are not sent unless the test window is in front; they have no row in
+   `commands.jsonl` (the repair is in `link_loss.jsonl`, the clean-up on stderr).
 3. A command that ends `FOCUS_LOST` or with a link loss (NOT_CONNECTED / LINK_LOST), a failed connect or
    listener, or Ctrl-C stops probe.py like the soak (PA-rev m15, A-H2-R-D2): `release_all()`,
    `session.json` written, link closed, listener stopped, non-zero exit; the probes after it are not run and are
@@ -59,6 +59,7 @@ from src.input.harness.soak import (EXIT_ABORT, EXIT_INTERRUPTED, EXIT_OK, EXIT_
 from src.input.actions import Plan
 from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import BleLink, InputError, SendReport, SessionInfo
+from src.input.link_repair import LinkRepair, lift_after_link_loss
 from src.input.protocol import MAX_STEPS, Key, Step, key_name, validate_schedule
 from src.input.timing import TimingModel, TimingType, truncated_cdf
 
@@ -913,7 +914,7 @@ def keys_report(run_dir: Path) -> ProbeReport:
     return ProbeReport(lines + [f"keys probe: FAIL ({reason})"], [f"keys probe: {reason}"])
 
 
-# ---- probe link_loss_hold: does Windows lift a key that is down when the board vanishes? (B4 2.7, O-B4-1) --------
+# ---- probe link_loss_hold: does the run's own repair lift the keys that are down when the board vanishes? (B4 2.7) -
 
 LINK_LOSS_FILE = "link_loss.jsonl"  # one row per try, next to the C5 files (analyze.py ignores it)
 HOLD_THREAD = "probe-reset"
@@ -923,8 +924,7 @@ HOLD_STEPS = (Step(0, Key.ALT), Step(0, Key.ALT | Key.RIGHT), Step(60_000, Key.A
 HOLD_N = 5  # counted trials
 HOLD_REPEATS = 3  # tries that tested nothing and are repeated, in the whole probe
 HOLD_RESET_DELAY_S = 1.0  # both downs seen -> esptool starts
-HOLD_LIFT_WAIT_S = 5.0  # after LINK_LOST: how long Windows has to lift the keys before the repair
-HOLD_REPAIR_WAIT_S = 1.0  # after each repair, before the look whether it worked
+HOLD_REPAIR_WAIT_S = 1.0  # after a repair: how long the ups may take to reach keys.jsonl
 HOLD_POLL_S = 0.05
 
 
@@ -954,7 +954,8 @@ def _key_names(keys: Sequence[Key]) -> str:
 
 
 def _hold_edges(events: Sequence[analyze.Row], key: Key) -> tuple[int | None, int | None]:
-    """(first down, first up after it) of a held key in one trial's events; the repeats Windows adds are neither."""
+    """(first down, first up after it) of a held key in one trial's events; the repeats Windows adds are neither, and
+    neither is the down of a tap that lifts a key: for Windows the key is down already."""
     mine = [e for e in events if e["vk"] == listener.VK_BY_KEY[key] and not e["repeat"]]
     down = next((e["qpc_ns"] for e in mine if e["down"]), None)
     if down is None:
@@ -978,9 +979,10 @@ def _hold_not_tested(row: analyze.Row, loss: analyze.Row, events: Sequence[analy
 
 
 def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
-    """The repair: `connect()` if there is no session, one `release_all()`, and one tap of each key that is down after
-    it. Key name -> what lifted it, "release_all" or "tap", else "none" (with the reason). A tap begins with a down, so
-    it is sent only with the test window in front, as every key of a probe; else the key stays down and is reported.
+    """The probe's own clean-up, so that it leaves no key down on this PC; it proves nothing about a run: `connect()` if
+    there is no session, one `release_all()`, and one tap of each key that is down after it. Key name -> what lifted it,
+    "release_all" or "tap", else "none" (with the reason). A tap begins with a down, so it is sent only with the test
+    window in front, as every key of a probe; else the key stays down and is reported.
     If the listener missed an up, the key is not really down and the tap is a fresh press of Alt or Right in the test
     window; no other key is ever tapped, each at most once per call."""
     released = ctx.link.release_all()
@@ -1004,9 +1006,10 @@ def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
 
 
 def hold_trial(ctx: ProbeContext, port: str) -> bool:
-    """One hold, the board reset by a second thread 1 s after both downs are in keys.jsonl, then up to 5 s in which
-    nothing connects, so that only Windows can lift the keys; then the repair if one is still down, the trial's row in
-    link_loss.jsonl, and `close()` and `connect()` as the soak does after a fault. True if the trial counts."""
+    """One hold, the board reset by a second thread 1 s after both downs are in keys.jsonl. As soon as the call has
+    returned LINK_LOST the repair of a run runs, the same function with the same limits (`lift_after_link_loss`; only
+    the test window's focus is asked in addition). Then the trial's row in link_loss.jsonl, and `close()` and
+    `connect()` as the soak does after a fault. True if the trial counts."""
     start_ns = _clock()
     over = threading.Event()  # the hold's call has returned: no reset any more
     stamps = faults.FaultStamps()
@@ -1024,24 +1027,32 @@ def hold_trial(ctx: ProbeContext, port: str) -> bool:
     thread.start()
     try:
         outcome = play_raw(ctx, raw_plan("alt_right_hold", HOLD_STEPS), link_loss_ok=True)
-    finally:
+    except BaseException:
         over.set()
-        thread.join()  # a reset under way ends first: reset_board() returns after esptool's exit
+        thread.join()
+        raise
+    over.set()
     lost_ns = outcome.returned_ns
     assert lost_ns is not None  # None only for FOCUS_LOST, which play_raw raises
-    deadline_ns = lost_ns + int(HOLD_LIFT_WAIT_S * 1e9)
-    while (down := _keys_down(_hold_events(ctx.run_dir))) and _clock() < deadline_ns:
-        _sleep(HOLD_POLL_S)
-    loss: analyze.Row = {"seq": outcome.row["seq"], "launch_ns": stamps.launch_ns, "injected_ns": stamps.injected_ns,
-                         "lost_ns": lost_ns}
-    not_tested = _hold_not_tested(outcome.row, loss, _hold_events(ctx.run_dir, start_ns))
-    loss |= {"counted": not_tested is None, "not_tested": not_tested,
-             "reset": None if not resets else ("OK" if is_successful(resets[0]) else resets[0].failure()),
-             "repairs": {}}
+    repair: LinkRepair | None = None
     try:
-        if down:
-            loss["repairs"] = lift_held(ctx, down)
+        # at once, as in a run, though the reset may still be under way (esptool): the board comes back after it
+        repair = lift_after_link_loss(ctx.link, ctx.layer, may_tap=lambda: soak.check_focus(ctx.sink).ok, sleep=_sleep)
+        deadline_ns = _clock() + int(HOLD_REPAIR_WAIT_S * 1e9)
+        while _keys_down(_hold_events(ctx.run_dir)) and _clock() < deadline_ns:
+            _sleep(HOLD_POLL_S)
     finally:
+        thread.join()  # reset_board() returns after esptool's exit
+        loss: analyze.Row = {"seq": outcome.row["seq"], "launch_ns": stamps.launch_ns,
+                             "injected_ns": stamps.injected_ns, "lost_ns": lost_ns}
+        not_tested = _hold_not_tested(outcome.row, loss, _hold_events(ctx.run_dir, start_ns))
+        loss |= {
+            "counted": not_tested is None, "not_tested": not_tested,
+            "reset": None if not resets else ("OK" if is_successful(resets[0]) else resets[0].failure()),
+            "repair": None if repair is None else {"tapped": [key_name(key) for key in repair.tapped],
+                                                   "left": [key_name(key) for key in repair.left], "why": repair.why},
+            # now, before the clean-up of a failed probe can lift them: the report must not take that for the repair
+            "still_down": [key_name(key) for key in _keys_down(_hold_events(ctx.run_dir))]}
         with open(ctx.run_dir / LINK_LOSS_FILE, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(loss) + "\n")
     ctx.link.close()
@@ -1052,9 +1063,9 @@ def hold_trial(ctx: ProbeContext, port: str) -> bool:
 
 
 def link_loss_hold_commands(ctx: ProbeContext) -> None:
-    """5 counted trials, and at most 3 more for those that tested nothing. A key no repair lifts ends them early: with
-    it down a further trial shows nothing. However the probe ends, a held key that is still down is repaired once more,
-    because `_run_probe`'s `release_all()` lifts nothing without a link, and then named if that did not help."""
+    """5 counted trials, and at most 3 more for those that tested nothing. A key that the run's repair did not lift ends
+    them early: with it down a further trial shows nothing. However the probe ends, a held key that is still down goes
+    through the probe's own clean-up (`lift_held`), and is then named if that did not help."""
     port = faults.find_board_port()  # once: a lookup takes 2 to 3.4 s
     if not is_successful(port):
         raise ProbeAbort(f"BLOCKED: {port.failure()}", EXIT_BLOCKED)
@@ -1070,20 +1081,32 @@ def link_loss_hold_commands(ctx: ProbeContext) -> None:
         down = _keys_down(_hold_events(ctx.run_dir))
         if down:
             for name, how in lift_held(ctx, down).items():
-                print(f"link_loss_hold: {name} was down at the end, repair that worked: {how}", file=sys.stderr,
+                print(f"link_loss_hold: {name} was down at the end, clean-up that worked: {how}", file=sys.stderr,
                       flush=True)
             down = _keys_down(_hold_events(ctx.run_dir))
         if down:  # README "Flash session", step 7, stops on these words
             print(f"[review] link_loss_hold: still down: {_key_names(down)}", file=sys.stderr, flush=True)
 
 
+def _not_lifted(loss: analyze.Row, name: str) -> str | None:
+    """Why the run's repair did not lift this key in this trial, or None. A key that came up without its tap proves
+    nothing about the repair."""
+    repair = loss["repair"]
+    if repair is None:
+        return f"{name}: no repair ran"
+    if name not in repair["tapped"]:
+        return f"{name} was not tapped by the run's repair: {repair['why']}"
+    return f"{name} stayed down after the tap of the run's repair" if name in loss["still_down"] else None
+
+
 def link_loss_hold_report(run_dir: Path) -> ProbeReport:
-    """PASS when in 5 counted trials Windows lifted both keys before esptool's reset line (until then the board is
-    silent; a later up may come from its return) and no key needed a repair in any trial. The verdict line and the
-    one after it are read word for word by `focus_check link-loss` (B6b): do not change them."""
+    """PASS when in 5 counted trials both keys were up through the run's own repair, and no trial left one down. (That
+    Windows lifts them by itself is not asked any more: on 2026-12-23 it did not, 5 of 5.) The number after it counts
+    from LINK_LOST to the last key up, reconnecting included, so it is seconds. The verdict line and the one after it
+    are read word for word by `focus_check link-loss` (B6b): do not change them."""
     trials = _release_trials(run_dir, LINK_LOSS_FILE)
     lines = [f"Link loss with {_key_names(HOLD_KEYS)} held: the board is reset {HOLD_RESET_DELAY_S:g} s after both downs; "
-             "times from LINK_LOST"]
+             "times from LINK_LOST to the up, through the run's own repair"]
     reasons: list[str] = []
     ups_ms: list[float] = []
     counted, stayed = 0, False
@@ -1094,18 +1117,21 @@ def link_loss_hold_report(run_dir: Path) -> ProbeReport:
         not_tested = _hold_not_tested(row, loss, events)
         parts = []
         for key in HOLD_KEYS:
-            name, up = key_name(key), _hold_edges(events, key)[1]
-            repair = loss["repairs"].get(name)
-            if repair is not None or (up is None and not_tested is None):
+            name = key_name(key)
+            if name in loss["still_down"] and not_tested is not None:
                 stayed = True
-                parts.append(f"{name} stayed down, repair that worked: {repair or 'none'}")
-                reasons.append(parts[-1] if not_tested is None else f"{parts[-1]}, in a try that tested nothing")
-            elif up is not None and not_tested is None:
-                ups_ms.append(max(0.0, (up - loss["lost_ns"]) / analyze.NS_PER_MS))
+                reasons.append(f"{name} stayed down in a try that tested nothing")
+            if not_tested is not None:
+                continue
+            fault = _not_lifted(loss, name)
+            ups = [e["qpc_ns"] for e in events if e["vk"] == listener.VK_BY_KEY[key] and not e["down"]]
+            if fault is not None or not ups:
+                stayed = True
+                parts.append(fault or f"no up of {name}")
+                reasons.append(parts[-1])
+            else:
+                ups_ms.append(max(0.0, (ups[-1] - loss["lost_ns"]) / analyze.NS_PER_MS))
                 parts.append(f"{name} up after {ups_ms[-1]:.0f} ms")
-                if up >= loss["injected_ns"]:
-                    reasons.append(f"{name} went up only after the board was back")
-                    parts.append(reasons[-1])
         if not_tested is None:
             counted += 1
         else:

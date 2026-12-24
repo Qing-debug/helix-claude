@@ -483,6 +483,9 @@ def _keys_check(run: RunFiles) -> Check:
     line = run.of("release")[0]
     if line["done_ns"] < line["trigger_ns"]:
         return check("unknown", "two clocks")
+    if release["ms"] > RELEASE_LIMIT_MS and run.stop.get("link_repair"):  # B4 2.7a: the last tap of the repair
+        return check("bad", f"stopped by {release['source']}, but the Bluetooth link had broken: all keys up only after "
+                            f"{release['ms']:.0f} ms, when Helix had connected again and lifted them")
     if release["ms"] > RELEASE_LIMIT_MS:
         return check("bad", f"TOO SLOW: stopped by {release['source']}, all keys up only after {release['ms']:.0f} ms")
     return check("ok", f"stopped by {release['source']}: all keys up after {release['ms']:.0f} ms")

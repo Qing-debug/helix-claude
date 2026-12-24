@@ -4,8 +4,8 @@
 `run()` loads the route, starts the capture when it was given one, checks the first frame and the character, connects
 the link, builds the walker and the stop control (F12, Ctrl+C, the `--minutes` timer), writes the run files, counts
 down, records the minimap, then runs the walker. One `finally` does the cleanup in the plan's order (timer,
-release_all, recorder, watcher, stop.json, step log, leg log, link.close, stop control close); a failing step prints
-`cleanup failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
+release_all, the repair after a lost link, recorder, watcher, stop.json, step log, leg log, link.close, stop control
+close); a failing step prints `cleanup failed: <step>: ...` and never changes the exit code. Exit codes are walk.py's.
 
 What a run says about its map (OUTLINE spec 3 and 5), as ordinary lines, never beside "Running." (H160): before the
 countdown, how many points were added to an outlined map and which places without an answer it takes as gaps
@@ -164,7 +164,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -185,7 +185,8 @@ from src.controller.path_graph import PathGraph
 from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
 from src.input.input_layer import InputError, InputLayer, Link
 from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink, SendReport
-from src.input.protocol import MoveKeys, Step
+from src.input.link_repair import LinkRepair, lift_after_link_loss
+from src.input.protocol import Key, MoveKeys, Step, key_name
 from src.input.timing import TimingModel
 from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -256,6 +257,12 @@ MISSED_WARNING = "The Bluetooth link missed an answer from the board."
 _LINK_SENTENCES = {REFUSED: "the board refused a key press", MISSED: "the link missed an answer from the board"}
 _LINK_OTHER = "the link reported a problem"
 _LINK_WARNINGS = {REFUSED: REFUSED_WARNING, MISSED: MISSED_WARNING}
+_KEY_WORDS = {Key.LEFT: "left arrow", Key.RIGHT: "right arrow", Key.UP: "up arrow", Key.DOWN: "down arrow",
+              Key.ALT: "left Alt", Key.CTRL: "left Ctrl", Key.SHIFT: "left Shift"}  # of the PC's keyboard, for Hong
+
+
+def _key_words(keys: Sequence[Key]) -> str:
+    return ", ".join(_KEY_WORDS.get(key) or key_name(key) for key in keys)
 
 
 def size_change_error(was: tuple[int, int], now: tuple[int, int]) -> str:
@@ -281,7 +288,7 @@ def _capture_gave_up(shared: "FrameHolder") -> bool:
 class RunLink(Link, Protocol):
     """What `run()` needs of a link: `InputLayer`'s two methods (`Link`) plus connect and close (`BleLink`)."""
 
-    def connect(self) -> Result[object, str]: ...
+    def connect(self, timeout_s: float = 30.0) -> Result[object, str]: ...
 
     def close(self) -> None: ...
 
@@ -341,8 +348,11 @@ class RunParts:
     log: Callable[[str, bool], None]                            # the session's log: (text, error)
     # the stop asked for, `(perf_counter_ns, source)`, as it is when called; any thread
     trigger: Callable[[], tuple[int | None, str | None]] = lambda: (None, None)
-    # the first release after that stop that the board confirmed; None before it, and without `gate_sends`
+    # the board's answer from which on all keys were up after that stop: the first release it confirmed, or the last tap of
+    # the repair after a lost link; None before it, and without `gate_sends`
     released: Callable[[], SendReport | None] = lambda: None
+    # which keys a person has to press once, because the link broke and the repair could not lift them; "" for none
+    keys_left: Callable[[], str] = lambda: ""
 
 
 @dataclass(frozen=True)
@@ -466,6 +476,10 @@ class _NoFarm:
 
     def ended(self, code: int, reason: str | None, trigger_source: str | None) -> None:
         pass
+
+
+def _with(detail: str, more: str) -> str:
+    return f"{detail} {more}" if detail else more
 
 
 class _FirstRelease:
@@ -844,6 +858,7 @@ class RunSession:
         self._control: runtime.StopControl | None = None   # the "started" bit: the stop control once start() succeeded
         self._stop_asked = False                           # the stop control's on_stop has run
         self._walking: RouteWalker | None = None           # the walker, once the walk begins
+        self._repair: LinkRepair | None = None  # what the clean-up did about keys that a lost link left down
         # stop.json's reason and trigger source, once the cleanup's stop.json step ran (even if its write failed)
         self._stopped: tuple[str, str | None] | None = None
         # The screen capture as the walker's position source last saw it (`_on_capture`, H156): `(capture_down,
@@ -940,7 +955,9 @@ class RunSession:
         (`RouteWalker.stop_now` and `_guard_loop` in walker.py), and a run cancelled before the walk, or left by an
         exception before `walker.run()`, never calls it. With extras, `extras.on_stop()` runs first, before it takes the
         lock (a synchronous fake already holds it: RLock), every time; a raise there is one error line and the walker is
-        still stopped (the stop control calls this once, with no `try` around it, runtime.py `StopControl._work`)."""
+        still stopped (the stop control calls this once, with no `try` around it, runtime.py `StopControl._work`).
+        Once the repair after a lost link has begun, the walk is over and `stop_now` would only send a `release_all` that
+        cuts the repair's tap: the next keys would stay down (B4 2.7a)."""
         extras = self._extras
         if extras is not None:
             try:
@@ -950,7 +967,7 @@ class RunSession:
         with self._stop_lock:
             self._stop_asked = True
             walker = self._walking
-        if walker is not None:
+        if walker is not None and self._repair is None:
             walker.stop_now()
 
     def _stop_asked_now(self) -> bool:
@@ -1009,6 +1026,50 @@ class RunSession:
             self._capture_down_ns = now
             self._log(f"screen capture: it stopped working ({down}); Helix is starting it again, and no key is sent "
                       "until a new picture comes", True)
+
+    def _lift_after_link_loss(self, link: RunLink, layer: InputLayer) -> None:
+        """The cleanup step right after release_all: the one key a run sends after its end (B4 2.7a). It does nothing
+        unless the link was lost while keys may have been down; `lift_after_link_loss` has the limits. What ended the run
+        makes no difference, a person's touch included: a stop means "hands off the keys", and a key that Windows holds is
+        the bot's hand still on it. A stop that a person asks for from here on (F12 or Stop again, `runtime.AT_THE_PC`)
+        ends the repair: who presses it is at the PC and is told which keys to press. Another player does not."""
+        keys = layer.left_down()
+        if not keys:
+            return
+        asked = self._stops_asked()
+        self._log(f"The Bluetooth link to the board broke while keys may have been down ({_key_words(keys)}), and Windows "
+                  "keeps such a key down. Helix connects once more and taps each of them once.", True)
+        self._repair = LinkRepair((), keys, "the repair broke off", None)  # stays if the call below raises
+        try:
+            self._repair = lift_after_link_loss(link, layer, stopped=lambda: self._stops_asked() != asked,
+                                                sleep=self._sleep)
+        finally:
+            left = self._keys_left()
+            self._log(left or f"The keys are up again: {_key_words(keys)}.", bool(left))
+            if left and self._report is not None:
+                self._report = replace(self._report, detail=_with(self._report.detail, left))
+
+    def _stops_asked(self) -> int:
+        control = self._control
+        return 0 if control is None else control.asked
+
+    def _keys_left(self) -> str:
+        """What a person has to do about keys that the repair could not lift; empty when there are none."""
+        repair = self._repair
+        if repair is None or not repair.left:
+            return ""
+        return (f"These keys may still be down for Windows: {_key_words(repair.left)} ({repair.why}). Press and release "
+                "each of them once on this PC's own keyboard.")
+
+    def _keys_up(self, kept: _FirstRelease | None) -> SendReport | None:
+        """`RunParts.released`: the board's answer from which on all keys were up after the stop. After a repair that is
+        the last tap, never a release: one after a reconnect lifts nothing (B4 2.7a). None while a key may be down."""
+        if kept is None:
+            return None
+        repair = self._repair
+        if repair is None:
+            return kept.first()
+        return None if repair.left else repair.report
 
     def _stop_stamp(self, stop: runtime.StopControl | None) -> tuple[int | None, str | None]:
         """stop.json's `trigger_ns` and `trigger_source`: the cancel flag's if it was set (spec 5.6), else the stop
@@ -1195,7 +1256,7 @@ class RunSession:
                                        wait_frame=wait_frame, walker=walker, layer=layer, positions=positions,
                                        clock=clock, shared=shared, log=self._log,
                                        trigger=lambda: self._stop_stamp(self._control),
-                                       released=(lambda: None) if kept is None else kept.first))
+                                       released=lambda: self._keys_up(kept), keys_left=self._keys_left))
             stop = self._make_stop(self._on_stop, log=self._error_line)
             sink.arm(stop.trigger, walker.stop_now)
             if self._flagged():
@@ -1401,6 +1462,8 @@ class RunSession:
                 steps.append(("timer", cancel_timer))
             if connected and layer is not None:
                 steps.append(("release_all", layer.release_all))
+                if link is not None:
+                    steps.append(("link repair", functools.partial(self._lift_after_link_loss, link, layer)))
             steps += self._extras_steps("after_keys")  # C20a step 10; none without extras
             if rec_thread is not None and rec_stop is not None:
                 def stop_recorder(th: threading.Thread = rec_thread, ev: threading.Event = rec_stop) -> None:
@@ -1415,6 +1478,12 @@ class RunSession:
                     self._stopped = (payload["reason"], source)  # first: `ended` keeps them if the write fails
                     out.mkdir(parents=True, exist_ok=True)  # a cancel can come before the leg log made the folder
                     extra = {} if self._extras is None else self._extras.stop_keys()  # C20a step 10
+                    if (repair := self._repair) is not None:
+                        extra = {**extra, "link_repair": {"tapped": [key_name(key) for key in repair.tapped],
+                                                          "left": [key_name(key) for key in repair.left],
+                                                          "why": repair.why}}
+                    if left := self._keys_left():
+                        payload = {**payload, "detail": _with(payload.get("detail", ""), left)}
                     _write_json(out / _STOP, {**payload, **extra, "trigger_ns": trigger_ns, "trigger_source": source})
                     self._log(f"stopped: {payload['reason']}" + (f" ({source})" if source is not None else ""), False)
                     if payload.get("detail"):
