@@ -85,6 +85,7 @@ READY_S = 3.0
 HOLD_MS = 3000.0
 RELEASE_MAX_S = 0.2  # from the touch to the key up (H169)
 LATE_S = 0.5  # after a hold: until the last events are in
+LAST_WORD_S = 5.0  # so long the last sentence stays in the window
 
 BOARD_KEYS = ("Alt_L", "Tab", "Right", "Left", "Down", "Up")  # the six that may go out here (B6b 2.2)
 
@@ -171,6 +172,13 @@ class Desk:
         """Runs `test` on its thread until it has ended, and raises what it raised."""
         raised: list[BaseException] = []
 
+        def broken(kind: type[BaseException], error: BaseException, trace: object) -> None:
+            raised.append(error)
+            self._root.quit()
+
+        # Tk's own only prints the error and goes on: a Ctrl+C that lands in `turn` would then end `turn` and not the test
+        self._root.report_callback_exception = broken
+
         def body() -> None:
             try:
                 test()
@@ -191,7 +199,7 @@ class Desk:
         try:
             self._root.after(0, turn)
             self._root.mainloop()
-        finally:  # Ctrl+C comes out of the mainloop while the test still runs: it lets go of the keys before we leave
+        finally:  # after Ctrl+C the test still runs: it lets go of the keys before we leave
             self.stopping.set()
             thread.join()
             self._root.destroy()
@@ -585,8 +593,8 @@ def _one_pass(tools: _Tools) -> Pass:
     one = Pass(random.choice([name for name in WINDOWS if name != MINIMISED]))
     touches, events = len(tools.heard.touches), tools.human.board_events()
     _one_of_ours_in_front(tools)  # only then does Windows let us choose which of them is
-    desk.minimise(MINIMISED)
     desk.to_front(one.start)
+    desk.minimise(MINIMISED)  # only now: minimised in front, it would hand the front to another program
     if not tools.until(lambda: desk.front() == one.start, SLOW_S):
         raise _End(f"the window '{one.start}' did not come to the front", EXIT_NOT_IN_FRONT)
     tools.played("the held arrow", layer.walk(Key.RIGHT, REPEAT_MS))
@@ -656,10 +664,10 @@ def _person(tools: _Tools, facts: dict[str, object]) -> None:
     except BaseException:
         with suppress(_End):
             desk.show(PERSON_WINDOW, FAILED)
-            tools.parts.sleep(5.0)
+            tools.parts.sleep(LAST_WORD_S)
         raise
     desk.show(PERSON_WINDOW, FINISHED)
-    tools.pause(5.0)
+    tools.pause(LAST_WORD_S)
 
 
 def _one_hold(tools: _Tools, words: str, devices: tuple[str, ...]) -> tuple[str, float] | None:
