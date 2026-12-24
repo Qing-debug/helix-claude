@@ -16,6 +16,7 @@ import window_pictures as wp
 import src.screen.windows as windows
 from src.farm.safety import SafetyMonitor, WatchRules, unsure
 from src.route.runtime import SharedFrame
+from src.screen.known_windows import load_windows
 from src.screen.layout import DEFAULT_LAYOUT, load_layout
 from src.screen.record import PictureWriter
 from src.screen.types import ScreenFrame
@@ -218,6 +219,37 @@ def test_play_lists_each_overlay_with_its_life(tmp_path, capsys):
     assert "20 pictures, title bar active: True 20, False 0, None 0" in out
     [life] = [line for line in out.splitlines() if "first seen" in line]
     assert life.split()[2:4] == ["1.6", "listed"] and "listed      1.8 to      2.8" in life and "unknown" in life
+
+
+def test_learn_command_adds_an_entry_and_needs_the_lie_detector_pictures(tmp_path, monkeypatch, capsys):
+    """Three pictures of one window over another world each time."""
+    game, window = hud.picture("wb-00000"), wp.noise(304, 208, 7)
+    writer = PictureWriter(tmp_path / "pictures", print)
+    writer.open()
+    for n in range(3):
+        behind = wp.paste(game, wp.noise(400, 300, 20 + n), (480, 240))
+        watch = HudWatch(None, LAYOUT, on_state=lambda _: None, beat=lambda: None, on_error=print,
+                         windows=windows.NoWindows())
+        watch.step(frame(wp.paste(behind, window, (528, 288)), n))
+        cut = watch.cut()
+        assert cut is not None
+        writer.add(cut)
+    writer.close()
+    monkeypatch.setattr(windows, "DEFAULT_WINDOWS", tmp_path / "windows.json")
+    (tmp_path / "windows.json").write_text('{"windows": []}', encoding="utf-8")
+    pictures = [str(tmp_path / f"{kind}.png") for kind in ("test", "warning")]
+    monkeypatch.setattr(windows, "LIE_DETECTOR_PICTURES", pictures)
+    line = ["learn", str(tmp_path), "--at", "0", "0.2", "0.4", "--box", "512", "272", "848", "512", "--name", "new"]
+
+    assert windows.main(line) == 2
+    assert "Lie Detector" in capsys.readouterr().err
+    for path, kind in zip(pictures, ("test", "warning"), strict=True):
+        cv2.imwrite(path, wp.made_lie_detector(kind))
+    assert windows.main(line) == 0
+    [entry] = load_windows(tmp_path / "windows.json").unwrap().entries
+    assert entry.name == "new" and entry.mask[16:-16, 16:-16].mean() > 0.9 and entry.mask[:16].mean() < 0.3
+    assert windows.main([*line[:3], "0", "0.02", "0.4", *line[6:]]) == 2                  # two times, one picture
+    assert "2 pictures" in capsys.readouterr().err
 
 
 def test_play_of_a_folder_without_pictures_says_so(tmp_path, capsys):

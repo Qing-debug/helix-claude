@@ -1,0 +1,40 @@
+{
+ "windows": [
+  {
+   "name": "multikill",
+   "kind": "known",
+   "size": [
+    336,
+    144
+   ],
+   "look": "window_multikill.png",
+   "mask": "window_multikill_mask.png",
+   "seen_at": [
+    528,
+    32,
+    864,
+    176
+   ],
+   "recording": "20261224-090845-pig-hong-plays",
+   "added": "2026-12-24"
+  },
+  {
+   "name": "multikill_red",
+   "kind": "known",
+   "size": [
+    336,
+    144
+   ],
+   "look": "window_multikill_red.png",
+   "mask": "window_multikill_red_mask.png",
+   "seen_at": [
+    528,
+    32,
+    864,
+    176
+   ],
+   "recording": "20261224-090845-pig-hong-plays",
+   "added": "2026-12-24"
+  }
+ ]
+}
