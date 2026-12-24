@@ -35,10 +35,14 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from returns.pipeline import is_successful
 from returns.result import Result
 
+from src.farm.session import FarmSettings, FarmStatus, make_farm_session
+from src.farm.plan import farm_path_for
+from src.gui.farm_panel import FarmNumbers, minutes_text, read_summary
 from src.gui.live_minimap import LiveMinimap
 from src.gui.messages import MessageList
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
-from src.gui.run_texts import COUNT_PARTY_TEXT, DETAILS_STEP, UNEXPECTED_END_TEXT, endedText
+from src.gui.run_texts import (COUNT_PARTY_TEXT, DETAILS_STEP, FARM_CLICK_TEXT, UNEXPECTED_END_TEXT, endedText,
+                               farmText)
 from src.gui.setup_rows import SetupRows, validate_settings
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
@@ -64,12 +68,12 @@ def statusText(text: str) -> str:
     return f"{lines[0]} ({DETAILS_STEP[0].lower()}{DETAILS_STEP[1:]} to see all {len(lines)} lines)"
 
 
-def countdownText(first: int, left: int) -> str:
+def countdownText(first: int, left: int, click: str = "Click the game now.") -> str:
     """The countdown status line when `left` steps remain of `first` (spec 5.2, choice 4): only the last five counts
     so far are shown, so a countdown of up to 60 still fits the line."""
     counts = [str(n) for n in range(first, left - 1, -1)][-5:]
     ending = ". F12 stops." if left == 1 else " ... F12 stops."
-    return "Click the game now. Starting in " + " ... ".join(counts) + ending
+    return f"{click} Starting in " + " ... ".join(counts) + ending
 
 
 # spec 5.11 and plan choice 13: the saved-run list
@@ -116,7 +120,13 @@ def _runLabel(folder: Path) -> str:
         laps = str((folder / LAPS_FILE).read_bytes().count(b"\n"))  # whole lines: one per lap done
     except OSError:
         pass
-    return f"{start}  {map_stem}  {laps} {'lap' if laps == '1' else 'laps'}"
+    summary = read_summary(folder)  # of a farm run; what it does not have is left out
+    farm = ["farm"] if summary else []
+    if "minutes" in summary:
+        farm.append(minutes_text(summary["minutes"]))
+    if "exp_gained" in summary:
+        farm.append(f"{summary['exp_gained']:+,.0f} EXP")
+    return f"{start}  {map_stem}  {laps} {'lap' if laps == '1' else 'laps'}{' · ' if farm else ''}{', '.join(farm)}"
 
 
 def _localStart(value: object) -> str:
@@ -182,6 +192,9 @@ NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 # exit 3 with `runtime.CAPTURE_GAVE_UP_TEXT`)
 CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
+_GAME_PICTURES_GB_PER_HOUR = 4.6  # a farm run's pictures of the whole game, 5 a second (DES-B1a 2.8)
+FARM_RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR + _GAME_PICTURES_GB_PER_HOUR:.1f} GB per hour)"
+FARM_BUILD_FAULT_TEXT = f"Could not start: Helix has a fault. {DETAILS_STEP} to see the details."
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
 RUNNING_TEXT = "Running. F12 or Stop ends the run. Clicking this app also stops it."
@@ -206,13 +219,14 @@ CLOSE_WAIT_S = 10  # a press on the close button this long after the first asks 
 # only what the run made since, not the whole app (about 1.5 ms instead of about 23 ms; ruling orch 108).
 GC_EVERY_POLLS = 10  # about once a second at POLL_MS
 _REPO = Path(__file__).resolve().parents[2]  # the repo root the run model checks the map and the code against
-RouteState = Literal["not_ready", "ready", "connecting", "countdown", "running", "stopping", "ended"]
-_LIVE_STATES: tuple[RouteState, ...] = ("connecting", "countdown", "running", "stopping")  # Start pressed, cleanup not done
+RouteState = Literal["not_ready", "ready", "connecting", "countdown", "starting", "running", "stopping", "ended"]
+_LIVE_STATES: tuple[RouteState, ...] = ("connecting", "countdown", "starting", "running", "stopping")  # Start pressed, cleanup not done
 _IDLE_STATES: tuple[RouteState, ...] = ("not_ready", "ready", "ended")  # the readiness line is kept up to date here
-_STOPPABLE_STATES: tuple[RouteState, ...] = ("connecting", "countdown", "running")
+_STOPPABLE_STATES: tuple[RouteState, ...] = ("connecting", "countdown", "starting", "running")
 
 RunLog = Callable[[str, bool], None]  # one line a run prints and its error flag (H71; RDO110-D3 A)
 SessionFactory = Callable[[RunSettings, FrameHolder, Callable[[RunEvent], None], Callable[[], bool], RunLog], RunSession]
+FarmFactory = Callable[..., Result[RunSession, str]]  # `make_farm_session`
 
 
 def defaultSession(settings: RunSettings, shared: FrameHolder, on_event: Callable[[RunEvent], None],
@@ -259,6 +273,7 @@ class RouteTab:
     size_thread: threading.Thread | None
 
     def __init__(self, parent: tk.Misc, gui: "MapleGUI", *, make_session: SessionFactory = defaultSession,
+                 make_farm: FarmFactory = make_farm_session,
                  run_root: Path = session.RUN_ROOT, disk_free: Callable[[Path], int] = session.free_bytes,
                  new_out: Callable[[], Path] = session.new_out,
                  make_thread: Callable[..., threading.Thread] = threading.Thread,
@@ -273,6 +288,7 @@ class RouteTab:
         self._gui = gui
         self.rows = gui.rows
         self._make_session = make_session
+        self._make_farm = make_farm
         self._run_root = run_root
         self._disk_free = disk_free
         self._new_out = new_out
@@ -294,6 +310,9 @@ class RouteTab:
         self._out: Path | None = None  # the run folder of the run in progress or last ended
         self._ended_seen = False  # this run's `ended` event has been drained (the watchdog's test)
         self._ran = False  # this run's `running` event has been drained: an end is no failed start (`endedText`)
+        self._farm = False  # the run in progress or last ended is a farm run
+        self._auto = False  # ... that brings the game to the front itself, so the board sends Alt+Tab before `running`
+        self._farm_status: FarmStatus | None = None  # this run's newest numbers, None before the first and after the end
         self._first_error = ""  # this run's first "error: ..." line, "" for none (`endedText`)
         self._countdown_first: int | None = None  # this run's first countdown count (plan choice 4)
         self._players_text = ""  # this run's last `players` text; "" when nobody is there (Feature D Task 7)
@@ -339,7 +358,7 @@ class RouteTab:
         self.stop_button.pack(side=tk.LEFT, padx=8)
         self.count_party_check = tk.Checkbutton(control, text=COUNT_PARTY_TEXT, variable=self.rows.count_party_var)
         self.count_party_check.pack(side=tk.LEFT)
-        self.recording_label = tk.Label(control, text=RECORDING_TEXT)
+        self.recording_label = tk.Label(control, text=FARM_RECORDING_TEXT)
         self.recording_label.pack(side=tk.RIGHT)
 
         status = tk.Frame(top)
@@ -349,6 +368,7 @@ class RouteTab:
         tk.Label(status, text="Status:").pack(side=tk.LEFT, anchor="n")
         tk.Label(status, textvariable=self.status_var, anchor="w", justify=tk.LEFT, wraplength=1000
                  ).pack(side=tk.LEFT, fill=tk.X, padx=4)
+        self.numbers = FarmNumbers(top)  # packed under the status line with a farm run's first numbers
 
         bottom = tk.Frame(parent)
         bottom.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
@@ -423,9 +443,12 @@ class RouteTab:
         """Set Start from the field checks and checks 1-3; write the status line only when what it is computed from
         or its text changed since the last write, so a Start refusal (checks 4-7) or an Ended text stays until a
         field, the map, the class or the minimap state changes."""
-        self.rows.refresh_map()
+        self.rows.refresh()
+        recording = FARM_RECORDING_TEXT if self.rows.choice().kind == "farm" else RECORDING_TEXT
+        if recording != self.recording_label.cget("text"):
+            self.recording_label.configure(text=recording)
         problem = self._firstMissing()
-        text = problem or READY_TEXT
+        text = problem or self._readyText()
         self.start_button.configure(state="disabled" if problem else "normal")
         written = (self._readinessInputs(), text)
         if written != self._written:
@@ -433,11 +456,16 @@ class RouteTab:
             self._setStatus(text)
             self.state = "not_ready" if problem else "ready"
 
+    def _readyText(self) -> str:
+        choice = self.rows.choice()
+        return farmText("ready", choice.auto_focus) if choice.kind == "farm" else READY_TEXT
+
     def _readinessInputs(self) -> tuple:
         """What the readiness line is computed from: `_refreshReadiness` and `startRun` both record it in `_written`, so
         the two cannot drift. Not the party box: Start does not depend on it, so ticking it must not wipe an end."""
         c = self.rows.choice()
-        return c.laps, c.minutes, c.countdown, c.map_csv, c.class_key, self._gui.minimap_seen
+        return (c.kind, c.laps, c.minutes, c.countdown, c.map_csv, c.class_key, c.profile,
+                self.rows.farm_points_var.get(), self._gui.minimap_seen)
 
     def _setStatus(self, text: str) -> None:
         """The one way to the status line: its own text, which `_showStatus` shows."""
@@ -446,11 +474,11 @@ class RouteTab:
 
     def _showStatus(self) -> None:
         """The status line's text, and while no run is live and no close waits the capture's search line (H161, H196):
-        in place of `READY_TEXT`, also where that stands behind a message (`showMessage`), and behind any other text, so an
+        in place of the ready text, also where that stands behind a message (`showMessage`), and behind any other text, so an
         end, a refusal or what is missing stays."""
         text = self._status
         if self._search and not self.isRunLive() and self._closing is None:
-            text = f"{text.removesuffix(READY_TEXT).rstrip()} {self._search}".lstrip()
+            text = f"{text.removesuffix(self._readyText()).rstrip()} {self._search}".lstrip()
         if text != self.status_var.get():
             self.status_var.set(text)
 
@@ -496,6 +524,8 @@ class RouteTab:
             self._drainMinimapLines()
             self._dropSearchLine()
             self._drainQueue()
+            if self._farm_status is not None:  # the newest of this step, or an older one that may turn grey
+                self.numbers.show(self._farm_status, running=self.state == "running")
             self._drainSizes()
             worker = self.worker
             if worker is not None and not worker.is_alive():
@@ -631,9 +661,9 @@ class RouteTab:
             self._showEvent(event)
 
     def _runningLine(self) -> str:
-        """The status line while Running, built in one place so that no event wipes another's text: `RUNNING_TEXT`, then
+        """The status line while Running, built in one place so that no event wipes another's text: the kind's own, then
         the players text when someone is there, then each of the run's warnings, joined by single spaces."""
-        parts = [RUNNING_TEXT, *([self._players_text] if self._players_text else []), *self._warnings]
+        parts = [farmText("running", self._auto) if self._farm else RUNNING_TEXT, *([self._players_text] if self._players_text else []), *self._warnings]
         return " ".join(parts)
 
     def _showEvent(self, event: RunEvent) -> None:
@@ -645,9 +675,23 @@ class RouteTab:
         to the message list too (DES-B7 2.2).
         While Stopping its text stays until the end: an earlier `status` or `countdown` read late changes nothing,
         and a `running` still reaches `_onRunning` (the walk did start). While the window waits to close no event
-        writes the status line (`_say`)."""
+        writes the status line (`_say`).
+
+        A farm run (DES-B7 2.4, 2.6): its `status` and `countdown` tell only the state, the words are the app's own
+        ("hands off", `farmText`); its numbers (`farm`) are kept, the drain shows the newest; a `rune` text goes to the
+        messages. A `running` that finds the keyboard in the app ends an auto-focus run at once: the rise came before it
+        and did not count (`rereadFocus`), and no second one comes."""
+        if event.kind == "farm":
+            if isinstance(event.data, FarmStatus):
+                self._farm_status = event.data
+            return
+        if event.kind == "rune":
+            self._toConsole(event.text, False)
+            return
         if event.kind == "running":
             self._ran = True
+            if self._auto and self.app_has_keyboard.is_set() and self.session is not None:
+                self.session.stop("app_focus")
         if event.kind == "warning":
             self._warnings.append(event.text)
             self._say(self._runningLine() if self.state == "running" else f"{self._status} {event.text}")
@@ -661,9 +705,9 @@ class RouteTab:
             self._ended_seen = True
             self.state = "ended"
             self._onEnded(event.code, event.text)
-            # `looks` waits for the needs-a-look panel, `auto` for the farm's start (DES-B7 A4, A3)
+            # `looks` waits for the needs-a-look panel (DES-B7 A4)
             said = endedText(event.code, event.text, self._out, self._first_error, looks=False, ran=self._ran,
-                             auto=False)
+                             auto=self._auto)
             self._say(said)
             if said:  # "" while the window closes
                 self._toConsole(said, event.code != 0)
@@ -671,14 +715,15 @@ class RouteTab:
             if event.kind == "running":
                 self._onRunning()
         elif event.kind == "status":
-            self.state = "connecting"
-            self._say(event.text)
+            starting = self._farm and event.text.startswith("Starting")
+            self.state = "starting" if starting else "connecting"
+            self._say(farmText(self.state, self._auto) if self._farm else event.text)
         elif event.kind == "countdown":
             left = event.seconds_left if event.seconds_left is not None else 0
             first = self._countdown_first if self._countdown_first is not None else left
             self._countdown_first = first
             self.state = "countdown"
-            self._say(countdownText(first, left))
+            self._say(countdownText(first, left, FARM_CLICK_TEXT) if self._farm else countdownText(first, left))
         elif event.kind == "running":
             self.state = "running"
             self._say(self._runningLine())
@@ -724,6 +769,9 @@ class RouteTab:
         minimap" shows. A run that ended before `running` has no run view, so the idle minimap Start showed stays, with
         no button (H78: Hong's answer A to RDO110-D1). While the window waits to close nothing changes: the close takes
         the view down (RT-8a fix round)."""
+        if self._farm_status is not None:
+            self.numbers.ended(self._farm_status, self._out)
+            self._farm_status = None  # the row stays as it is now until the next Start
         live, view = self.live, self.view
         if self._closing is not None or live is None or view is None:
             return
@@ -868,7 +916,10 @@ class RouteTab:
 
         A walk that sends keys is refused first of all while Helix is not running as administrator (RT-FIX-1, H82): its
         F12 stop would not hear F12 with MapleStory in front. The refusal is told like every other and changes nothing
-        else (`sends_keys=False`, the sim tool, skips it)."""
+        else (`sends_keys=False`, the sim tool, skips it).
+
+        A farm run (DES-B7 2.4) takes the same road; only its session is built by `make_farm_session`, always as a run
+        that a person watches (`unattended=False`: a click is a person). A refusal of it is told, and no worker starts."""
         if self.worker is not None or self._closing is not None:
             return
         if self._sends_keys and not self._elevated():
@@ -877,6 +928,7 @@ class RouteTab:
         if self._captureGaveUp():  # CAPRST241-D7: nothing in this window can start the capture again
             self._gui.tell(CAPTURE_GAVE_UP_START_TEXT, error=True)
             return
+        self.rows.recheck_files()
         refusal = self._firstMissing()
         if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
             refusal = MINIMAP_LOST_TEXT
@@ -897,12 +949,25 @@ class RouteTab:
         assert settings is not None and choice.map_csv is not None and choice.class_key is not None  # `_firstMissing`
         assert shared is not None  # the app has a holder
         laps, minutes, countdown = settings
-        run = self._make_session(
-            RunSettings(map_csv=choice.map_csv, character=choice.class_key, laps=laps, minutes=minutes,
-                        countdown_s=countdown, seed=None, out=out, count_party=choice.count_party),
-            shared, self._events.put, self._mayWalk, self._postLine)
+        if choice.kind == "farm":
+            assert choice.profile is not None  # `_firstMissing`
+            run = self._farmSession(FarmSettings(
+                profile=choice.profile, map_csv=choice.map_csv, farm_file=farm_path_for(choice.map_csv, choice.class_key),
+                out=out, laps=laps, minutes=minutes, countdown_s=0.0 if choice.auto_focus else countdown, seed=None,
+                unattended=False, looked_at=None, count_party=choice.count_party,
+                focus=None if choice.auto_focus else "manual"), shared)
+            if run is None:
+                return
+        else:
+            run = self._make_session(
+                RunSettings(map_csv=choice.map_csv, character=choice.class_key, laps=laps, minutes=minutes,
+                            countdown_s=countdown, seed=None, out=out, count_party=choice.count_party),
+                shared, self._events.put, self._mayWalk, self._postLine)
         self.session = run
-        self._written = (self._readinessInputs(), READY_TEXT)  # the inputs this Start used
+        self._farm, self._auto = choice.kind == "farm", choice.auto_focus
+        self._farm_status = None
+        self.numbers.hide()
+        self._written = (self._readinessInputs(), self._readyText())  # the inputs this Start used
         self._out = out
         self._ended_seen = False
         self._ran = False
@@ -916,7 +981,7 @@ class RouteTab:
         self._lockControls(True)
         self._showMinimap()  # before the collection below, so the dropped view is collected on this thread
         self.state = "connecting"
-        self._setStatus(CONNECTING_TEXT)
+        self._setStatus(farmText("connecting", self._auto) if self._farm else CONNECTING_TEXT)
         try:
             worker = self._make_thread(target=self._work, args=(run,), name="route-run", daemon=True)
             gc.collect()
@@ -930,6 +995,20 @@ class RouteTab:
             self._lockControls(False)
             raise
         self.worker = worker
+
+    def _farmSession(self, settings: FarmSettings, shared: FrameHolder) -> RunSession | None:
+        """The farm run, or None after telling why there is none."""
+        try:
+            made = self._make_farm(settings, shared, capture_running=True, on_event=self._events.put, log=self._postLine,
+                                   may_walk=self._mayWalk, sigint=False)
+        except Exception:
+            self._toConsole(traceback.format_exc(), True)
+            self._gui.tell(FARM_BUILD_FAULT_TEXT, error=True)
+            return None
+        if not is_successful(made):
+            self._gui.tell(f"Could not start: {made.failure()}", error=True)
+            return None
+        return made.unwrap()
 
     def _work(self, run: RunSession) -> None:
         """The worker thread's body (spec 5.7): the walk and nothing that touches Tk; its events reach the tab through
@@ -986,7 +1065,14 @@ class RouteTab:
         the events queued so far (`_drainQueue`) and tests the state again (RT-9-R m1): a drain step that blocked the
         Tk thread for the whole countdown schedules the next step only once it returns, so the click's idle re-read
         runs first, while the worker's `countdown` and `running` still wait on the queue; the state is tested again
-        even if showing them raises."""
+        even if showing them raises.
+
+        A farm run is `starting` between the countdown and `running`: a rise then stops it like one in the countdown.
+        But where the board brings the game to the front with Alt+Tab (`_auto`), Helix itself may get the keyboard for a
+        moment on the way, so there a rise counts only while `running`; before that it only sets the flag, a real click
+        is caught by the watch for a person, and `running` looks at the flag once more (`_showEvent`; DES-B7 2.4).
+
+        A rise while nothing runs reads the profiles and the farm points again: he comes back to the window."""
         try:
             has_keyboard = self._gui.gui.focus_get() is not None
         except KeyError:
@@ -997,13 +1083,15 @@ class RouteTab:
         else:
             self.app_has_keyboard.clear()
         run = self.session
+        if rose and self.worker is None and self._closing is None:
+            self.rows.recheck_files()
         if not rose or run is None or self.worker is None:
             return
         try:
-            if self.state == "connecting":
+            if self.state in ("connecting", "starting"):
                 self._drainQueue()
         finally:
-            if self.state in ("countdown", "running"):
+            if self.state in (("running",) if self._auto else ("countdown", "starting", "running")):
                 run.stop("app_focus")
 
     # -- saved runs (spec 5.11, RT-10) ----------------------------------------------------------------------------------

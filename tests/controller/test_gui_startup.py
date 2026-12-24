@@ -6,12 +6,14 @@ they are skipped where Tk cannot open a display. `after` callbacks never run; th
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import src.gui.gui as gui_module
+import src.gui.setup_rows as setup_rows
 from src.controller.controller import Controller
 
 FRAME_H, FRAME_W = 20, 30
@@ -59,6 +61,7 @@ def make_gui(monkeypatch):
         raise AssertionError(f"the main window slept {seconds} s")
 
     monkeypatch.setattr(time, "sleep", no_sleep)
+    monkeypatch.setattr(setup_rows, "PROFILES_DIR", Path("no such folder"))  # not the PC's own profiles
 
     def make(frame=None, route_tab_factory=_FACTORY_DEFAULT):
         shared = _shared(frame)

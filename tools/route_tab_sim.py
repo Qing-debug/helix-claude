@@ -230,6 +230,7 @@ def build_app(holder: FrameHolder, setup: SimSetup, *, run_root: Path, new_out: 
         return Failure(f"the sim app could not load {FIXTURE}: {loaded}")
 
     def make_tab(parent, gui) -> RouteTab:
+        gui.rows.choose_kind("walk")  # the simulator walks the route; it has no farm run yet
         return RouteTab(parent, gui, make_session=sim_factory(setup, app_focus=app_focus), run_root=run_root,
                         new_out=new_out, frame_checks=False, sends_keys=False)
 

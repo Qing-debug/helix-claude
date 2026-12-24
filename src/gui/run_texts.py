@@ -8,7 +8,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from src.route import session
 from src.route.bad_picture import BAD_PICTURE_STOP_S
@@ -147,6 +147,30 @@ _ERROR_BEHIND_RE = re.compile(r" stopped working: .*", re.DOTALL)
 _FARM_PATH_RE = re.compile(r"^.*?\.farm\.json: ")
 _FARM_REPAIR = "\nHow to fix it:"
 _FARM_PROBLEM = "  - "
+# A farm run ends at any touch once Helix checks the game picture (DES-B6b 1.3), so he has read it before that: these
+# texts stand from the ready line on. The pairs are (the game comes to the front by itself, he clicks it himself).
+_ANY_TOUCH = "any touch stops the bot."
+_HANDS_OFF = f"your hands off the mouse and the keyboard: {_ANY_TOUCH}"
+# Told before and during every farm run started here, because a person watches it (H252)
+_WATCH_IT = ("Watch the game until the run ends: Helix may miss a bot test (Lie Detector) that looks different from the ones "
+             "it knows. If you see one, press F12.")
+_FARM_TEXTS = {
+    "ready": (f"Ready. Press Start, then take {_HANDS_OFF} Helix brings the game to the front by itself. {_WATCH_IT}",
+              f"Ready. Press Start, click the game before the countdown ends, then take {_HANDS_OFF} {_WATCH_IT}"),
+    "connecting": ("Connecting to the board. Take your hands off the mouse and the keyboard now: " + _ANY_TOUCH,
+                   "Connecting to the board. After that a countdown starts: click the game then."),
+    "starting": (f"Starting: Helix checks the game picture and brings the game to the front. Keep {_HANDS_OFF}",
+                 f"Starting: Helix checks the game picture. Keep {_HANDS_OFF}"),
+    "running": (f"Running. Keep {_HANDS_OFF} {_WATCH_IT}",) * 2,
+}
+FARM_CLICK_TEXT = f"Click the game now, then take {_HANDS_OFF}"  # in front of the countdown's numbers
+
+
+def farmText(state: Literal["ready", "connecting", "starting", "running"], auto: bool) -> str:
+    """The status line of a farm run in `state`. `auto`: Helix brings the game to the front itself."""
+    return _FARM_TEXTS[state][0 if auto else 1]
+
+
 # Words of a refusal that itself says what Hong can do; the farm points are then not what is wrong. The first two are
 # of `src/farm/start.py`, the last of `src/farm/plan.py`.
 _NAMES_ITS_REPAIR = ("the game shows", "Helix has no picture of the minimap", "in the map editor and save the map")

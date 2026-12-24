@@ -21,9 +21,11 @@ import pytest
 from PIL import Image
 from returns.result import Failure
 
+import src.gui.farm_panel as farm_panel_module
 import src.gui.gui as gui_module
 import src.gui.live_minimap as live_minimap_module
 import src.gui.messages as messages_module
+import src.gui.profiles as profiles_module
 import src.gui.route_tab as route_tab_module
 import src.gui.run_texts as run_texts_module
 import src.gui.setup_rows as setup_rows_module
@@ -182,7 +184,7 @@ def make_rig(make_gui, monkeypatch, tmp_path):
     `make_session` built and `rig.threads` the `FakeThread`s; `rig.free` is what the default `disk_free` reports.
     The "Close anyway?" box is never a real one here (it would block the test): `gui.askCloseAnyway` appends 1 to
     `rig.asks` and answers `rig.close_answer` (No until a test sets it)."""
-    def make(*, frame=True, drain=True, cls=RouteTab, **keywords):
+    def make(*, frame=True, drain=True, cls=RouteTab, kind="walk", **keywords):
         run_root = tmp_path / "route"
         sessions, threads = [], []
 
@@ -218,6 +220,8 @@ def make_rig(make_gui, monkeypatch, tmp_path):
         agent.characterClass = Kanna()
         monkeypatch.setattr(gui, "_findCharacter", lambda: (10, 10))
         gui.watchMinimap()
+        if kind == "walk":  # the farm run is the window's default
+            gui.rows.choose_kind("walk")
         if drain:
             rig.tab.drainEvents()
         return rig
@@ -2058,12 +2062,14 @@ def test_no_window_style_or_focus_call_during_a_run(make_rig, monkeypatch):
     assert called == ["Misc.focus", "Wm.attributes"]
 
 
-@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module, messages_module, run_texts_module, setup_rows_module],
-                         ids=["route_tab", "live_minimap", "messages", "run_texts", "setup_rows"])
+@pytest.mark.parametrize("module", [route_tab_module, live_minimap_module, messages_module, run_texts_module, setup_rows_module,
+                                    farm_panel_module, profiles_module],
+                         ids=["route_tab", "live_minimap", "messages", "run_texts", "setup_rows", "farm_panel", "profiles"])
 def test_route_tab_source_has_no_focus_or_dialog_names(module):
     """Spec 5.12's source scan covers the tab and the idle minimap it hosts, which is drawn during Connecting and the
     countdown (RDO110-R m3)."""
-    allowed = [".Combobox"] if module is setup_rows_module else []  # the character box, grey during a run
+    # the character and the profile box, grey during a run
+    allowed = [".Combobox", ".Combobox"] if module is setup_rows_module else []
     assert [problem.split(": ")[1] for problem in tk_bans.focus_problems(inspect.getsource(module))] == allowed
 
 

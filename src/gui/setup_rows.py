@@ -1,4 +1,5 @@
-"""The rows across the top of the main window (DES-B7 2.1, 2.3): the character, the map, and the limits of a run.
+"""The rows across the top of the main window (DES-B7 2.1, 2.3): the character and the profile, the map and its farm
+points, what to run and its limits.
 
 `SetupRows` keeps the widgets and their variables; the run control (`RouteTab`) reads them only as one frozen `Choice`
 and asks `problem()` what is still missing. The buttons call `MapleGUI`, which loads the map, sets the class and opens
@@ -13,7 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from returns.pipeline import is_successful
+
 from src.classes.table import CLASS_TABLE, class_data_of
+from src.farm.plan import farm_path_for, load_farm_file
+from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
+from src.gui.run_texts import farmSentence
 
 if TYPE_CHECKING:  # gui.py imports this module
     from src.classes.classes import CharacterClass
@@ -27,6 +33,15 @@ NO_KEY_TEXT = "This character cannot walk a route yet."
 NO_MAP_TEXT = "Choose a map first."
 EDITOR_OPEN_TEXT = "Close the map editor before Start."
 NO_MAP_NAME = "(none)"  # the Map row before a map is loaded
+NO_PROFILE_CHOSEN_TEXT = "Choose a profile first."
+# Nobody has proved yet that the board's Alt+Tab brings the game to the front (measurement M2 of DES-B6b). Until then the
+# app runs a profile with focus "auto" as "manual", like `--watched` of src/farm/run.py, and says so beside the profile.
+ALT_TAB_PROVED = False
+CLICK_YOURSELF_TEXT = "Helix does not bring the game to the front yet: click the game in the countdown."
+LAPS_HINT = "(empty = until stopped)"
+MINUTES_HINT = "(empty = no limit)"
+
+RunKind = Literal["farm", "walk"]
 
 _WHOLE_NUMBER = re.compile(r"[0-9]+")  # ASCII digits only: int() would also take "+2", "1_0" and other Unicode digits
 _DECIMAL_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")  # Minutes: ASCII digits and at most one point
@@ -41,6 +56,10 @@ def _whole_number(text: str) -> int | None:
         return int(text)
     except ValueError:
         return None
+
+
+def _number(value: float) -> str:
+    return str(value).removesuffix(".0")
 
 
 def validate_settings(laps: str, minutes: str, countdown: str
@@ -69,13 +88,16 @@ def validate_settings(laps: str, minutes: str, countdown: str
 @dataclass(frozen=True)
 class Choice:
     """What the rows hold, read on the Tk thread. `class_key` is None with no character and with one that has no entry
-    in `CLASS_TABLE`."""
+    in `CLASS_TABLE`. `auto_focus`: a farm run that brings the game to the front itself."""
+    kind: RunKind
     class_key: str | None
+    profile: Path | None
     map_csv: Path | None
     minutes: str
     laps: str
     countdown: str
     count_party: bool
+    auto_focus: bool
 
 
 class SetupRows:
@@ -95,6 +117,17 @@ class SetupRows:
                                              values=[data.name for data in CLASS_TABLE.values()])
         self.character_picker.pack(side=tk.LEFT, padx=4)
         self.character_picker.bind("<<ComboboxSelected>>", gui.onCharacterPicked)
+        tk.Label(row, text="Profile").pack(side=tk.LEFT, padx=(12, 0))
+        self._profiles: list[ProfileEntry] = []
+        self._profile: ProfileEntry | None = None  # the one chosen
+        self._listed_for: str | None = None  # the class the list was read for
+        self.profile_var = tk.StringVar(master=parent)
+        self.profile_picker = ttk.Combobox(row, textvariable=self.profile_var, state="readonly", width=24,
+                                           postcommand=self._read_profiles)
+        self.profile_picker.pack(side=tk.LEFT, padx=4)
+        self.profile_picker.bind("<<ComboboxSelected>>", self._on_profile_picked)
+        self.focus_var = tk.StringVar(master=parent)
+        tk.Label(row, textvariable=self.focus_var).pack(side=tk.LEFT, padx=(8, 0))
 
         row = self._row()
         self.map_var = tk.StringVar(master=parent)
@@ -103,12 +136,25 @@ class SetupRows:
         self.choose_map_button.pack(side=tk.LEFT, padx=(8, 0))
         self.edit_map_button = tk.Button(row, text="Edit map", command=gui.openMapEditor)
         self.edit_map_button.pack(side=tk.LEFT, padx=8)
+        self._farm_for: tuple | None = None  # the map as loaded and the class the farm points were read for
+        self._farm_problem: str | None = None  # why a farm run has no usable farm points
+        self._farm_noted: str | None = None  # the refusal that the messages have already
+        self.farm_points_var = tk.StringVar(master=parent)
+        tk.Label(row, textvariable=self.farm_points_var).pack(side=tk.LEFT, padx=(8, 0))
 
         row = self._row()
+        tk.Label(row, text="What to run:").pack(side=tk.LEFT)
+        self.kind_var = tk.StringVar(master=parent, value="farm")
+        self.farm_button = tk.Radiobutton(row, text="Farm", variable=self.kind_var, value="farm", command=self._on_kind)
+        self.farm_button.pack(side=tk.LEFT)
+        self.walk_button = tk.Radiobutton(row, text="Only walk the route", variable=self.kind_var, value="walk",
+                                          command=self._on_kind)
+        self.walk_button.pack(side=tk.LEFT, padx=(0, 16))
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
-        self.minutes_entry = self._field(row, "Minutes", self.minutes_var, "(empty = no limit)")
-        self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
-        self.laps_entry = self._field(row, "Laps", self.laps_var, "(empty = until stopped)")
+        self.minutes_hint_var = tk.StringVar(master=parent, value=MINUTES_HINT)
+        self.minutes_entry = self._field(row, "Minutes", self.minutes_var, self.minutes_hint_var)
+        self.laps_var = tk.StringVar(master=parent, value="")  # empty: until stopped; a walk starts with 1 (`_on_kind`)
+        self.laps_entry = self._field(row, "Laps", self.laps_var, tk.StringVar(master=parent, value=LAPS_HINT))
         tk.Label(row, text="Countdown").pack(side=tk.LEFT)
         self.countdown_var = tk.StringVar(master=parent, value="5")
         self.countdown_spinbox = tk.Spinbox(row, from_=1, to=60, width=4, textvariable=self.countdown_var)
@@ -117,7 +163,7 @@ class SetupRows:
         # Its box stands in the control row, beside Start. A party member counts as another player unless it is unticked
         # (PD194-D1, H124); like the fields, back to its default at each app start (PD201-NOSAVE: no settings file)
         self.count_party_var = tk.BooleanVar(master=parent, value=True)
-        self.refresh_map()
+        self.refresh()
 
     def _row(self) -> tk.Frame:
         row = tk.Frame(self.frame)
@@ -125,11 +171,11 @@ class SetupRows:
         return row
 
     @staticmethod
-    def _field(row: tk.Frame, name: str, var: tk.StringVar, hint: str) -> tk.Entry:
+    def _field(row: tk.Frame, name: str, var: tk.StringVar, hint: tk.StringVar) -> tk.Entry:
         tk.Label(row, text=name).pack(side=tk.LEFT)
         entry = tk.Entry(row, textvariable=var, width=6)
         entry.pack(side=tk.LEFT, padx=4)
-        tk.Label(row, text=hint).pack(side=tk.LEFT, padx=(0, 16))
+        tk.Label(row, textvariable=hint).pack(side=tk.LEFT, padx=(0, 16))
         return entry
 
     def _character(self) -> "CharacterClass | None":
@@ -140,19 +186,114 @@ class SetupRows:
         controller = self._gui.controller
         return None if controller is None else controller.agent.CSVParser.CSV_file
 
-    def refresh_map(self) -> None:
-        """The Map row's file name; the readiness check calls it, so it follows every load, also a refused one."""
-        csv = self._map_csv()
-        text = f"Map: {csv.name if csv is not None else NO_MAP_NAME}"
-        if text != self.map_var.get():
-            self.map_var.set(text)
+    def _node_map(self) -> dict:
+        controller = self._gui.controller
+        return {} if controller is None else controller.agent.node_map
 
-    def choice(self) -> Choice:
+    def _class_key(self) -> str | None:
         character = self._character()
         data = class_data_of(character) if character is not None else None
-        return Choice(class_key=data.key if data is not None else None, map_csv=self._map_csv(),
+        return data.key if data is not None else None
+
+    def choose_kind(self, kind: RunKind) -> None:
+        """What a click on one of the two "What to run" buttons does."""
+        self.kind_var.set(kind)
+        self._on_kind()
+
+    def _on_kind(self) -> None:
+        self.laps_var.set("1" if self.kind_var.get() == "walk" else "")  # a walk is one lap (H83), a farm run goes on
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Bring the rows up to date with the class and the map in the controller; the readiness check calls it ten times
+        a second while no run is live. The files are read only when the class or the loaded map changed."""
+        csv, class_key = self._map_csv(), self._class_key()
+        self._set(self.map_var, f"Map: {csv.name if csv is not None else NO_MAP_NAME}")
+        if class_key != self._listed_for:
+            self._read_profiles()
+        # the node ids are new with every load, so a map that was saved and loaded again is read again
+        loaded = (csv, class_key, tuple(self._node_map())) if csv is not None and class_key else None
+        if loaded != self._farm_for:
+            self._farm_for = loaded
+            self._read_farm_points()
+        profile = self._profile.profile if self._profile is not None else None
+        farm = self.kind_var.get() == "farm"
+        by_hand = farm and profile is not None and profile.focus == "auto" and not ALT_TAB_PROVED
+        self._set(self.focus_var, CLICK_YOURSELF_TEXT if by_hand else "")
+        minutes = profile.minutes if farm and profile is not None else None
+        self._set(self.minutes_hint_var,
+                  MINUTES_HINT if minutes is None else f"(empty = {_number(minutes)}, from the profile)")
+
+    def recheck_files(self) -> None:
+        """Read the profiles and the farm points again, which Claude's tools may have written meanwhile: when the window
+        gets the keyboard back while no run is live, and at Start. Never during a run."""
+        self._read_profiles()
+        self._read_farm_points()
+        self.refresh()
+
+    @staticmethod
+    def _set(var: tk.StringVar, text: str) -> None:
+        if text != var.get():
+            var.set(text)
+
+    def _read_profiles(self) -> None:
+        """The profiles of the class. The chosen one stays chosen; with none chosen, the only usable one is taken."""
+        class_key = self._listed_for = self._class_key()
+        self._profiles = list_profiles(PROFILES_DIR, class_key) if class_key is not None else []
+        self.profile_picker.configure(values=[entry.label for entry in self._profiles])
+        before = self._profile.path if self._profile is not None else None
+        chosen = next((entry for entry in self._profiles if entry.path == before), None)
+        usable = [entry for entry in self._profiles if entry.profile is not None]
+        if chosen is None and len(usable) == 1:
+            chosen = usable[0]
+        self._choose_profile(chosen)
+
+    def _on_profile_picked(self, _event: tk.Event | None = None) -> None:
+        self._choose_profile(self._profiles[self.profile_picker.current()])
+        self.refresh()
+
+    def _choose_profile(self, entry: ProfileEntry | None) -> None:
+        """Another profile than before fills Minutes with its own value; the same one leaves what is typed there."""
+        before, self._profile = self._profile, entry
+        self._set(self.profile_var, entry.label if entry is not None else "")
+        if entry is not None and entry.profile is not None and (
+                before is None or before.profile is None or before.path != entry.path):
+            minutes = entry.profile.minutes
+            self.minutes_var.set("" if minutes is None else _number(minutes))
+
+    def _read_farm_points(self) -> None:
+        """The farm points beside the map for this class: the text in the row, and the sentence for the status line."""
+        self._farm_problem = None
+        csv, class_key = self._map_csv(), self._class_key()
+        if csv is None or class_key is None:
+            self._set(self.farm_points_var, "")
+            return
+        path, name = farm_path_for(csv, class_key), CLASS_TABLE[class_key].name
+        read = load_farm_file(path, self._node_map(), class_key)
+        if is_successful(read):
+            count = len(read.unwrap().stops)
+            self._farm_noted = None
+            self._set(self.farm_points_var, f"Farm points: {count} {'stop' if count == 1 else 'stops'}, made for {name}")
+        elif not path.exists():
+            self._farm_problem = f"There are no farm points for this map and {name} yet. Ask Claude to make them."
+            self._set(self.farm_points_var, "Farm points: none")
+        else:
+            said = farmSentence(read.failure())
+            self._farm_problem = (f"The farm points of this map cannot be used: {said}{'' if said.endswith('.') else '.'} "
+                                  "Ask Claude to repair them.")
+            self._set(self.farm_points_var, "Farm points: not usable")
+            if read.failure() != self._farm_noted:
+                self._farm_noted = read.failure()
+                self._gui.note(read.failure(), error=True)
+
+    def choice(self) -> Choice:
+        entry = self._profile
+        farm = self.kind_var.get() == "farm"
+        auto = farm and ALT_TAB_PROVED and entry is not None and entry.profile is not None and entry.profile.focus == "auto"
+        return Choice(kind="farm" if farm else "walk", class_key=self._class_key(),
+                      profile=entry.path if entry is not None else None, map_csv=self._map_csv(),
                       minutes=self.minutes_var.get(), laps=self.laps_var.get(), countdown=self.countdown_var.get(),
-                      count_party=self.count_party_var.get())
+                      count_party=self.count_party_var.get(), auto_focus=auto)
 
     def problem(self) -> str | None:
         """The first thing that is missing or wrong, as a sentence (DES-B7 2.3); None = Start may be tried."""
@@ -167,12 +308,23 @@ class SetupRows:
         editor = self._gui.map_editor
         if editor is not None and editor.window.winfo_exists():
             return EDITOR_OPEN_TEXT
-        return None
+        return self._farm_missing(CLASS_TABLE[choice.class_key].name) if choice.kind == "farm" else None
+
+    def _farm_missing(self, class_name: str) -> str | None:
+        if self._profile is not None:
+            if self._profile.error is not None:
+                return f"This profile cannot be used: {self._profile.error}"
+            return self._farm_problem
+        if self._profiles:
+            return NO_PROFILE_CHOSEN_TEXT
+        return (f"There is no profile for {class_name} yet. A profile says which key each skill is on. "
+                "Ask Claude to make one.")
 
     def lock(self, locked: bool) -> None:
         """Grey everything out for a run, or bring it back (H64)."""
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
         for widget in (self.choose_map_button, self.edit_map_button, self.minutes_entry, self.laps_entry,
-                       self.countdown_spinbox):
+                       self.countdown_spinbox, self.farm_button, self.walk_button):
             widget.configure(state=state)
-        self.character_picker.configure(state="disabled" if locked else "readonly")
+        for picker in (self.character_picker, self.profile_picker):
+            picker.configure(state="disabled" if locked else "readonly")
