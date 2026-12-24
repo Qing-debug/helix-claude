@@ -204,7 +204,7 @@ def test_a_folder_that_is_not_there_is_an_error(tmp_path):
 def test_session_json_at_the_start_and_at_the_end(tmp_path, lines, space):
     writer = opened(tmp_path, lines)
     at_start = session(tmp_path)
-    assert (at_start["format"], at_start["screen_period_s"]) == (1, None)
+    assert (at_start["format"], at_start["screen_period_s"]) == (1, 0.2)
     assert at_start["layout"].endswith("gms_hud.json") and len(at_start["layout_sha256"]) == 64
     assert at_start["started"] and "ended" not in at_start
     writer.add(tiny(S))

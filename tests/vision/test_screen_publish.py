@@ -575,7 +575,7 @@ def test_both_holders_start_with_the_period_of_their_side():
     from src.main import SharedInfo
     from src.screen.types import SCREEN_PERIOD_S
     app, command_line = SharedInfo(), runtime.SharedFrame()
-    assert SCREEN_PERIOD_S is None  # off until M4 has passed (C4)
+    assert SCREEN_PERIOD_S == 0.2  # M4 passed at this period (run m4-d), so the app has the picture on (C4)
     assert app.screen_period_s is SCREEN_PERIOD_S and command_line.screen_period_s is None
     for shared in (app, command_line):
         assert shared.screen is None

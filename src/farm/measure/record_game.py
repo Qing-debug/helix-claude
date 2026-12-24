@@ -29,7 +29,7 @@ from src.screen.types import SCREEN_PERIOD_S, HudState
 from src.screen.watch import HudWatch
 
 MAX_MINUTES = 240
-PERIOD_S = 0.2               # seconds between two whole-monitor pictures while `SCREEN_PERIOD_S` is still None (before M4)
+PERIOD_S = 0.2               # seconds between two whole-monitor pictures if `SCREEN_PERIOD_S` is None (switched off)
 FIRST_FRAME_S = 10           # the longest wait for the first minimap frame
 NO_PICTURE_S = 10            # a recording without a new picture for this long ends
 POLL_S = 0.1
