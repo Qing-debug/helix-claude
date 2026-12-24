@@ -24,7 +24,8 @@ from src.farm.human_input import Device, RawEvent, RawSource
 from src.farm import focus
 from src.farm.measure import focus_check
 from src.farm.measure.focus_check import (
-    CASES, COVER, GAME, PERSON_WINDOW, WINDOWS, Case, Desk, GamePicture, Parts, Pass, Seen, judge_pass, judge_try, main)
+    CASES, COVER, GAME, PERSON_WINDOW, WINDOWS, Case, Desk, GamePicture, Parts, Pass, Seen, Stretch, _stretch, judge_pass,
+    judge_titles, judge_try, main)
 from src.farm.start import write_proof
 from src.input import link_repair
 from src.input.harness import probe, soak
@@ -217,12 +218,117 @@ def test_what_makes_a_try_right(case: Case, refusal, keys, state, why):
 
 def test_wrong_use_changes_nothing(tmp_path):
     write_proof("link_loss", "link_loss", {}, tmp_path, made_with="x")
-    for argv in (["title"], ["pass"], ["pass", "--pictures", str(tmp_path / "none")], ["link-loss"], ["windows", "--second-monitor", "x"]):
+    for argv in (["unknown"], ["pass"], ["pass", "--pictures", str(tmp_path / "none")], ["link-loss"], ["windows", "--second-monitor", "x"]):
         with pytest.raises(SystemExit) as end:
             main(argv, Parts(state_dir=tmp_path))
         assert end.value.code == 2
     assert proof(tmp_path, "link_loss")["link_loss"]["passed"] is True
     assert focus_check.EXIT_REFUSED == 2
+
+
+# --- title: made recordings -------------------------------------------------------------------------------------------
+
+TITLES = {"A": "title-active-warm", "I": "title-inactive", "?": None}
+
+
+@pytest.fixture(scope="module")
+def film_of(recording, tmp_path_factory) -> Callable[..., Path]:
+    """A recording with these title bars, one letter per picture; the stamps are 1000, 2000 and so on, the names of the
+    old form 00001, 00002."""
+    frame = next(iter(focus_check.load_pictures(recording)))
+    height = load_layout(DEFAULT_LAYOUT).unwrap().title_h
+
+    def make(titles: str, old: bool = False) -> Path:
+        folder = tmp_path_factory.mktemp("titles")
+        writer = PictureWriter(folder, print)
+        if not old:
+            writer.open().unwrap()
+        for number, letter in enumerate(titles, 1):
+            name, bgr = TITLES[letter], frame.bgr.copy()
+            bgr[:height] = 0 if name is None else picture_of(SCREEN_DATA / f"{name}.png")
+            if old:
+                cv2.imwrite(str(folder / f"{number:05d}.png"), bgr)
+            else:
+                writer.add(GameCut(bgr, number * 1000, (0, 0), height, frame.minimap_box, True))
+        if old:
+            rows = "".join(f"{number},{number * 1000}\n" for number in range(1, len(titles) + 1))
+            (folder / "stamps.csv").write_text("index,t_ns\n" + rows, encoding="utf-8")
+        else:
+            writer.close()
+        return folder
+
+    return make
+
+
+def title(state: Path, active: str, inactive: str, *more: str) -> int:
+    return main(["title", "--active", active, "--inactive", inactive, *more], Parts(state_dir=state))
+
+
+@pytest.mark.parametrize(("titles", "active", "why"), [
+    ([True] * 200, True, None),
+    ([True] * 199, True, "only 199 pictures"),
+    ([True, False] * 100, True, None),
+    ([True] * 198 + [False, False], True, "pictures 199 and 200 of 200 read as inactive"),
+    ([False] * 200, False, None),
+    ([False] * 50 + [True, True] + [False] * 150, False, "pictures 51 and 52 of 202 read as active"),
+    ([True] * 199 + [None], True, None),
+    ([True] * 198 + [None, None], True, "cannot be read on 2 of 200"),
+])
+def test_what_shows_that_the_title_bar_is_read_right(titles, active, why):
+    said = judge_titles(titles, active)
+    assert said is None if why is None else said is not None and why in said
+
+
+@pytest.mark.parametrize(("text", "folder", "names"), [
+    ("C:/some/folder", "C:/some/folder", None), ("C:/some/folder:00000-00260", "C:/some/folder", "00000-00260"),
+    ("folder:3-5", "folder", "3-5")])
+def test_a_stretch_stands_behind_the_last_colon(text, folder, names):
+    assert _stretch(text) == Stretch(Path(folder), names)
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_title_plays_both_ends_of_a_stretch_and_keeps_the_sum_from_before_the_test(tmp_path, monkeypatch, recording, film_of, old):
+    monkeypatch.setattr(focus_check, "TITLE_PICTURES", 3)
+    film, sums = film_of("IIAAAIII", old), iter(["before", "after"])
+    monkeypatch.setattr(focus_check, "proof_sum", lambda part: next(sums))
+    names = ("00003-00005", "00006-00008") if old else ("3000-5000", "6000-8000")
+    place = next(iter(focus_check.load_pictures(recording))).minimap_box
+    assert place is not None
+    box = ("--minimap-box", ",".join(map(str, place))) if old else ()
+    assert title(tmp_path, f"{film}:{names[0]}", f"{film}:{names[1]}", *box) == 0
+    done = proof(tmp_path, "m2")["title"]
+    assert done["sum"] == "before"
+    assert [list(done["facts"][name].values())[1:] for name in ("active", "inactive")] == [[3, 3, 0, 0], [3, 0, 3, 0]]
+
+
+@pytest.mark.parametrize(("active", "inactive", "why"), [
+    ("AIIA", "IIII", "--active: pictures 2 and 3 of 4 read as inactive"),
+    ("AAAA", "IAAI", "--inactive: pictures 2 and 3 of 4 read as active"),
+    ("AAA?", "IIII", "--active: the title bar cannot be read on 1 of 4"),
+    ("AAA", "IIII", "--active: only 3 pictures"),
+])
+def test_title_leaves_no_proof_when(tmp_path, monkeypatch, capsys, film_of, active, inactive, why):
+    monkeypatch.setattr(focus_check, "TITLE_PICTURES", 4)
+    write_proof("m2", "title", {}, tmp_path, made_with="x")
+    write_proof("m2", "pass", {}, tmp_path, made_with=None)
+    assert title(tmp_path, str(film_of(active)), str(film_of(inactive))) == 1
+    assert list(proof(tmp_path, "m2")) == ["pass"]
+    assert why in capsys.readouterr().out
+
+
+def test_a_stretch_that_is_not_there_changes_nothing(tmp_path, capsys, film_of):
+    new, old = str(film_of("AA")), str(film_of("AA", old=True))
+    box = ("--minimap-box", "40,60,200,140")
+    write_proof("m2", "title", {}, tmp_path, made_with="x")
+    for active, more, why in ((f"{new}:1000-3000", (), "there are no pictures 1000-3000"), (f"{new}:2000-1000", (), "no pictures"),
+                              (f"{old}:00001-00003", box, "no pictures 00001-00003"), (old, (), "--minimap-box"),
+                              (old, ("--minimap-box", "200,60,40,140"), "invalid"), (f"{new}/none", (), "not a folder"),
+                              (str(tmp_path), box, "there are no pictures")):
+        with pytest.raises(SystemExit) as end:
+            title(tmp_path, active, new, *more)
+        assert end.value.code == 2
+        assert why in capsys.readouterr().err
+    assert proof(tmp_path, "m2")["title"]["passed"] is True
 
 
 # --- rehearsals: the whole command on a PC that is not there ----------------------------------------------------------
@@ -717,8 +823,11 @@ def test_an_old_proof_that_cannot_be_taken_away_stops_the_test(tmp_path, monkeyp
     assert room.calls == []
 
 
-def test_the_part_that_may_run_beside_the_game_loads_neither_tk_nor_the_question_for_the_front_window():
-    """link-loss runs with the game open: what asks Windows for the window in front must not even be loaded (H56)."""
-    look = ("import sys; from src.farm.measure import focus_check; "
+def test_the_parts_that_may_run_beside_the_game_load_neither_tk_nor_the_question_for_the_front_window(tmp_path, film_of):
+    """link-loss and title run with the game open: what asks Windows for the window in front must not even be loaded (H56)."""
+    look = ("import sys; from pathlib import Path; from src.farm.measure import focus_check as f; "
+            "args = ['title', '--active', sys.argv[1], '--inactive', sys.argv[1]]; "
+            "assert f.main(args, f.Parts(state_dir=Path(sys.argv[2]))) == 1; "  # one picture is too few
             "sys.exit(any(n in sys.modules for n in ('tkinter', 'src.input.harness.soak', 'src.input.harness.listener')))")
-    assert subprocess.run([sys.executable, "-c", look], cwd=Path(focus_check.__file__).parents[3], check=False).returncode == 0
+    done = subprocess.run([sys.executable, "-c", look, str(film_of("A")), str(tmp_path)], cwd=REPO, check=False)
+    assert done.returncode == 0

@@ -4,12 +4,14 @@
     python -m src.farm.measure.focus_check windows [--second-monitor X,Y]
     python -m src.farm.measure.focus_check windows --person
     python -m src.farm.measure.focus_check pass --pictures data/farm/pictures/<recording> [--second-monitor X,Y]
+    python -m src.farm.measure.focus_check title --active <recording>[:<first>-<last>] --inactive <recording>[:<first>-<last>]
+                                                 [--minimap-box x1,y1,x2,y2]
 
 `windows`, `windows --person` and `pass` SEND KEYS through the board: with MapleStory closed only (they ask once, H60, H66), on an
 idle PC, as administrator, with a real Bluetooth link. They press Alt+Tab and hold the right arrow, and an arrow goes out
 only while one of the tool's own windows is known to be in front. One exception: when the link breaks while a key is
-down, the run's own repair taps that key once, wherever it goes, or it would stay down. `link-loss` sends nothing and asks
-nothing.
+down, the run's own repair taps that key once, wherever it goes, or it would stay down. `link-loss` and `title` send
+nothing, ask nothing and open no window: they may run while the game is open.
 
 Every subcommand first takes its old proof away, so a repeat that fails, is refused or is killed leaves none, and only a
 full pass writes the new one (`start.write_proof`), with the sum of the code from before the test. What was measured goes
@@ -24,6 +26,10 @@ it reads the probe's verdict, which is about the run's own repair, reconnecting 
 the real chain of a start (capture, `HudWatch`, `WatchRules`, `FocusKeeper`, board, watch for a person) bring it to the front
 in the cases of 2.7: six in which it must succeed each time, three in which it never may.
 
+`title` plays two recordings through the reader of the title bar: one in which the game had the keyboard, one in which
+another program had it. Choose the pictures by what the character does, never by the title bar, or the test proves itself.
+`<first>-<last>` are the names of two pictures (in a recording of `record_game`, two stamps `t_ns`), both included.
+
 Who is in front is known from Tk's <FocusIn> of the tool's own windows alone; Windows is never asked (H56).
 """
 
@@ -36,7 +42,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -66,7 +72,7 @@ from src.route.ports import RealClock
 from src.route.position import DOT_TO_FOOT_PX
 from src.route.runtime import SharedFrame, StopControl, is_elevated, make_positions, run_cleanup, start_capture, wait_first_frame
 from src.screen.layout import DEFAULT_LAYOUT, HudLayout, load_layout
-from src.screen.record import load_pictures
+from src.screen.record import _frames, _recording, _records, load_pictures
 from src.screen.types import SCREEN_PERIOD_S, Box, HudState, ScreenFrame
 from src.screen.watch import HudWatch
 
@@ -117,6 +123,10 @@ DOT_PX = 6  # from the dot's middle to the edge of the square that is cut out an
 REDRAW_MS = 15
 CAPTURE_S = 20.0  # [first value] until the capture has found the stand-in
 PICTURES_MAX = 200  # of a recording: so many are looked at for one that serves
+
+# title
+STRETCH = re.compile(r"(.+):([0-9]+-[0-9]+)")  # what follows the last ":", because "C:/" has one too
+TITLE_PICTURES = 200  # at least so many of each kind
 
 BOARD_KEYS = ("Alt_L", "Tab", "Right", "Left", "Down", "Up")  # the six that may go out here (B6b 2.2)
 
@@ -225,10 +235,15 @@ def _layout() -> HudLayout:
     return load_layout(DEFAULT_LAYOUT).unwrap()
 
 
+def _reader(layout: HudLayout) -> HudWatch:
+    """The reader of a run for recorded pictures: it is only stepped, never started."""
+    return HudWatch(None, layout, on_state=lambda state: None, beat=lambda: None, on_error=lambda text: None)
+
+
 def _recorded(folder: str) -> GamePicture:
     """The first picture of a recording that shows the game free, with her dot on the minimap."""
     layout = _layout()
-    reader = HudWatch(None, layout, on_state=lambda state: None, beat=lambda: None, on_error=lambda text: None)
+    reader = _reader(layout)
     try:
         for frame in islice(load_pictures(Path(folder)), PICTURES_MAX):
             game = _stand_in(frame, layout, reader.step(frame))
@@ -1057,12 +1072,95 @@ def _one_try(case: Case, game: GamePicture, shared: SharedFrame, tools: _Tools) 
     return began, None if is_successful(done) else done.failure(), state
 
 
+# --- title ------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Stretch:
+    """The pictures from one name to another, both included, or a whole recording."""
+
+    folder: Path
+    names: str | None = None  # "<first>-<last>"
+
+    def __str__(self) -> str:
+        return str(self.folder) if self.names is None else f"{self.folder}:{self.names}"
+
+
+def _stretch(text: str) -> Stretch:
+    found = STRETCH.fullmatch(text)
+    return Stretch(Path(text)) if found is None else Stretch(Path(found[1]), found[2])
+
+
+def _frames_of(stretch: Stretch, minimap_box: Box | None) -> Iterator[ScreenFrame]:
+    """Its pictures. Raises OSError or ValueError, with a sentence for the user, before the first one when it names no
+    pictures. A recording without `session.json` is one of the old form, pictures of the whole monitor (B6a 2.9)."""
+    from src.farm.measure.false_alarms import _WrongUse, load_old
+
+    if not (_recording(stretch.folder) / "session.json").is_file():
+        if minimap_box is None:
+            raise ValueError(f"{stretch.folder} has no session.json, so it is a recording of the old form: say with "
+                             "--minimap-box where the minimap is on its pictures")
+        try:
+            yield from load_old(stretch.folder, minimap_box, stretch.names)
+        except _WrongUse as error:
+            raise ValueError(str(error)) from error
+        return
+    if stretch.names is None:
+        yield from load_pictures(stretch.folder)
+        return
+    first, last = (int(name) for name in stretch.names.split("-"))
+    if first > last or not {first, last} <= {header["t_ns"] for header, _ in _records(stretch.folder)}:
+        raise ValueError(f"{stretch.folder}: there are no pictures {stretch.names}")
+    yield from _frames(stretch.folder, lambda t_ns: first <= t_ns <= last)
+
+
+def judge_titles(titles: Sequence[bool | None], active: bool) -> str | None:
+    """Why the reader does not tell what these pictures show: the title bar of a game that is `active`, or is not. One
+    wrong picture is no fault, because Helix acts only on two in a row."""
+    if len(titles) < TITLE_PICTURES:
+        return f"only {len(titles)} pictures, at least {TITLE_PICTURES} are needed"
+    unread = sum(title is None for title in titles)
+    if unread * 100 >= len(titles):
+        return f"the title bar cannot be read on {unread} of {len(titles)} pictures"
+    for number, two in enumerate(pairwise(titles), 1):
+        if two == (not active, not active):
+            return f"pictures {number} and {number + 1} of {len(titles)} read as {'inactive' if active else 'active'}"
+    return None
+
+
+def _title(active: Stretch, inactive: Stretch, minimap_box: Box | None, facts: dict[str, object]) -> None:
+    faults: list[str] = []
+    for name, stretch, wanted in (("active", active, True), ("inactive", inactive, False)):
+        titles = _titles(_frames_of(stretch, minimap_box))
+        count = {"pictures": len(titles), "active": titles.count(True), "inactive": titles.count(False),
+                 "not readable": titles.count(None)}
+        facts[name] = {"recording": str(stretch)} | count
+        _say(f"--{name} {stretch}: {', '.join(f'{number} {what}' for what, number in count.items())}")
+        why = judge_titles(titles, wanted)
+        if why is not None:
+            faults.append(f"--{name}: {why}")
+    if faults:
+        raise _End("; ".join(faults))
+
+
+def _titles(frames: Iterable[ScreenFrame]) -> list[bool | None]:
+    reader = _reader(_layout())
+    return [reader.step(frame).title_active for frame in frames]
+
+
 # --- the command ------------------------------------------------------------------------------------------------------
 
 
 def _point(text: str) -> tuple[int, int]:
     x, y = text.split(",")
     return int(x), int(y)
+
+
+def _box(text: str) -> Box:
+    x1, y1, x2, y2 = (int(number) for number in text.split(","))
+    if not (0 <= x1 < x2 and 0 <= y1 < y2):
+        raise ValueError(text)
+    return x1, y1, x2, y2
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -1080,7 +1178,22 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
                        help="a recording of `python -m src.farm.measure.record_game`")
     focus.add_argument("--second-monitor", type=_point, default=SECOND_MONITOR, metavar="X,Y",
                        help="the top left corner of the game's monitor, the one the capture looks at")
-    return parser.parse_args(argv)
+    title = commands.add_parser("title", help="tells the game's active title bar from its inactive one, on recordings")
+    title.add_argument("--active", type=_stretch, required=True, metavar="FOLDER[:FIRST-LAST]",
+                       help="pictures of the game while it had the keyboard")
+    title.add_argument("--inactive", type=_stretch, required=True, metavar="FOLDER[:FIRST-LAST]",
+                       help="pictures of the game while another program had the keyboard")
+    title.add_argument("--minimap-box", type=_box, metavar="X1,Y1,X2,Y2",
+                       help="where the minimap is on the pictures of a recording of the old form (PNG files)")
+    args = parser.parse_args(argv)
+    if args.command == "title":
+        for stretch in (args.active, args.inactive):
+            try:
+                if next(_frames_of(stretch, args.minimap_box), None) is None:
+                    title.error(f"{stretch}: there are no pictures")
+            except (OSError, ValueError) as error:
+                title.error(str(error))
+    return args
 
 
 def main(argv: Sequence[str] | None = None, parts: Parts | None = None) -> int:
@@ -1091,6 +1204,8 @@ def main(argv: Sequence[str] | None = None, parts: Parts | None = None) -> int:
     if args.command == "pass":
         return _prove("m2", "pass", parts, lambda facts: _with_keys(
             parts, facts, lambda tools: _pass(args.game, args.second_monitor, tools, facts), idle=False))
+    if args.command == "title":
+        return _prove("m2", "title", parts, partial(_title, args.active, args.inactive, args.minimap_box))
     if args.person:
         return _prove("m1", "person", parts,
                       lambda facts: _with_keys(parts, facts, lambda tools: _person(tools, facts), idle=False))
