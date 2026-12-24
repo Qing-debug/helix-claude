@@ -34,6 +34,7 @@ NO_MAP_TEXT = "Choose a map first."
 EDITOR_OPEN_TEXT = "Close the map editor before Start."
 NO_MAP_NAME = "(none)"  # the Map row before a map is loaded
 NO_PROFILE_CHOSEN_TEXT = "Choose a profile first."
+PROFILE_GONE_TEXT = "its file is gone, or it is for another character now. Choose another one."
 # Nobody has proved yet that the board's Alt+Tab brings the game to the front (measurement M2 of DES-B6b). Until then the
 # app runs a profile with focus "auto" as "manual", like `--watched` of src/farm/run.py, and says so beside "Farm".
 ALT_TAB_PROVED = False
@@ -239,12 +240,17 @@ class SetupRows:
             var.set(text)
 
     def _read_profiles(self) -> None:
-        """The profiles of the class. The chosen one stays chosen; with none chosen, the only usable one is taken."""
-        class_key = self._listed_for = self._class_key()
+        """The profiles of the class. The chosen one stays chosen; with none chosen, the only usable one is taken. A
+        chosen one whose file is gone stays too, as one that cannot be used: Start reads the files again, and would
+        else run with a profile, and a time limit, that he has not seen."""
+        listed_before, class_key = self._listed_for, self._class_key()
+        self._listed_for = class_key
         self._profiles = list_profiles(PROFILES_DIR, class_key) if class_key is not None else []
         self.profile_picker.configure(values=[entry.label for entry in self._profiles])
         before = self._profile.path if self._profile is not None else None
         chosen = next((entry for entry in self._profiles if entry.path == before), None)
+        if chosen is None and before is not None and self._profiles and class_key == listed_before:
+            chosen = ProfileEntry(before, before.stem, None, PROFILE_GONE_TEXT)
         usable = [entry for entry in self._profiles if entry.profile is not None]
         if chosen is None and len(usable) == 1:
             chosen = usable[0]

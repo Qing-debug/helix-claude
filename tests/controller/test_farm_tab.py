@@ -167,6 +167,22 @@ def test_a_typed_time_stays_when_the_profile_is_read_again(farm):
     assert rig.gui.rows.minutes_var.get() == "5"
 
 
+def test_a_chosen_profile_whose_file_is_gone_is_not_replaced_at_start(farm, monkeypatch):
+    """The click on Start reads the files twice (the keyboard comes back, Start itself)."""
+    rig = farm(minutes=30.0)
+    has_keyboard(rig, monkeypatch, False)
+    write_profile(rig.profiles, "other")
+    rig.profile.unlink()
+    has_keyboard(rig, monkeypatch, True)
+    rig.tab.startRun()
+    assert rig.builds == [] and rig.gui.rows.minutes_var.get() == "30"
+    assert rig.tab.status_var.get() == f"This profile cannot be used: {setup_rows.PROFILE_GONE_TEXT}"
+    rig.gui.rows.profile_picker.current(0)
+    rig.gui.rows._on_profile_picked()
+    started(rig)
+    assert rig.builds[0][0].profile.name == "other.json"
+
+
 def test_missing_and_unusable_farm_points_have_their_own_sentence(farm, monkeypatch):
     rig = farm()
     tab, rows = rig.tab, rig.gui.rows
