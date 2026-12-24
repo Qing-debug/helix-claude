@@ -660,7 +660,7 @@ The rune watch is not a safety watch: when it fails, the run goes on without run
 - **No new picture is not a cause.** While the rune solver takes its burst, or the capture restarts (H156), no picture arrives. That is neither a covered window, nor a lost focus, nor a dead watch; only the 10 s of `HUD_UNREADABLE` run.
 
 **The needs-a-look rule.** It is stated only here; every other section points to it. After each end of a farm run there is one question: may the next run start with nobody at the PC? There are two answers, *may restart unattended* and *needs a look*.
-The answer is **needs a look**, unless both conditions hold. This is also the answer for a reason nobody has listed, for an exception, for a killed process, for a power cut, and whenever the stop file of H189 is there at the end, whatever ended the run (B6a 2.6). The `data/farm` of this section is the one of the main checkout, also for a run in a worktree (B6a 2.5): worktrees share no `data/`, so an end in one would otherwise not block a start in another.
+The answer is **needs a look**, unless both conditions hold. This is also the answer for a reason nobody has listed, for an exception, for a killed process, for a power cut, and whenever the stop file of H189 is there at the end, whatever ended the run (B6a 2.6). The answer is also "needs a look", with the end sound, whenever the run leaves a key down in Windows after a lost Bluetooth link, whatever ended it (H262). The `data/farm` of this section is the one of the main checkout, also for a run in a worktree (B6a 2.5): worktrees share no `data/`, so an end in one would otherwise not block a start in another.
 
 *Condition 1: the reason is on this closed list.*
 

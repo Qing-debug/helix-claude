@@ -503,14 +503,15 @@ class FarmExtras:
         limit, so every step has its own, but for the farm log's: that one takes as long as reading farm.jsonl."""
         cfg = self._cfg
         now_ns = time.perf_counter_ns if self._parts is None else self._parts.clock.now_ns
-        if self._parts is not None and (left := self._parts.keys_left()):  # Hong reads it in the note, hours later
+        left = "" if self._parts is None else self._parts.keys_left()
+        if left:  # Hong reads it in the note, hours later
             self._detail = f"{self._detail} {left}" if self._detail else left
         steps: list[tuple[str, Callable[[], object]]] = [
             ("safety.disarm", cfg.safety.disarm),  # again: a run that ended in `ready` never reached `after_walk`
             ("the last look", lambda: close_run(code, reason, trigger_source, detail=self._detail,
                                                 reached_ready=self._reached_ready, hud=self._hud,
                                                 run_folder=cfg.settings.out, state_dir=self._state_dir, now_ns=now_ns,
-                                                end_sound=cfg.parts.end_sound)),
+                                                end_sound=cfg.parts.end_sound, keys_left=bool(left))),
         ]
         if self._recorder is not None:  # after the look, so that its pictures are saved too
             steps.append(("recorder.stop", self._recorder.stop))

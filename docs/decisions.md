@@ -4590,3 +4590,15 @@ Ruling: refused on every map, in the start itself. Reason: Helix knows the title
 What waits for it: the whole farm runs at night that H212 allows. They can start when one picture of the bot test from Hong's own game shows that Helix finds its title, or when Hong accepts the gap.
 
 Built as one constant, `BOT_TEST_SEEN` in `src/farm/start.py`: `refuse_start`, `_may_scroll` and `preflight` all ask it. Cost if wrong: no farming at night on small maps until then. Undo: set it to True, which lifts H249 as well. He may overturn it.
+
+## H262 (2026-12-24): A farm run that leaves a key down always sounds the alarm and blocks the next start, whatever ended it (ruled by the orchestrator)
+
+`notes/B6a-6.md` and `notes/B6a-6-FIX.md` (F1), `notes/B6a-6R-opus.md` (which adjudicated B6a-6-D1), `notes/B6a-6R-fable.md`.
+
+Question: when the Bluetooth link breaks while a key is down, the repair of H254 tries to lift that key after the run. If the repair fails, Windows keeps the key down, and she walks or attacks on. After an end that is on the list "may restart" (another player, a touch, the time limit, F12, Ctrl+C), the run ended without a sound and deleted the needs-a-look note, so nobody was called. Should such an end call somebody?
+
+Ruling: yes, always. When a key may still be down in Windows after the repair, the run plays the end sound, keeps the needs-a-look note, which names the keys and says to press and release each of them once, and the note blocks the next farm run until somebody has looked. What ended the run makes no difference. A run that ends with every key up is not changed. Built as `keys_left` of `close_run` (`src/farm/start.py`).
+
+Cost if wrong: one alarm and one click more in a rare case, also when Hong stopped the run himself and sits at the PC. Undo: `keys_left=False` in `FarmExtras.ended` (`src/farm/extras.py`). He may overturn it.
+
+Not mended (F3 of the same notes): the board still answers but does not confirm the last release of a run. Helix then does not know that a key may be down, so there is no repair, no alarm and no note after an end on that list. Reason: Hong's rule is to fix real problems, not ones we don't know will happen. This one needs a board that answers and yet confirms no release, in the last 2 to 3 seconds of a run; it was shown in the simulator only, and in 10,000 commands to the real board no answer was missed. Cost if wrong: one key stays down and nobody is called. The mend lies ready and tested in `scripts/b6a-6r/opus/f3.patch` of the run's folder (`.superpowers/orchestrator/2026-12-22-full-bot/`, not in git); its part that shortens the list of causes in `tests/farm/test_run_ends.py` is in already.
