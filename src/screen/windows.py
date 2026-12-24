@@ -19,6 +19,7 @@ from typing import Literal, NamedTuple, Protocol
 import cv2
 import numpy as np
 
+from src.screen.known_windows import KnownWindow, KnownWindows
 from src.screen.layout import DEFAULT_LAYOUT, HudLayout, load_layout
 from src.screen.title import read_title
 from src.screen.types import Box, Overlay
@@ -809,10 +810,13 @@ class OverlayFinder:
     """The `WindowFinder` of a run: the Lie Detector's window by its title, and any window of at least 200 x 150 px that
     comes while the finder looks. The two know nothing of each other, so one window can be listed twice."""
 
-    def __init__(self, masks: Sequence[Box] = (), layout: HudLayout | None = None) -> None:
+    def __init__(self, masks: Sequence[Box] = (), layout: HudLayout | None = None,
+                 known: KnownWindows = KnownWindows()) -> None:
         """`masks` in game px; `layout` for the title bar, which is not read without one. Raises ValueError when the
         title picture is missing: no run starts without it."""
         self._masks, self._layout = tuple(masks), layout
+        self._windows = known
+        self._known: dict[int, KnownWindow] = {}                  # the listed overlays that show one, by first_seen_ns
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
@@ -849,16 +853,27 @@ class OverlayFinder:
         self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
         self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
         self._follow_call(half, cut.t_ns)
-        overlays, seen = [], self._title_seen
+        overlays, seen, known = [], self._title_seen, {}
         if seen is not None and seen.listed:
             (x, y), (w, h) = seen.place, self._title.size
             overlays.append(Overlay((left + x, top + y, left + x + w, top + y + h), int(seen.first_seen_ns), "unknown",
                                     "lie_detector"))
         for found in self._search.listed:
             x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
-            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns),
-                                    "rune_panel" if self._is_panel(found, half) else "unknown", ""))
-        return WindowLook(tuple(overlays), title_active, False)
+            kind, name = "unknown", ""
+            if self._is_panel(found, half):
+                kind = "rune_panel"
+            elif entry := self._known_window(found, cut.bgr[cut.game_y:], (x1, y1, x2, y2)):
+                known[found.first_seen_ns] = entry
+                kind, name = entry.kind, entry.name
+            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), kind, name))
+        self._known = known
+        return WindowLook(tuple(overlays), title_active, any(overlay.kind == "death" for overlay in overlays))
+
+    def _known_window(self, found: _Listed, game: np.ndarray, box: Box) -> KnownWindow | None:
+        """Asked again in every picture that shows a window there. In the others the overlay is only still listed, for at
+        most `MISSES` pictures: a notice that fades out keeps its name then."""
+        return self._known.get(found.first_seen_ns) if found.missed else self._windows.at(game, box)
 
     def _start_again(self) -> None:
         """The game is in front for the first time. What lay over it before (a terminal, a browser) is gone, and the game
