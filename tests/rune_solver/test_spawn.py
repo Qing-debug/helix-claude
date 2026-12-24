@@ -477,3 +477,65 @@ def test_wrong_colour_does_not_hide_the_real_icon(real):
     frame = _crop("dot_beside")
     frame[2:19, 20:37] = _repainted(_crop("uncovered"), UNCOVERED_AT)[y - 8:y + 9, x - 8:x + 9]
     assert _ok(real.locate(frame)) == RECORDING_AT
+
+
+# ---- a rune that the minimap's edge cuts (RUNE-EDGE) ------------------------------------------------------------------
+
+
+def _cut(frame: np.ndarray, at: tuple[int, int], left: int = 0, right: int = 0, top: int = 0, bottom: int = 0):
+    """`frame` cropped so that so many columns and rows of the rune centred at `at` lie outside; and the centre in it."""
+    (x, y), (h, w) = at, frame.shape[:2]
+    x0, x1 = x - 5 + left if left else 0, x + 6 - right if right else w
+    y0, y1 = y - 5 + top if top else 0, y + 6 - bottom if bottom else h
+    return frame[y0:y1, x0:x1].copy(), (x - x0, y - y0)
+
+
+def _wide(frame: np.ndarray) -> np.ndarray:
+    """20 px more on each side, so that a crop at any edge stays larger than the icon."""
+    return np.pad(frame, ((20, 20), (20, 20), (0, 0)), mode="edge")
+
+
+WIDE_AT = (UNCOVERED_AT[0] + 20, UNCOVERED_AT[1] + 20)
+
+
+@pytest.mark.parametrize("edge, most", [("left", 7), ("right", 8), ("top", 8), ("bottom", 7)])
+def test_a_rune_that_the_edge_cuts_is_found_at_its_place(real, edge, most):
+    """At most `most` of its 11 rows or columns outside, so the centre can lie 3 px above the picture. Then fewer than 8 of
+    its pixels are left, and there is no rune rather than a wrong one."""
+    for cut in range(11):
+        frame, at = _cut(_wide(_crop("uncovered")), WIDE_AT, **{edge: cut})
+        assert [m.pos for m in _ok(real.locate_all(frame))] == ([at] if cut <= most else []), cut
+
+
+@pytest.mark.xfail(strict=True, reason="open (RUNE-EDGE): cut by 5 and 6 in a corner it fits at two places 1 px apart")
+def test_a_rune_in_a_corner_is_found_at_its_place_or_not_at_all(real):
+    for x_edge, y_edge in (("left", "top"), ("right", "top"), ("left", "bottom"), ("right", "bottom")):
+        for a in range(1, 9):
+            for b in range(1, 9):
+                frame, at = _cut(_wide(_crop("uncovered")), WIDE_AT, **{x_edge: a, y_edge: b})
+                matches = [m.pos for m in _ok(real.locate_all(frame))]
+                assert matches == [at] or (not matches and a + b > 7), (x_edge, y_edge, a, b, matches)
+
+
+def test_other_marks_at_the_edge_are_no_rune(real):
+    """The rune's shape in green, and a player's dot in the rune's purple (every marker has the outline of her dot)."""
+    green = _repainted(_wide(_crop("uncovered")), WIDE_AT)
+    player = CHR_RGB.copy()
+    player[np.ptp(player.astype(int), axis=2) >= 100] = PURPLE
+    dot = _paste(np.full((FRAME_H, FRAME_W, 3), 30, np.uint8), WIDE_AT[0] - 5, WIDE_AT[1] - 5, player, CHR_ON)
+    for name, frame in (("green", green), ("player", dot)):
+        for x_edge, y_edge in (("left", "top"), ("right", "top"), ("left", "bottom"), ("right", "bottom")):
+            for a in range(10):
+                for b in range(10):
+                    if a or b:
+                        assert _ok(real.locate_all(_cut(frame, WIDE_AT, **{x_edge: a, y_edge: b})[0])) == (), (name, a, b)
+
+
+def test_a_cut_rune_is_found_with_her_dot_9_px_beside_it(real):
+    """9 px is where a look without a rune starts to count as "gone" (the watch, the judging of an answer). In the game's
+    pictures her dot, 9 px to the right, covers one pixel of the icon with its light ring."""
+    frame = _wide(_crop("uncovered"))
+    frame[WIDE_AT[1], WIDE_AT[0] + 4] = (209, 210, 212)
+    for cut in range(1, 9):
+        cropped, at = _cut(frame, WIDE_AT, top=cut)
+        assert _ok(real.locate(cropped)) == at, cut

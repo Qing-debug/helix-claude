@@ -45,7 +45,7 @@ MIN_CUT_COLOURED = 4
 COLOURED_SPREAD = 100
 
 
-class _Cuts(NamedTuple):
+class Cuts(NamedTuple):
     """The n places where the edge of a picture cuts the icon and leaves enough of it; k is the icon's masked pixels."""
     size: tuple[int, int]   # (height, width) of the picture
     left: np.ndarray        # n: the icon's top-left corner
@@ -55,18 +55,31 @@ class _Cuts(NamedTuple):
     first: np.ndarray       # n: the first of the k that is inside and of the icon's own colour
 
 
-def _cuts_for(height: int, width: int, colours: np.ndarray, rows: np.ndarray, columns: np.ndarray,
-              icon_h: int, icon_w: int) -> _Cuts:
-    """`colours` (k x 3), `rows` and `columns`: the icon's masked pixels."""
+def cuts_for(height: int, width: int, colours: np.ndarray, rows: np.ndarray, columns: np.ndarray,
+             icon_h: int, icon_w: int, coloured: int, seen: int = 0) -> Cuts:
+    """`colours` (k x 3, signed), `rows` and `columns`: the icon's masked pixels. At least `seen` of them and `coloured`
+    of the icon's own colour must be visible. `src/rune_solver/spawn.py` uses it for the rune too."""
     top, left = (places.ravel() for places in np.mgrid[1 - icon_h:height, 1 - icon_w:width])
     whole = (top >= 0) & (left >= 0) & (top <= height - icon_h) & (left <= width - icon_w)
     top, left = top[~whole], left[~whole]
     y, x = top[:, None] + rows, left[:, None] + columns
     inside = (y >= 0) & (y < height) & (x >= 0) & (x < width)
     own = inside & (np.ptp(colours, axis=1) >= COLOURED_SPREAD)
-    sure = own.sum(axis=1) >= MIN_CUT_COLOURED
-    return _Cuts((height, width), left[sure], top[sure], np.where(inside, y * width + x, 0)[sure], inside[sure],
-                 own[sure].argmax(axis=1))
+    sure = (own.sum(axis=1) >= coloured) & (inside.sum(axis=1) >= seen)
+    return Cuts((height, width), left[sure], top[sure], np.where(inside, y * width + x, 0)[sure], inside[sure],
+                own[sure].argmax(axis=1))
+
+
+def cuts_that_fit(rgb: np.ndarray, cuts: Cuts, colours: np.ndarray, max_off: int, spare: float = 0.0) -> np.ndarray:
+    """Which of the `cuts` (for this picture's size) show the icon: the visible masked pixels at most `max_off` off, all but the
+    share `spare` of them."""
+    pixels = rgb.reshape(-1, 3)
+    # One pixel of the icon's own colour per place first: it rules out nearly every place at little cost.
+    seen = pixels[cuts.at[np.arange(len(cuts.first)), cuts.first]]
+    near = np.flatnonzero((np.abs(seen - colours[cuts.first]) <= max_off).all(axis=1))
+    off = np.abs(pixels[cuts.at[near]] - colours).max(axis=2)
+    inside = cuts.inside[near]
+    return near[((off > max_off) & inside).sum(axis=1) <= spare * inside.sum(axis=1)]
 
 
 class CharacterLocator:
@@ -111,7 +124,7 @@ class CharacterLocator:
         self._rows, self._columns = np.nonzero(self._mask)
         # The masked pixels' colours, signed so that differences from them can be taken; None: cut icons are not looked for.
         self._colours = None if icon_rgb is None else icon_rgb[self._rows, self._columns].astype(np.int16)
-        self._cuts: _Cuts | None = None  # for the size of the last picture `_locate_cut` saw
+        self._cuts: Cuts | None = None  # for the size of the last picture `_locate_cut` saw
 
     @classmethod
     def from_files(cls, icon_path: Path, mask_path: Path) -> Result["CharacterLocator", str]:
@@ -157,13 +170,9 @@ class CharacterLocator:
         height, width = rgb.shape[:2]
         cuts = self._cuts
         if cuts is None or cuts.size != (height, width):
-            cuts = self._cuts = _cuts_for(height, width, self._colours, self._rows, self._columns, icon_h, icon_w)
-        pixels = rgb.reshape(-1, 3)
-        # One pixel of the icon's own colour per place first: it rules out nearly every place at little cost.
-        seen = pixels[cuts.at[np.arange(len(cuts.first)), cuts.first]]
-        near = np.flatnonzero((np.abs(seen - self._colours[cuts.first]) <= MAX_CUT_OFF).all(axis=1))
-        off = np.abs(pixels[cuts.at[near]] - self._colours).max(axis=2)
-        fits = near[((off <= MAX_CUT_OFF) | ~cuts.inside[near]).all(axis=1)]
+            cuts = self._cuts = cuts_for(height, width, self._colours, self._rows, self._columns, icon_h, icon_w,
+                                         MIN_CUT_COLOURED)
+        fits = cuts_that_fit(rgb, cuts, self._colours, MAX_CUT_OFF)
         if len(fits) != 1:
             return Failure("ambiguous" if len(fits) else "miss")
         return Success((int(cuts.left[fits[0]]) + icon_w // 2, int(cuts.top[fits[0]]) + icon_h // 2))

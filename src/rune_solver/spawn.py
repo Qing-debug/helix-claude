@@ -2,9 +2,8 @@
 
 `RuneLocator` finds the rune icon on the shared minimap frame and reports its centre in minimap pixels (top-left
 origin), the way `src/route/character.py`'s `CharacterLocator` finds the character. The technique is the same and is
-copied, not imported (`character.py` keeps its names private and is not changed by the runes): greyscale, masked
-`cv2.TM_CCOEFF_NORMED`, non-finite scores and scores above `1 + 1e-3` scrubbed to -1. The shared frame is RGB, so the
-frame is greyed with `COLOR_RGB2GRAY` and the template with `COLOR_BGR2GRAY` on the BGR image `cv2.imread` returns.
+copied for the whole icon: greyscale, masked `cv2.TM_CCOEFF_NORMED`, non-finite scores and scores above `1 + 1e-3`
+scrubbed to -1. The shared frame is RGB, so the frame is greyed with `COLOR_RGB2GRAY` and the template with `COLOR_BGR2GRAY` on the BGR image `cv2.imread` returns.
 
 Differences from the character locator:
   * No rune is the normal case, so it is `Success(None)` from `locate` and `Success(())` from `locate_all`; a
@@ -16,6 +15,14 @@ Differences from the character locator:
   * The score is made on grey pictures, so it judges the shape only. With a `colour`, a match also needs
     `MIN_COLOUR_PX` pixels within `COLOUR_TOL` levels per channel of it in the icon-sized window at the match; a place
     that fails is scrubbed like a match, is not returned and does not count.
+
+An icon that the picture's edge cuts (RUNE-EDGE; a rune on a platform at the top of the map) can't pass that match. So
+when it finds nothing, `_find_cut` compares colours at the places where an edge cuts the icon, with `character.py`'s
+`cuts_for` and `cuts_that_fit`: the game draws the icon opaque but for its light ring, so every visible masked pixel must
+be within `COLOUR_TOL` of the icon (but one, `CUT_SPARE`), and at least `MIN_CUT_PX` of them, a purple one too, must be
+visible. (A purple dot with the outline that all markers share fits in a corner with 5 visible pixels, never with 6.) That
+allows a cut of up to 8 of the 11 rows at the top: the centre is then up to 3 px above the picture. A cut icon with more
+than that one pixel covered is not found.
 
 The locator keeps no mutable state: `__init__` stores read-only arrays and every call works on locals, so the watch
 thread and the trip thread can call one locator at the same time (R8).
@@ -34,6 +41,8 @@ import cv2
 import numpy as np
 from returns.result import Failure, Result, Success
 
+from src.route.character import cuts_for, cuts_that_fit
+
 _REPO = Path(__file__).resolve().parent.parent.parent
 RUNE_ICON = _REPO / "assets" / "rune" / "rune.png"
 RUNE_MASK = _REPO / "assets" / "rune" / "rune_mask.png"
@@ -41,6 +50,8 @@ MIN_SCORE: float = 0.75
 ICON_RGB: tuple[int, int, int] = (221, 102, 255)
 COLOUR_TOL = 40      # levels per channel
 MIN_COLOUR_PX = 12   # of the icon's 25 purple pixels
+MIN_CUT_PX = 8       # of the icon's 55 masked pixels, one of them purple, when the picture's edge cuts it
+CUT_SPARE = 1 / 32   # of the visible pixels of a cut icon: one of 32 or more may be covered (her dot 9 px to the right does it)
 
 # Masked correlation divides by the energy of the image patch; on flat patches that gives nan or inf. Those are not
 # scores, so they become _SCRUBBED. A perfect match can come out a rounding error above 1 (float32), so the ceiling
@@ -52,7 +63,12 @@ _SCORE_CEILING = 1.0 + 1e-3
 @dataclass(frozen=True)
 class RuneMatch:
     pos: tuple[int, int]  # the icon's centre (left + w // 2, top + h // 2), minimap pixels
-    score: float
+    score: float  # 1.0 for an icon that the picture's edge cuts
+
+
+def _coloured_px(rgb: np.ndarray, colour: np.ndarray) -> int:
+    """How many pixels of `rgb` show `colour` (int16)."""
+    return int((np.abs(rgb.astype(np.int16) - colour) <= COLOUR_TOL).all(axis=2).sum())
 
 
 class RuneLocator:
@@ -63,11 +79,13 @@ class RuneLocator:
         min_score: float = MIN_SCORE,
         max_matches: int = 3,
         colour: tuple[int, int, int] | None = None,
+        icon_rgb: np.ndarray | None = None,
     ) -> None:
         """`icon_gray` and `mask` are 2-D uint8 arrays of one shape; the match uses the pixels where mask > 0.
 
         `min_score`: a match must reach it. `max_matches`: `locate_all` returns at most that many. `colour` (RGB): a
-        match must also show it (`MIN_COLOUR_PX`); None: the shape alone decides.
+        match must also show it (`MIN_COLOUR_PX`); None: the shape alone decides. `icon_rgb`: the same icon in colour
+        (uint8, RGB); without it an icon that the edge cuts is not looked for.
         Raises ValueError for arguments that cannot work (programmer error).
         """
         if not (isinstance(icon_gray, np.ndarray) and icon_gray.dtype == np.uint8
@@ -82,11 +100,17 @@ class RuneLocator:
         if not (isinstance(max_matches, (int, np.integer)) and not isinstance(max_matches, bool)
                 and max_matches >= 1):
             raise ValueError("max_matches must be an int >= 1")
+        if icon_rgb is not None and not (isinstance(icon_rgb, np.ndarray) and icon_rgb.dtype == np.uint8
+                                         and icon_rgb.shape == (*icon_gray.shape, 3) and colour is not None):
+            raise ValueError("icon_rgb must be a uint8 H x W x 3 array of icon_gray's height and width, with a colour")
         self._icon = np.ascontiguousarray(icon_gray).copy()
         self._mask = np.ascontiguousarray(mask).copy()
         self._min_score = float(min_score)
         self._max_matches = int(max_matches)
         self._colour = None if colour is None else np.array(colour, dtype=np.int16)
+        self._rows, self._columns = np.nonzero(self._mask)
+        # The masked pixels' colours, signed so that differences from them can be taken; None: cut icons are not looked for.
+        self._cut_colours = None if icon_rgb is None else icon_rgb[self._rows, self._columns].astype(np.int16)
 
     @classmethod
     def from_files(cls, icon: Path = RUNE_ICON, mask: Path = RUNE_MASK,
@@ -101,7 +125,8 @@ class RuneLocator:
         # with cvtColor (`character.py:75-77`).
         icon_gray = cv2.cvtColor(icon_bgr, cv2.COLOR_BGR2GRAY)
         try:
-            return Success(cls(icon_gray, mask_gray, colour=colour))
+            return Success(cls(icon_gray, mask_gray, colour=colour,
+                               icon_rgb=None if colour is None else cv2.cvtColor(icon_bgr, cv2.COLOR_BGR2RGB)))
         except ValueError as error:
             return Failure(str(error))
 
@@ -135,13 +160,20 @@ class RuneLocator:
             if self._shows_colour(minimap_rgb[top:top + icon_h, left:left + icon_w]):
                 matches.append(RuneMatch((left + icon_w // 2, top + icon_h // 2), float(best)))
             scores[max(0, top - reach):top + reach + 1, max(0, left - reach):left + reach + 1] = _SCRUBBED
-        return Success(tuple(matches))
+        return Success(tuple(matches or self._find_cut(minimap_rgb)[:limit]))
+
+    def _find_cut(self, rgb: np.ndarray) -> list[RuneMatch]:
+        """The icons that the picture's edge cuts (the module docstring)."""
+        if self._cut_colours is None or self._colour is None or not _coloured_px(rgb, self._colour):
+            return []  # nearly every picture without a rune: the places below cost far more than this count
+        (height, width), (icon_h, icon_w) = rgb.shape[:2], self._icon.shape
+        cuts = cuts_for(height, width, self._cut_colours, self._rows, self._columns, icon_h, icon_w,
+                        coloured=1, seen=MIN_CUT_PX)
+        return [RuneMatch((int(cuts.left[i]) + icon_w // 2, int(cuts.top[i]) + icon_h // 2), 1.0)
+                for i in cuts_that_fit(rgb, cuts, self._cut_colours, COLOUR_TOL, CUT_SPARE)]
 
     def _shows_colour(self, window_rgb: np.ndarray) -> bool:
-        if self._colour is None:
-            return True
-        near = (np.abs(window_rgb.astype(np.int16) - self._colour) <= COLOUR_TOL).all(axis=2)
-        return int(near.sum()) >= MIN_COLOUR_PX
+        return self._colour is None or _coloured_px(window_rgb, self._colour) >= MIN_COLOUR_PX
 
     def _frame_problem(self, frame: object) -> str | None:
         if not (isinstance(frame, np.ndarray) and frame.dtype == np.uint8 and frame.ndim == 3
