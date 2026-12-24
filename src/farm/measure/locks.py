@@ -74,8 +74,7 @@ class _Locks:
         """The skill's result."""
         self._trials, lock_ms, why = [], None, None
         try:
-            if not self._tool.go_to(self._spot):
-                raise _Skip("she did not get to the place where it is measured")
+            self._tool.go_to(self._spot)
             lock_ms = self._lock(skill, trials)
         except _Skip as skip:
             why = str(skip)
@@ -128,8 +127,7 @@ class _Locks:
         tool, clock = self._tool, self._run.clock
         step = self._stand(skill)
         if step is None:
-            if not tool.go_to(self._spot):
-                raise _Skip("she did not get back to the place where it is measured")
+            tool.go_to(self._spot)
             step = self._stand(skill)
         if step is None or tool.pos is None:
             return "she did not come to rest where there is room for the step"

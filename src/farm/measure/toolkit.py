@@ -6,6 +6,7 @@ and the monitor's rules hold, drinks, and says no once the run is ending. Then `
 """
 
 import dataclasses
+import itertools
 from collections.abc import Callable
 
 from returns.pipeline import is_successful
@@ -56,7 +57,6 @@ class Tool:
         self._stands: tuple[int, int] | None = None  # where `still` found her; None after a key or a way
         self._step = 0
         self._refused = 0  # keys in a row
-        self._failed = 0  # tries of `go_to` in a row
         self._last_sign = 0  # of `side_step`
 
     def ask(self) -> float:
@@ -70,8 +70,8 @@ class Tool:
 
     def key(self, action: str, send: Callable[[], Result[ActionRecord, InputError]],
             **data: float | str) -> ActionRecord | None:
-        """Asks, sends and writes one `measure` line. None: the board refused it. `send` may first wait out the last few
-        ms before the key's moment, no more: nothing asks again."""
+        """Asks, sends and writes one `measure` line. None: the board refused it. Nothing asks again while `send`
+        waits, so that must be short: a cast's reaction time, or the last few ms before a timed step."""
         self.ask()
         t_ns = self._clock.now_ns()
         self._stands = None  # also after a refusal: some of them leave open whether the key went down
@@ -103,9 +103,9 @@ class Tool:
         self.held_s = held_s
         self._write(t_ns, action, self._clock.now_ns(), None, {"seconds": seconds})
 
-    def go_to(self, node: Node) -> bool:
-        """Walks to a node of the map, casting nothing on the way. False: she did not get there in two tries. Raises `Lost`
-        where a farm run ends: off the map, a bad minimap, no move in a whole try, or the third failed try in a row (H153)."""
+    def go_to(self, node: Node) -> None:
+        """Walks to a node of the map, casting nothing on the way. She is there when it returns. Raises `Lost` where a farm
+        run ends: off the map, a bad minimap, no move in a whole try, or the third failed try (H153)."""
         run = self.parts.run
         config = dataclasses.replace(run.config, between_legs=None, next_rotation=None, between_moves=self._between_moves)
         # a walker of its own, because the run's asks the engine, which casts. Never `stop_now` on it: the thread that
@@ -113,20 +113,17 @@ class Tool:
         walker = RouteWalker(run.rg, (node,), run.layer, run.positions, run.clock, MemorySink(), run.rng, config,
                              log=lambda text: run.log(text, True), ropes=run.ropes, wait_frame=run.wait_frame)
         self._stands = None
-        for _ in range(2):
+        for tries in itertools.count(1):
             self.ask()
             leg = walker.walk_leg(0, 0, None, node)
             outcome = leg.outcome
             if outcome is LegOutcome.LINK_DOWN:
                 self._link_down("the board is gone")
             if outcome is LegOutcome.REACHED:
-                self._failed = 0
-                return True
-            self._failed += 1
-            if outcome is not LegOutcome.TIMED_OUT or not leg.moves or self._failed == config.failed_legs_stop:
-                self.ask()  # a run that is ending says so itself
+                return
+            if outcome is not LegOutcome.TIMED_OUT or not leg.moves or tries == config.failed_legs_stop:
+                # without `ask`: it could drink, and a farm run presses nothing more here
                 raise Lost(f"she did not get to {node.minimap_position} on the minimap ({outcome.value})")
-        return False
 
     def still(self, track_peak: bool = False) -> _Settle:
         """Waits until she has stood in one place for 0.5 s, at most 5 s. The loop of `measure_moves._Session._settle`

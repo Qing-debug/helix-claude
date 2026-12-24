@@ -88,9 +88,10 @@ def test_no_key_without_before_key(tmp_path: Path):
     def body(tool: Tool) -> None:
         _tap(tool)
         tool.wait(1.0)
-        assert tool.go_to(_far(tool))
+        tool.go_to(_far(tool))
         spot = tool.side_spot()
-        assert spot is not None and tool.go_to(spot)
+        assert spot is not None
+        tool.go_to(spot)
         assert tool.side_step() is None  # nobody looked where she stands since the way there
         before = tool.still().pos
         _step(tool)
@@ -155,25 +156,32 @@ def test_a_lost_link_ends_with_link_down(tmp_path: Path, what):
                                                (lambda x, y: Success((x, y + 60)), "off_map"), (None, "timed_out")])
 def test_a_lost_character_does_not_end_as_a_finished_plan(tmp_path: Path, read, outcome):
     """A farm run ends with 12, 10 or 13 there (H153). After `plan_done` the next run could start by itself."""
-    got: list[bool] = []
+    took_s: list[float] = []
 
     def body(tool: Tool) -> None:
         far, start = _far(tool), tool.pos or (0, 0)
         home = min(tool.parts.run.node_map.values(), key=lambda n: math.dist(n.minimap_position, start))
         if read is not None:
-            tool.parts.run.positions.read = lambda: read(*start)  # pyright: ignore[reportAttributeAccessIssue]
-        for node, dead in ((far, True), (far, False), (home, True), (home, True)):  # `dead`: her keys do nothing
-            run.world.lock_until_ns = run.clock.now_ns() + 1000 * S if dead else 0
-            got.append(tool.go_to(node))
+            def lost() -> Any:
+                run.world.hp = 0.3  # and no potion any more
+                return read(*start)
+            tool.parts.run.positions.read = lost  # pyright: ignore[reportAttributeAccessIssue]
+        for node, dead_s in ((far, 45), (home, 1000)):  # her keys do nothing so long; a try takes 20 s
+            began_ns = run.clock.now_ns()
+            run.world.lock_until_ns = began_ns + dead_s * S
+            try:
+                tool.go_to(node)
+            finally:
+                took_s.append((run.clock.now_ns() - began_ns) / S)
     run = Measured(tmp_path, body)
     assert run.go() == 7 and not run.cut
     end = run.stop_json()
     assert end["reason"] == "error" and "Lost" in end["error"] and f"({outcome})" in end["error"]
     assert read_needs_look(run.state_dir) is not None
-    if read is None:  # two failed tries, a way that works, then three more: only those are three in a row
-        assert got == [False, True, False]
+    if read is None:  # the third try gets there, and the next way has three of its own
+        assert len(took_s) == 2 and 45 < took_s[0] < 60 < took_s[1] < 70
     else:  # at once
-        assert got == [] and "send" not in run.order
+        assert len(took_s) == 1 and "send" not in run.order
 
 
 def test_a_potion_before_a_key_is_written_down(tmp_path: Path):
