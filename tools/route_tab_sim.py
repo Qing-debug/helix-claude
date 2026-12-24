@@ -109,7 +109,7 @@ class SimRunLink:
     def __init__(self, sim: SimLink) -> None:
         self.sim = sim
 
-    def connect(self) -> Result[object, str]:
+    def connect(self, timeout_s: float = 30.0) -> Result[object, str]:
         return Success(None)
 
     def play(self, steps):

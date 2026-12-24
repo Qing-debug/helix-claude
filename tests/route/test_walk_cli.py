@@ -105,7 +105,7 @@ def test_first_trigger_keeps_its_source_and_time(hook, saved_sigint):
     stop.trigger("sigint")
     first_ns = stop.trigger_ns
     stop.trigger()
-    assert stop.trigger_source == "sigint"
+    assert stop.trigger_source == "sigint" and stop.asked == 2  # the second one ends a repair under way (B4 2.7a)
     assert first_ns is not None and stop.trigger_ns == first_ns
 
 
@@ -429,7 +429,7 @@ class LinkWrap:
         self.release_raises: BaseException | None = None
         self.close_raises: BaseException | None = None
 
-    def connect(self):
+    def connect(self, timeout_s=30.0):
         return self.connect_result
 
     def play(self, steps):
@@ -473,6 +473,10 @@ class FakeStop:
         self.close_calls = 0
         self.sigint: bool | None = None  # what start() was called with (choice 16)
         self.log_line: Callable[[str], None] | None = None  # the `log` the session built it with (RT-8c piece 4b)
+
+    @property
+    def asked(self) -> int:
+        return len(self.triggers)
 
     def start(self, sigint: bool = True):
         self.sigint = sigint

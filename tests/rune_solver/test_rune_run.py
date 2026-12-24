@@ -549,7 +549,7 @@ class LinkWrap:
         self.plays = 0
         self.after_play: Callable[[], None] | None = None  # runs after each play returns (piece d2: F12 mid-walk)
 
-    def connect(self):
+    def connect(self, timeout_s=30.0):
         return self.connect_result
 
     def play(self, steps):

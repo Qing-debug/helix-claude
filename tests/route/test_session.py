@@ -72,10 +72,10 @@ class HookLink(LinkWrap):
         super().__init__(inner, log)
         self.on_connect: Callable[[], None] | None = None
 
-    def connect(self):
+    def connect(self, timeout_s=30.0):
         if self.on_connect is not None:
             self.on_connect()
-        return super().connect()
+        return super().connect(timeout_s)
 
 
 class HookStop(FakeStop):
@@ -1683,7 +1683,7 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
         "after_walk", "end_reason",
         "cleanup:after_keys", "cleanup:after_logs",  # asked while the cleanup builds its list
         "release_all", "step:after_keys", "stop_keys", "step:after_logs", "link.close", "stop.close"]
-    assert cleaned == [["release_all", "extras.after_keys", "record", "stop.json", "step_log", "leg_log",
+    assert cleaned == [["release_all", "link repair", "extras.after_keys", "record", "stop.json", "step_log", "leg_log",
                         "extras.after_logs", "link.close", "extras.ended", "stop.close", "standing_hints"]]
     assert at == {"prepare": ["make_positions"],
                   "open": (["make_positions", "start_capture", "wait_first_frame"], True),
@@ -1696,7 +1696,7 @@ def test_extras_calls_come_in_order_on_a_full_run(env, extras, monkeypatch):
 
 
 def test_extras_run_parts_are_the_walkers_own_objects(env, extras, monkeypatch):
-    """C20 amendment (5) (H157): `RunParts` carries all 15 fields (the last two: test_session_farm.py); `rng`, `config`
+    """C20 amendment (5) (H157): `RunParts` carries all 16 fields (the last three: test_session_farm.py, test_session_link_loss.py); `rng`, `config`
     and `wait_frame` are the objects the walker was built with, `config.between_legs` is the extras' hook, and `node_map`
     and `build_path_graph` are the map agent's (a trip builds its graph from them, R9b)."""
     ran: list[RouteWalker] = []
@@ -1704,7 +1704,7 @@ def test_extras_run_parts_are_the_walkers_own_objects(env, extras, monkeypatch):
     monkeypatch.setattr(RouteWalker, "run", lambda self: (ran.append(self), real_run(self))[1])
     assert env.run() == 0
     parts = extras.parts
-    assert parts is not None and len(dataclasses.fields(RunParts)) == 15
+    assert parts is not None and len(dataclasses.fields(RunParts)) == 16
     walker = ran[0]
     assert parts.rng is walker._rng and parts.config is walker._config and parts.wait_frame is walker._wait_frame
     assert parts.config.between_legs == extras.between_legs

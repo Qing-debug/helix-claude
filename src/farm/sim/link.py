@@ -29,8 +29,11 @@ class FarmLink(SimLink):
         self.steps_played = 0  # key events, as Windows would have shown them
         self._sent_ns = 0  # of the newest schedule
         self._ended_ns: int | None = None  # the first `release_all` since then
+        self._back = False  # connected again after a lost link
 
-    def connect(self) -> Result[object, str]:
+    def connect(self, timeout_s: float = 30.0) -> Result[object, str]:
+        self._back = self.plays > 0
+        self.fail_next.clear()  # the board is back
         return Success(None)
 
     def close(self) -> None:
@@ -52,6 +55,8 @@ class FarmLink(SimLink):
         keys = tuple(press.key for press in presses)
         self.sent.append((self._sent_ns, keys))
         if self._ended_ns is not None:
+            return
+        if self._back:  # only the taps that lift keys come after a reconnect; most of them are no move `SimLink` knows
             return
         if self._sent_ns < self.farm.lock_until_ns:
             self.lost += 1
