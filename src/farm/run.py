@@ -85,9 +85,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="nobody is at the PC: time.time() of your look at both monitors just now")
     who.add_argument("--watched", action="store_true",
                      help="a person sits at the PC and watches this run until it ends (an agent that looks at pictures does "
-                          "not count): the checks for a PC with nobody at it are left out, all others stay. Click the "
-                          "game during the countdown, then hands off: any touch ends the run. You watch this run from the "
-                          "PC. Helix knows the game's bot test (Lie Detector) only from two pictures of other players. If "
+                          "not count): the checks for a PC with nobody at it are left out, all others stay. Click the title "
+                          "bar of the game during the countdown, then hands off: any touch ends the run. You watch this run "
+                          "from the PC. Helix knows the game's bot test (Lie Detector) only from two pictures of other players. If "
                           "yours looks different, Helix may not notice it and goes on pressing keys. If you see such a "
                           "window, press F12.")
     parser.add_argument("--laps", type=_laps, help="stop after so many laps")
