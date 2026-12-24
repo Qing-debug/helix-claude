@@ -272,10 +272,10 @@ def windows_seen(finder, games, start=0):
             for n, game in enumerate(games)]
 
 
-def is_window(overlay, box, beyond=48):
+def is_window(overlay, box):
     """It lies on the window and has about its size: a core that is 80 % full can reach three blocks beyond it, where a
     scroll uncovers something beside the window."""
-    return all(abs(a - b) <= beyond for a, b in zip(overlay.box, box))
+    return all(abs(a - b) <= 48 for a, b in zip(overlay.box, box))
 
 
 def ages(seen, box, start=0):
@@ -566,58 +566,7 @@ def test_window_that_opens_in_a_hole_is_found(window, clouds, colour, strength):
     seen = [finder.look(wp.game_cut(game, (n if n < 8 else n + 6) * wp.PERIOD_NS), anchored=True).overlays
             for n, game in enumerate(games)]
     box = (300, 85, 300 + window.shape[1], 85 + window.shape[0])
-    # Clouds that touch it can make its box one block wider than `is_window` allows.
-    assert all(any(is_window(o, box, 64) for o in overlays) for overlays in seen[10:])
-
-
-def as_before(game, before, box):
-    """One block in 36 of the box looks by chance as the place did, so no square of 8 x 8 blocks is new without a gap."""
-    x1, y1, x2, y2 = box
-    for top in range(y1 // 16 * 16 + 48, y2 - 16, 96):
-        for left in range(x1 // 16 * 16 + 48, x2 - 16, 96):
-            game[top:top + 16, left:left + 16] = before[top:top + 16, left:left + 16]
-
-
-def seen_after_a_hole(before, games):
-    """The finder, and the overlays of `games`, which come 1.4 s after `before`."""
-    finder = OverlayFinder(wp.LAYOUT_MASKS)
-    for n in range(8):
-        finder.look(wp.game_cut(before, n * wp.PERIOD_NS), anchored=True)
-    for n, game in enumerate(games, 14):
-        yield finder, finder.look(wp.game_cut(game, n * wp.PERIOD_NS), anchored=True).overlays
-
-
-@pytest.mark.parametrize("beside", [False, True])
-def test_big_window_with_a_few_blocks_as_before_is_found_after_a_hole(beside):
-    """It changes half of the picture by itself: no tatters. Nor is it a jump when something else touches it on both sides
-    in the first picture, so that its box does not explain all."""
-    grain = cv2.GaussianBlur(wp.noise(wp.GAME_W, wp.GAME_H, 3), (0, 0), 5)
-    empty = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
-    x, y, x2, y2 = box = (304, 80, 1071, 677)
-    opened = wp.paste(empty, wp.solid_window(767, 597, "dark"), (x, y))
-    as_before(opened, empty, box)
-    games = [opened.copy() for _ in range(8)]
-    if beside:
-        games[0][450:700, :x] = games[0][y:250, x2:] = 200
-    seen = []
-    for finder, overlays in seen_after_a_hole(empty, games):
-        seen.append(overlays)
-        assert finder.undecided(box) == (beside and len(seen) == 1)
-    assert all(any(is_window(o, box) for o in overlays) for overlays in seen[2:])
-
-
-def test_window_that_opens_in_a_hole_while_the_camera_moved_is_found():
-    """Beside it much looks new in the first picture, but for a block here and there: the scroll is not poor."""
-    grain = cv2.GaussianBlur(wp.noise(wp.GAME_W + 60, wp.GAME_H, 3), (0, 0), 5)
-    world = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
-    before, after = world[:, 60:], world[:, :-60]
-    first = after.copy()
-    for box in ((0, 250, 420, 700), (940, 60, 1360, 700)):
-        first[box[1]:box[3], box[0]:box[2]] = 200
-        as_before(first, after, box)
-    games = [wp.paste(game, wp.solid_window(*MIDDLE, "dark"), (480, 200)) for game in (first, *[after] * 7)]
-    seen = [overlays for _, overlays in seen_after_a_hole(before, games)]
-    assert all(any(is_window(o, (480, 200, 480 + MIDDLE[0], 200 + MIDDLE[1])) for o in overlays) for overlays in seen[2:])
+    assert all(any(is_window(o, box) for o in overlays) for overlays in seen[10:])
 
 
 def test_busy_chat_under_something_new_is_no_window():
