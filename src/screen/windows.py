@@ -62,6 +62,7 @@ FADE_RISES = 6           # and grow by this many grey levels over the three pict
 FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
 FADE_RESTS = 2           # and then its look has held for so many pictures: a window stops, a drifting cloud goes on
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
+CHAT_ALIKE = 0.70        # the same where most of it lies under a mask: the older lines of a chat are a little like the new ones
 SAME_WINDOW = 0.3        # a region and an overlay are one window when they share this much of the smaller of the two
 HOLDS_NS = 400_000_000   # under a mask a tracked overlay goes on only with blocks that hold their look since so near its age
 WORLD_LEFT, WORLD_ALIKE = 0.35, 0.60        # a window has gone: what is left of its difference to the world, and how like it
@@ -743,16 +744,16 @@ class _Search:
             if is_sure:
                 before = [o for o in before if o.sure or _shared(o.box, box) >= SAME_CLOUD]
             is_sure = is_sure or any(o.sure for o in before)
-            by_look, by_scroll = blocks & evidence & self.free, blocks & fixed      # a chat's lines look like older ones
+            by_look, by_scroll = blocks & evidence, blocks & fixed
             if before:
                 first_ns = min(o.first_seen_ns for o in before)
             elif by_scroll.sum() > by_look.sum():
                 first_ns = int(np.median(self._since[by_scroll]))
             else:
-                first_ns = self._first_shown(by_look, half, t_ns, ring)
-            masked = blocks & evidence & ~self.free & ~self._faded
-            if not before and masked.sum() > by_look.sum() + by_scroll.sum():       # no older than the chat that makes most of it
-                first_ns = max(first_ns, int(np.median(self._since[masked])))
+                # What makes a core without the masks is no chat.
+                outside = int((by_look & self.free).sum())
+                chat = outside < min(int(by_look.sum()) - outside, CORE_FULL * CORE_W * CORE_H)
+                first_ns = self._first_shown(by_look, half, t_ns, ring, CHAT_ALIKE if chat else SHOWS_ALIKE)
             if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
                 behind = before[0].behind if before else next(
                     (kept.half.copy() for kept in reversed(ring) if kept.t_ns < first_ns), None)
@@ -764,17 +765,18 @@ class _Search:
                 listed.append(old._replace(missed=old.missed + 1))
         return listed
 
-    def _first_shown(self, blocks: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> int:
+    def _first_shown(self, blocks: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept], alike: float) -> int:
         """The stamp of the oldest picture without a break that shows the window which now stands in `blocks`."""
         first_ns, back = t_ns, self.shift     # back: how far the world has moved since the older picture
         for older in reversed(ring):
-            if _same(older.half, half)[blocks].mean() < 0.5 and not self._fading(blocks, half, older.half, back):
+            if _same(older.half, half)[blocks].mean() < 0.5 and not self._fading(blocks, half, older.half, back, alike):
                 break
             first_ns = older.t_ns
             back = None if back is None or older.shift is None else (back[0] + older.shift[0], back[1] + older.shift[1])
         return first_ns
 
-    def _fading(self, blocks: np.ndarray, half: np.ndarray, older: np.ndarray, back: tuple[int, int] | None) -> bool:
+    def _fading(self, blocks: np.ndarray, half: np.ndarray, older: np.ndarray, back: tuple[int, int] | None,
+                alike: float) -> bool:
         """The older picture already differs from what the memory was then, the way the present one does."""
         if back is None:
             return False
@@ -786,7 +788,7 @@ class _Search:
             return False
         px = _px(known).astype(bool)
         return _shows(half[px].astype(np.float32) - self._memory[px], older[px].astype(np.float32) - memory[px],
-                      SHOWS_SIZE, SHOWS_ALIKE)
+                      SHOWS_SIZE, alike)
 
 
 class OverlayFinder:
