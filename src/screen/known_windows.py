@@ -21,6 +21,7 @@ SHARE_MIN = 0.9          # the part of the mask's pixels that must look so
 OUTSIDE_MAX = 0.1        # the part of an overlay that may lie outside the found place: else there is something beside it
 GROW = 24                # px round the overlay in which the look is searched
 PICTURES_MIN, PIXELS_MIN, TEXTURE_MIN = 3, 1500, 10.0      # what `learn` needs
+SMALLEST = 200, 150      # px; the smallest window that a run must notice
 
 
 @dataclass(frozen=True, eq=False)
@@ -132,6 +133,11 @@ def learn(games: Sequence[np.ndarray], box: Box, *, name: str, kind: Literal["kn
         return Failure(f"only {int(mask.sum())} px are the same in all pictures, at least {PIXELS_MIN} are needed")
     if cv2.cvtColor(look, cv2.COLOR_BGR2GRAY)[mask].std() < TEXTURE_MIN:
         return Failure("the look has one colour: it would fit too much")
+    (h, w), sums = mask.shape, cv2.integral(mask.astype(np.uint8))
+    w, h = min(w, SMALLEST[0]), min(h, SMALLEST[1])
+    if (sums[h:, w:] - sums[:-h, w:] - sums[h:, :-w] + sums[:-h, :-w]).min() <= (1 - SHARE_MIN) * mask.sum():
+        return Failure(f"a window of {SMALLEST[0]}x{SMALLEST[1]} px could lie over it and take its name: too few px are the "
+                       "same in all pictures in some part of it, or it is too large")
     entry = KnownWindow(name, kind, look, mask, box, recording, added)
     if any(entry.place_in(picture) is not None for picture in never):
         return Failure("it fits a picture of the Lie Detector")
