@@ -19,10 +19,11 @@ from src.farm.sim.judge import Facts, Verdict, judge_end, judge_order, judge_ord
 from src.farm.sim.link import FarmLink
 from src.farm.sim.run import SimFarm
 from src.farm.sim.script import SCRIPTS
-from src.farm.sim.world import FarmParams
+from src.farm.sim.world import FarmParams, FarmWorld
 from src.gui.run_texts import endedText
 from src.input import link_repair
 from src.input.protocol import Key
+from src.profile.active_kit import ActiveSkill
 from src.profile.profile import new_profile, save_profile
 from src.route import session
 from src.route.walker import HookDid
@@ -69,6 +70,25 @@ def test_thirty_minutes_pass(tmp_path: Path, seed: int):
     params = FarmParams(hits_per_s=1.0, hp_per_hit=0.02, mp_per_cast=0.01)
     verdicts = _run(tmp_path, minutes=30.0, seed=seed, params=params).verdicts()
     assert _results(verdicts) == {"0": "PASS", "a": "PASS", "b": "PASS", "c": "PASS", "d": "not asked"}, verdicts
+
+
+@pytest.mark.parametrize("longer_ms", [0, 250])
+def test_without_a_farm_file_an_attack_follows_every_teleport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              longer_ms: int):
+    """H260. With a lock that is longer than Helix thinks, teleports get lost, and she goes on all the same."""
+    csv, profile = _files(tmp_path)
+    farm_path_for(csv, "kanna").unlink()
+    real = FarmWorld._cast
+
+    def cast(world: FarmWorld, skill: ActiveSkill, *args: Any) -> Any:
+        return real(world, dataclasses.replace(skill, lock_ms=skill.lock_ms + longer_ms), *args)
+    monkeypatch.setattr(FarmWorld, "_cast", cast)
+    farm = _run(tmp_path, 5.0, files=(csv, profile))
+    facts, results = farm.facts(), _results(farm.verdicts())
+    assert (facts.code, facts.stop["trigger_source"]) == (0, "timer"), farm.verdicts()
+    assert (facts.lost > 0) == (longer_ms > 0)
+    if not longer_ms:
+        assert (results["0"], results["c"]) == ("PASS", "PASS"), farm.verdicts()
 
 
 def test_waves_are_asked_on_the_small_map(tmp_path: Path):

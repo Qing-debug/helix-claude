@@ -20,7 +20,7 @@ from src.classes.kanna_moves import KANNA_MOVES
 from src.farm import start
 from src.farm.focus import DEAF
 from src.farm.needs_look import OTHER_RUN, complete_needs_look, mark_running, read_needs_look, stop_asked
-from src.farm.plan import Problem, default_plan
+from src.farm.plan import Problem, default_plan, farm_path_for
 from src.farm.run_end import FinalLook
 from src.farm.safety import SafetyMonitor, StopCause, WatchName
 from src.farm.start import (
@@ -48,6 +48,8 @@ class Room:
 
     def __init__(self, state_dir: Path) -> None:
         self.ticks = 0
+        self.farm_file = state_dir / "m.kanna.farm.json"
+        self.farm_file.touch()
         self.fields: Callable[[float], dict[str, Any] | None] = lambda _s: {}  # of the picture at that second
         self.beats_from: dict[WatchName, float] = {"hud-watch": 0.0, "watch": 0.0, "human-input": 0.0}
         self.at: list[tuple[float, Callable[[], None]]] = []
@@ -112,7 +114,7 @@ class Room:
         self._tick()
         fields: dict[str, Any] = {"focus_mode": "auto", "class_key": "kanna", "moves": KANNA_MOVES[0], "measuring": False,
                                   "unattended": True, "kit": kit(), "idle_seconds": self.idle_seconds, **more}
-        return run_start_checks(StartParts(run=run, farm_file=Path("m.kanna.farm.json"), hud=me, safety=self.safety,
+        return run_start_checks(StartParts(run=run, farm_file=self.farm_file, hud=me, safety=self.safety,
                                            focus=me, stopped=self.stopped, **fields))
 
 
@@ -208,6 +210,15 @@ def test_a_watch_for_the_picture_that_did_not_start_says_why(room: Room):
     end = room.check().failure()
     assert (end.code, end.detail) == (29, "The whole-monitor picture is switched off.") and room.journal == FILES
     assert room.stops == []
+
+
+def test_without_a_farm_file_the_minimap_size_still_counts(room: Room):
+    room.farm_file.unlink()
+    csv = room.farm_file.with_name("m.csv")
+    assert farm_path_for(csv, "kanna") == room.farm_file
+    csv.write_text("# minimap_size=162,62\nheader\nblue_node,\"(1, 2)\"\nblue_node,\"(30, 2)\"\n", encoding="utf-8")
+    ended = room.check(unattended=False).failure()
+    assert (ended.code, ended.reason) == (5, "farm_file") and "162x62 minimap, the game shows 100x60" in ended.detail
 
 
 def test_without_a_minimap_picture_there_is_no_start():

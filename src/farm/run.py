@@ -78,7 +78,9 @@ def _looked_at(text: str) -> float:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m src.farm.run", description="Farm on a map. It presses keys in the game; "
                                      "F12 stops it, and so does any touch of the mouse or the keyboard.")
-    parser.add_argument("--map", type=_map, required=True, help="the map's CSV; its farm file lies beside it")
+    parser.add_argument("--map", type=_map, required=True, help="the map's CSV; its farm file lies beside it. "
+                        "Without one she attacks once after every use of her "
+                        "movement skill")
     parser.add_argument("--profile", type=Path, required=True, help="the character's profile file")
     who = parser.add_mutually_exclusive_group(required=True)
     who.add_argument("--looked-at", type=_looked_at,

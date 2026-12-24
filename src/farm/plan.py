@@ -12,8 +12,12 @@ Every refusal is one message that names the file and says how to fix it. `load_f
 that the map CSV beside the file is the one the plan was made for and that the plan's stops are the map's blue nodes.
 `read_farm_file` checks the file alone and is for `restamp`'s callers only.
 
+A map without a farm file is run too (H260): `plan_of_map` makes the plan from the CSV alone, with `after_move_skill` set.
+That flag is never in a file.
+
 Before a run, `validate_farm` (DES-B8 §2.2) holds a loaded plan against the map's route graph, the rope zones and the
 kit of the profile: every `Problem` blocks the start. `farm_notes` gives the lines that block nothing."""
+import csv
 import hashlib
 import json
 import os
@@ -50,6 +54,7 @@ PORTAL_KEEP_X_PX = 10     # [first value, O12]
 RESTAMP_RISE_PX = 6       # restamp: a node this far above or below is the same place, its height was corrected (OUTLINE)
 ROPE_FREE_DX = (-7, 5)    # rope_file.free_x of a rope at x 0: nearer to a rope the map editor lets no node be saved
 MAX_LISTED_NODES = 20     # cut-off nodes named in one note
+_SIZE_LINE = re.compile(r"#\s*minimap_size\s*=\s*([1-9]\d*)\s*,\s*([1-9]\d*)")  # as the map editor reads it
 _FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
 # the end of every repair in the map editor: `load_farm_file` refuses the changed map and gives the command
 _SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
@@ -76,6 +81,7 @@ class FarmPlan:
     safe_spot: tuple[int, int] | None       # a node of the map
     portals: tuple[tuple[int, int], ...]
     game_px_per_minimap_px: float | None    # None = not measured
+    after_move_skill: bool = False            # no farm file: one attack after every use of the movement skill (H260)
 
     def stop_for(self, lap: int, leg: int) -> StopPlan:
         """The stop a leg walks TO. Lap 0 is the walk to the first stop; leg i of a later lap ends at stop i + 1."""
@@ -178,6 +184,7 @@ def save_farm_file(plan: FarmPlan, path: Path) -> Result[None, str]:
     A plan with a value the reader refuses is not written. The new bytes are forced to the disk before the replace, else
     a power cut just after a save can leave the new name with no bytes."""
     data = {"format": FORMAT, "version": VERSION, **asdict(plan)}
+    del data["after_move_skill"]
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     problems: list[str] = []
     if _plan_of(json.loads(text), problems) is None:
@@ -224,6 +231,29 @@ def default_plan(map_csv: str, sha: str, size: tuple[int, int], class_key: str, 
         stops=tuple(StopPlan(index, (x, y), DEFAULT_ATTACKS, None, (), count, 0.0)
                     for index, ((x, y), count) in enumerate(zip(stops, counts, strict=True))),
         safe_spot=None, portals=tuple((x, y) for x, y in portals), game_px_per_minimap_px=None)
+
+
+def plan_of_map(path: Path, class_key: str) -> Result[FarmPlan, str]:
+    """The plan of a map that has no farm file (H260); `path` is where the file would lie. The stops are the CSV's blue
+    nodes, none has attacks of its own, and `after_move_skill` says when she attacks. The map's loader checks the rows."""
+    name = _name_parts(path.name)
+    if name is None:
+        return _refused(path, [f"its name must be <map>.<class>{FARM_SUFFIX}"], "choose the map's CSV file again")
+    map_csv = path.with_name(f"{name[0]}.csv")
+    try:
+        sha = csv_sha256(map_csv)
+        lines = map_csv.read_text(encoding="utf-8-sig").splitlines()
+        size = next((found for line in lines if (found := _SIZE_LINE.fullmatch(line.strip()))), None)
+        rows = list(csv.reader(line for line in lines if line.strip() and not line.startswith("#")))
+        stops = [_point(json.loads(f"[{row[1].strip().strip('()')}]")) for row in rows if row[0] == BLUE_NODE]
+    except (OSError, ValueError, IndexError, csv.Error) as error:
+        why = _reason(error) if isinstance(error, OSError) else "a row of it is damaged"
+        return _refused(map_csv, [f"it could not be read: {why}"], "open the map in the map editor and save it")
+    if size is None:
+        return _refused(map_csv, ["it does not say how big its minimap is (no '# minimap_size=' line)"],
+                        "open the map once in the map editor, with its minimap open in the game, and save it")
+    plan = default_plan(map_csv.name, sha, (int(size[1]), int(size[2])), class_key, stops)
+    return Success(replace(plan, stops=tuple(replace(stop, attacks=0) for stop in plan.stops), after_move_skill=True))
 
 
 # --- the checks of single values: each answers the value as the plan holds it, or raises ValueError ------------------
@@ -492,10 +522,11 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
     are the map's, built for the plan's class; `kit` is what the profile can use."""
     remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
     if len(plan.stops) < 2:
+        again = "" if plan.after_move_skill else f" Then make the farm file again with {remake}."
         return [Problem("the route", (
             f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
             "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
-            f"node) in the map editor and save the map. Then make the farm file again with {remake}."))]
+            f"node) in the map editor and save the map.{again}"))]
     blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
     data = CLASS_TABLE[plan.class_key]
     problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
@@ -515,6 +546,8 @@ def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
     adds none of its own (DES-B2a §2.9)."""
     data = CLASS_TABLE[plan.class_key]
     notes: list[str] = []
+    if plan.after_move_skill:
+        notes.append("No farm file for this map: one attack after every use of the movement skill.")
     cut_off = _cut_off(rg, data.name)
     if cut_off:
         named = ", ".join(str(node.minimap_position) for node in cut_off[:MAX_LISTED_NODES])

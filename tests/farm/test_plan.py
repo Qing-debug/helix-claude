@@ -23,6 +23,7 @@ from src.farm.plan import (
     default_plan,
     farm_path_for,
     load_farm_file,
+    plan_of_map,
     read_farm_file,
     restamp,
     save_farm_file,
@@ -80,6 +81,20 @@ def edit(farm: Path, change: Callable[[dict], Any]) -> None:
 def refused(result: Result[Any, str]) -> str:
     assert not is_successful(result), result
     return result.failure()
+
+
+# --- a map without a farm file (H260)
+
+def test_a_map_without_a_farm_file_has_a_plan(tmp_path: Path):
+    csv_path = make_map(tmp_path)
+    farm = farm_path_for(csv_path, "kanna")
+    plan = plan_of_map(farm, "kanna").unwrap()
+    assert (plan.minimap_size, plan.after_move_skill) == ((100, 60), True)
+    assert [(stop.pos, stop.attacks) for stop in plan.stops] == [((10, 5), 0), ((30, 5), 0), ((50, 20), 0)]
+    assert is_successful(save_farm_file(plan, farm))
+    assert load(farm, csv_path).unwrap() == dataclasses.replace(plan, after_move_skill=False)
+    make_map(tmp_path, text=CSV_TEXT.replace("# minimap_size=100,60\n", ""))
+    assert "map editor" in refused(plan_of_map(farm, "kanna"))
 
 
 # --- names, hash, round trip -----------------------------------------------------------------------------------------

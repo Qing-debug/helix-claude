@@ -42,7 +42,7 @@ from src.farm.needs_look import (
     remove_stop_file,
     stop_asked,
 )
-from src.farm.plan import BLUE_NODE, FarmPlan, load_farm_file, validate_farm
+from src.farm.plan import BLUE_NODE, FarmPlan, load_farm_file, plan_of_map, validate_farm
 from src.farm.run_end import FinalLook, play_end_sound, take_final_look
 from src.farm.safety import (
     DEATHS_IN_A_ROW,
@@ -328,7 +328,8 @@ def run_start_checks(p: StartParts) -> Result[FarmPlan, StopReport]:
 
 def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
     """Step a: the farm file fits the map, the class and the kit, and nothing speaks against walking there unwatched."""
-    loaded = load_farm_file(p.farm_file, p.run.node_map, p.class_key)
+    loaded = (load_farm_file(p.farm_file, p.run.node_map, p.class_key) if p.farm_file.exists()
+              else plan_of_map(p.farm_file, p.class_key))
     if not is_successful(loaded):
         return Failure(StopReport(5, "farm_file", loaded.failure()))
     plan = loaded.unwrap()
@@ -357,7 +358,8 @@ def _other_minimap(plan: FarmPlan, run: RunParts) -> str | None:
     if (width, height) == plan.minimap_size:
         return None
     made_for = "x".join(map(str, plan.minimap_size))
-    return (f"This farm file is for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
+    what = "map" if plan.after_move_skill else "farm file"
+    return (f"This {what} is for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
             f"{plan.map_csv} and open its whole minimap, or choose the map she stands on.")
 
 

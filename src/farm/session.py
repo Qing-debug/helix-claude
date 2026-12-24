@@ -23,7 +23,7 @@ from src.farm.extras import FarmSettings as FarmSettings
 from src.farm.extras import MeasureParts as MeasureParts
 from src.farm.farm_log import FARM_LOG, FarmLog
 from src.farm.needs_look import STATE_DIR
-from src.farm.plan import farm_path_for, read_farm_file
+from src.farm.plan import farm_path_for, plan_of_map, read_farm_file
 from src.farm.safety import SafetyMonitor
 from src.farm.status import FarmStatus as FarmStatus
 from src.farm.status import Mode as Mode
@@ -77,7 +77,8 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     farm_file = farm_path_for(settings.map_csv, profile.class_key)
     if settings.farm_file.resolve() != farm_file.resolve():
         return Failure(f"the farm file of this map and class is {farm_file}")
-    farm_plan = read_farm_file(farm_file, profile.class_key)  # only for the portals: the route is built round them
+    # only for the portals: the route is built round them
+    farm_plan = (read_farm_file if farm_file.exists() else plan_of_map)(farm_file, profile.class_key)
     if not is_successful(farm_plan):
         return Failure(farm_plan.failure())
     free = runtime.check_out(settings.out, (*session.OUT_FILES, ATTEMPTS_FILE, FARM_LOG, SUMMARY))

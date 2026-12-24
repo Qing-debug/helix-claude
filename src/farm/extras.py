@@ -315,8 +315,9 @@ class FarmExtras:
             "class_key": cfg.profile.class_key,
             "profile": self._or_none("the profile", lambda: json.loads(cfg.settings.profile.read_text(encoding="utf-8"))),
             "farm_file": str(farm_file),
-            "farm_file_sha256": self._or_none("the farm file",
-                                              lambda: hashlib.sha256(farm_file.read_bytes()).hexdigest()),
+            "farm_file_sha256": self._or_none("the farm file", lambda: hashlib.sha256(farm_file.read_bytes()).hexdigest())
+            if farm_file.exists() else None,
+            "after_move_skill": not farm_file.exists(),  # one attack after every use of the movement skill (H260)
             "solve_runes": cfg.rune is not None,
             "after_rune_wait_s": self._policy.after_rune_wait_s,
             "unattended": cfg.settings.unattended,

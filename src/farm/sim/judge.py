@@ -11,12 +11,13 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Literal
 
-from src.classes.kit import SkillKind
+from src.classes.kit import Role, SkillKind
 from src.farm.plan import FarmPlan
 from src.farm.sim.world import REFILL_NS, SimCast
 from src.input.protocol import key_name
 from src.profile.active_kit import ActiveKit, ActiveSkill
 
+PROOF_PX = 3  # a move by the movement skill that went this far asks for an attack (a map without a farm file)
 MOST = 0.9  # of the planned attacks went out; of the attacks at stops met a spawn point
 FIRST_KEEP_UP_S = 30.0  # after the first proved move
 LONGEST_LEG_S = 60.0  # from one reached stop to the next [first value]; good runs need 13 s at most, two failed legs about 50
@@ -132,12 +133,18 @@ def _farmed(facts: Facts) -> Verdict:
         faults.append(f"she reached no stop for {longest_s:.0f} s")
     did = "no attack in this kit"
     if _attacks(facts):
-        planned = sum(facts.plan.stop_for(*at).attacks for at in reached)
-        went = sum(record["why"] == "attack" and record["error"] is None and (record["lap"], record["leg"]) not in visited
-                   for record in facts.of("cast"))
+        casts = [record for record in facts.of("cast")
+                 if record["error"] is None and (record["lap"], record["leg"]) not in visited]
+        if facts.plan.after_move_skill:
+            fillers = {skill.skill.id for skill in _attacks(facts) if skill.skill.role is Role.FILLER}
+            planned = sum(_skill_moves(leg) for leg in facts.legs if (leg["lap"], leg["leg"]) not in visited)
+            went, where = sum(record["skill"] in fillers for record in casts), "after the moves"
+        else:
+            planned = sum(facts.plan.stop_for(*at).attacks for at in reached)
+            went, where = sum(record["why"] == "attack" for record in casts), "at the stops"
         did = f"{went} of {planned} planned attacks"
         if planned == 0 or went < MOST * planned:
-            faults.append(f"only {did} at the stops")
+            faults.append(f"only {did} {where}")
         for skill in (skill for skill in _attacks(facts) if skill.cooldown_s > 0):
             least = int(farmed_s / (2 * skill.cooldown_s))
             if (count := len(_worked(facts, skill))) < max(1, least):
@@ -150,6 +157,17 @@ def _farmed(facts: Facts) -> Verdict:
         if not casts or casts[0] - facts.first_move_ns > FIRST_KEEP_UP_S * _NS:
             faults.append(f"{skill.skill.name} was not cast within {FIRST_KEEP_UP_S:g} s of the first move")
     return _verdict("0", faults, f"she farmed {farmed_s / 60:.1f} min: {len(reached)} stops, {did}")
+
+
+def _skill_moves(leg: dict[str, Any]) -> int:
+    """The uses of the movement skill in a leg that moved her their way, so that an attack follows. After the last
+    one of a leg that did not reach its stop none does."""
+    count = 0
+    for move in leg["moves"]:
+        if move["kind"] not in ("walk", "drop", "jump_off") and move["input"] == "ok" and move["settled"] is not None:
+            right, down = (after - before for before, after in zip(move["pos"], move["settled"], strict=True))
+            count += {"LEFT": -right, "RIGHT": right, "UP": -down, "DOWN": down}[move["dir"]] >= PROOF_PX
+    return count if leg["outcome"] == "reached" else max(0, count - 1)
 
 
 def judge_landed(facts: Facts) -> Verdict:

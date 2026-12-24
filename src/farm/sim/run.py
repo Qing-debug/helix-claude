@@ -4,7 +4,8 @@ window, no game.
     python -m src.farm.sim.run --map <csv> --profile <file> [--minutes 30] [--seed 1] [--script <name>] [--terrain <json>]
                                [--out <new folder>]
 
-The farm file lies beside the CSV, as for a real run. Without `--script` it judges the ordinary run (checks 0 and a to d);
+The farm file lies beside the CSV, as for a real run, or there is none (one attack after every use of the
+movement skill). Without `--script` it judges the ordinary run (checks 0 and a to d);
 with one it judges how the run ended (`SCRIPTS` in `script.py`). Exit: 0 every check passed or was not asked, 1 one failed,
 2 usage or a run that could not be built. The ground is the one the walker itself reads from the map's nodes unless
 `--terrain` names a file, so with the default a wrong guess of the walker about the ground does not show here.
@@ -27,7 +28,7 @@ from returns.result import Failure, Result, Success
 from src.classes.table import CLASS_TABLE
 from src.classes.moves import moves_for
 from src.farm.needs_look import read_needs_look
-from src.farm.plan import farm_path_for, read_farm_file
+from src.farm.plan import farm_path_for, plan_of_map, read_farm_file
 from src.farm.session import FarmParts, FarmSettings, make_farm_session
 from src.farm.sim.clock import FarmClock
 from src.farm.sim.judge import Facts, Verdict, judge_end, judge_ordinary, read_lines
@@ -94,7 +95,8 @@ class SimFarm:
                 return Failure(str(saved.failure()))
         data = CLASS_TABLE[profile.class_key]
         farm_file = farm_path_for(self.map_csv, profile.class_key)
-        plan, kit = read_farm_file(farm_file, profile.class_key), kit_for(data.kit, profile)
+        plan = (read_farm_file if farm_file.exists() else plan_of_map)(farm_file, profile.class_key)
+        kit = kit_for(data.kit, profile)
         moves = moves_for(data, profile.level, profile.move_numbers)
         for part in (plan, kit, moves):
             if not is_successful(part):

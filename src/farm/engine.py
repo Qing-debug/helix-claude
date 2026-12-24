@@ -74,6 +74,7 @@ REFUSED_IN_A_ROW = 3     # key presses the board refused: the run ends
 STOP_MAX_S = 10.0        # casts and loot in one turn at a stop [first value]; the walker's leg has 20 s
 EXP_LINE_S = 1.0         # the longest wait for a readable EXP at the border of a rune visit
 SEND_S = 0.37            # reaction 0.23, hold 0.12, link 0.02: what an attack takes besides its lock, before one was timed
+_NO_SKILL = frozenset({MoveKind.WALK, MoveKind.DROP, MoveKind.JUMP_OFF})  # every other kind is the movement skill
 _KEYS = frozenset({ActionKind.DRINK, ActionKind.CAST, ActionKind.LOOT})
 _NO_LINK = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
 ENDS_THE_RUN = frozenset({AttemptOutcome.NO_ROUTE, AttemptOutcome.LINK_DOWN, AttemptOutcome.BAD_MINIMAP,
@@ -177,7 +178,8 @@ class FarmEngine:
         self._turned_ns = 0                  # when an arrow of the engine last turned her
         self._last: BetweenMoves | None = None  # the newest call of `between_moves` in this leg
         self._last_sent = False              # and it left the move to the walker
-        self._attack_due = False             # the draw for the move of `_last`, until an attack went out
+        self._attack_due = False             # the draw for the move of `_last`, until an attack went out; without a farm
+                                             # file: the movement skill moved her, no attack has followed yet (H260)
         self._refused = 0                    # presses in a row
         self._leg_at = (0, 0)                # lap and leg of the newest `between_legs`
         self._free_ns = 0                    # when the last key was done, its lock too, or the last hold ended
@@ -220,9 +222,10 @@ class FarmEngine:
         """At most one action before the walker's next move."""
         self._follow(ev)
         direction = ev.next_move.direction
+        may_attack = self._target is None if self._p.plan.after_move_skill else self._attack_due
+        turns = direction in (Key.LEFT, Key.RIGHT) and not self._p.plan.after_move_skill
         at = _At(ev.lap, ev.leg, ev.pos, self._target or self._p.plan.stop_for(ev.lap, ev.leg), ev.settled, self._mode,
-                 attacks_left=int(self._attack_due and self._mode is Mode.FARM),
-                 toward=direction if direction in (Key.LEFT, Key.RIGHT) else None)
+                 attacks_left=int(may_attack and self._mode is Mode.FARM), toward=direction if turns else None)
         seen = self._look(at)
         if seen is None:
             return HookDid.HELD
@@ -245,13 +248,19 @@ class FarmEngine:
     def between_legs(self, ev: BetweenLegs) -> None:
         """The turn at the end of a leg: takes in the leg, then acts until nothing is left to do here. A leg that did not
         reach its stop gets no attack, no loot and no skill that belongs to the stop."""
+        after_move_skill = self._p.plan.after_move_skill
+        # False: the newest call came after the leg's last move and kept the walker from the next, so `_attack_due` holds
+        unasked = self._last is None or self._last_sent
         self._follow_leg(ev)
+        if after_move_skill and unasked:
+            self._attack_due = bool(ev.record.moves) and _by_move_skill(ev.record.moves[-1])
         reached = ev.record.outcome is LegOutcome.REACHED
         stop = self._p.plan.stop_for(ev.lap, ev.leg)
         extras = self._pace.extra() if reached and stop is self._richest else 0
         settled = [move.settled for move in ev.record.moves if move.settled is not None]
+        attacks = 1 if after_move_skill else stop.attacks + extras
         at = _At(ev.lap, ev.leg, settled[-1] if settled else ev.record.dst, stop if reached else replace(stop, place=()),
-                 True, self._mode, attacks_left=stop.attacks + extras if reached else 0,
+                 True, self._mode, attacks_left=attacks if reached else 0,
                  toward=None if stop.face is None else Key[stop.face.upper()], at_stop=True, extras=extras,
                  loot=reached and self._p.profile.loot == "key", visits=True)
         spent_ns = 0
@@ -270,6 +279,8 @@ class FarmEngine:
             spent_ns += self._free_ns - began_ns
             if action.kind is ActionKind.LOOT:
                 at = replace(at, loot=False)
+            elif after_move_skill:
+                pass  # no count: the attack is due once, every other one has its cooldown
             elif self._casts > casts and action.skill is not None and action.skill.skill.kind is SkillKind.ATTACK:
                 at = replace(at, attacks_left=at.attacks_left - 1)
             if spent_ns >= STOP_MAX_S * 1e9:
@@ -427,6 +438,8 @@ class FarmEngine:
         where = Where(now, at.at_stop, at.stop, at.settled, self._opened, at.attacks_left, at.casts, at.loot, drink_ok,
                       at.before_interact)
         due = self._book.due(now)
+        if self._p.plan.after_move_skill and not self._attack_due:
+            due = tuple(s for s in due if not _once_a_move(s))
         if at.before_rune:
             due = tuple(s for s in due if s.skill.before_rune)
         rune = self._rune_step(now) if at.visits else RuneStep.FARM
@@ -484,7 +497,12 @@ class FarmEngine:
                 self._facing = last.next_move.direction
         elif gone != 0:
             self._facing = None  # a move on a rope went out, which the walker does not ask about
-        if last is None or gone != 0:
+        if self._p.plan.after_move_skill:
+            if last is None or gone != 0:
+                self._attack_due = (gone == 1 and last is not None and self._last_sent
+                                    and last.next_move.kind not in _NO_SKILL and last.next_move.direction is not None
+                                    and _went_way(last.next_move.direction.name, last.pos, ev.pos))
+        elif last is None or gone != 0:
             self._attack_due = (self._target is None
                                 and bool(self._p.rng.random() < self._p.plan.stop_for(ev.lap, ev.leg).move_attack))
         self._last, self._last_sent = ev, False
@@ -556,7 +574,8 @@ class FarmEngine:
             self._facing, self._turned_ns = arrow, done_ns
         free_ns = self._free_ns = done_ns + skill.lock_ms * 1_000_000
         if skill.skill.kind is SkillKind.ATTACK:
-            self._attack_due = False
+            if not self._p.plan.after_move_skill or _once_a_move(skill):
+                self._attack_due = False
             self._pace.attack_took((free_ns - stimulus_ns) / 1e9, extra=at.attacks_left <= at.extras)
         while not self._ending() and (left_ns := free_ns - self._clock.now_ns()) > 0:
             self._clock.sleep(min(SLICE_S, left_ns / 1e9))
@@ -667,12 +686,24 @@ def _down_ns(action: "ActionRecord", key: Key) -> int:
     return action.report.done_ns - sum(step.delta_100us for step in steps[first + 1:]) * 100_000
 
 
+def _once_a_move(skill: "ActiveSkill") -> bool:
+    """With `after_move_skill`: this attack waits for the movement skill. One with a cooldown goes whenever it is ready."""
+    return skill.skill.kind is SkillKind.ATTACK and (skill.skill.role is Role.FILLER or not skill.cooldown_s)
+
+
 def _went(move: "MoveEntry") -> bool:
     """The move went the way it was sent."""
     if move.input != "ok" or move.settled is None:
         return False
-    right, down = move.settled[0] - move.pos[0], move.settled[1] - move.pos[1]
-    way = Key.DOWN.name if move.kind == MoveKind.DROP else move.direction
+    return _went_way(Key.DOWN.name if move.kind == MoveKind.DROP else move.direction, move.pos, move.settled)
+
+
+def _by_move_skill(move: "MoveEntry") -> bool:
+    return move.kind not in _NO_SKILL and _went(move)
+
+
+def _went_way(way: str | None, start: tuple[int, int], end: tuple[int, int]) -> bool:
+    right, down = end[0] - start[0], end[1] - start[1]
     return {"LEFT": -right, "RIGHT": right, "UP": -down, "DOWN": down}.get(way or "", 0) >= PROOF_PX
 
 
