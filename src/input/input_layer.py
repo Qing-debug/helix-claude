@@ -30,6 +30,8 @@ _sleep = time.sleep
 # REJECTED / TOO_LONG pressed nothing, ABORTED means a release already ran, or nothing was sent because the run is
 # stopping, LINK_LOST / NOT_CONNECTED have no link.
 _UNCERTAIN = frozenset({InputError.NOTIFY_FAILED, InputError.ACK_TIMEOUT, InputError.WRITE_FAILED})
+_NOTHING_PRESSED = frozenset({InputError.REJECTED, InputError.TOO_LONG, InputError.NOT_CONNECTED})
+_LINK_GONE = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
 
 
 class Link(Protocol):
@@ -56,7 +58,12 @@ class InputLayer:
     returns `Failure(ABORTED)`. It must return at once and not raise (an `Event.is_set`). It is there because a
     `release_all()` during the reaction wait finds no key down and cuts nothing, so whoever ends a run sets the flag
     first and calls `release_all()` second. One gap stays: flag and release may both fall between the question and the
-    send, so whoever ends the run goes on repeating `release_all()` until the action's thread has returned."""
+    send, so whoever ends the run goes on repeating `release_all()` until the action's thread has returned.
+
+    It keeps count of the keys whose way up nobody has confirmed (`left_down`). A schedule's keys are noted before it is
+    sent and struck off once the board has confirmed its end or a `release_all()` that was asked for after `play()` had
+    returned. Once the link is lost nothing is struck off any more: Windows keeps a key down whose board has gone, and a
+    release from the board that comes back does not lift it, only a tap does (measured 2026-12-23, 5 of 5; O-B4-1)."""
 
     def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys(),
                  stopped: Callable[[], bool] | None = None) -> None:
@@ -64,6 +71,9 @@ class InputLayer:
         self._model = model
         self._keys = keys
         self._stopped = stopped
+        self._plays = 0  # schedules whose `play()` has returned
+        self._unconfirmed: dict[int, Key] = {}  # number of the schedule -> its keys. Any thread; single dict calls only
+        self._link_lost = False
 
     def tap(self, key: Key, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]:
         return self._act(actions.tap(self._model, key), stimulus_ns)
@@ -105,7 +115,37 @@ class InputLayer:
         return self._act_checked(actions.switch_window(self._model, n), None)
 
     def release_all(self) -> Result[SendReport, InputError]:
-        return self._link.release_all()
+        # Read before the call: this release says nothing about a later schedule, nor about one that is on its way now,
+        # because it may reach the board first. That one's own answer settles it
+        upto = self._plays
+        answer = self._link.release_all()
+        if is_successful(answer):
+            self._confirm(upto)
+        elif answer.failure() in _LINK_GONE:
+            self._link_lost = True
+        return answer
+
+    def left_down(self) -> tuple[Key, ...]:
+        """The keys that may still be down for Windows because the link broke, in the order to tap them. Empty while the
+        link lives, whatever is down, and after `lift_after_link_loss`. NOT_CONNECTED counts as a lost link: a layer
+        with a schedule to its name had a session, and nobody closes the link of a run before its clean-up is over."""
+        mask = Key(0)
+        for keys in list(self._unconfirmed.values()):
+            mask |= keys
+        return actions.lift_order(mask) if self._link_lost else ()
+
+    def _take_left_down(self) -> tuple[Key, ...]:
+        """`left_down`, and forgets it: nobody can ask for the same keys twice."""
+        keys = self.left_down()
+        self._unconfirmed.clear()
+        self._link_lost = False
+        return keys
+
+    def _confirm(self, upto: int) -> None:
+        """All keys of the first `upto` schedules are up; nothing is known of them any more once the link was lost."""
+        if not self._link_lost:
+            for n in [n for n in list(self._unconfirmed) if n <= upto]:
+                self._unconfirmed.pop(n, None)
 
     def _act_checked(self, built: Result[Plan, str], stimulus_ns: int | None) -> Result[ActionRecord, InputError]:
         if not is_successful(built):
@@ -128,11 +168,21 @@ class InputLayer:
         """The one place `link.play()` is called."""
         if self._stopped is not None and self._stopped():
             return Failure(InputError.ABORTED)
+        n = self._plays + 1
+        self._unconfirmed[n] = actions.keys_of(plan.steps)  # before the send: a release on another thread may end it
         played = self._link.play(plan.steps)
+        self._plays = n
         if not is_successful(played):
-            if played.failure() in _UNCERTAIN:
+            error = played.failure()
+            if error in _NOTHING_PRESSED or error is InputError.ABORTED:  # aborted: never written, or let go by a release
+                self._unconfirmed.pop(n, None)
+            if error in _LINK_GONE:
+                self._link_lost = True
+            if error in _UNCERTAIN:
                 # A key may be down: release once, discard that result, keep the play's error. A failed release is
                 # never retried (PA-adj1b-D1, PA-rev I2(vii)).
-                self._link.release_all()
+                self.release_all()
             return played
+        self._unconfirmed.pop(n, None)  # also if the link was lost right after its end
+        self._confirm(n)  # every schedule ends with all keys up, and the board's report names every key that is down
         return Success(ActionRecord(plan, reaction, waited_ms, played.unwrap()))

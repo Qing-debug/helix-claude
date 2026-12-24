@@ -104,8 +104,8 @@ _PROOFS: dict[Part, _Proof] = {
     "pass": _Proof("m2", "bringing the game to the front", "pass"),
     "title": _Proof("m2", "telling the game's active title bar from its inactive one", "title",
                     ("src/screen", "assets/hud")),
-    "link_loss": _Proof("link_loss", "that Windows lets go of a held key when the Bluetooth link breaks",
-                        "link-loss, after the probe link_loss_hold"),
+    "link_loss": _Proof("link_loss", "that a run lifts its held keys after the Bluetooth link broke",
+                        "link-loss, started before the probe link_loss_hold", ("src/input/link_repair.py",)),
 }
 _CHANGED = " (the code has changed since)"
 _FOR_HONG = (  # only a person can repeat this one; the agent passes it on as it stands

@@ -19,7 +19,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.classes.classes import Kanna
-from src.input import input_layer
+from src.input import input_layer, link_repair
 from src.input.link import InputError
 from src.route import runtime, session, step_log_writer, walk
 from src.route.character import CharacterLocator
@@ -105,7 +105,7 @@ def test_first_trigger_keeps_its_source_and_time(hook, saved_sigint):
     stop.trigger("sigint")
     first_ns = stop.trigger_ns
     stop.trigger()
-    assert stop.trigger_source == "sigint"
+    assert stop.trigger_source == "sigint" and stop.asked == 2  # the second one ends a repair under way (B4 2.7a)
     assert first_ns is not None and stop.trigger_ns == first_ns
 
 
@@ -429,7 +429,7 @@ class LinkWrap:
         self.release_raises: BaseException | None = None
         self.close_raises: BaseException | None = None
 
-    def connect(self):
+    def connect(self, timeout_s=30.0):
         return self.connect_result
 
     def play(self, steps):
@@ -469,10 +469,15 @@ class FakeStop:
         self.trigger_ns: int | None = None
         self.trigger_source: str | None = None
         self.triggers: list[str] = []
+        self._real = runtime.StopControl(on_stop)  # never started: it only counts `asked`
         self.plays_at_trigger: int | None = None
         self.close_calls = 0
         self.sigint: bool | None = None  # what start() was called with (choice 16)
         self.log_line: Callable[[str], None] | None = None  # the `log` the session built it with (RT-8c piece 4b)
+
+    @property
+    def asked(self) -> int:
+        return self._real.asked
 
     def start(self, sigint: bool = True):
         self.sigint = sigint
@@ -480,6 +485,7 @@ class FakeStop:
 
     def trigger(self, source: str = "hotkey") -> None:
         self.triggers.append(source)
+        self._real.trigger(source)
         if self.trigger_source is not None:
             return
         self.trigger_ns = time.perf_counter_ns()
@@ -574,8 +580,9 @@ def sim(monkeypatch, tmp_path):
     monkeypatch.setattr(walk, "_make_stop_control", make_stop)
     monkeypatch.setattr(walk, "_is_elevated", lambda: True)  # the walk CLI never relaunches; unelevated it exits 11
     monkeypatch.setattr(walk, "_countdown_s", 0)
-    monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
-    monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
+    for module in (input_layer, link_repair):
+        monkeypatch.setattr(module, "_clock", clock.now_ns)
+        monkeypatch.setattr(module, "_sleep", clock.sleep)
 
     def main(*extra: str) -> int:
         code = walk.main(["--map", str(FIXTURE), "--supervised", "--out", str(env.out), *extra])

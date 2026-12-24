@@ -109,7 +109,8 @@ source_modules = ["src.profile"]
 forbidden_modules = [
     "src.controller", "src.gui", "src.vision", "src.route", "src.route_view", "src.rune_solver", "src.watch",
     "src.screen", "src.farm", "src.main",
-    "src.input.actions", "src.input.harness", "src.input.input_layer", "src.input.link", "src.input.timing",
+    "src.input.actions", "src.input.harness", "src.input.input_layer", "src.input.link", "src.input.link_repair",
+    "src.input.timing",
 ]
 
 [[tool.importlinter.contracts]]
@@ -163,7 +164,8 @@ type = "forbidden"
 source_modules = ["src.route_view"]
 forbidden_modules = [
     "src.gui", "src.main", "src.vision", "src.rune_solver",
-    "src.input.input_layer", "src.input.link", "src.input.actions", "src.input.timing", "src.input.harness",
+    "src.input.input_layer", "src.input.link", "src.input.link_repair", "src.input.actions", "src.input.timing",
+    "src.input.harness",
     "src.route.walker", "src.route.walk", "src.route.session", "src.route.moves", "src.route.runtime", "src.route.sim",
     "src.screen", "src.watch", "src.profile", "src.farm",
 ]
