@@ -48,7 +48,7 @@ One `tk.Frame` in the window, no Notebook. Default size stays 1120x1000. Order f
 | 2 | Row "Map" | `Map: ellinel_1.csv` · `[Choose map...]` · `[Edit map]` · `Farm points: 5 stops, made for Kanna` or the reason they are missing · `[Edit farm points]` (P2) | always |
 | 3 | Row "Run" | `What to run: (o) Farm ( ) Only walk the route` · `Minutes [30]` · `Laps [ ]`, each with its hint (2.3) · `Countdown [5] s` | always; Countdown only where 2.4 says so |
 | 4 | Row "Control" | `[Start] [Stop]` · `[x] Also count party members as other players` (moved here because row 3 is full with the hints and Countdown) · right: for "Only walk" `Recording: on (about 1.0 GB per hour)` as today; for "Farm" `Recording: on (about 5.6 GB per hour)`, the sum of `session.RECORD_GB_PER_HOUR` (minimap video, 1.0) and the game pictures (4.6, B1a §2.8; a constant beside the first one) | always |
-| 5 | Status line | `Status: <one text>` (wraps at 1000 px) · right: `[History]` | always |
+| 5 | Status line | `Status: <one text>` (wraps at the width that the button leaves) · right: `[History]` | always |
 | 6 | Numbers row | live numbers of 2.6 | from the first `farm` event of a run until the next Start |
 | 7 | Needs-a-look panel | 2.5 | while a file exists and no run is live, whatever is chosen under "What to run" |
 | 8 | Picture area | idle live minimap / live route view / kept view, with "Back to live minimap" as today | always |

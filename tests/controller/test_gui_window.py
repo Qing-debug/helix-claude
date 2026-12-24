@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import test_gui_startup
+from src.gui.route_tab import NO_MINIMAP_TEXT
 from test_gui_startup import _frame
 
 make_gui = test_gui_startup.make_gui  # the fixture, shared (no conftest.py under tests/)
@@ -107,6 +108,24 @@ def test_a_low_window_cuts_the_picture_and_not_the_controls(make_gui, messages):
         bottom = widget.winfo_rooty() + widget.winfo_height() - main.winfo_rooty()
         assert bottom <= 800 and widget.winfo_height() >= widget.winfo_reqheight(), widget
     assert 50 < tab.live_minimap.canvas.winfo_height() < 1200
+
+
+@pytest.mark.parametrize("messages", [False, True], ids=["History", "Saved runs"])
+def test_a_long_status_text_is_not_cut_beside_the_history_button(make_gui, messages):
+    """An end sentence that fills its line lost its last letters behind the button (up to 65 px)."""
+    gui, _, _ = make_gui()
+    tab, main = gui.route_tab, gui.main_frame
+    if messages:
+        tab.toggleHistory()
+    _make_all(main)
+    main.pack_forget()
+    main.pack_propagate(False)
+    main.place(x=0, y=0, width=1120, height=1000)
+    line = next(w for w in tab.history_button.master.winfo_children() if str(w.cget("textvariable")))
+    for text in (NO_MINIMAP_TEXT, "i " * 400):  # the second fills every line to its end
+        tab.status_var.set(text)
+        gui.gui.update()
+        assert line.winfo_width() >= line.winfo_reqwidth() and line.winfo_height() >= line.winfo_reqheight()
 
 
 def test_history_shows_the_messages_in_place_of_the_saved_runs_and_opens_no_window(make_gui):

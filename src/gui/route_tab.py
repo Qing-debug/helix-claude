@@ -366,8 +366,10 @@ class RouteTab:
         self.history_button = tk.Button(status, text=HISTORY_TEXT, command=self.toggleHistory)
         self.history_button.pack(side=tk.RIGHT, anchor="n")  # before the text, which would else push it out
         tk.Label(status, text="Status:").pack(side=tk.LEFT, anchor="n")
-        tk.Label(status, textvariable=self.status_var, anchor="w", justify=tk.LEFT, wraplength=1000
-                 ).pack(side=tk.LEFT, fill=tk.X, padx=4)
+        line = tk.Label(status, textvariable=self.status_var, anchor="w", justify=tk.LEFT)
+        line.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        # wraps at the width that the History button leaves, whatever the button's word, the zoom and the window's width
+        line.bind("<Configure>", lambda event: line.configure(wraplength=max(event.width - 8, 1)))
         self.numbers = FarmNumbers(top)  # packed under the status line with a farm run's first numbers
 
         bottom = tk.Frame(parent)
