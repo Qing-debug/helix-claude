@@ -59,7 +59,7 @@ def test_panel_shows_what_happened_the_look_the_times_and_the_picture(farm, note
         WINDOW, "In the 2 s after the end a window lay over the game.",
         f"Run: {began:%Y-%m-%d %H:%M}, ended {datetime.fromtimestamp(1_800_000_000):%H:%M}"]
     photo = rig.tab.look_panel._photo
-    assert (photo.width(), photo.height()) == (480, 270)
+    assert (photo.width(), photo.height()) == (352, 198)
     assert rig.tab.look_panel.picture_label.cget("image") == str(photo)
 
 

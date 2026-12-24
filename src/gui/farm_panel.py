@@ -23,7 +23,7 @@ CUT_OFF_TEXT = ("Helix was closed, crashed or lost power during that run, or the
                 "game, and at other Helix windows, before you go on.")
 UNREADABLE_TEXT = "The note about the last run cannot be read."
 NO_PICTURE_TEXT = "There is no picture of the end."
-_PICTURE_SIZE = (480, 270)
+_PICTURE_SIZE = (352, 198)  # whole in a window 800 px high, with a status line of four rows
 _MODES = {Mode.FARM: "Farming", Mode.RUNE: "Solving a rune"}
 
 
