@@ -325,8 +325,8 @@ class SetupRows:
             return self._farm_problem
         if self._profiles:
             return NO_PROFILE_CHOSEN_TEXT
-        return (f"There is no profile for {class_name} yet. A profile says which key each skill is on. "
-                "Ask Claude to make one.")
+        return (f"There is no profile for {class_name} yet: the file that says which key each skill is on belongs in the "
+                f"folder {PROFILES_DIR}. Ask Claude to make it there.")
 
     def lock(self, locked: bool) -> None:
         """Grey everything out for a run, or bring it back (H64)."""

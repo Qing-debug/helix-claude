@@ -351,6 +351,16 @@ def test_app_run_closes_the_window_once_the_worker_is_gone(monkeypatch, tmp_path
     assert (tab.rows.laps_var.get(), tab.rows.minutes_var.get(), tab.rows.countdown_var.get()) == ("14", "", "1")
 
 
+def test_the_tool_never_looks_at_the_real_needs_a_look_note(monkeypatch, tmp_path):
+    """A real one would keep its Start grey, and Hong's click in the sim app would clear it."""
+    built = []
+    monkeypatch.setattr(route_tab_sim, "RouteTab", lambda parent, gui, **options: built.append(options))
+    gui = route_tab_sim.build_app(runtime.SharedFrame(), None, run_root=tmp_path, new_out=lambda: tmp_path / "app",
+                                  app_focus=False).unwrap()
+    gui._route_tab_factory(None, SimpleNamespace(rows=SimpleNamespace(choose_kind=lambda kind: None)))
+    assert built[0]["state_dir"].parent == tmp_path
+
+
 def test_tool_never_names_the_board():
     tree = ast.parse((REPO / "tools" / "route_tab_sim.py").read_text(encoding="utf-8"))
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}

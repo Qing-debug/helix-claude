@@ -17,10 +17,11 @@ Also here: the app-focus flag and its stop (RT-9), and the saved-run list (spec 
 `formatSize`), filled by `startPolling`, Refresh and the end of every run (H83), with each folder's size summed off the
 Tk thread (`folderSize`, the `saved-run-sizes` thread) and drained like the run's events, and Open, which hosts the
 selected run's replay in place of the idle minimap or a kept run view.
+While a farm run's end waits for a person (`src/farm/needs_look.py`), `NeedsLookPanel` says so and no run starts
+(DES-B7 2.5).
 """
 import contextlib
 import gc
-import json
 import os
 import queue
 import threading
@@ -35,14 +36,15 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from returns.pipeline import is_successful
 from returns.result import Result
 
+from src.farm.needs_look import STATE_DIR, NeedsLook, clear_after_person_looked, read_needs_look
 from src.farm.session import FarmSettings, FarmStatus, make_farm_session
 from src.farm.plan import farm_path_for
-from src.gui.farm_panel import FarmNumbers, minutes_text, read_summary
+from src.gui.farm_panel import FarmNumbers, NeedsLookPanel, minutes_text, read_summary
 from src.gui.live_minimap import LiveMinimap
 from src.gui.messages import MessageList
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
-from src.gui.run_texts import (COUNT_PARTY_TEXT, DETAILS_STEP, FARM_CLICK_TEXT, UNEXPECTED_END_TEXT, endedText,
-                               farmText)
+from src.gui.run_texts import (COUNT_PARTY_TEXT, DETAILS_STEP, FARM_CLICK_TEXT, LOOK_BEFORE_START_TEXT, LOOK_FIRST_TEXT,
+                               SESSION_FILE, STOP_FILE, detailText, endedText, farmText, readRecord, unexpectedEndText)
 from src.gui.setup_rows import SetupRows, validate_settings
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
@@ -79,7 +81,6 @@ def countdownText(first: int, left: int, click: str = "Click the game now.") -> 
 # spec 5.11 and plan choice 13: the saved-run list
 SIZE_PENDING_TEXT = "size ..."  # a row's size until the size thread has summed its folder
 _UNREAD = "?"  # a field of a row that cannot be read
-_SESSION_FILE = "session.json"  # the run's settings, as `session.py` writes them (`_SESSION` there)
 # H72's line ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
 # words are RT-10's (RT-10-D1, provisional)
 NO_ROW_SELECTED_TEXT = "Replay not opened: no saved run is selected"
@@ -106,16 +107,12 @@ def savedRuns(run_root: Path) -> list[SavedRun]:
 
 
 def _runLabel(folder: Path) -> str:
-    start = map_stem = laps = _UNREAD
-    try:
-        info = json.loads((folder / _SESSION_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # missing, unreadable, not UTF-8 or not JSON
-        info = None
-    if isinstance(info, dict):
-        start = _localStart(info.get("start_utc"))
-        map_path = info.get("map")
-        if isinstance(map_path, str) and Path(map_path).stem:
-            map_stem = Path(map_path).stem
+    map_stem = laps = _UNREAD
+    info = readRecord(folder / SESSION_FILE)
+    start = _localStart(info.get("start_utc"))
+    map_path = info.get("map")
+    if isinstance(map_path, str) and Path(map_path).stem:
+        map_stem = Path(map_path).stem
     try:
         laps = str((folder / LAPS_FILE).read_bytes().count(b"\n"))  # whole lines: one per lap done
     except OSError:
@@ -127,6 +124,18 @@ def _runLabel(folder: Path) -> str:
     if "exp_gained" in summary:
         farm.append(f"{summary['exp_gained']:+,.0f} EXP")
     return f"{start}  {map_stem}  {laps} {'lap' if laps == '1' else 'laps'}{' · ' if farm else ''}{', '.join(farm)}"
+
+
+def _runTimes(folder: Path) -> str:
+    """The needs-a-look panel's line with a run's local start and end; what cannot be read is left out."""
+    start = _localStart(readRecord(folder / SESSION_FILE).get("start_utc"))
+    known = [] if start == _UNREAD else [start]
+    try:
+        ended = datetime.fromtimestamp((folder / STOP_FILE).stat().st_mtime)
+        known.append(f"ended {ended:%H:%M}" if known else f"ended {ended:%Y-%m-%d %H:%M}")
+    except (OSError, OverflowError, ValueError):
+        pass
+    return f"Run: {', '.join(known)}" if known else ""
 
 
 def _localStart(value: object) -> str:
@@ -194,6 +203,8 @@ CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
 _GAME_PICTURES_GB_PER_HOUR = 4.6  # a farm run's pictures of the whole game, 5 a second (DES-B1a 2.8)
 FARM_RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR + _GAME_PICTURES_GB_PER_HOUR:.1f} GB per hour)"
+NOTE_STAYS_TEXT = "The note about the last run could not be removed. Press the button again."
+NOTE_CHANGED_TEXT = "The note about the last run has just changed. Read it again before you press the button."
 FARM_BUILD_FAULT_TEXT = f"Could not start: Helix has a fault. {DETAILS_STEP} to see the details."
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
@@ -284,7 +295,7 @@ class RouteTab:
                  git_head: Callable[[], str | None] = session._git_head,
                  make_minimap: Callable[..., LiveMinimap] = LiveMinimap,
                  frame_checks: bool = True, sends_keys: bool = True,
-                 elevated: Callable[[], bool] = runtime.is_elevated) -> None:
+                 elevated: Callable[[], bool] = runtime.is_elevated, state_dir: Path | None = None) -> None:
         self._gui = gui
         self.rows = gui.rows
         self._make_session = make_session
@@ -302,6 +313,8 @@ class RouteTab:
         self._frame_checks = frame_checks
         self._sends_keys = sends_keys  # False only for the sim tool, whose SimLink sends no key (RT-FIX-1)
         self._elevated = elevated  # RT-FIX-1: `runtime.is_elevated`; a fake in the tests
+        self._state_dir = STATE_DIR if state_dir is None else state_dir  # where the needs-a-look note lies
+        self._needs: NeedsLook | None = None  # the note as last read (`_readNote`); while there is one, no run starts
         self._head: str | None = None  # git's HEAD, read once by startPolling and handed to every live view and replay
         self._events: queue.Queue[RunEvent] = queue.Queue()  # the session's on_event (the worker's put), drained here
         # Lines for the message list from other threads (the worker's traceback, the session's `log`), drained here
@@ -340,6 +353,7 @@ class RouteTab:
         self.status_var = tk.StringVar(master=parent)  # written by `_showStatus` alone
         self._build(parent)
         self._showMinimap()
+        self._readNote()
         self._refreshReadiness()
 
     def _build(self, parent: tk.Misc) -> None:
@@ -392,6 +406,7 @@ class RouteTab:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.runs_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        self.look_panel = NeedsLookPanel(parent, after=bottom, on_looked=self._looked)
         self.view_frame = tk.Frame(parent)
         self.view_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.live_minimap = self._make_minimap(self.view_frame, self._gui, report=self._errorToConsole)
@@ -433,11 +448,47 @@ class RouteTab:
             return bool(getattr(shared, "capture_gave_up", False))
 
     def _firstMissing(self) -> str | None:
-        """The first thing that is missing before Start (DES-B7 2.3), or None: what the rows ask for, then the minimap."""
+        """The first thing that is missing before Start (DES-B7 2.3), or None: a look at how the last farm run ended, for
+        both kinds of run (H186), what the rows ask for, then the minimap."""
+        if self._needs is not None:
+            return LOOK_FIRST_TEXT
         problem = self.rows.problem()
         if problem is None and self._frame_checks and not self._gui.minimap_seen:
             return NO_MINIMAP_TEXT
         return problem
+
+    # -- the end of a farm run that nobody has looked at (DES-B7 2.5) --------------------------------------------------
+
+    def _readNote(self) -> None:
+        """Read the needs-a-look note and show or hide its panel: when the tab is built, after every end, when the window
+        gets the keyboard back while no run is live, at Start and around the button's click. Never in every drain: on
+        Windows an open file makes the farm run's own write of it fail. Never raises."""
+        needs = read_needs_look(self._state_dir)
+        if needs == self._needs:
+            return
+        self._needs = needs
+        if needs is None:
+            self.look_panel.hide()
+            return
+        if needs.detail and (not needs.run_folder or detailText(needs.detail) != needs.detail):
+            self._toConsole(needs.detail, True)  # the panel leaves out what this has more
+        self.look_panel.show(needs, _runTimes(Path(needs.run_folder)) if needs.run_folder else "")
+
+    def _looked(self) -> None:
+        """The button "I have looked at the game": the only thing in the app that takes the note away. He has looked at
+        what the panel shows; a note that is another one by now is shown and stays."""
+        shown = self._needs
+        self._readNote()
+        if self._needs is None:
+            return
+        if self._needs != shown:
+            self._gui.tell(NOTE_CHANGED_TEXT, error=True)
+            return
+        answer = clear_after_person_looked(self._state_dir)
+        self._readNote()
+        if self._needs is not None and not is_successful(answer):
+            self._toConsole(answer.failure(), True)
+            self._gui.tell(NOTE_STAYS_TEXT, error=True)
 
     # -- readiness (spec 5.2 Not ready / Ready, plan choice 8) ---------------------------------------------------------
 
@@ -467,7 +518,7 @@ class RouteTab:
         the two cannot drift. Not the party box: Start does not depend on it, so ticking it must not wipe an end."""
         c = self.rows.choice()
         return (c.kind, c.laps, c.minutes, c.countdown, c.map_csv, c.class_key, c.profile,
-                self.rows.farm_points_var.get(), self._gui.minimap_seen)
+                self.rows.farm_points_var.get(), self._gui.minimap_seen, self._needs is not None)
 
     def _setStatus(self, text: str) -> None:
         """The one way to the status line: its own text, which `_showStatus` shows."""
@@ -527,7 +578,7 @@ class RouteTab:
             self._dropSearchLine()
             self._drainQueue()
             if self._farm_status is not None:  # the newest of this step, or an older one that may turn grey
-                self.numbers.show(self._farm_status, running=self.state == "running")
+                self.numbers.show(self._farm_status, running=self.state in ("running", "stopping"))
             self._drainSizes()
             worker = self.worker
             if worker is not None and not worker.is_alive():
@@ -577,8 +628,9 @@ class RouteTab:
         `_onEnded(None, "")`, then spec 5.5's "stopped unexpectedly" text, in the message list too."""
         self.state = "ended"
         self._onEnded(None, "")
-        self._say(UNEXPECTED_END_TEXT)
-        self._toConsole(UNEXPECTED_END_TEXT, True)
+        said = unexpectedEndText(self._needs is not None)
+        self._say(said)
+        self._toConsole(said, True)
 
     def _clearWorker(self) -> None:
         """The worker has ended or never started: forget it and, if Start turned automatic garbage collection off,
@@ -707,9 +759,8 @@ class RouteTab:
             self._ended_seen = True
             self.state = "ended"
             self._onEnded(event.code, event.text)
-            # `looks` waits for the needs-a-look panel (DES-B7 A4)
-            said = endedText(event.code, event.text, self._out, self._first_error, looks=False, ran=self._ran,
-                             auto=self._auto)
+            said = endedText(event.code, event.text, self._out, self._first_error, looks=self._needs is not None,
+                             ran=self._ran, auto=self._auto)
             self._say(said)
             if said:  # "" while the window closes
                 self._toConsole(said, event.code != 0)
@@ -771,6 +822,10 @@ class RouteTab:
         minimap" shows. A run that ended before `running` has no run view, so the idle minimap Start showed stays, with
         no button (H78: Hong's answer A to RDO110-D1). While the window waits to close nothing changes: the close takes
         the view down (RT-8a fix round)."""
+        if self._closing is None:
+            self._readNote()  # the run has written it, or taken it away, before its `ended`
+            if self._needs is not None:  # the readiness line must not take the place of the end's sentence
+                self._written = (self._readinessInputs(), self._firstMissing() or self._readyText())
         if self._farm_status is not None:
             self.numbers.ended(self._farm_status, self._out)
             self._farm_status = None  # the row stays as it is now until the next Start
@@ -931,7 +986,8 @@ class RouteTab:
             self._gui.tell(CAPTURE_GAVE_UP_START_TEXT, error=True)
             return
         self.rows.recheck_files()
-        refusal = self._firstMissing()
+        self._readNote()
+        refusal = LOOK_BEFORE_START_TEXT if self._needs is not None else self._firstMissing()
         if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
             refusal = MINIMAP_LOST_TEXT
         if refusal is None and self._frame_checks and self._gui._findCharacter() is None:
@@ -1041,7 +1097,7 @@ class RouteTab:
         self.live_minimap.lock(locked)
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
         for widget in (self.count_party_check, self.open_button, self.refresh_button, self.runs_list,
-                       self.history_button, self.message_list.clear_button):
+                       self.history_button, self.message_list.clear_button, self.look_panel.button):
             widget.configure(state=state)
         if locked:
             self.start_button.configure(state="disabled")
@@ -1074,7 +1130,8 @@ class RouteTab:
         moment on the way, so there a rise counts only while `running`; before that it only sets the flag, a real click
         is caught by the watch for a person, and `running` looks at the flag once more (`_showEvent`; DES-B7 2.4).
 
-        A rise while nothing runs reads the profiles and the farm points again: he comes back to the window."""
+        A rise while nothing runs reads the profiles, the farm points and the needs-a-look note again: he comes back to
+        the window."""
         try:
             has_keyboard = self._gui.gui.focus_get() is not None
         except KeyError:
@@ -1087,6 +1144,7 @@ class RouteTab:
         run = self.session
         if rose and self.worker is None and self._closing is None:
             self.rows.recheck_files()
+            self._readNote()
         if not rose or run is None or self.worker is None:
             return
         try:

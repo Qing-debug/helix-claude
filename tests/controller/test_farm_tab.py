@@ -156,7 +156,9 @@ def test_what_is_wrong_with_the_profile_stands_on_the_status_line(farm):
     (rig.profiles / "second.json").unlink()
     rows.recheck_files()
     tab.drainEvents()
-    assert tab.status_var.get().startswith("There is no profile for Kanna yet.")
+    assert tab.status_var.get() == (
+        "There is no profile for Kanna yet: the file that says which key each skill is on belongs in the folder "
+        f"{rig.profiles}. Ask Claude to make it there.")
     assert tab.start_button.cget("state") == "disabled"
 
 
@@ -448,7 +450,7 @@ def test_a_made_up_class_runs_through(farm, monkeypatch):
                                                                 character=made_up))
     rig.gui.controller.agent.characterClass = made_up()
     rig.tab.drainEvents()
-    assert rig.tab.status_var.get().startswith("There is no profile for Hero yet.")
+    assert rig.tab.status_var.get().startswith("There is no profile for Hero yet:")
     path = write_profile(rig.profiles, "his", class_key="hero")
     rig.gui.rows.recheck_files()
     rig.tab.drainEvents()

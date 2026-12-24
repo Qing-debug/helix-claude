@@ -591,7 +591,7 @@ def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
                 for x, y in plan.portals if not (0 <= x < width and 0 <= y < height)]
     if plan.safe_spot is not None and all(node.added or node.minimap_position != plan.safe_spot for node in rg.graph):
         problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a point of the map file. Use the "
-                                            "position of a point that is in the file, or null."))
+                                            "position of a point that is in the file, or leave it out."))
     return problems
 
 

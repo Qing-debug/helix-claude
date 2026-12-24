@@ -117,7 +117,7 @@ class SetupRows:
 |---|---|
 | Character | `Choose a character first.` |
 | Map | `Choose a map first.` |
-| Profile, none exists | `There is no profile for <Kanna> yet. A profile says which key each skill is on. ` + P1: `Ask Claude to make one.` / P2: `Press Edit profile to make one.` |
+| Profile, none exists | P1: `There is no profile for <Kanna> yet: the file that says which key each skill is on belongs in the folder <full path of profiles/>. Ask Claude to make it there.` / P2: `There is no profile for <Kanna> yet. A profile says which key each skill is on. Press Edit profile to make one.` |
 | Profile, not chosen | `Choose a profile first.` |
 | Profile broken | `This profile cannot be used: <error>` |
 | Farm points, file missing | `There are no farm points for this map and <Kanna> yet. ` + P1: `Ask Claude to make them.` / P2: `Press Edit farm points to make them.` |
@@ -217,7 +217,7 @@ When `look` ends with `; something lay over the game`, ` Something lay over the 
 
 - The start time comes from `session.json` of the run folder like the labels of Saved runs, the end from the file time of `stop.json`; one that cannot be read is left out.
 - The picture is `needs.picture`, shrunk to fit 480x270 (aspect kept), loaded with PIL in a `try`; missing or damaged → `There is no picture of the end.` It is loaded once per file content, not per refresh.
-- Button `I have looked at the game` → `clear_after_person_looked()`. After the click `read_needs_look()` is asked again, whatever the answer was; `None` → the panel goes (an agent may have removed the file meanwhile) and the readiness text comes back. A file is still there after a `Failure(text)`: `tell("The note about the last run could not be removed. Press the button again.", error=True)`; `<text>`, a Windows error, goes to the list with `note`; the panel stays.
+- Button `I have looked at the game` → `clear_after_person_looked()`. Just before it the note is read once more: when it is not the one the panel shows (cleared elsewhere and written by another run meanwhile, or ended while the panel said "running"), the panel takes the new one, nothing is cleared, and he is told `The note about the last run has just changed. Read it again before you press the button.` After the click `read_needs_look()` is asked again, whatever the answer was; `None` → the panel goes (an agent may have removed the file meanwhile) and the readiness text comes back. A file is still there after a `Failure(text)`: `tell("The note about the last run could not be removed. Press the button again.", error=True)`; `<text>`, a Windows error, goes to the list with `note`; the panel stays.
 - The panel stands above the picture area and pushes it down; the live minimap stays visible, so he sees both the end of the run and the game now.
 - Pressing Start, for either kind, while the file exists (it appeared since the last read): the panel shows, status line `Not started: look at the game first, then press "I have looked at the game".` Nothing else happens.
 - `clear_after_person_looked` is called from this button only. No agent presses it (H186): the app takes a click for a person, so every mode of `tools/route_tab_sim.py` and every test that builds a `RouteTab` uses a temporary `state_dir`. Otherwise a real block on this PC would turn them red.

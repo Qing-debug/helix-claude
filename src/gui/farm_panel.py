@@ -1,17 +1,29 @@
-"""The row of live numbers of a farm run (DES-B7 2.6). `numbers_text` and `ended_text` are pure; `FarmNumbers` is the
-label, on the Tk thread only."""
+"""The row of live numbers of a farm run (DES-B7 2.6): `numbers_text` and `ended_text` are pure, `FarmNumbers` is the label.
+And `NeedsLookPanel` (2.5), which shows how a run ended that nobody has looked at yet. The widgets on the Tk thread only."""
 import json
 import time
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from PIL import Image, ImageTk
+
+from src.farm.needs_look import NeedsLook
 from src.farm.session import FarmStatus, Mode
+from src.gui.run_texts import LOOKED_BUTTON_TEXT, happenedText, lookText
 
 SUMMARY_FILE = "farm_summary.json"  # `src.farm.summary.SUMMARY`, which this package may not import (contract p)
 OLD_NEWS_NS = 5_000_000_000  # [first value] news come up to twice a second; a rune solve keeps the run busy for a while
 OLD_COLOR = "gray50"
 _BETWEEN = " · "
+NEEDS_LOOK_TITLE = "The last farm run needs a look"
+CUT_OFF_TITLE = "An earlier farm run did not end properly"
+CUT_OFF_TEXT = ("Helix was closed, crashed or lost power during that run, or the run is still going in another window. Look at the "
+                "game, and at other Helix windows, before you go on.")
+UNREADABLE_TEXT = "The note about the last run cannot be read."
+NO_PICTURE_TEXT = "There is no picture of the end."
+_PICTURE_SIZE = (480, 270)
 _MODES = {Mode.FARM: "Farming", Mode.RUNE: "Solving a rune"}
 
 
@@ -97,3 +109,55 @@ class FarmNumbers:
             self.label.configure(text=text, fg=color)
         if not self.label.winfo_manager():
             self.label.pack(side=tk.TOP, fill=tk.X)
+
+
+class NeedsLookPanel:
+    """Above the picture area while a needs-a-look note is there: what happened, the last picture and the button, which is
+    the only thing in the app that takes the note away (`on_looked`). It reads no note itself."""
+
+    def __init__(self, parent: tk.Misc, *, after: tk.Misc, on_looked: Callable[[], None]) -> None:
+        self._after = after  # packed behind it, so on a low window the picture area gives way and not what stands before
+        self.frame = tk.LabelFrame(parent, padx=8, pady=4)
+        self.picture_label = tk.Label(self.frame)
+        self.picture_label.pack(side=tk.LEFT, anchor="n", padx=(0, 12))
+        self.text_label = tk.Label(self.frame, anchor="w", justify=tk.LEFT)
+        self.text_label.pack(side=tk.TOP, fill=tk.X)
+        self.text_label.bind("<Configure>", lambda event: self.text_label.configure(wraplength=max(event.width - 8, 1)))
+        # for the mouse alone: a key that lands in this window must never press it
+        self.button = tk.Button(self.frame, text=LOOKED_BUTTON_TEXT, command=on_looked, takefocus=0)
+        self.button.pack(side=tk.TOP, anchor="w", pady=(6, 0))
+        self._photo: ImageTk.PhotoImage | None = None  # the shown picture, kept so Tk does not drop it
+
+    def show(self, needs: NeedsLook, times: str) -> None:
+        """`times` is the line with the run's start and end, "" for none."""
+        if needs.state == "ended":
+            title, lines = NEEDS_LOOK_TITLE, [happenedText(needs), lookText(needs.look), times]
+            self._photo = self._load(needs.picture)
+            picture_text = "" if self._photo is not None else NO_PICTURE_TEXT
+        else:
+            title, lines = CUT_OFF_TITLE, [CUT_OFF_TEXT, UNREADABLE_TEXT if needs.detail else ""]
+            self._photo, picture_text = None, ""
+        self.frame.configure(text=title)
+        self.text_label.configure(text="\n".join(line for line in lines if line))
+        self._show_picture(picture_text)
+        self.frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6), after=self._after)
+
+    def hide(self) -> None:
+        self.frame.pack_forget()
+        self._photo = None  # dropped here on the Tk thread: garbage is not collected during a run
+        self._show_picture("")
+
+    def _show_picture(self, text: str) -> None:
+        image: Any = "" if self._photo is None else self._photo
+        self.picture_label.configure(image=image, text=text)
+
+    def _load(self, path: str | None) -> ImageTk.PhotoImage | None:
+        if path is None:
+            return None
+        try:
+            with Image.open(path) as picture:
+                small = picture.convert("RGB")
+            small.thumbnail(_PICTURE_SIZE)
+            return ImageTk.PhotoImage(small, master=self.frame)
+        except Exception:  # the file is gone or damaged; the note counts without its picture
+            return None
