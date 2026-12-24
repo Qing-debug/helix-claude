@@ -263,7 +263,7 @@ def test_only_the_switch_makes_it_a_watched_run(files: Files, started, capsys):
     assert command.main(_argv(files, "--watched")) == 24
     [(settings, _)] = started
     assert not settings.unattended and settings.looked_at is None
-    assert settings.focus == "manual" and "click the game" in capsys.readouterr().out  # no Alt+Tab, whatever the profile says
+    assert settings.focus == "manual" and "title bar of the game" in capsys.readouterr().out  # no Alt+Tab, whatever the profile says
 
 
 @pytest.mark.parametrize("more", [

@@ -31,6 +31,7 @@ from PIL.PngImagePlugin import PngImageFile, PngInfo
 from returns.pipeline import is_successful
 from returns.result import Result
 
+from src.farm import start
 from src.farm.human_input import idle_seconds
 from src.farm.measure.false_alarms import RESULT, ROOT, reader_sum
 from src.farm.needs_look import STATE_DIR
@@ -41,8 +42,6 @@ BUDGET = STATE_DIR / "budget" / RESULT  # keep `set.json` of the false-alarm bud
 GB_PER_HOUR, GB_SPARE = 5.0, 5.0  # the pictures of a run (DES-B1a)
 GATE_FACTOR, GATE_MOVING = 5.0, 2.0  # so many times a gate run's length without a false alarm; so many of them moving
 FORGET_S = 24 * 3600.0
-# H249. True once the Lie Detector's title has been found on a picture of Hong's own client, or he accepts the gap.
-BOT_TEST_SEEN = False
 
 _MARK = ("Software", "helix preflight")
 _POWER = (("the monitors never turn off", "SUB_VIDEO", "VIDEOIDLE", "Turn off my screen after"),
@@ -52,7 +51,8 @@ QUESTIONS = (
      "Detector) only from two pictures of other players. If yours looks different, Helix may not notice it and goes on "
      "pressing keys. Then press F12 at once.", "start only when you can watch the whole run"),
     ("Is the game on the monitor Helix looks at (the second one), with the minimap open and whole? And does nothing lie over "
-     "the game: no other program, no inventory, no big map, no open chat box?", "make the game free, then start this again"),
+     "the game: no other program, no inventory, no big map, no chat open for typing?",
+     "make the game free, then start this again"),
     ("Does your character stand on the farm map, on a platform and not on a rope, with HP and MP full?",
      "put the character there, then start this again"),
     ("Is no other player on the map (no other player's dot on the minimap)?", "wait until you are alone, or change channel"),
@@ -111,8 +111,8 @@ def _points(args: argparse.Namespace, parts: Parts) -> Iterator[Point]:
     yield "the five proofs", _why(proofs_done(parts.state_dir))
     yield "nobody has used the PC for 10 minutes", _in_use(parts.idle())
     yield "the false-alarm budget", _budget(args.result, args.minutes, gate=args.gate)
-    yield "the bot test (Lie Detector) is known from Hong's own game", None if BOT_TEST_SEEN else (
-        "Helix knows it only from pictures of other players, so no run without a person who watches (H249)")
+    yield "the bot test (Lie Detector) is known from Hong's own game", None if start.BOT_TEST_SEEN else (
+        "Helix knows it only from pictures of other players, so no run without a person who watches (H261)")
 
 
 def _why(answer: Result[None, str]) -> str | None:
@@ -230,7 +230,7 @@ def _asked(ask: Callable[[str], str | None]) -> bool:
         answer = ask(question)
         if answer is None:
             return _say(("the questions", "nobody can answer here: start this in the PowerShell window of the person who watches"))
-        if answer.strip().lower() != "y":
+        if answer.strip().lower() not in ("y", "yes"):
             return _say(("your answer", remedy))
     return True
 
@@ -258,7 +258,9 @@ def main(argv: list[str] | None = None, parts: Parts | None = None) -> int:
         good = _asked(parts.ask)
     if args.look is not None:
         good = _say(_look(args.look, parts.grab)) and good
-    print("\nAll ok: the run may start." if good else "\nNot yet: do what the lines with NO say, then start this again.")
+    done = "All ok: the run may start." if args.watched else (
+        "All ok here. Now go on with step 6 of part 3 of the sheet: look at the picture.")
+    print(f"\n{done}" if good else "\nNot yet: do what the lines with NO say, then start this again.")
     return 0 if good else 1
 
 

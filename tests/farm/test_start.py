@@ -300,7 +300,8 @@ def test_the_games_picture_has_the_size_of_the_layout():
 # --- refuse_start and the proofs --------------------------------------------------------------------------------------
 
 @pytest.fixture
-def proven(tmp_path: Path) -> Path:
+def proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(start, "BOT_TEST_SEEN", True)
     for name, part in ALL_PARTS:
         assert is_successful(write_proof(name, part, {}, tmp_path, made_with=proof_sum(part)))
     return tmp_path
@@ -319,6 +320,14 @@ def test_a_start_with_nobody_at_the_pc(proven: Path):
     assert refused(proven, looked=None).endswith("(--looked-at).")
     assert refused(proven, looked=302).endswith("The last one is 302 s old.")
     assert refused(proven, looked=-60).endswith("in the future.")
+
+
+def test_nobody_at_the_pc_waits_for_the_bot_test(proven: Path, room: Room, monkeypatch: pytest.MonkeyPatch):
+    """H261: on every map, and one switch lifts the rule for scrolling maps with it."""
+    _farm(game_px_per_minimap_px=16.0)(room)
+    assert is_successful(room.check())
+    monkeypatch.undo()  # as the code stands
+    assert "(H261)" in refused(proven) and refused(proven, unattended=False) == ""
 
 
 def test_the_last_end_blocks_every_start(tmp_path: Path):
@@ -381,6 +390,7 @@ CODE = {"src/screen/title.py": b"a\r\nb\r\n", "src/screen/CLAUDE.md": b"note", "
     ("src/screen/CLAUDE.md", b"other", None), ("src/farm/focus.py", b"x", None),
 ])
 def test_a_proof_counts_only_for_the_code_it_was_made_with(tmp_path: Path, monkeypatch, file, content, voids):
+    monkeypatch.setattr(start, "BOT_TEST_SEEN", True)
     code, state = tmp_path / "checkout", tmp_path / "state"
     monkeypatch.setattr(start, "CODE_ROOT", code)
     for name, raw in {**CODE, file: CODE.get(file, b"")}.items():

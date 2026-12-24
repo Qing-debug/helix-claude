@@ -63,6 +63,9 @@ IDLE_NEEDED_S = 600.0  # without mouse and keyboard before a start with nobody a
 LOOK_MAX_AGE_S = 300.0  # of the starting agent's look at both monitors [first value]
 SEE_S = 5.0  # the longest wait for a picture with which a run may start [first value]
 WATCHES_S = 5.0  # the longest wait for the first answer of every watch [first value]
+# H261. False: no start with nobody at the PC, on any map. True once the title of the bot test (Lie Detector) was found on a
+# picture of Hong's own client, or he accepts the gap. The one switch: `_may_scroll` (H249) and `preflight` ask it too.
+BOT_TEST_SEEN = False
 PLAYER_LOOK_S = 2.0  # so long the player watch must have looked: `Presence` needs it to be sure of a player
 GAME_PICTURE = (1366, 768)  # game pixels the game shows at once; a test holds it against the layout
 
@@ -257,6 +260,10 @@ def refuse_start(*, unattended: bool, looked_at: float | None, state_dir: Path =
         return Failure(f"The last run's end has not been looked at: {why}. Picture: {note.picture or 'none'}. {how}")
     if not unattended:
         return Success(None)
+    if not BOT_TEST_SEEN:
+        return Failure("Helix knows the game's bot test (Lie Detector) only from pictures of other players and may not notice "
+                       "the one of this game, so no run starts with nobody at the PC (H261). Start it with somebody who "
+                       "watches it.")
     proven = proofs_done(state_dir)
     if not is_successful(proven):
         return proven
@@ -342,7 +349,7 @@ def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
         unknown = None if p.measuring else _not_measured(p)
         if unknown is not None:
             return Failure(StopReport(5, "not_measured", unknown))
-        scrolls = _may_scroll(plan)
+        scrolls = None if BOT_TEST_SEEN else _may_scroll(plan)
         if scrolls is not None:
             return Failure(StopReport(5, "camera_scrolls", scrolls))
     return Success(plan)
@@ -375,9 +382,8 @@ def _not_measured(p: StartParts) -> str | None:
 
 
 def _may_scroll(plan: FarmPlan) -> str | None:
-    """H240: None = the whole map fits into the picture, so the camera stands still. The rule and its reason
-    `camera_scrolls` stay until a picture from Hong's own client shows that the Lie Detector's title is found there, or
-    he accepts the gap (H249)."""
+    """H240: None = the whole map fits into the picture, so the camera stands still. Asked only while
+    `BOT_TEST_SEEN` is False (H249); `refuse_start` has then refused already, so this is the second lock (H261)."""
     scale = plan.game_px_per_minimap_px
     watched = "Start the run from the app with somebody who watches it"
     if scale is None:

@@ -5,7 +5,7 @@
 
 It presses keys in the game. `--looked-at` is the start with nobody at the PC: it needs a fresh look at both monitors (the
 `time.time()` of that look), the proofs of `src.farm.start`, a PC nobody has touched for 10 minutes, measured movement
-numbers and a map on which the camera stands still.
+numbers and a map on which the camera stands still. For now it is always refused (H261, `BOT_TEST_SEEN` in `start.py`).
 
 `--watched` is the start for a run that a person sits in front of and watches until it ends: none of these five is asked,
 nor a limit from a profile without an attack. It never sends Alt+Tab, whatever focus the profile has: the person clicks the
@@ -37,7 +37,7 @@ from src.route.session import _print_line
 RUNS = STATE_DIR / "runs"  # in the main checkout, beside the needs-a-look note, which names the run's folder
 _COUNTDOWN_S = 5.0  # only with focus "manual": the profile's, or a watched run
 _WATCHED = ("A watched run: Helix does not bring the game to the front. When it says \"Focus the game window\", click the "
-            "game, then take your hands off the mouse and the keyboard: any touch ends the run.")
+            "title bar of the game, then take your hands off the mouse and the keyboard: any touch ends the run.")
 
 
 def _map(text: str) -> Path:

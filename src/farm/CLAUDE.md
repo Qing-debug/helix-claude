@@ -101,7 +101,7 @@ Doubt blocks. `read_needs_look` gives `None` only when there is no file; one tha
 - While the board is off Windows' list, a key or media event without a device name is nobody's: Windows says "removed" before it hands over the board's last keys, and a broken link must end as `link_down`, not as `human_input`, which may start again by itself. A named device and any mouse still count as a person.
 - `wake` posts only while the source is open: the number of an ended thread may belong to another program's thread, the game's too.
 - A change of `human_input.py`, a comment too, takes away the proof `person` (B6b 1.3, "The sum"): `focus_check windows --person` must run again before an unattended start.
-- `_may_scroll` and the reason `camera_scrolls` (`start.py`) hold H240. They do not go with the merge of the mended window finder, only when a picture from Hong's own client shows that the Lie Detector's title is found there, or when he accepts the gap (H249).
+- `BOT_TEST_SEEN` (`start.py`) is the one switch for H249 and H261: while it is False, `refuse_start` refuses every start with nobody at the PC, `_plan` asks `_may_scroll` (reason `camera_scrolls`, H240) and `preflight` says NO. True only when a picture from Hong's own client shows that the Lie Detector's title is found there, or when he accepts the gap. A test of an unattended start sets it True.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 # Before every run in the game
 
 - Hong watches the run: he reads part 1, the agent part 2.
-- Nobody is at the PC: the agent reads part 3. **Not allowed yet** (H249).
+- Nobody is at the PC: the agent reads part 3. **Not allowed yet**, on any map: the start itself refuses it (H261).
 - What has to be done once before the first run of part 3: part 4.
 
 ## 1. For Hong: a run you watch
@@ -11,7 +11,7 @@ Before you start:
 2. HP and MP are full, the pet is out, and there are potions on their keys.
 3. The game is on the second monitor. Helix looks only at that one.
 4. The minimap is open, and you can see all of it.
-5. Close the inventory, the big map and the chat box. Nothing lies over the game.
+5. Close the inventory and the big map. Nothing lies over the game. The usual chat lines may stay, but the chat is not open for typing (no cursor blinks in it).
 6. No other player is on the map.
 
 Start:
@@ -19,7 +19,7 @@ Start:
 7. Open PowerShell with "Run as administrator".
 8. Put its window beside the game or on the other monitor, not over the game. Don't minimise it later.
 9. Paste the line the agent gave you.
-10. Answer the five questions with `y` or `n`. After an `n` or a line with `NO`, the run doesn't start. The line says what to do.
+10. Answer each of the five questions: type `y` or `n`, then press Enter. After an `n` or a line with `NO`, the run doesn't start. The line says what to do. If you can't do it yourself, show the line to the agent.
 11. When it says "Focus the game window", click the **title bar** of the game within 5 seconds. Don't click into the picture: that can open a window.
 12. Take your hands off the mouse and keyboard.
 
@@ -33,7 +33,7 @@ While it runs:
 After it:
 
 17. It stops by itself when the time is up. Tell the agent what looked odd.
-18. If it says "unknown window" and there was none, nothing is broken. The agent looks at the pictures, and you start again.
+18. If it says "Something Helix does not know lay over the game" and no window was there, nothing is broken. The agent looks at the pictures, and you start again.
 19. If it didn't start because you clicked too late, tell the agent, then paste the line again.
 
 ## 2. For the agent: a run that Hong watches
@@ -55,13 +55,13 @@ Before:
 After every end:
 
 9. `python -m src.farm.measure.report <run folder>`. The folder lies in `data/farm/runs` of the main folder. Ask Hong what looked odd.
-10. A note blocks the next start (`needs_look show`): look at its picture and at the last 10 seconds, then clear it by the rules that command prints. Never delete or edit the file.
+10. A note blocks the next start (`needs_look show`): look at its picture and at the last 10 seconds, then clear it by the rules that command prints. Never delete or edit the file. While the note is there, start nothing else that presses keys in the game either, no walk and no rune run.
 11. Change one thing at a time, then play step 4 again before the next run.
 12. Stop for the day when the character died, keys stayed down, a bot test or a player who speaks came, or the same fault came twice after a change.
 
 ## 3. For the agent: a run with nobody at the PC
 
-Every line is done, or the run doesn't start. `preflight` refuses it as long as Helix knows the bot test only from pictures of other players (H249).
+Every line is done, or the run doesn't start. As long as Helix knows the bot test only from pictures of other players, the farm command refuses every such start, and `preflight` says so (H261: `BOT_TEST_SEEN` in `src/farm/start.py`).
 
 **A. Once per sitting**
 1. Hong has said in this session what he allows.

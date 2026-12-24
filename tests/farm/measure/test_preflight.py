@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from src.farm import start
 from src.farm.measure import preflight
 from src.farm.measure.false_alarms import ROOT, reader_sum
 from src.farm.measure.preflight import Parts, main
@@ -53,7 +54,7 @@ class Pc:
 
 @pytest.fixture
 def pc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pc:
-    monkeypatch.setattr(preflight, "BOT_TEST_SEEN", True)
+    monkeypatch.setattr(start, "BOT_TEST_SEEN", True)
     return Pc(tmp_path)
 
 
@@ -99,14 +100,16 @@ def test_each_point_alone_refuses(pc: Pc, capsys: pytest.CaptureFixture[str], fa
 
 def test_without_a_person_no_run_while_the_bot_test_was_never_seen(pc: Pc, monkeypatch, capsys):
     monkeypatch.undo()  # as the code stands
-    assert not preflight.BOT_TEST_SEEN
-    assert pc.run() == 1 and "H249" in capsys.readouterr().out
+    assert not start.BOT_TEST_SEEN
+    assert pc.run() == 1 and "H261" in capsys.readouterr().out
     assert pc.run("--watched") == 0
 
 
 def test_only_a_person_says_yes(pc: Pc, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
     assert pc.run("--watched") == 0 and len(pc.asked) == len(preflight.QUESTIONS)
-    for answer in ("n", "", "yes", None):
+    pc.answers = [" Yes"]
+    assert pc.run("--watched") == 0
+    for answer in ("n", "", "ja", None):
         pc.asked, pc.answers = [], ["y", answer]
         assert pc.run("--watched") == 1 and len(pc.asked) == 2
     pc.fields["ask"] = preflight._ask  # an agent's shell is no console, whatever comes through it
