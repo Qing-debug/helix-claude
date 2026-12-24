@@ -47,11 +47,15 @@ def opened(farm, **profile):  # noqa: F811
     return rig, rig.gui.rows.profile_editor
 
 
+def shown(boxes) -> bool:
+    return all(widget.winfo_manager() == "grid" for widget in boxes.row)
+
+
 def test_what_he_changes_is_saved_and_nothing_else(farm):  # noqa: F811
     rig, editor = opened(farm, minutes=30.0)
     before = load_profile(rig.profile).unwrap()
-    assert list(editor.skills) == ["summon_oni", "peacocks_plumage", "order_spinning_strike", "evils_end",
-                                   "soul_shatter_icon"]  # Kanna's skills at level 53
+    assert [id for id, boxes in editor.skills.items() if shown(boxes)] == [
+        "summon_oni", "peacocks_plumage", "order_spinning_strike", "evils_end", "soul_shatter_icon"]  # at level 53
     assert not {"LEFT", "RIGHT", "UP", "DOWN"} & set(profile_editor.PICKABLE)
     oni = editor.skills["summon_oni"]
     assert (oni.key.get(), oni.duration.get(), oni.cooldown.get()) == ("W", "55", "60")
@@ -92,6 +96,56 @@ def test_a_save_that_cannot_be_says_why_and_keeps_the_file(farm):  # noqa: F811
     assert not editor.save()
     assert editor.status_var.get() == "Summon Oni, duration: write a number of seconds above 0. Nothing was saved."
     assert rig.profile.read_bytes() == file and editor.unsaved
+
+
+def test_the_level_and_the_limits_are_saved_and_the_rows_follow(farm):  # noqa: F811
+    rig, editor = opened(farm, minutes=30.0, pickup_key=Key.Z, mp_low=0.35)
+    rows = rig.gui.rows
+    tengu, icon = editor.skills["summon_tengu"], editor.skills["soul_shatter_icon"]
+    assert not shown(tengu) and rows.minutes_var.get() == "30"
+    assert editor.later_var.get() == "Later: Summon Tengu, Soul-Shatter Talisman: Spirit from level 60"
+    editor.level_var.set("60")
+    assert shown(tengu) and shown(icon) and editor.unsaved
+    assert icon.name.cget("text").endswith("not a skill at level 60: set its key to (none)")
+    editor.level_var.set("5")  # on the way to "54": the class cannot move at 5, so nothing on the window moves
+    assert shown(tengu) and icon.name.cget("text").endswith("not a skill at level 60: set its key to (none)")
+    editor.level_var.set("54")
+    assert not shown(tengu)
+    for entry, text in (("hp_low", "65"), ("mp_low", ""), ("hp_before_rune", "90")):
+        editor.parts[entry].set(text)
+    editor.solve_runes_var.set(False)
+    editor.loot_var.set("key")
+    editor.minutes_var.set("20")
+    assert editor.save()
+    saved = load_profile(rig.profile).unwrap()
+    assert (saved.level, saved.hp_low, saved.mp_low, saved.hp_before_rune) == (54, 0.65, 0.2, 0.9)
+    assert (saved.loot, saved.solve_runes, saved.minutes) == ("key", False, 20.0)
+    assert editor.parts["mp_low"].get() == "20" and rows.minutes_var.get() == "20"  # the main window shows the new limit
+
+    rows.minutes_var.set("5")  # typed by him: a save that leaves the profile's minutes alone leaves it too
+    editor.keys["interact_key"].set("T")
+    assert editor.save() and rows.minutes_var.get() == "5"
+
+
+def test_a_level_or_a_limit_that_cannot_be_says_why(farm):  # noqa: F811
+    rig, editor = opened(farm)
+    file = rig.profile.read_bytes()
+    for var, text, said in (
+            (editor.level_var, "", "Level: write a whole number from 1 to 300. Nothing was saved."),
+            (editor.level_var, "5", "Level: Kanna has no moves before level 10. Nothing was written."),
+            (editor.parts["hp_low"], "101",
+             "Drink the HP potion below: write a percentage from 0 to 100. Nothing was saved."),
+            (editor.parts["mp_low"], "12,5", "Drink the MP potion below: write a percentage from 0 to 100 (use a "
+                                             "point, not a comma). Nothing was saved."),
+            (editor.minutes_var, "0", "Stop a farm run after: write a number of minutes above 0, or leave the box "
+                                      "empty for no limit. Nothing was saved.")):
+        before = var.get()
+        var.set(text)
+        assert not editor.save() and editor.status_var.get() == said
+        var.set(before)
+    editor.loot_var.set("key")  # this profile has no pick-up key
+    assert not editor.save() and editor.status_var.get() == profile_editor.NO_PICKUP_KEY
+    assert rig.profile.read_bytes() == file
 
 
 def test_closing_with_unsaved_changes_asks(farm, answers):  # noqa: F811

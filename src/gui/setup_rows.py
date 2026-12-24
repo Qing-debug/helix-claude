@@ -283,7 +283,20 @@ class SetupRows:
         if not is_successful(read):
             self._gui.tell(f"This profile cannot be used: {read.failure().removeprefix(f'{entry.path}: ')}", error=True)
             return
-        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self.recheck_files)
+        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self._after_save)
+
+    def _after_save(self) -> None:
+        """The editor saved: read the files again, and show a time limit that the save changed (`_choose_profile`
+        refills Minutes for another profile only)."""
+        before = self._profile
+        self.recheck_files()
+        after = self._profile
+        if (before is not None and before.profile is not None and after is not None and after.profile is not None
+                and before.path == after.path and after.profile.minutes != before.profile.minutes):
+            self._fill_minutes(after.profile.minutes)
+
+    def _fill_minutes(self, minutes: float | None) -> None:
+        self.minutes_var.set("" if minutes is None else _number(minutes))
 
     def _on_profile_picked(self, _event: tk.Event | None = None) -> None:
         self._choose_profile(self._profiles[self.profile_picker.current()])
@@ -295,8 +308,7 @@ class SetupRows:
         self._set(self.profile_var, entry.label if entry is not None else "")
         if entry is not None and entry.profile is not None and (
                 before is None or before.profile is None or before.path != entry.path):
-            minutes = entry.profile.minutes
-            self.minutes_var.set("" if minutes is None else _number(minutes))
+            self._fill_minutes(entry.profile.minutes)
 
     def _read_farm_points(self) -> None:
         """The farm points beside the map for this class: the text in the row, and the sentence for the status line."""

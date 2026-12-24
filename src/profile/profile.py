@@ -92,7 +92,7 @@ def new_profile(class_key: str, name: str, level: int) -> Result[Profile, str]:
     moves = moves_for(data, level, {})
     if not is_successful(moves):
         return Failure(moves.failure())
-    teleport = Key.E if _move_keys_needed(moves.unwrap())["teleport"] else None
+    teleport = Key.E if move_keys_needed(moves.unwrap())["teleport"] else None
     return Success(Profile(
         name=name, class_key=class_key, level=level, keys={}, move_keys=MoveKeys(Key.ALT, teleport, None),
         interact_key=Key.SPACE, pickup_key=None,
@@ -356,7 +356,7 @@ def _class_problem(document: dict[str, Any]) -> str | None:
     return None
 
 
-def _move_keys_needed(moves: MoveSet) -> dict[str, bool]:
+def move_keys_needed(moves: MoveSet) -> dict[str, bool]:
     """Which keys of `MoveKeys` a class with these moves has; `jump` every class has."""
     return {
         "jump": True,
@@ -377,7 +377,7 @@ def _move_problem(document: dict[str, Any]) -> str | None:
     moves = moves_for(data, level, measured)
     if not is_successful(moves):
         return f"move_numbers: {moves.failure()}"
-    for name, needed in _move_keys_needed(moves.unwrap()).items():
+    for name, needed in move_keys_needed(moves.unwrap()).items():
         given = document["move_keys"].get(name) is not None
         what = "a teleport key" if name == "teleport" else "an up jump key of its own"
         if needed and not given:

@@ -19,7 +19,7 @@ A character's profile (`profiles/<name>.json`, gitignored) and the kit it makes 
 
 - `MoveKeys.teleport` defaults to `Key.E`. Never build `MoveKeys(**given)` from a file: an absent teleport must be `None`, or a class without one gets a teleport key.
 - `Key` is an `IntFlag` and `Key(0)` is false: compare keys with `is None`.
-- Which keys of `MoveKeys` a class must have follows from its moves at the level, with the profile's measured numbers put in (`_move_keys_needed`), so a measured `down_teleport_px` of 0 can take the need for a teleport key away.
+- Which keys of `MoveKeys` a class must have follows from its moves at the level, with the profile's measured numbers put in (`move_keys_needed`), so a measured `down_teleport_px` of 0 can take the need for a teleport key away.
 - The bar is found from the bottom right corner of the game picture (560 x 80 px up and left of it). A picture of the whole screen with the game in a window reads as an empty bar, so cut the game out first.
 - `SLOT_KEYS` names the keys of one layout of the bar. With another layout every key is named wrongly with a high score and no check can tell; the tool ends a write with that warning.
 - A slot counts when the best icon scores 0.80 and leads the second by 0.10 (the four Soul-Shatter drawings are near: Icon leads Spirit by 0.145). An Order skill's slot drawn grey still reads (0.878); a slot in cooldown was never seen and may read as empty, so the picture is taken idle.
