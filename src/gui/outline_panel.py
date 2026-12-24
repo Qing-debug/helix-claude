@@ -1,6 +1,6 @@
 """The outlined platforms in the map editor (OUTLINE spec 5, H213): what Helix makes of the points for the chosen class,
 drawn on the minimap, and the panel `Check of the outline` that asks whether there is floor between two points (Q1) and
-whether a platform belongs onto another floor of the minimap picture (Q2, spec 3).
+whether a platform belongs onto another floor, by the minimap picture or by where the character stood (Q2, spec 3).
 
 The top half is pure. The answers about floors are kept as pairs of `EditorNode.local_id` (`state.gaps`, answered "gap", and
 `state.still_open`, open in spite of the end marks), so an answer moves with its points. `settledOutline` turns them into
@@ -9,6 +9,7 @@ the positions the file holds and does what a save does to them; the preview and 
 `OutlineCheck` is the Tk half. `MapEditor` owns it, builds the preview graph for it and calls `schedule` after every
 edit."""
 
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Collection, Iterable, Sequence
@@ -24,13 +25,17 @@ from src.controller.controller import MapleAgent
 from src.controller.map_csv import EditorNode
 from src.controller.map_format import BLUE_NODE, ORANGE_NODE, WALK_LINK_PX, ordered_local_ids
 from src.controller.node import Node
-from src.controller.outline import (Completion, OutlineNode, Pair, Pos, Reach, RowRule, _Fill, _find_rows, _platforms,
-                                    _Rows, complete, mark_gap)
-from src.controller.outline_heights import Action, HeightPoint, check_heights
-from src.controller.rope_file import RopeMark, near_rope_end
+from src.controller.outline import (Completion, OutlineNode, Pair, Pos, Reach, RowRule, bare, complete, find_rows, floor_points,
+                                    is_pair, mark_gap)
+from src.controller.outline_heights import (MAX_CHANGE_PX, STAY_BESIDE_PX, Action, HeightCheck, HeightPoint, PlatformHeights,
+                                            Source, check_heights, find_stays)
+from src.controller.rope_file import near_rope_end
+from src.gui.minimap_lost import read_minimap
+from src.route.character import CharacterLocator
 from src.route.leg_check import check_legs
 from src.route.outline_notes import drawn_platforms, fill_numbers, leg_notes, platform_notes
 from src.route.params import params_of
+from src.route.position import foot_from_dot
 from src.route.route_graph import RouteGraph
 
 if TYPE_CHECKING:
@@ -59,22 +64,6 @@ class Outline:
         return self.ids[places.index(pair[0])], self.ids[places.index(pair[1])]
 
 
-def _bare(nodes: Iterable[OutlineNode]) -> list[OutlineNode]:
-    return [replace(node, left_end=False, right_end=False) for node in nodes]
-
-
-def _areNeighbours(nodes: Sequence[OutlineNode], pair: Pair, rule: RowRule) -> bool:
-    """Whether no other point stands between the two on their row: the fill takes them as a pair (spec 2 F1), whatever
-    their marks say. Two points he moved to heights that are no pair any more (their answer stays, spec 4) have a row too:
-    the box around them."""
-    rows = _find_rows(_bare(nodes), rule, (), (pair,))
-    if pair in rows.open_pairs or any((nodes[a].pos, nodes[b].pos) == pair for a, b in rows.floors):
-        return True
-    (ax, ay), (bx, by) = pair
-    low, high = min(ay, by) - rule.level_px, max(ay, by) + rule.level_px
-    return not rule.level(*pair) and not any(ax < n.pos[0] < bx and low <= n.pos[1] <= high for n in nodes)
-
-
 def drawnOutline(state: "MapEditorState", rule: RowRule) -> Outline:
     """The points as they are drawn. An answer counts while both its points are there and next to each other."""
     ids = tuple(ordered_local_ids(state.nodes, state.rotation_order))
@@ -87,7 +76,7 @@ def drawnOutline(state: "MapEditorState", rule: RowRule) -> Outline:
         for a, b in answers:
             if a in state.nodes and b in state.nodes:
                 left, right = sorted((state.nodes[a].pos, state.nodes[b].pos))
-                if _areNeighbours(nodes, (left, right), rule):
+                if is_pair(nodes, (left, right), rule):
                     found.add((left, right))
         return frozenset(found)
 
@@ -134,11 +123,12 @@ def keptPlaces(state: "MapEditorState") -> set[Pos]:
 
 @dataclass(frozen=True)
 class HeightQuestion:
-    """Q2: whether the platform `key` belongs at `new_ys`, one per point. `change`: the largest, + = lower. It is asked as
-    long as the platform stands as it stood at the check."""
+    """Q2, or Q2-dot when `source` is "dot": whether the platform `key` belongs at `new_ys`, one per point. `change`: the
+    largest, + = lower. It is asked as long as the platform stands as it stood at the check."""
     key: PlatformKey
     new_ys: tuple[int, ...]
     change: int
+    source: Source
 
 
 @dataclass(frozen=True)
@@ -146,6 +136,7 @@ class Correction:
     """The notice of one corrected platform. `to`: where Helix put its points."""
     to: dict[int, Pos]
     text: str
+    source: Source
 
 
 def _span(numbers: Collection[int]) -> str:
@@ -157,15 +148,53 @@ def _points(count: int) -> str:
     return "1 point" if count == 1 else f"{count} points"
 
 
+def _platformName(places: Sequence[Pos]) -> str:
+    xs = [x for x, _ in places]
+    return f"Platform at x {xs[0]}" if xs[0] == xs[-1] else f"Platform from x {xs[0]} to x {xs[-1]}"
+
+
 def heightQuestionText(question: HeightQuestion) -> str:
-    """Q2 (spec 5) with the platform's name, both heights and what each answer does."""
-    way = "lower" if question.change > 0 else "higher"
+    """Q2 or Q2-dot (spec 5) with the platform's name, both heights and what each answer does."""
+    way = f"{abs(question.change)} px {'lower' if question.change > 0 else 'higher'} than your points here"
     places = [pos for _, pos in question.key]
-    return (f"Platform from x {places[0][0]} to x {places[-1][0]} (ringed on the map): the minimap shows a floor "
-            f"{abs(question.change)} px {way} than your points here. Is it this platform?\n"
-            f"Your {_points(len(places))} stand at y {_span([y for _, y in places])}. On that floor (dashed line) they would "
-            f"stand at y {_span(question.new_ys)}. A larger y is lower on the map.\n"
-            "Yes: Helix moves them there. No: they stay, and Helix does not move this platform or ask about its height again.")
+    if question.source == "dot":
+        asked, there = f"she stands {way}. Is she standing on this platform?", "Where she stands"
+        answers = ("Yes: Helix moves the points there and then leaves the height of this platform alone. No: the points stay, "
+                   "and Helix does not ask this again until you load a map.")
+    else:
+        asked, there = f"the minimap shows a floor {way}. Is it this platform?", "On that floor"
+        answers = ("Yes: Helix moves them there. No: they stay, and Helix does not move this platform or ask about its height "
+                   "again.")
+    one = len(places) == 1
+    return (f"{_platformName(places)} (ringed on the map): {asked}\n"
+            f"Your {_points(len(places))} {'stands' if one else 'stand'} at y {_span([y for _, y in places])}. {there} (dashed "
+            f"line) {'it' if one else 'they'} would stand at y {_span(question.new_ys)}. A larger y is lower on the map.\n"
+            f"{answers}")
+
+
+def hintTexts(hints: Sequence[tuple[PlatformKey, PlatformHeights]]) -> list[str]:
+    """H-a and H-s (spec 5). H-a names all its platforms in one text for the wide ones and one for the narrow ones: on a map
+    with many small platforms one text for each would bury the rest of the panel."""
+    def named(key: PlatformKey) -> str:
+        xs, ys = [x for _, (x, _) in key], [y for _, (_, y) in key]
+        return f"x {_span(xs)} (y {_span(ys)})"
+
+    texts: list[str] = []
+    for narrow in (False, True):
+        unread = [named(key) for key, result in hints if not result.uneven and result.narrow == narrow]
+        if not unread:
+            continue
+        one = len(unread) == 1
+        where = ("on it" if one else "on each") if narrow else ("near each end of it" if one else "near both ends of each")
+        texts.append(
+            f"Helix could not check the height of {'this platform' if one else f'these {len(unread)} platforms'}: "
+            f"{', '.join(unread)}. Stand {where} for a second and Helix reads it from your character. "
+            + ("If this text stays, your points are more than 6 px off: move them to where she stands." if one else
+               "If a platform stays in this list, its points are more than 6 px off: move them to where she stands."))
+    texts += [f"{_platformName([pos for _, pos in key])}: she stood at different heights along this platform, so Helix can't "
+              "tell its height. If the floor has a step, put a point on each side of it, each on its own floor. If she stood on "
+              "a ledge that is not on your map yet, outline it." for key, result in hints if result.uneven]
+    return texts
 
 
 def floorQuestionText(pair: Pair) -> str:
@@ -174,14 +203,20 @@ def floorQuestionText(pair: Pair) -> str:
             "walk along. No: two platforms with a gap between them.")
 
 
-def _correctionText(changes: Sequence[int], xs: Collection[int]) -> str:
+FLOOR_WORDS: dict[Source, str] = {"picture": "the floor the minimap shows", "dot": "the floor she stands on"}
+
+
+def _floorWords(sources: Collection[Source]) -> str:
+    return " or ".join(words for source, words in FLOOR_WORDS.items() if source in sources)
+
+
+def _correctionText(changes: Sequence[int], places: Sequence[Pos], source: Source) -> str:
     sizes = [abs(change) for change in changes]
     if min(changes) > 0 or max(changes) < 0:
         moved = f"{'down' if changes[0] > 0 else 'up'} by {_span(sizes)} px"
     else:
         moved = f"up or down by at most {max(sizes)} px"
-    return (f"Platform from x {min(xs)} to x {max(xs)}: moved {_points(len(changes))} {moved}, onto the floor the minimap "
-            "shows.")
+    return f"{_platformName(places)}: moved {_points(len(changes))} {moved}, onto {FLOOR_WORDS[source]}."
 
 
 def _keepHeights(state: "MapEditorState", local_ids: Iterable[int]) -> None:
@@ -248,20 +283,6 @@ def answerGap(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
     return GAP_MARKED_TEXT
 
 
-def _floorPoints(outline: Outline, pair: Pair, ropes: Sequence[RopeMark], rule: RowRule) -> list[Pos] | None:
-    """The points F2 places between the two when there is floor; None when there is no room for them (a `hole`)."""
-    nodes = outline.nodes
-    first = dict[Pos, int]()
-    for k, node in enumerate(nodes):
-        first.setdefault(node.pos, k)
-    rows = _find_rows(nodes, rule, outline.gaps, outline.still_open)
-    floors = tuple(dict.fromkeys((*rows.floors, (first[pair[0]], first[pair[1]]))))
-    fill = _Fill(nodes, _Rows(floors, (), _platforms(nodes, first, floors)), ropes, Reach(0, 0), rule, ())
-    fill.stretches = [stretch for stretch in fill.stretches if (stretch.left, stretch.right) == pair]
-    fill.fill_floors()
-    return None if fill.notes else sorted(added.pos for added in fill.added)
-
-
 def answerFloor(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
     """"Yes, floor" for `pair`: changes `state` and returns what the panel says. The end marks of the two points that
     face each other go: they say the opposite."""
@@ -271,10 +292,10 @@ def answerFloor(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
     k, m = outline.ids.index(ids[0]), outline.ids.index(ids[1])
     nodes = list(outline.nodes)
     nodes[k], nodes[m] = replace(nodes[k], right_end=False), replace(nodes[m], left_end=False)
-    joined = Outline(outline.ids, tuple(nodes), outline.gaps - {pair}, outline.still_open - {pair})
-    points = _floorPoints(joined, pair, state.ropes, rule)
-    floors_before = set(_find_rows(outline.nodes, rule, outline.gaps, outline.still_open).floors)
-    rows = _find_rows(nodes, rule, joined.gaps, joined.still_open)
+    gaps, still_open = outline.gaps - {pair}, outline.still_open - {pair}
+    points = floor_points(nodes, pair, state.ropes, rule, gaps, still_open)
+    floors_before = set(find_rows(outline.nodes, rule, outline.gaps, outline.still_open).floors)
+    rows = find_rows(nodes, rule, gaps, still_open)
     is_floor = (k, m) in rows.floors
     asked_again = any((nodes[a].pos, nodes[b].pos) in rows.open_pairs for a, b in floors_before)
     state.gaps = _withoutPair(state.gaps, ids)
@@ -301,12 +322,12 @@ def answerFloor(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
 
 
 def savedText(path: str, outline: Outline, open_count: int, height_count: int = 0,
-              moved_px: Collection[int] = ()) -> str:
+              moved_px: Collection[int] = (), moved_onto: str = FLOOR_WORDS["picture"]) -> str:
     """The box after a save (spec 4 and 5). `open_count`: the pairs without an answer; `height_count`: the open Q2;
-    `moved_px`: `movedPx`."""
+    `moved_px`: `movedPx`; `moved_onto`: `OutlineCheck.movedOnto`."""
     parts = [f"Saved to {path}"]
     if moved_px:
-        parts.append(f"Helix moved {_points(len(moved_px))} onto the floor the minimap shows (at most {max(moved_px)} px). "
+        parts.append(f"Helix moved {_points(len(moved_px))} onto {moved_onto} (at most {max(moved_px)} px). "
                      "Put back works until you load another map or close the editor.")
     parts += [f"The gap {a} to {b} is now marked with platform ends. If one of them is not at the very end, move it "
               "there." for a, b in outline.marked]
@@ -349,7 +370,7 @@ class OutlineView:
 def _answeredGaps(outline: Outline, rule: RowRule) -> list[Pair]:
     """The entries, and the short pairs whose two marks say "gap" (what a "No" writes there)."""
     nodes = outline.nodes
-    short = [(nodes[a].pos, nodes[b].pos) for a, b in _find_rows(_bare(nodes), rule, (), ()).floors
+    short = [(nodes[a].pos, nodes[b].pos) for a, b in find_rows(bare(nodes), rule, (), ()).floors
              if nodes[a].right_end and nodes[b].left_end and nodes[b].pos[0] - nodes[a].pos[0] <= WALK_LINK_PX]
     return sorted(outline.gaps | set(short))
 
@@ -370,7 +391,7 @@ def lookAt(outline: Outline, completion: Completion, rule: RowRule, class_name: 
     questions; `route` None: the walker's graph could not be built, so no way and no note about one."""
     nodes = outline.nodes
     floors = tuple(sorted((nodes[a].pos, nodes[b].pos)
-                          for a, b in _find_rows(nodes, rule, outline.gaps, outline.still_open).floors))
+                          for a, b in find_rows(nodes, rule, outline.gaps, outline.still_open).floors))
     unreached: set[int] = set()
     notes: list[PlaceNote] = []
     if route is not None and class_name is not None and stops:
@@ -439,7 +460,8 @@ CANVAS_TAG_NEW_HEIGHT = "editor_outline_new_height"  # where Q2 would put the pl
 FLOOR_COLOR, UNREACHED_COLOR, ADDED_COLOR, QUESTION_COLOR = "white", "red", "gray70", "orange"
 QUESTION_TEXT = "Is there floor all the way between these two points?"
 Q1_BUTTONS = ("Yes, floor", "No, a gap")
-Q2_BUTTONS = ("Yes, move the points", "No, leave them")
+Q2_BUTTONS: dict[Source, tuple[str, str]] = {"picture": ("Yes, move the points", "No, leave them"),
+                                             "dot": ("Yes, move the points", "No, on another floor")}
 UNKNOWN_MAP_TEXT = ("Helix does not recognise this map on the minimap, so it moved no points. If the game shows another map, go "
                     "to this map and press Find ropes. If this is the right map, stand near both ends of a platform for a "
                     "second each: Helix then asks before it moves anything.")
@@ -448,6 +470,7 @@ SETTLED_MS = 1000 - UPDATE_MS   # after the outline was worked out, so 1 s after
 IDLE_MS = 3000                  # no click and no key this long: he is not at work on the selected point's platform either
 BLOCKED_RETRY_MS = 2000         # the minimap was not to be seen: look again after this long
 UNREAD_MS = 700                 # a question that a check put in the place of another takes no answer this long
+WATCH_MS = 100                  # how often Helix looks where the character stands
 LINE_HINT_TEXT = ("If a floor line runs across a gap, right-click the line. To change an answer, right-click the grey dashed "
                   "line.")
 # screen px
@@ -480,7 +503,15 @@ class OutlineCheck:
         self._wanted: set[PlatformKey] = set()              # what the picture now being taken is for
         self._questions: dict[PlatformKey, HeightQuestion] = {}
         self._corrections: list[Correction] = []
-        self._map_unknown = False
+        self._hints: dict[PlatformKey, PlatformHeights] = {}
+        self._map_shown: bool | None = None  # whether the last check that could tell recognised the map
+        self._other_floor: set[int] = set()  # points of platforms with a "No" to Q2-dot since the load
+        # where she stood since the load: what `check_heights` takes as `stays`
+        self._stays: set[Pos] = set()
+        self._still: tuple[float, Pos] | None = None  # since when she has been where the last look found her
+        self._locator: CharacterLocator | None = None
+        self._locator_tried = False
+        editor.window.after(WATCH_MS, self._watch)
         self._blocked = ""         # why due platforms are not checked now
         self._retrying = False
         self._settled = -1         # the edit (`_edits`) that was SETTLED_MS ago
@@ -551,7 +582,49 @@ class OutlineCheck:
         self._clicked = self._shown = None
         self._answer = self._blocked = ""
         self._judged, self._wanted, self._questions, self._corrections = set(), set(), {}, []
-        self._map_unknown = False
+        self._hints, self._map_shown, self._other_floor = {}, None, set()
+        self._stays, self._still = set(), None
+
+    # -- where she stands (spec 3, H1)
+
+    def _watch(self) -> None:
+        window = self._editor.window
+        if not window.winfo_exists():
+            return
+        try:
+            self._sheIsAt(time.monotonic(), self._findHer())
+        finally:
+            window.after(WATCH_MS, self._watch)  # also after a look that raised, as `MapEditor._updateCanvas`
+
+    def _findHer(self) -> Pos | None:
+        """Where a point under the character would sit, None when the minimap is not this map's or she is not found on it."""
+        frame, message = read_minimap(self._editor.sharedInfo)
+        if frame is None or message is not None or self._editor._heightsBlocked(frame):
+            return None
+        if not self._locator_tried:
+            self._locator_tried = True
+            # Imported here: gui.py imports map_editor, which imports this module, so a top-level import is a cycle.
+            from src.gui.gui import CHARACTER_ICON_PATH, CHARACTER_MASK_PATH
+            self._locator = CharacterLocator.from_files(CHARACTER_ICON_PATH, CHARACTER_MASK_PATH).value_or(None)
+        return None if self._locator is None else self._locator.locate(frame).map(foot_from_dot).value_or(None)
+
+    def _sheIsAt(self, now_s: float, pos: Pos | None) -> None:
+        """One look. A new place where she stands makes the platforms there due, like an edit."""
+        if pos is None or self._still is None or self._still[1] != pos:
+            self._still = None if pos is None else (now_s, pos)
+            return
+        if pos in self._stays or not find_stays([self._still, (now_s, pos)]):
+            return
+        self._stays.add(pos)
+        self._judged = {key for key in self._judged if not self._stoodOn(key, pos)}
+        self._startCheck()
+
+    def _stoodOn(self, key: PlatformKey, stay: Pos) -> bool:
+        """Whether the stay can count for the platform, by where he had put its points (as `check_heights` looks at it)."""
+        xs = [x for _, (x, _) in key]
+        ys = [self._editor.state.placed.get(local_id, y) for local_id, (_, y) in key]
+        return (xs[0] - STAY_BESIDE_PX <= stay[0] <= xs[-1] + STAY_BESIDE_PX
+                and abs(stay[1] - float(np.interp(stay[0], xs, ys))) <= MAX_CHANGE_PX)
 
     # -- when the heights are checked (spec 3)
 
@@ -618,19 +691,35 @@ class OutlineCheck:
             return HeightPoint(*pos, state.placed.get(local_id, pos[1]))
 
         # All platforms go in, because each is judged beside the others; only the wanted ones are acted on.
-        check = check_heights([[point(*entry) for entry in key] for key in self._platforms], picture, (), state.ropes,
-                              keptPlaces(state), loaded=self._editor._loaded_map is not None)
-        self._map_unknown = check.recognised is False
+        def judged() -> HeightCheck:
+            return check_heights([[point(*entry) for entry in key] for key in self._platforms], picture, self._stays,
+                                 state.ropes, keptPlaces(state), loaded=self._editor._loaded_map is not None)
+
+        check = judged()
+        if check.recognised is not None:
+            if self._map_shown is (not check.recognised):
+                # The game went to another map or came back: she stood somewhere else, and what the platforms were told no
+                # longer holds.
+                self._stays, self._still, self._judged = set(), None, set()
+                check = judged()
+            self._map_shown = check.recognised
         shown, moved, asked = self._shown, 0, 0
+        sources: set[Source] = set()
         for key, result in zip(self._platforms, check.platforms):
             if key not in self._wanted or key in self._judged or not self._hasLeft(key):
                 continue
             self._judged.add(key)
             self._questions.pop(key, None)
+            self._hints.pop(key, None)
+            if result.action is Action.HINT:
+                self._hints[key] = result
+            if result.source is None or (result.source == "dot" and self._other_floor & dict(key).keys()):
+                continue  # nothing to move, or he said that she stands on another floor
             if result.action is Action.MOVE:
-                moved += self._move(key, result.new_ys)
-            elif result.action is Action.ASK:
-                self._questions[key] = HeightQuestion(key, result.new_ys, result.change)
+                moved += self._move(key, result.new_ys, result.source)
+                sources.add(result.source)
+            else:
+                self._questions[key] = HeightQuestion(key, result.new_ys, result.change, result.source)
                 asked += 1
         self._wanted = set()
         if moved:
@@ -639,7 +728,7 @@ class OutlineCheck:
             self._showPanel()
             self.draw()
         if moved or asked:  # the panel may be scrolled out of sight
-            said = [f"Helix moved {_points(moved)} onto the floor the minimap shows."] if moved else []
+            said = [f"Helix moved {_points(moved)} onto {_floorWords(sources)}."] if moved else []
             said += [f"Helix has {'a question' if asked == 1 else f'{asked} questions'} about the height of "
                      f"{'a platform' if asked == 1 else 'platforms'}."] if asked else []
             self._editor._setStatus(" ".join([*said, "Scroll down to \"Check of the outline\"."]))
@@ -653,7 +742,7 @@ class OutlineCheck:
 
     # -- the heights change
 
-    def _move(self, key: PlatformKey, new_ys: Sequence[int]) -> int:
+    def _move(self, key: PlatformKey, new_ys: Sequence[int], source: Source) -> int:
         """Put the platform's points at `new_ys`, remember where he had put them, and write the notice. Returns how many
         points stand elsewhere now than where he had put them."""
         state = self._editor.state
@@ -668,7 +757,7 @@ class OutlineCheck:
         self._corrections = [earlier for earlier in self._corrections if not earlier.to.keys() & dict(key).keys()]
         if to:
             changes = [y - state.placed[local_id] for local_id, (_, y) in to.items()]
-            self._corrections.append(Correction(to, _correctionText(changes, [x for _, (x, _) in key])))
+            self._corrections.append(Correction(to, _correctionText(changes, [pos for _, pos in key], source), source))
         return len(to)
 
     def _stillMoved(self, correction: Correction) -> list[int]:
@@ -676,6 +765,11 @@ class OutlineCheck:
         state = self._editor.state
         return [local_id for local_id, pos in correction.to.items()
                 if local_id in state.placed and local_id in state.nodes and state.nodes[local_id].pos == pos]
+
+    def movedOnto(self) -> str:
+        """What the box after a save says about where Helix moved points."""
+        return _floorWords({correction.source for correction in self._corrections if self._stillMoved(correction)}) \
+            or FLOOR_WORDS["picture"]
 
     def _putBack(self, correction: Correction) -> None:
         """`Put back`: these points go where he had put them, and Helix leaves the height of the whole platform alone."""
@@ -764,11 +858,17 @@ class OutlineCheck:
             self._changed(answer(state, asked, fillNumbers(self._editor.controller.agent)[1]))
             return
         del self._questions[asked.key]
+        local_ids = dict(asked.key).keys()
         if yes:
-            self._move(asked.key, asked.new_ys)
+            self._move(asked.key, asked.new_ys, asked.source)
+            if asked.source == "dot":  # so the picture can't move it away again
+                _keepHeights(state, local_ids)
             self._changed("")
+        elif asked.source == "dot":
+            self._other_floor |= local_ids
+            self._changed("The points stay where they are. If that floor is not on your map yet, outline it.")
         else:
-            _keepHeights(state, (local_id for local_id, _ in asked.key))
+            _keepHeights(state, local_ids)
             self._changed("The points stay where they are. Helix does not move this platform or ask about its height again.")
 
     def _changed(self, answer: str) -> None:
@@ -798,8 +898,8 @@ class OutlineCheck:
                 self._count_label.pack(anchor="w")
             self._question_label.config(text=heightQuestionText(asked) if isinstance(asked, HeightQuestion)
                                         else floorQuestionText(asked))
-            is_height = isinstance(asked, HeightQuestion)
-            for button, text in zip((self.yes_button, self.no_button), Q2_BUTTONS if is_height else Q1_BUTTONS):
+            texts = Q2_BUTTONS[asked.source] if isinstance(asked, HeightQuestion) else Q1_BUTTONS
+            for button, text in zip((self.yes_button, self.no_button), texts):
                 button.config(text=text)
             self._question_label.pack(anchor="w")
             self._buttons.pack(anchor="w")
@@ -816,7 +916,8 @@ class OutlineCheck:
             self._notes_frame.pack(anchor="w")
 
     def _showHeights(self) -> None:
-        """What Helix did about the heights, one line and one `Put back` per platform, or why it did nothing."""
+        """What Helix did about the heights, one line and one `Put back` per platform, why it did nothing, and which heights
+        it could not check."""
         frame, state, font = self._heights_frame, self._editor.state, self._editor._font_body
         for widget in frame.winfo_children():
             widget.destroy()
@@ -825,7 +926,7 @@ class OutlineCheck:
         def line(parent: tk.Misc, text: str, wraplength: int) -> tk.Label:
             return tk.Label(parent, text=text, bg="lightblue", font=font, justify=tk.LEFT, wraplength=wraplength)
 
-        for text in (self._blocked, UNKNOWN_MAP_TEXT if self._map_unknown else ""):
+        for text in (self._blocked, UNKNOWN_MAP_TEXT if self._map_shown is False else ""):
             if text:
                 line(frame, text, self._wraplength).pack(anchor="w", pady=(4, 0))
         for correction in self._corrections:
@@ -842,6 +943,8 @@ class OutlineCheck:
                 button.pack(side=tk.LEFT, anchor="n", padx=(0, 8))
                 self.put_back_buttons.append(button)
             line(row, text, self._wraplength - PUT_BACK_WIDTH_PX).pack(side=tk.LEFT, anchor="w")
+        for text in hintTexts([(key, self._hints[key]) for key in self._platforms if key in self._hints]):
+            line(frame, text, self._wraplength).pack(anchor="w", pady=(4, 0))
         if frame.winfo_children():
             frame.pack(anchor="w")
 

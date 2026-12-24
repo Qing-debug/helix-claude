@@ -1,6 +1,6 @@
 """Heights in the map editor (OUTLINE spec 3 to 5, unit O4b): the points whose height the person chose himself, which the
-file remembers in `# outline_kept=`, and the check against the minimap picture: moved at once, or asked. Shares the fixture of `test_map_editor_ropes.py` and the helpers of
-`test_map_editor_outline.py`."""
+file remembers in `# outline_kept=`, and the check against the minimap picture and against where the character stood: moved
+at once, or asked. Shares the fixture of `test_map_editor_ropes.py` and the helpers of `test_map_editor_outline.py`."""
 import shutil
 from types import SimpleNamespace
 
@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 import test_map_editor_ropes as ropes
+from src.gui import outline_panel
 from src.classes.classes import Kanna
 from src.controller.map_csv import EditorNode
 from src.controller.rope_file import RopeMark
@@ -102,14 +103,14 @@ def all_places(editor):
     return sorted(node.pos for node in editor.state.nodes.values())
 
 
-def panel_lines(editor):
-    """What the panel says about the heights."""
+def panel_lines(editor, hints=False):
+    """What the panel says about the heights; with `hints` only what it could not check, else the rest."""
     found = []
     for widget in editor._outline._heights_frame.winfo_children():
         for part in (widget, *widget.winfo_children()):
             if part.winfo_class() == "Label":
                 found.append(part.cget("text"))
-    return found
+    return [text for text in found if hints == ("could not check" in text or "different heights" in text)]
 
 
 def arrow(editor, x, dx, dy):
@@ -282,3 +283,107 @@ def test_heights_wait_until_the_minimap_is_there(make_editor, tmp_path):
     ropes.load(rig, tmp_path / "w.csv")
     editor._findRopes()  # the button: its picture serves the heights too
     assert ropes.run_scan(rig) == 30 and heights(editor, *LOWER) == [49] * 5
+
+
+# --- where she stood ------------------------------------------------------------------------------------------------
+
+
+def stand(rig, *places, frame=None):
+    """She stands at each place in turn, for 0.6 s, on the picture of the game; at the last one she stays."""
+    icon, mask = (np.array(Image.open(f"assets/chr/{name}.png").convert(mode)) for name, mode in (("chr", "RGB"),
+                                                                                                   ("chr_mask", "L")))
+    clock = rig.clock
+    while wait(rig):  # the checks after the last edit are over
+        pass
+    for x, y in places:
+        shown = (picture("wpl_minimap.png") if frame is None else frame).copy()
+        height, width = mask.shape
+        there = shown[y - 3 - height // 2:, x - width // 2:][:height, :width]
+        there[mask > 0] = icon[mask > 0]
+        rig.editor.sharedInfo.minimap_frame = shown
+        for _ in range(3):
+            clock[0] += 0.3
+            rig.editor._outline._watch()
+
+
+@pytest.fixture
+def pig(make_editor, tmp_path, monkeypatch):
+    """Wild Pig Land after the check that follows its load."""
+    clock = [100.0]
+    monkeypatch.setattr(outline_panel, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    rig = wild_pig_land(make_editor, tmp_path)
+    rig.clock = clock
+    wait(rig)
+    return rig
+
+
+def test_a_platform_the_picture_cannot_read_is_put_where_she_stands_at_both_ends(pig, tmp_path):
+    editor = pig.editor
+    assert [line.split(". ")[0] for line in panel_lines(editor, hints=True)] == [
+        "Helix could not check the height of these 2 platforms: x 44 to 60 (y 16 to 17), x 43 to 70 (y 32 to 34)",
+        "Helix could not check the height of these 2 platforms: x 33 (y 29), x 17 (y 25)"]
+    stand(pig, (45, 20))
+    assert ropes.run_scan(pig) == 30 and heights(editor, 44) == [17] and "x 44" in panel_lines(editor, hints=True)[0]
+    stand(pig, (58, 19))
+    assert ropes.run_scan(pig) == 30  # no click and no edit
+    assert [pos for pos in all_places(editor) if pos[0] in (44, 60)] == [(44, 20), (60, 19), (60, 32)]
+    assert ("Platform from x 44 to x 60: moved 2 points down by 3 px, onto the floor she stands on.") in panel_lines(editor)
+    assert "x 44" not in panel_lines(editor, hints=True)[0]
+    editor.state.current_file = str(tmp_path / "w.csv")
+    editor._save()
+    assert "onto the floor the minimap shows or the floor she stands on (at most 4 px)" in pig.dialogs.infos[-1][1]
+
+
+def test_different_heights_at_the_two_ends_are_told_and_nothing_moves(pig):
+    stand(pig, (45, 20), (58, 16))
+    before = all_places(pig.editor)
+    ropes.run_scan(pig)
+    assert all_places(pig.editor) == before
+    assert panel_lines(pig.editor, hints=True)[-1].startswith(
+        "Platform from x 44 to x 60: she stood at different heights along this platform, so Helix can't tell its height.")
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_after_a_wrong_correction_she_is_asked_about_and_both_answers_hold(pig, tmp_path, yes):
+    editor, look = pig.editor, pig.editor._outline  # T11, last row; T14
+    stand(pig, (20, 46), (66, 46))
+    ropes.run_scan(pig)
+    assert heights(editor, *LOWER) == [49] * 5
+    to_height_question(editor)
+    assert look._question_label.cget("text").startswith(
+        "Platform from x 18 to x 67 (ringed on the map): she stands 4 px higher than your points here. Is she standing on this "
+        "platform?\nYour 5 points stand at y 49. Where she stands (dashed line) they would stand at y 45 to 46.")
+    assert look.no_button.cget("text") == "No, on another floor"
+    (look.yes_button if yes else look.no_button).invoke()
+    after = [46, 46, 46, 46, 45] if yes else [49] * 5
+    assert heights(editor, *LOWER) == after and look._asked() is None
+    assert len(keptPlaces(editor.state)) == (5 if yes else 0)
+    if not yes:
+        assert answer_text(editor).endswith("If that floor is not on your map yet, outline it.")
+    stand(pig, (21, 46))
+    ropes.run_scan(pig)
+    assert heights(editor, *LOWER) == after and look._asked() is None  # nor does another stay ask again
+    save_and_load(pig, tmp_path / "w.csv")
+    wait(pig)  # the picture says 49
+    assert heights(editor, *LOWER) == after and look._asked() is None and not editor.state.dirty
+
+
+def test_on_an_unknown_map_she_is_asked_about_and_what_she_told_there_ends_with_it(pig, tmp_path):
+    editor, look = pig.editor, pig.editor._outline
+    other = np.roll(picture("wpl_minimap.png"), 31, axis=0)
+    stand(pig, (45, 20))
+    pig.editor.sharedInfo.minimap_frame = other
+    ropes.load(pig, tmp_path / "w.csv")
+    wait(pig)
+    to_height_question(editor)
+    assert panel_lines(editor)[0].startswith("Helix does not recognise this map") and look._asked() is None
+    stand(pig, (20, 49), (66, 49), (45, 20), frame=other)
+    ropes.run_scan(pig)
+    assert heights(editor, *LOWER) == [46, 46, 46, 46, 45] and look._asked().source == "dot"
+    pig.editor.sharedInfo.minimap_frame = picture("wpl_minimap.png")
+    editor._findRopes()
+    ropes.run_scan(pig)
+    assert look._asked() is None and heights(editor, *LOWER) == [49] * 5 and heights(editor, 13) == [4]
+    stand(pig, (58, 19))
+    ropes.run_scan(pig)
+    assert "x 44" in panel_lines(editor, hints=True)[0]  # the stay at the other end was on the other map

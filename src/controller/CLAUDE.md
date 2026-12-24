@@ -24,7 +24,7 @@ camelCase package (root CLAUDE.md, "Naming"). Results, not exceptions (root, "Er
 
 ## Outlined maps (outline.py, H213)
 
-- `complete(nodes, ropes, reach, ...)` works out in memory what an outlined map lacks for one class: floor points (F2), ways up and down (F0, F3), the open questions and notes. `mark_gap` says what a "No, a gap" writes. The rules are in `docs/superpowers/specs/2026-12-22-full-bot-outline.md`, section 2. Nothing calls it yet (unit O2). Pure; what the class can do comes in as arguments, because this package may not import `src.route`.
+- `complete(nodes, ropes, reach, ...)` works out in memory what an outlined map lacks for one class: floor points (F2), ways up and down (F0, F3), the open questions and notes. `mark_gap` says what a "No, a gap" writes. The rules are in `docs/superpowers/specs/2026-12-22-full-bot-outline.md`, section 2. `find_rows` (F1 alone), `is_pair` and `floor_points` serve the map editor's answers. Pure; what the class can do comes in as arguments, because this package may not import `src.route`.
 - `WAY_NEAR_X_PX`, `END_MARGIN_PX` and `RowRule`'s defaults copy the walker's numbers; `test_the_numbers_are_the_walkers` compares them.
 - A pair over 19 px is not asked when the floor goes on flat (`level_px`) from one of its two points towards the other, unless it is in `still_open` (ADJ282); `mark_gap` puts every pair that was no floor before and that the marks of its "No" would make floor into `still_open`.
 - `PORTAL_PX` (10, H234) copies `farm/plan.py`'s `PORTAL_KEEP_X_PX`; the same test compares them.

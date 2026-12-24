@@ -700,7 +700,7 @@ def answer_everything(nodes, owner, floors, rng, seen):
     gaps, still_open, ticked_by_hand = (), (), marks_of(nodes)
     short = [pair for pair in level_pairs(nodes, owner) if rng.random() < 0.5]
     while True:
-        rows = outline._find_rows(nodes, RowRule(), gaps, still_open)
+        rows = outline.find_rows(nodes, RowRule(), gaps, still_open)
         at = {n.pos: i for i, n in enumerate(nodes)}
         for a, b in rows.floors:
             if owner[a] != owner[b] and nodes[b].pos[0] - nodes[a].pos[0] > WALK_LINK_PX:
@@ -716,7 +716,7 @@ def answer_everything(nodes, owner, floors, rng, seen):
         if owner[a] != owner[b]:
             before = rows.open_pairs
             nodes, gaps, still_open = answer_no(nodes, pair, gaps, still_open)
-            after = set(outline._find_rows(nodes, RowRule(), gaps, still_open).open_pairs)
+            after = set(outline.find_rows(nodes, RowRule(), gaps, still_open).open_pairs)
             lost = {p for p in before if p != pair and (nodes[at[p[0]]].right_end or nodes[at[p[1]]].left_end)}
             fresh = after - set(before)  # pairs not asked before that the new marks would make floor
             assert after - fresh == set(before) - {pair} - lost and fresh <= set(still_open)
@@ -738,7 +738,7 @@ def marks_of(nodes):
 
 def level_pairs(nodes, owner):
     """The short gaps: neighbours on two floors that the walker would link."""
-    floors = outline._find_rows(nodes, RowRule(), (), ()).floors
+    floors = outline.find_rows(nodes, RowRule(), (), ()).floors
     return [(nodes[a].pos, nodes[b].pos) for a, b in floors if owner[a] != owner[b]
             and nodes[b].pos[0] - nodes[a].pos[0] <= WALK_LINK_PX]
 
@@ -753,7 +753,7 @@ def check_a_random_map(seed, style, seen):
     if rng.random() < 0.8:
         nodes, gaps, still_open, rows = answer_everything(nodes, owner, floors, rng, seen)
     else:
-        gaps, still_open, rows = (), (), outline._find_rows(nodes, RowRule(), (), ())
+        gaps, still_open, rows = (), (), outline.find_rows(nodes, RowRule(), (), ())
     seen["maps"] += 1
     done = complete(nodes, ropes, reach, gaps=gaps, still_open=still_open)
     if seed % 5 == 0:

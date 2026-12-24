@@ -7,7 +7,7 @@ Pure: no Tk, and no `src.route` import (import-linter contract c), so what the c
 takes as level (`RowRule`) come in as arguments. The copies of the walker's own numbers below are compared with their
 sources in `tests/controller/test_outline.py`. Positions are minimap pixels, y grows downward."""
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from src.controller.map_format import WALK_LINK_PX
 from src.controller.rope_file import KEEP_OUT_X_PX, ON_ROPE_DX, RopeMark, near_rope_end
@@ -101,7 +101,7 @@ def complete(
 ) -> Completion:
     """What the map needs for a class with this reach. `gaps`: the pairs answered "gap", None = that line of the file
     cannot be read. Never changes or refuses `nodes`; the same input gives the same output."""
-    rows = _find_rows(nodes, rule, gaps, still_open)
+    rows = find_rows(nodes, rule, gaps, still_open)
     fill = _Fill(nodes, rows, ropes, reach, rule, portals)
     fill.name_single_points()
     fill.add_ways()
@@ -131,25 +131,55 @@ def mark_gap(
     for index, ends in ((right_end, (nodes[right_end].left_end, True)), (left_end, (True, nodes[left_end].right_end))):
         node = nodes[index]
         marked[index] = OutlineNode(node.pos, node.can_fall, ends[0], ends[1], node.stop)
-    floor_now = _find_rows(nodes, rule, gaps_after, open_after).floors
-    floors = _find_rows(marked, rule, gaps_after, open_after).floors
+    floor_now = find_rows(nodes, rule, gaps_after, open_after).floors
+    floors = find_rows(marked, rule, gaps_after, open_after).floors
     open_after |= {(nodes[a].pos, nodes[b].pos) for a, b in floors if (a, b) not in floor_now}
     return GapAnswer(right_end, left_end, tuple(sorted(gaps_after)), tuple(sorted(open_after)))
+
+
+def bare(nodes: Iterable[OutlineNode]) -> list[OutlineNode]:
+    """The nodes without their end marks."""
+    return [replace(node, left_end=False, right_end=False) for node in nodes]
+
+
+def is_pair(nodes: Sequence[OutlineNode], pair: Pair, rule: RowRule) -> bool:
+    """Whether no other point stands between the two on their row: the fill takes them as a pair (spec 2 F1), whatever
+    their marks say. Two points he moved to heights that are no pair any more (their answer stays, spec 4) have a row too:
+    the box around them."""
+    rows = find_rows(bare(nodes), rule, (), (pair,))
+    if pair in rows.open_pairs or any((nodes[a].pos, nodes[b].pos) == pair for a, b in rows.floors):
+        return True
+    (ax, ay), (bx, by) = pair
+    low, high = min(ay, by) - rule.level_px, max(ay, by) + rule.level_px
+    return not rule.level(*pair) and not any(ax < n.pos[0] < bx and low <= n.pos[1] <= high for n in nodes)
+
+
+def floor_points(nodes: Sequence[OutlineNode], pair: Pair, ropes: Sequence[RopeMark], rule: RowRule, gaps: Collection[Pair],
+                 still_open: Collection[Pair]) -> list[Pos] | None:
+    """The points F2 places between the two when there is floor; None when there is no room for them (a `hole`)."""
+    first = dict[Pos, int]()
+    for k, node in enumerate(nodes):
+        first.setdefault(node.pos, k)
+    floors = tuple(dict.fromkeys((*find_rows(nodes, rule, gaps, still_open).floors, (first[pair[0]], first[pair[1]]))))
+    fill = _Fill(nodes, Rows(floors, (), _platforms(nodes, first, floors)), ropes, Reach(0, 0), rule, ())
+    fill.stretches = [stretch for stretch in fill.stretches if (stretch.left, stretch.right) == pair]
+    fill.fill_floors()
+    return None if fill.notes else sorted(added.pos for added in fill.added)
 
 
 # --- F1: which neighbours share a floor -----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class _Rows:
+class Rows:
     floors: tuple[tuple[int, int], ...]  # pairs of node indices, the left one first
     open_pairs: tuple[Pair, ...]
     platforms: tuple[tuple[int, ...], ...]
 
 
-def _find_rows(
+def find_rows(
     nodes: Sequence[OutlineNode], rule: RowRule, gaps: Collection[Pair] | None, still_open: Collection[Pair]
-) -> _Rows:
+) -> Rows:
     first: dict[Pos, int] = {}  # of two nodes at one place the first counts
     for i, node in enumerate(nodes):
         first.setdefault(node.pos, i)
@@ -179,7 +209,7 @@ def _find_rows(
         if pair in still_open or (a not in goes_on_right and b not in goes_on_left):
             open_pairs.append(pair)
     open_pairs += [pair for pair in _long_slopes(nodes, used, rule, floors, neighbours) if not gaps or pair not in gaps]
-    return _Rows(tuple(floors), tuple(open_pairs), _platforms(nodes, first, floors))
+    return Rows(tuple(floors), tuple(open_pairs), _platforms(nodes, first, floors))
 
 
 def _level_neighbours(nodes: Sequence[OutlineNode], used: Sequence[int], rule: RowRule) -> list[tuple[int, int]]:
@@ -303,7 +333,7 @@ class _Place:
 @dataclass
 class _Fill:
     nodes: Sequence[OutlineNode]
-    rows: _Rows
+    rows: Rows
     ropes: Sequence[RopeMark]
     reach: Reach
     rule: RowRule

@@ -224,7 +224,7 @@ class MapEditor:
         """
         parent_tk:   the main GUI's tk.Tk instance (used as Toplevel parent).
         controller:  shared Controller; the editor uses controller.agent (buildPathGraphFor, characterClass, the edge
-                     tolerance levels). It never looks for the character itself.
+                     tolerance levels).
         sharedInfo:  shared minimap-frame buffer + lock.
         auto_find_ropes: the editor runs the rope find by itself, once when its canvas is built and once after every
                      successful load (AUTOFIND162). Tests turn it off so a window starts no scan of its own.
@@ -1441,7 +1441,8 @@ class MapEditor:
         self._refreshInspector()  # an end box of the selected node may be ticked now
         messagebox.showinfo(
             "Saved",
-            savedText(path, outline, len(completion.open_pairs), self._outline.heightQuestionCount(), moved_px),
+            savedText(path, outline, len(completion.open_pairs), self._outline.heightQuestionCount(), moved_px,
+                      self._outline.movedOnto()),
             parent=self.window,
         )
 
