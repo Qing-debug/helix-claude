@@ -173,7 +173,7 @@ def height_lines(platforms: Sequence[Sequence[Node]], picture: np.ndarray, ropes
         first, last = platform[0], platform[-1]
         if found.source is None or abs(found.change) < _HINT_MIN_OFF_PX or last.x - first.x < _HEIGHT_MIN_WIDE_PX:
             continue
-        lines.append(f"This map draws the floor from {(first.x, first.y)} to {(last.x, last.y)} {abs(found.change)} px too "
+        lines.append(f"This map draws the floor from {(first.x, first.y)} to {(last.x, last.y)} up to {abs(found.change)} px too "
                      f"{'high' if found.change > 0 else 'low'}: the minimap shows it {'lower' if found.change > 0 else 'higher'}. "
                      "Helix may lose the character there and end the run after a few seconds. To mend it, press F12, stay on "
                      "this map in the game and open the map in the map editor: it moves the points of that floor onto the "

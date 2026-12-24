@@ -107,7 +107,7 @@ def test_the_line_about_the_places_without_an_answer(pairs, read, line):
 
 
 def drawn_off(ends, wrong, shown):
-    return (f"This map draws the floor from {ends[0]} to {ends[1]} 3 px too {wrong}: the minimap shows it {shown}. Helix may "
+    return (f"This map draws the floor from {ends[0]} to {ends[1]} up to 3 px too {wrong}: the minimap shows it {shown}. Helix may "
             "lose the character there and end the run after a few seconds. To mend it, press F12, stay on this map in the "
             "game and open the map in the map editor: it moves the points of that floor onto the floor, or asks you first, "
             "and shows what else is missing. Then press Save and start again.")
