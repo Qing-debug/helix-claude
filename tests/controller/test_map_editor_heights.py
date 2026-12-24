@@ -322,6 +322,8 @@ def test_a_platform_the_picture_cannot_read_is_put_where_she_stands_at_both_ends
     assert [line.split(". ")[0] for line in panel_lines(editor, hints=True)] == [
         "Helix could not check the height of these 2 platforms: x 44 to 60 (y 16 to 17), x 43 to 70 (y 32 to 34)",
         "Helix could not check the height of these 2 platforms: x 33 (y 29), x 17 (y 25)"]
+    assert all("That does not mean that they are wrong." in line and "else leave them" in line
+               for line in panel_lines(editor, hints=True))  # a step beside others can't be read wherever she stands
     stand(pig, (45, 20))
     assert ropes.run_scan(pig) == 30 and heights(editor, 44) == [17] and "x 44" in panel_lines(editor, hints=True)[0]
     stand(pig, (58, 19))

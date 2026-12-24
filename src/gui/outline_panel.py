@@ -188,9 +188,10 @@ def hintTexts(hints: Sequence[tuple[PlatformKey, PlatformHeights]]) -> list[str]
         where = ("on it" if one else "on each") if narrow else ("near each end of it" if one else "near both ends of each")
         texts.append(
             f"Helix could not check the height of {'this platform' if one else f'these {len(unread)} platforms'}: "
-            f"{', '.join(unread)}. Stand {where} for a second and Helix reads it from your character. "
-            + ("If this text stays, your points are more than 6 px off: move them to where she stands." if one else
-               "If a platform stays in this list, its points are more than 6 px off: move them to where she stands."))
+            f"{', '.join(unread)}. That does not mean that {'it is' if one else 'they are'} wrong. Stand {where} for a second and "
+            f"Helix reads it from your character. If {'this text stays' if one else 'a platform stays in this list'} although she "
+            "stood there: when you see its points well above or below where she stands (more than 6 px), move them there; else "
+            "leave them, a rope or another platform is too near for Helix to tell.")
     texts += [f"{_platformName([pos for _, pos in key])}: she stood at different heights along this platform, so Helix can't "
               "tell its height. If the floor has a step, put a point on each side of it, each on its own floor. If she stood on "
               "a ledge that is not on your map yet, outline it." for key, result in hints if result.uneven]
