@@ -19,7 +19,7 @@ from returns.pipeline import is_successful
 
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.farm.plan import farm_path_for, load_farm_file, plan_of_map
-from src.gui.profile_editor import ProfileEditor
+from src.gui.profile_editor import NEW_SAID, ProfileEditor, make_profile
 from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
 from src.gui.run_texts import farmSentence
 from src.profile.profile import load_profile
@@ -267,7 +267,7 @@ class SetupRows:
 
     def edit_profile(self) -> None:
         """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time, so that
-        of another profile closes first. With no profile that can be edited it says why."""
+        of another profile closes first. With none that can be chosen it asks for a new one; a broken one says why."""
         class_key, entry, editor = self._class_key(), self._profile, self.profile_editor
         if editor is not None and editor.window.winfo_exists() and (
                 entry is None or entry.path == editor.path or not editor.close()):
@@ -276,6 +276,13 @@ class SetupRows:
         if class_key is None:
             self._gui.tell(NO_CLASS_TEXT if self._character() is None else NO_KEY_TEXT, error=True)
             return
+        if entry is None and all(other.profile is None for other in self._profiles):  # none to choose: the first one
+            made = make_profile(self._gui.gui, PROFILES_DIR, class_key)
+            if not is_successful(made):
+                self._gui.tell(made.failure(), error=True)
+            elif (path := made.unwrap()) is not None:
+                self._open_made(path, NEW_SAID)
+            return
         if entry is None or entry.profile is None:
             self._gui.tell(self._profile_missing(CLASS_TABLE[class_key].name) or NO_PROFILE_CHOSEN_TEXT, error=True)
             return
@@ -283,7 +290,17 @@ class SetupRows:
         if not is_successful(read):
             self._gui.tell(f"This profile cannot be used: {read.failure().removeprefix(f'{entry.path}: ')}", error=True)
             return
-        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self._after_save)
+        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self._after_save, self._open_made)
+
+    def _open_made(self, path: Path, said: str) -> None:
+        """A profile that was just written becomes the chosen one, and its editor opens, saying `said`."""
+        self._read_profiles()
+        self._choose_profile(next((entry for entry in self._profiles if entry.path == path), None))
+        self.refresh()
+        self.edit_profile()
+        editor = self.profile_editor
+        if editor is not None and editor.path == path:
+            editor.status_var.set(said)
 
     def _after_save(self) -> None:
         """The editor saved: read the files again, and show a time limit that the save changed (`_choose_profile`
@@ -383,8 +400,8 @@ class SetupRows:
             return None if self._profile.error is None else f"This profile cannot be used: {self._profile.error}"
         if self._profiles:
             return NO_PROFILE_CHOSEN_TEXT
-        return (f"There is no profile for {class_name} yet: the file that says which key each skill is on belongs in the "
-                f"folder {PROFILES_DIR}. Ask Claude to make it there.")
+        return (f"There is no profile for {class_name} yet. A profile says which key each skill is on. Press Edit profile "
+                "to make one.")
 
     def lock(self, locked: bool) -> None:
         """Grey everything out for a run, or bring it back (H64)."""

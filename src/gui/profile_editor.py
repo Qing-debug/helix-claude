@@ -1,5 +1,6 @@
 """The editor of one profile in the app (DES-B7 2.9, unit E1): the level, which key each move and skill is on, which
-skills are used and their two times, and the limits of a run, so that nobody changes a profile in its file.
+skills are used and their two times, and the limits of a run, so that nobody changes a profile in its file. It also
+makes a new profile ("New") and a copy of one ("Copy"), neither ever over a file that is there.
 
 What the window shows comes from the profile and the class data; no line knows a class or a skill (H198). What it does
 not show (name, focus, order, measured numbers, rune numbers) is written back as it was. It is a window of its own:
@@ -11,7 +12,7 @@ import tkinter.ttk as ttk
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
 
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -21,7 +22,7 @@ from src.classes.moves import moves_for
 from src.classes.table import CLASS_TABLE
 from src.profile.active_kit import kit_for
 from src.profile.profile import (KEY_NAMES, MAX_LEVEL, Profile, SkillSetting, key_from_name, key_name, load_profile,
-                                 move_keys_needed, save_profile)
+                                 move_keys_needed, new_profile, save_profile)
 
 NO_KEY = "(none)"
 PET_DRINKS = "none (a pet drinks)"
@@ -40,6 +41,9 @@ PART_LABELS = {"hp_low": "Drink the HP potion below", "mp_low": "Drink the MP po
 LOOT_WORDS = {"pet": "a pet picks up", "key": "Helix presses the Pick up key"}
 NO_PICKUP_KEY = ("Loot: Helix is to pick up, so choose a key at Pick up, or choose that a pet picks up. "
                  "Nothing was saved.")
+# names Windows keeps for devices, also with an extension (learn.microsoft.com, "Naming Files, Paths, and Namespaces")
+_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{device}{n}" for device in ("COM", "LPT") for n in "123456789¹²³")}
+NEW_SAID = "New profile. Choose the key of each skill, check the other keys, then press Save."
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 _SCREEN_USED = 85  # per cent of the screen's height the window takes at most; the rest is the title bar and the taskbar
 _TITLE_BAR = 16  # about half its height: a point in it, below the window's y
@@ -72,6 +76,60 @@ def opening_place(at: tuple[int, int, int], size: tuple[int, int], screen: tuple
     return max(0, min(x, screen[0] - size[0])), max(0, min(y, screen[1] * _SCREEN_USED // 100 - size[1]))
 
 
+def _file_for(folder: Path, class_key: str, name: str) -> Result[Path, str]:
+    """The file of a new profile `name`, or why it cannot be that and what to write."""
+    # at the highest level every class moves, so `new_profile` can refuse the name only
+    if not is_successful(new_profile(class_key, name, MAX_LEVEL)):
+        return Failure("A name is 1 to 60 letters, digits, spaces, - or _. Write such a name.")
+    if name.upper() in _DEVICE_NAMES:
+        return Failure(f"Windows keeps the name {name} for itself. Write another name.")
+    path = folder / f"{name}.json"
+    if path.exists():
+        return Failure(f"There is a profile file of the name {name} already. Write another name.")
+    return Success(path)
+
+
+def _ask_file(parent: tk.Misc, title: str, folder: Path, class_key: str) -> Path | None:
+    """Asks for the name of a new profile until its file can be made; None = Cancel."""
+    name, why = "", ""
+    while True:
+        name = simpledialog.askstring(title, f"{why}Name of the new profile:", initialvalue=name, parent=parent)
+        if name is None:
+            return None
+        name = name.strip()
+        made = _file_for(folder, class_key, name)
+        if is_successful(made):
+            return made.unwrap()
+        why = f"{made.failure()}\n\n"
+
+
+def _write_new(profile: Profile, path: Path) -> Result[None, str]:
+    """`save_profile`, but never over a file that is there."""
+    if path.exists():  # looked at again: a box may have stood open for long
+        return Failure(f"{path}: there is such a file already; nothing was written")
+    return save_profile(profile, path)
+
+
+def make_profile(parent: tk.Misc, folder: Path, class_key: str, level: int | None = None) -> Result[Path | None, str]:
+    """"New": asks for a name and a level (`level` stands in its box) and writes a profile with no skill keys yet.
+    Success(None) = Cancel."""
+    path = _ask_file(parent, "New profile", folder, class_key)
+    if path is None:
+        return Success(None)
+    why = ""
+    while True:
+        level = simpledialog.askinteger("New profile", f"{why}Level of the character:", initialvalue=level,
+                                        minvalue=1, maxvalue=MAX_LEVEL, parent=parent)
+        if level is None:
+            return Success(None)
+        made = new_profile(class_key, path.stem, level)
+        if is_successful(made):
+            break
+        why = f"{made.failure()}.\n\n"
+    written = _write_new(made.unwrap(), path)
+    return Success(path) if is_successful(written) else Failure(written.failure())
+
+
 @dataclass
 class SkillBoxes:
     skill: KitSkill
@@ -84,10 +142,12 @@ class SkillBoxes:
 
 
 class ProfileEditor:
-    """The window on the profile of `path`, which was read as `profile`. `on_saved` runs after every save."""
+    """The window on the profile of `path`, which was read as `profile`. `on_saved` runs after every save. After "New"
+    or "Copy" wrote a file, the window is gone and `on_made(its path, what to say)` runs."""
 
-    def __init__(self, parent: tk.Misc, path: Path, profile: Profile, on_saved: Callable[[], None]) -> None:
-        self.path, self._profile, self._on_saved = path, profile, on_saved
+    def __init__(self, parent: tk.Misc, path: Path, profile: Profile, on_saved: Callable[[], None],
+                 on_made: Callable[[Path, str], None]) -> None:
+        self.path, self._profile, self._on_saved, self._on_made = path, profile, on_saved, on_made
         self._asking = False
         data = self._data = CLASS_TABLE[profile.class_key]
         self._kit = data.kit
@@ -120,6 +180,10 @@ class ProfileEditor:
         tk.Label(head, text=f"Profile: {path.stem}    Class: {data.name}    Level").pack(side=tk.LEFT)
         self.level_var = tk.StringVar(master=self.window, value=str(profile.level))
         tk.Entry(head, textvariable=self.level_var, width=5).pack(side=tk.LEFT, padx=4)
+        self.new_button = tk.Button(head, text="New", command=self.new)
+        self.new_button.pack(side=tk.LEFT, padx=(16, 0))
+        self.copy_button = tk.Button(head, text="Copy", command=self.copy)
+        self.copy_button.pack(side=tk.LEFT, padx=(4, 0))
 
         self.keys: dict[str, tk.StringVar] = {}  # entry -> the key in its box
         moves = self._group("Moves")
@@ -415,9 +479,9 @@ class ProfileEditor:
         return Success(replace(before, level=level, keys=keys, skills=skills, move_keys=move_keys, loot=loot,
                                solve_runes=self.solve_runes_var.get(), minutes=minutes.unwrap(), **parts, **other_keys))
 
-    def _plain(self, refusal: str) -> str:
+    def _plain(self, refusal: str, path: Path) -> str:
         """`save_profile`'s refusal with the words of the window for the file's path and entries."""
-        text = refusal.removeprefix(f"{self.path}: ")
+        text = refusal.removeprefix(f"{path}: ")
         if text.startswith("level: "):
             text = "Level" + text.removeprefix("level")
         names = {f"move_keys.{entry}": label for entry, label in MOVE_LABELS.items()} | OTHER_LABELS
@@ -439,7 +503,7 @@ class ProfileEditor:
         profile = edited.unwrap()
         written = save_profile(profile, self.path)
         if not is_successful(written):
-            self.status_var.set(self._plain(written.failure()))
+            self.status_var.set(self._plain(written.failure(), self.path))
             return False
         self._profile = profile
         for boxes in self.skills.values():
@@ -454,9 +518,47 @@ class ProfileEditor:
         self._on_saved()
         return True
 
+    def new(self) -> None:
+        """"New": another profile of this class, with no skill keys yet, takes this window's place."""
+        if not self._may_leave():
+            return
+        made = make_profile(self.window, self.path.parent, self._profile.class_key, self._level())
+        if not is_successful(made):
+            self.status_var.set(made.failure())
+        elif (path := made.unwrap()) is not None:
+            self._hand_over(path, NEW_SAID)
+
+    def copy(self) -> None:
+        """"Copy": what the window shows, unsaved changes too, under another name; this profile's file stays."""
+        edited = self._edited()
+        if not is_successful(edited):
+            self.status_var.set(edited.failure())
+            return
+        path = _ask_file(self.window, f"Copy of {self.path.stem}", self.path.parent, self._profile.class_key)
+        if path is None:
+            return
+        written = _write_new(replace(edited.unwrap(), name=path.stem), path)
+        if not is_successful(written):
+            self.status_var.set(self._plain(written.failure(), path))
+            return
+        said = (f"This is the copy, with your unsaved changes; {self.path.stem} is as you last saved it." if self.unsaved
+                else f"This is the copy. The file of {self.path.stem} stays as it was.")
+        self._hand_over(path, said)
+
+    def _hand_over(self, path: Path, said: str) -> None:
+        self.window.destroy()
+        self._on_made(path, said)
+
     def close(self) -> bool:
-        """The close button and the window's X: with unsaved changes it asks first. False = the window stays: Cancel, a
-        save that could not be, or this question is still open (its box does not hold the main window)."""
+        """The close button and the window's X: with unsaved changes it asks first. False = the window stays."""
+        if not self._may_leave():
+            return False
+        self.window.destroy()
+        return True
+
+    def _may_leave(self) -> bool:
+        """With unsaved changes it asks first. False = stay: Cancel, a save that could not be, or this question is still
+        open (its box does not hold the main window)."""
         if self._asking:
             return False
         if self.unsaved:
@@ -468,5 +570,4 @@ class ProfileEditor:
             self._asking = False
             if answer is None or (answer and not self.save()):
                 return False
-        self.window.destroy()
         return True

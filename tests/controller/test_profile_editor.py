@@ -41,6 +41,20 @@ def answers(monkeypatch):
     return box
 
 
+@pytest.fixture
+def boxes(monkeypatch):
+    """The name and level boxes, never real ones: each gives the next of `answers`; `asked` holds what they said."""
+    state = SimpleNamespace(answers=[], asked=[])
+
+    def ask(_title, prompt, **_options):
+        state.asked.append(prompt)
+        return state.answers.pop(0)
+
+    monkeypatch.setattr(profile_editor.simpledialog, "askstring", ask)
+    monkeypatch.setattr(profile_editor.simpledialog, "askinteger", ask)
+    return state
+
+
 def opened(farm, **profile):  # noqa: F811
     rig = farm(keys=KEYS, skills={}, hp_key=Key.N1, **profile)
     rig.gui.rows.edit_profile_button.invoke()
@@ -248,6 +262,52 @@ def test_it_opens_over_helix_and_moves_up_when_its_rows_grow(farm, monkeypatch):
         monkeypatch.setattr(editor.window, name, lambda value=value: value)  # as if it stood there
     editor.level_var.set("200")
     assert places[-1] == f"+300+{max(0, 918 - editor.window.winfo_reqheight())}" and places[-1] != places[0]
+
+
+def test_a_copy_holds_what_the_window_shows_and_takes_no_name_that_will_not_do(farm, boxes):  # noqa: F811
+    rig, editor = opened(farm)
+    file = rig.profile.read_bytes()
+    editor.keys["interact_key"].set("T")
+    boxes.answers = ["a/b", "nul", "MAIN", " second "]  # Windows takes none of the first three as a new file
+    editor.copy_button.invoke()
+    assert [prompt.split("\n")[0] for prompt in boxes.asked[1:]] == [
+        "A name is 1 to 60 letters, digits, spaces, - or _. Write such a name.",
+        "Windows keeps the name nul for itself. Write another name.",
+        "There is a profile file of the name MAIN already. Write another name."]
+    assert rig.profile.read_bytes() == file
+    copy = load_profile(rig.profiles / "second.json").unwrap()
+    assert (copy.interact_key, copy.keys, copy.level) == (Key.T, KEYS, 53)
+    second, rows = rig.gui.rows.profile_editor, rig.gui.rows
+    assert not editor.window.winfo_exists() and second.path.stem == rows.profile_var.get() == "second"
+    assert not second.unsaved
+    assert second.status_var.get() == "This is the copy, with your unsaved changes; main is as you last saved it."
+
+
+def test_new_makes_a_profile_with_no_skill_keys(farm, boxes, answers):  # noqa: F811
+    rig, editor = opened(farm)
+    rows = rig.gui.rows
+    editor.keys["interact_key"].set("T")
+    editor.new_button.invoke()  # "Save before closing?": Cancel, so no name is asked
+    assert answers[1] == 1 and boxes.asked == [] and editor.window.winfo_exists()
+
+    answers[0] = False
+    editor.close()
+    rig.profile.unlink()
+    rows.recheck_files()  # as at a start with no profile file
+    boxes.answers = [None]
+    rows.edit_profile_button.invoke()  # Cancel: nothing is made
+    assert list(rig.profiles.iterdir()) == []
+    boxes.answers = ["first", 5, 54]  # Kanna has no moves at level 5
+    rows.edit_profile_button.invoke()
+    assert boxes.asked[-1].split("\n")[0] == "Kanna has no moves before level 10."
+    made = load_profile(rig.profiles / "first.json").unwrap()
+    assert (made.level, made.keys) == (54, {})
+    assert rows.profile_editor.path.stem == rows.profile_var.get() == "first"
+
+    boxes.answers = ["other", 60]
+    rows.profile_editor.new_button.invoke()  # from the editor too
+    assert load_profile(rig.profiles / "other.json").unwrap().level == 60
+    assert rows.profile_editor.path.stem == rows.profile_var.get() == "other"
 
 
 def test_another_profile_chosen_takes_the_place_of_the_first(farm, answers, monkeypatch):  # noqa: F811
