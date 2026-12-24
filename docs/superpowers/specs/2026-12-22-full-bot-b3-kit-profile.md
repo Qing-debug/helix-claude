@@ -206,7 +206,7 @@ This is the first profile, for the character logged in on 2026-12-22 (unit U3 wr
 8. The moves: `moves_for(data, level, move_numbers)` must succeed, which also refuses a wrong name of a number. Then the keys of the moves, by the table below.
 9. The skills: every id in `keys` and `skills` is in the class's kit. An own `duration_s` for a skill whose kit row has none is refused.
 10. `pickup_key` is set when `loot` is "key".
-11. No key stands twice among `keys`, `move_keys`, `interact_key`, `pickup_key`, `hp_key`, `mp_key`; the message names both places. A skill that is switched off counts too, because the game has one thing on a key.
+11. No key stands twice among `keys`, `move_keys`, `interact_key`, `pickup_key`, `hp_key`, `mp_key`, except that `mp_key` may be `hp_key`, one potion for both bars (H260); the message names both places. A skill that is switched off counts too, because the game has one thing on a key.
 
 The names inside `rune` are not checked here: `src.profile` may not import the rune solver, and `FarmExtras.prepare()` refuses them (§4.11).
 

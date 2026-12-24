@@ -306,7 +306,9 @@ def test_the_first_thing_wrong_is_the_one_named(tmp_path):
     assert _refused(_write(tmp_path, doc), "keys.summon_oni").startswith("mp_key: ")
 
 
-@pytest.mark.parametrize(("profile", "name"), [(KANNA_FIRST, "kanna-main"), (None, "hero")], ids=["kanna", "hero"])
+@pytest.mark.parametrize(("profile", "name"), [
+    (KANNA_FIRST, "kanna-main"), (None, "hero"), (dataclasses.replace(KANNA_FIRST, mp_key=Key.N1), "kanna-main"),
+], ids=["kanna", "hero", "one potion fills both bars"])
 def test_round_trip(tmp_path, profile, name):
     if profile is None:
         profile = _loaded(_write(tmp_path, HERO_DOC, "source"))

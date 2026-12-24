@@ -133,6 +133,7 @@ def test_measured_lock_wins(lock_ms):
     pytest.param(_profile(skills={"summon_dragon": SkillSetting()}), ["skills.summon_dragon"],
                  id="unknown id in the settings"),
     pytest.param(_profile(hp_key=Key.W), ["hp_key", "keys.summon_oni", "W"], id="one key twice"),
+    pytest.param(_profile(hp_key=Key.W, mp_key=Key.W), ["hp_key", "keys.summon_oni", "W"], id="both potions on a skill"),
 ])
 def test_refuses(profile, wanted):
     _refused(profile, *wanted)
