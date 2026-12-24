@@ -743,6 +743,17 @@ def test_panel_listed_again_after_5_s_is_the_panel():
     assert seen[-3:] == [["rune_panel"]] * 3
 
 
+def test_window_like_the_panel_after_it_has_closed_is_unknown():
+    """Dark as the panel, in its area, 1 s after it closed and long before the time is over."""
+    opens, closes, again = 3, 9, 14
+    window, (x, y) = wp.solid_window(300, 200, "dark"), (530, 110)
+    pictures = list(film(wp.route(("stand", again + 8)), PANEL, PANEL_AT, opens=opens, closes=closes))
+    pictures[again:] = [wp.paste(picture, window, (x, y)) for picture in pictures[again:]]
+    seen = kinds_seen(pictures, call_at=4)
+    assert seen[5:closes] == [["rune_panel"]] * (closes - 5)
+    assert seen[-4:] == [["unknown"]] * 4
+
+
 @pytest.mark.slow
 def test_same_answers_on_jpeg70():
     """Full strength in picture 10, so its look has held for two pictures in 12: listed there, with its age."""

@@ -75,6 +75,7 @@ CALL_LATE_NS = 300_000_000                    # first seen at most this long aft
 HOLE_NS = 500_000_000                         # two neighbouring pictures further apart than this: a hole (rune burst)
 HOLE_AFTER_CALL_NS = 600_000_000              # a hole that begins at most this long after the call belongs to it
 CALL_SHOWS = 0.5                              # the picture of the call shows the overlay: size and likeness of the look
+CLOSED_SHOWS = 0.5                            # the panel has closed: so many of its blocks show the world of then again
 
 
 @dataclass(frozen=True)
@@ -202,7 +203,10 @@ class _Call:
     t_ns: int                         # the first picture after the call; never a clock, so that a replay answers the same
     until_ns: int
     half: np.ndarray                  # that picture,
-    look: tuple[np.ndarray, np.ndarray] | None            # and how it differs from the memory (`_Search.look_of`)
+    look: tuple[np.ndarray, np.ndarray] | None            # and how it differs from the memory (`_Search.look_of`);
+    world: np.ndarray | None                              # that memory: what the panel covers,
+    blocks: np.ndarray                                    # and the blocks of the area that differ from it
+    closed: bool = False              # the world stood there again: what comes now is another window, however like the panel
     first_seen: set[int] = field(default_factory=set)     # of overlays that count as the panel: after a hole, or by look
 
 
@@ -811,11 +815,18 @@ class OverlayFinder:
         if asked is not None:
             (x1, y1, x2, y2), until_ns = asked
             x, y = self._corner
-            self._call = _Call(_panel_area((x1 - x, y1 - y, x2 - x, y2 - y)), t_ns, until_ns, half.copy(),
-                               self._search.look_of(half))
+            area, look = _panel_area((x1 - x, y1 - y, x2 - x, y2 - y)), self._search.look_of(half)
+            world, blocks = None, np.zeros((GRID_H, GRID_W), bool)
+            if look is not None:
+                world = cv2.subtract(half, look[0], dtype=cv2.CV_8U)
+                blocks[_blocks_of(area)] = True
+                blocks &= look[1] & ~_same(half, world)
+            self._call = _Call(area, t_ns, until_ns, half.copy(), look, world, blocks)
         call = self._call
         if call is None:
             return
+        if call.world is not None and call.blocks.sum() >= OUTSIDE_MASKS and not call.closed:
+            call.closed = bool(_same(half, call.world)[call.blocks].mean() >= CLOSED_SHOWS)
         if t_ns > call.until_ns:
             self._call = None
         elif last_ns is not None and t_ns - last_ns > HOLE_NS and 0 <= last_ns - call.t_ns <= HOLE_AFTER_CALL_NS:
@@ -833,6 +844,8 @@ class OverlayFinder:
             return False
         if found.first_seen_ns <= call.t_ns + CALL_LATE_NS or found.first_seen_ns in call.first_seen:
             return True
+        if call.closed:                       # any dark window looks like the dark panel
+            return False
         if _same(call.half, half)[_in(found.box)].mean() < CALL_SHOWS and not (
                 call.look is not None and self._search.same_look(found.box, half, call.look)):
             return False
