@@ -141,6 +141,14 @@ def test_without_an_attack_an_unattended_run_needs_a_limit(tmp_path: Path, recor
     assert is_successful(files.build())
 
 
+def test_without_an_attack_a_map_without_a_farm_file_is_refused(tmp_path: Path, recorded):
+    """She would only walk, a watched run too, and no end for missing EXP is on (TELE-R-fable m2)."""
+    files = recorded(Files(tmp_path, keys={}))
+    files.farm_file.unlink()
+    assert "Give the main attack its key" in files.build().failure()
+    assert is_successful(files.build(plan=lambda parts: None, measurement="M1"))
+
+
 def test_minutes_no_timer_can_count_are_refused(tmp_path: Path, recorded):
     """From the profile: the command checks only its own."""
     assert "minutes must be" in recorded(Files(tmp_path, minutes=1e9)).build().failure()

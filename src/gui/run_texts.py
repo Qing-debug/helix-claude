@@ -189,8 +189,9 @@ def farmText(state: Literal["ready", "connecting", "starting", "running"], auto:
 
 
 # Words of a refusal that itself says what Hong can do; the farm points are then not what is wrong. The first two are
-# of `src/farm/start.py`, the last of `src/farm/plan.py`.
-_NAMES_ITS_REPAIR = ("the game shows", "Helix has no picture of the minimap", "in the map editor and save the map")
+# of `src/farm/start.py`, the others of `src/farm/plan.py`.
+_NAMES_ITS_REPAIR = ("the game shows", "Helix has no picture of the minimap", "in the map editor and save the map",
+                     "Start the run again")
 _MORE_PROBLEMS_RE = re.compile(r"\.\.\. and (\d+) more")  # the last line of a list that was cut
 
 

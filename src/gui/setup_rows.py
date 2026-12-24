@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from returns.pipeline import is_successful
 
 from src.classes.table import CLASS_TABLE, class_data_of
-from src.farm.plan import farm_path_for, load_farm_file
+from src.farm.plan import farm_path_for, load_farm_file, plan_of_map
 from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
 from src.gui.run_texts import farmSentence
 
@@ -276,15 +276,22 @@ class SetupRows:
         if csv is None or class_key is None:
             self._set(self.farm_points_var, "")
             return
-        path, name = farm_path_for(csv, class_key), CLASS_TABLE[class_key].name
+        path, data = farm_path_for(csv, class_key), CLASS_TABLE[class_key]
+        if not path.exists():  # farmed all the same (H260)
+            planned = plan_of_map(path, class_key)
+            if is_successful(planned):
+                self._set(self.farm_points_var, f"Farm points: none. Attacks: once after every {data.movement_skill}")
+            else:
+                self._farm_problem = (f"This map cannot be farmed yet: {farmSentence(planned.failure())} Open it in the map "
+                                      "editor with the minimap open in the game, and save it.")
+                self._set(self.farm_points_var, "Farm points: none")
+            return
         read = load_farm_file(path, self._node_map(), class_key)
         if is_successful(read):
             count = len(read.unwrap().stops)
             self._farm_noted = None
-            self._set(self.farm_points_var, f"Farm points: {count} {'stop' if count == 1 else 'stops'}, made for {name}")
-        elif not path.exists():
-            self._farm_problem = f"There are no farm points for this map and {name} yet. Ask Claude to make them."
-            self._set(self.farm_points_var, "Farm points: none")
+            self._set(self.farm_points_var, f"Farm points: {count} {'stop' if count == 1 else 'stops'}, made for "
+                                            f"{data.name}. Attacks: as the farm points say")
         else:
             said = farmSentence(read.failure())
             self._farm_problem = (f"The farm points of this map cannot be used: {said}{'' if said.endswith('.') else '.'} "

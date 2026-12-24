@@ -4558,6 +4558,7 @@ So the walker walks the map's rotation as before and the farm presses: Q (the ma
 Settled by the orchestrator:
 
 - The switch is the missing farm file. A map with no farm file beside it gets its plan from the CSV (its blue nodes are the stops) and attacks once after every teleport. A map with a farm file farms exactly as before. No new setting and no change of the profile's or the farm file's format. The checks a farm file does not carry stay: the minimap size, at least two stops, a way for every leg, no stop on a rope.
+- The app starts such a map like the command line does, and the row beside the map says before Start which way the run attacks (TELE-APP). A profile without a usable attack is refused on such a map. When the last run on the map had a farm file and now there is none, the start says so on the console and beside "Running"; nothing new is stored for that, it is read from the saved runs, so a farm file that no saved run ever used can go unnoticed.
 - Q goes out only after a teleport that moved her. A teleport that did nothing (swallowed during a cast's lock) gets no Q, or the Q would swallow the next one too.
 - D goes out beside the Q, not in place of it. 2, W and D are due by Helix's own clock, not by the picture.
 - R (Evil's End) is taken out of the run's profile.

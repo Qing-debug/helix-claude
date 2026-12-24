@@ -350,15 +350,15 @@ def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
 
 
 def _other_minimap(plan: FarmPlan, run: RunParts) -> str | None:
+    what = "map" if plan.after_move_skill else "farm file"
     with run.shared.minimap_frame_lock:
         frame = run.shared.minimap_frame
     if not isinstance(frame, np.ndarray):
-        return "Helix has no picture of the minimap to hold the farm file against. Open the minimap in the game."
+        return f"Helix has no picture of the minimap to hold the {what} against. Open the minimap in the game."
     height, width = frame.shape[:2]
     if (width, height) == plan.minimap_size:
         return None
     made_for = "x".join(map(str, plan.minimap_size))
-    what = "map" if plan.after_move_skill else "farm file"
     return (f"This {what} is for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
             f"{plan.map_csv} and open its whole minimap, or choose the map she stands on.")
 
@@ -382,6 +382,9 @@ def _may_scroll(plan: FarmPlan) -> str | None:
     he accepts the gap (H249)."""
     scale = plan.game_px_per_minimap_px
     watched = "Start the run from the app with somebody who watches it"
+    if scale is None and plan.after_move_skill:
+        return ("Without a farm file Helix does not know how big this map is, so it cannot tell whether the camera scrolls "
+                f"there. {watched}.")
     if scale is None:
         return ("The farm file does not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
                 f"whether the camera scrolls there. {watched}. Or measure the number and write it into the farm file: the "

@@ -57,7 +57,8 @@ MAX_LISTED_NODES = 20     # cut-off nodes named in one note
 _SIZE_LINE = re.compile(r"#\s*minimap_size\s*=\s*([1-9]\d*)\s*,\s*([1-9]\d*)")  # as the map editor reads it
 _FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
 # the end of every repair in the map editor: `load_farm_file` refuses the changed map and gives the command
-_SAVE_MAP = "in the map editor and save the map. If the farm file has to change too, the next start says how."
+_FARM_FILE_TOO = " If the farm file has to change too, the next start says how."
+_SAVE_MAP = f"in the map editor and save the map.{_FARM_FILE_TOO}"
 
 
 @dataclass(frozen=True)
@@ -529,7 +530,8 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
             f"node) in the map editor and save the map.{again}"))]
     blue = [node for node in rg.graph if node.nodetype == BLUE_NODE]
     data = CLASS_TABLE[plan.class_key]
-    problems = _other_stops(plan.stops, [node.minimap_position for node in blue], remake)
+    problems = _other_stops(plan.stops, [node.minimap_position for node in blue],
+                            None if plan.after_move_skill else remake)
     problems += [Problem("the route", f"{leg.text}. Move one of the two stops, or add a node on the way, {_SAVE_MAP}")
                  for leg in check_legs(rg, blue, data.name)]
     problems += _stops_on_ropes(plan.stops, ropes)
@@ -538,6 +540,8 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
     if kit.skills:   # with no skills nothing is cast, so what the plan says of them does not matter
         problems += _places_that_cannot_be(plan.stops, data)
         problems += _attacks_without_one(plan.stops, kit)
+    if plan.after_move_skill:  # there is no farm file, so no text speaks of one
+        problems = [replace(problem, text=problem.text.replace(_FARM_FILE_TOO, "")) for problem in problems]
     return problems
 
 
@@ -547,14 +551,16 @@ def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
     data = CLASS_TABLE[plan.class_key]
     notes: list[str] = []
     if plan.after_move_skill:
-        notes.append("No farm file for this map: one attack after every use of the movement skill.")
+        notes.append(f"No farm file for this map: the bot attacks once after every {data.movement_skill}.")
+        notes.append("Helix does not know where this map's portals are. If she presses Up beside one, she leaves the map: "
+                     f"keep every node from which she goes up more than {PORTAL_KEEP_X_PX} pixels away from the portals.")
     cut_off = _cut_off(rg, data.name)
     if cut_off:
         named = ", ".join(str(node.minimap_position) for node in cut_off[:MAX_LISTED_NODES])
         more = f" and {len(cut_off) - MAX_LISTED_NODES} more" if len(cut_off) > MAX_LISTED_NODES else ""
         notes.append("A rune there cannot be solved, because she cannot get from stop 1 to these nodes and back: "
                      f"{named}{more}.")
-    if not kit.skills:
+    if not kit.skills and not plan.after_move_skill:
         notes.append("The profile has no skills: the attacks and casts of the farm file are left out.")
     for skill in data.kit:
         if skill.lives != "placed":
@@ -576,9 +582,11 @@ def _stop_place(index: int, pos: tuple[int, int]) -> str:
     return f"stop {index + 1} at {pos}"
 
 
-def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]], remake: str) -> list[Problem]:
-    """One problem for each stop that is not the map's blue node of the same place in the rotation."""
-    text = f"This stop is not the same as in the map file. Make the farm file again with {remake}."
+def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]], remake: str | None) -> list[Problem]:
+    """One problem for each stop that is not the map's blue node of the same place in the rotation. `remake` None: the
+    plan was made from the map file itself just now."""
+    text = ("The map file was saved while this run started. Start the run again." if remake is None else
+            f"This stop is not the same as in the map file. Make the farm file again with {remake}.")
     return [Problem(_stop_place(index, pos if stop is None else stop.pos), text)
             for index, (stop, pos) in enumerate(zip_longest(stops, blue))
             if stop is None or (stop.index, stop.pos) != (index, pos)]

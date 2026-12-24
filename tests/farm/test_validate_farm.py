@@ -363,6 +363,16 @@ def test_a_sound_plan_with_nothing_measured_has_one_note():
     assert _notes(_plan()) == [NOT_REACHED]
 
 
+def test_without_a_farm_file_the_way_of_attacking_is_said_and_no_text_names_the_file(tmp_path):
+    mode, portals, _reach = _notes(_plan(after_move_skill=True))
+    assert mode == "No farm file for this map: the bot attacks once after every teleport."
+    assert portals.startswith("Helix does not know where this map's portals are.")
+    far = _check(_plan((*STOPS, (140, 10)), after_move_skill=True), _graph(_map(tmp_path, _row(140, 10, "blue_node"))))
+    other = _check(_plan(STOPS[:-1], after_move_skill=True))
+    assert far and other
+    assert not [problem.text for problem in (*far, *other) if "farm file" in problem.text]
+
+
 def test_a_measured_plan_has_no_note():
     reach = Reach(300, 100, 100, 100)
     scale = _plan(game_px_per_minimap_px=16.0)

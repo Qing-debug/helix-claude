@@ -30,8 +30,9 @@ from src.farm.records import FarmRecord, ReleaseRecord, RuneWatchRecord
 from src.farm.safety import WatchRules, may_press
 from src.farm.start import StartParts, close_run, refuse_start, run_start_checks
 from src.farm.status import FarmStatus
+from src.route.leg_log import LEGS_FILE
 from src.route.runtime import run_cleanup
-from src.route.session import RunEvent, RunParts, StopReport
+from src.route.session import RUN_ROOT, RunEvent, RunParts, StopReport
 from src.route.walker import BetweenLegs, BetweenMoves, HookDid, LapStep, RunSummary
 from src.rune_solver.attempt_log import AttemptOutcome
 from src.rune_solver.hooks import RuneHooks
@@ -371,6 +372,14 @@ class FarmExtras:
                                       " alone."))
         for line in self._start_lines():
             self._say(line)
+        farm_file = cfg.settings.farm_file
+        run_roots = {cfg.settings.out.parent, RUN_ROOT, self._state_dir / "runs"}  # its own, the app's, the command's
+        if not farm_file.exists() and _had_farm_file(farm_file, run_roots):
+            lost = ("The last run on this map had a farm file, and now there is none. So this run attacks in another way: "
+                    f"once after every {cfg.data.movement_skill}. If you do not want that, press F12 and put the file "
+                    f"{farm_file.name} back beside the map.")
+            self._say(lost, True)
+            self._post(RunEvent("warning", lost))  # the app keeps it beside "Running"
         with guard:  # everything that may send a key; nothing may after it
             checked = run_start_checks(StartParts(
                 run=parts, farm_file=cfg.settings.farm_file, kit=cfg.kit, hud=self._hud, safety=cfg.safety,
@@ -608,6 +617,22 @@ class FarmExtras:
         except Exception as exc:
             self._say(f"{what}: {_text_of(exc)}", True)
             return None
+
+
+def _had_farm_file(farm_file: Path, run_roots: set[Path]) -> bool:
+    """Whether the newest saved farm run on this map had a farm file, by the `session.json` of the runs: then the file
+    was lost or renamed since. A run that made no leg does not count, else a refused start would use the warning up."""
+    newest, had = "", False
+    for path in (path for root in run_roots for path in root.glob("*/session.json")):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8"))
+            farm = run["farm"]
+            if (Path(farm["farm_file"]).name.lower() == farm_file.name.lower() and run["start_utc"] > newest
+                    and path.with_name(LEGS_FILE).stat().st_size > 0):
+                newest, had = run["start_utc"], farm["farm_file_sha256"] is not None
+        except (OSError, ValueError, KeyError, TypeError):  # a plain walk, or a file that cannot be read
+            continue
+    return had
 
 
 def _text_of(exc: Exception) -> str:
