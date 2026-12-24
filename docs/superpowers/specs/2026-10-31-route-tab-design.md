@@ -219,7 +219,7 @@ What the view area shows (H68, H69, H70):
   (Hong answered RDO110-D1 = A, H78.) A run that ends before Running has no run view to keep, so the minimap stays.
 - At the end of a run its live view stays in place, frozen (H69): it reads the lines no poll has read yet and stops
   following; the last live picture, the panel and the why lines stay as last drawn, with no replay bar, and the
-  title's mode part reads `ended: <reason>` (as a replay's title does), or `ended` when no `end` line was read. The
+  title's mode part reads `ended` (MERGE15: no code word here, H151; the status line says why). The
   zoom buttons show on its title line from this moment (`route_tab.py:734`). A
   "Back to live minimap" button shows above the view area while such a kept view is shown; it drops the view and
   shows the idle live minimap. Start, or opening a saved run (5.11), also leaves the kept view.
