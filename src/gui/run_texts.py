@@ -224,7 +224,10 @@ def endedText(code: int | None, text: str, folder: Path | None, first_error: str
         end = _End(_sentence(text), _SEE_DETAILS)
     else:
         record = {} if folder is None else readRecord(folder / STOP_FILE)
-        end = _end(code, text, record, folder, first_error, looks, farm, auto)
+        own, keys = _keys_left(record.get("detail"))
+        end = _end(code, text, {**record, "detail": own}, folder, first_error, looks, farm, auto)
+        if keys and end.happened:
+            end = end._replace(happened=f"{end.happened} {keys}")
     if not end.happened:
         return ""
     parts = [end.happened, end.advice]
@@ -243,14 +246,22 @@ def unexpectedEndText(looks: bool) -> str:
 
 def happenedText(needs: "NeedsLook") -> str:
     """What ended the farm run of a note with state "ended", for the panel: `endedText`'s sentence without its beginning
-    and without advice, from the note and the run folder."""
-    if needs.detail == _AGENT_ASKED:
-        return needs.detail
+    and without advice, from the note and the run folder. Keys that a lost link left down are named: it is the one thing
+    he has to do before he types anything."""
+    own, keys = _keys_left(needs.detail)
+    said = _happened(needs, own)
+    return f"{said} {keys}" if keys else said
+
+
+def _happened(needs: "NeedsLook", detail: str) -> str:
+    """`detail`: the note's, without the keys."""
+    if detail == _AGENT_ASKED:
+        return detail
     folder = Path(needs.run_folder)
     record = readRecord(folder / STOP_FILE)
     if not record:
-        if needs.detail and _WITH_CODE not in needs.detail:
-            record = {"detail": needs.detail}
+        if detail and _WITH_CODE not in detail:
+            record = {"detail": detail}
         elif needs.code == 0:
             return _AS_PLANNED
     if needs.code is None:
@@ -258,8 +269,18 @@ def happenedText(needs: "NeedsLook") -> str:
     farm = readRecord(folder / SESSION_FILE).get("farm")
     auto = isinstance(farm, dict) and farm.get("focus") == "auto"
     ended_by = f"{needs.reason or 'none'}/{record.get('trigger_source') or ''}"
+    record = {**record, "detail": _keys_left(record.get("detail"))[0]}
     said = _end(needs.code, ended_by, record, folder, "", looks=False, farm=True, auto=auto).happened
     return _sentence(said.removeprefix(_NOT_STARTED)) if said else _WINDOW_CLOSED
+
+
+def _keys_left(detail: object) -> tuple[str, str]:
+    """A `detail` in two: the run's own words, and what the session puts behind them when the Bluetooth link broke and
+    its repair could not lift every key (`RunSession._keys_left`), without the reason in brackets; "" for either."""
+    if not isinstance(detail, str):
+        return "", ""
+    own, found, keys = detail.partition(session.KEYS_LEFT)
+    return own, f"{session.KEYS_LEFT}{keys.partition(' (')[0]}. {session.PRESS_KEYS}" if found else ""
 
 
 def lookText(look: str) -> str:

@@ -347,6 +347,25 @@ def test_a_farm_run_does_not_say_that_no_key_went_out_while_the_capture_was_down
     assert "No key was sent while it was down." in _ended(12, "capture_broken/")
 
 
+KEYS = ("These keys may still be down for Windows: left Alt, right arrow{why}. "
+        "Press and release each of them once on this PC's own keyboard.")
+
+
+@pytest.mark.parametrize("code, reason, own, said", [
+    (1, "link_down", "", "The keyboard board stopped answering."),
+    (20, "died", "She died.", "She died."),
+    (0, "stopped", "", "You pressed F12."),
+])
+def test_keys_that_a_lost_link_left_down_are_named_beside_the_end(noted, tmp_path, code, reason, own, said):
+    """The session puts them into `detail` (B4 2.7a), whose words would else stand in place of what ended the run."""
+    detail = f"{own} {KEYS.format(why=' (the board did not come back: error -5)')}".strip()
+    stop = {"reason": reason, "detail": detail, "trigger_source": "hotkey"}
+    assert noted(code, reason, detail, stop) == f"{said} {KEYS.format(why='')}"
+    told = endedText(code, f"{reason}/hotkey", tmp_path, "", looks=False, ran=True, farm=True)
+    assert told.startswith(f"Ended: {said} {KEYS.format(why='')}")
+    assert "press Start" in told if code else told.endswith("own keyboard.")
+
+
 def test_the_panel_knows_who_brought_the_game_to_the_front(noted):
     assert noted(0, "cancelled", "", {"trigger_source": "hotkey"}) == "You pressed F12 before the bot began to farm."
     stop = {"trigger_source": "countdown_focus"}
