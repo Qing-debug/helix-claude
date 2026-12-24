@@ -391,7 +391,7 @@ class FarmExtras:
                 self._detail = checked.failure().detail
                 return Failure(checked.failure())
             plan = checked.unwrap()
-            for line in farm_notes(plan, parts.rg, cfg.kit):
+            for line in farm_notes(plan, parts.rg, cfg.kit, measuring=cfg.plan is not None):
                 self._say(line)
             made = FarmEngine.make(EngineParts(
                 layer=parts.layer, clock=parts.clock, hud=self._hud, safety=cfg.safety, plan=plan, kit=cfg.kit,
