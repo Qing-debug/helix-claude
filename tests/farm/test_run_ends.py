@@ -109,8 +109,7 @@ def test_a_link_lost_in_the_start_checks_leaves_no_key_down(tmp_path: Path, soun
     assert farm.link.sent[-1][1] == (Key.RIGHT,) and sounds == ["sound"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B6a-6 F1: no alarm, the note is taken away and the next start is free")
-@pytest.mark.parametrize("cause", ["other_player", "timer"])
+@pytest.mark.parametrize("cause", ["other_player", "human_input", "timer", "hotkey", "sigint"])
 def test_keys_that_stay_down_call_somebody_whatever_ended_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                                   sounds: list[str], cause: str):
     """The link breaks for good in a key press, and in that moment comes a cause after which a run may start again by
@@ -121,10 +120,10 @@ def test_keys_that_stay_down_call_somebody_whatever_ended_the_run(tmp_path: Path
         play = farm.link.play
 
         def lost(steps: Any) -> Any:
-            if cause == "other_player":
-                _safety(farm).report(StopCause.OTHER_PLAYER, "Another player is on the map.")
+            if cause in ("other_player", "human_input"):
+                _safety(farm).report(StopCause[cause.upper()], "made up")
             elif any(step.mask & (Key.C | Key.D | Key.F) for step in steps):  # in the walker's own press it is link_down
-                farm.stop("timer")
+                farm.stop(cause)
             else:
                 return play(steps)
             return Failure(InputError.LINK_LOST)
@@ -137,9 +136,9 @@ def test_keys_that_stay_down_call_somebody_whatever_ended_the_run(tmp_path: Path
         raise RuntimeError(f"not the case this test is about: {stop}")
     assert "Press and release each of them once" in str(read_needs_look(farm.state_dir))
     assert sounds == ["sound"]
+    assert not is_successful(refuse_start(unattended=False, looked_at=None, state_dir=farm.state_dir))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B6a-6 F2: it is taken for a crash and blocks the next start")
 def test_ctrl_c_while_it_connects_is_a_persons_stop(tmp_path: Path, sounds: list[str]):
     """F12 and Ctrl+C are listened for only once the board is connected; until then Ctrl+C raises."""
     farm, _ = _farm(tmp_path, lambda farm: None, End(0, "cancelled"))

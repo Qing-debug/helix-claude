@@ -1130,7 +1130,7 @@ class RunSession:
         stop_payload: dict | None = None
         run_log: tuple[StepLog, Clock] | None = None  # the step log and its clock, once step 1 started it
         read_hints: Callable[[], list[str]] | None = None  # the end hint's lines, once the run has a leg log
-        raised = False  # an exception is leaving run() (not one its caller is handling: sys.exc_info() would see that)
+        raised = False  # an exception but an early Ctrl+C is leaving run() (sys.exc_info() would show one a caller handles)
         try:
             # A stop() before StopControl.start() (the cancel flag) is checked after each step; it ends the run with
             # exit 0 and the cancel payload, unless the step itself failed (spec 5.6).
@@ -1452,8 +1452,10 @@ class RunSession:
                           f"pixels, it is now {now_w}x{now_h}), and the map's positions are measured on the old size. "
                           "Check that the game window and its minimap are the size they were, then start again.", True)
                 stop_payload = {"reason": "bad_minimap", "error": size_change_error((was_w, was_h), (now_w, now_h))}
-        except BaseException:
-            raised = True
+        except BaseException as exc:
+            raised = stop_started or not isinstance(exc, KeyboardInterrupt)
+            if not raised:  # Ctrl+C before the stop control hears it: a person's stop, and no key was sent yet
+                self._stopped = ("cancelled", "sigint")
             raise
         finally:
             steps: list[tuple[str, Callable[[], object]]] = []

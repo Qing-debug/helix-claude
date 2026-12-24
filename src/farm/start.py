@@ -494,18 +494,19 @@ def _to_the_front(p: StartParts) -> StopReport | None:
 def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool,
               hud: HudWatch | None, run_folder: Path, state_dir: Path = STATE_DIR,
               now_ns: Callable[[], int] = time.perf_counter_ns,
-              end_sound: Callable[[], None] | None = None) -> FinalLook | None:
+              end_sound: Callable[[], None] | None = None, keys_left: bool = False) -> FinalLook | None:
     """After the keys are up and `stop.json` is written: looks at the game, then takes the needs-a-look note away or
     writes the end into it. Never raises; after an error the note stays as it was, "running", and blocks the next start.
-    None = the run ended before its start checks, so nobody looked."""
+    None = the run ended before its start checks, so nobody looked. `keys_left`: a key may still be down for Windows, so
+    she may walk or attack on; that always calls somebody, whatever ended the run."""
     look: FinalLook | None = None
-    mine, sound = True, False
+    mine, sound = True, keys_left
     try:
         if reached_ready:
             look = (FinalLook(False, 0, "not clear: no fresh picture", None) if hud is None
                     else take_final_look(hud, run_folder, now_ns=now_ns))
         asked = stop_asked(state_dir)  # after the look, whatever ended the run: a stop that came second is in no source
-        if not asked and restart_rule(code, reason, trigger_source, look) == "may_restart":
+        if not asked and not keys_left and restart_rule(code, reason, trigger_source, look) == "may_restart":
             wrote = remove_needs_look(run_folder, state_dir)
         else:
             words = detail or ("An agent asked for the stop." if asked else _words(code, reason))
