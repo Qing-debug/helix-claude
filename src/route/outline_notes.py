@@ -1,6 +1,6 @@
 """What a run tells the outline fill (`controller/outline.py`), which may not import `src.route` (OUTLINE spec 1), and
-what it says about a filled map: the places the class can't reach (spec 2 F5), the start and refusal lines (spec 5) and
-the hint at the end of a run about a floor drawn too high or too low (spec 3)."""
+what it says about a filled map: the places the class can't reach (spec 2 F5), the start and refusal lines (spec 5) and,
+at the start by the minimap picture and at the end by where she stood, a floor drawn too high or too low (spec 3)."""
 
 import json
 import math
@@ -12,12 +12,13 @@ from pathlib import Path
 from statistics import median
 
 import networkx as nx
+import numpy as np
 
 from src.classes.classes import CharacterClass
 from src.classes.moves import UpKind
 from src.controller.node import Node
 from src.controller.outline import Completion, Pair, Pos, Reach, RowRule
-from src.controller.outline_heights import ROPE_COLUMN_PX
+from src.controller.outline_heights import ROPE_COLUMN_PX, HeightPoint, check_heights
 from src.controller.rope_file import ON_ROPE_DX, RopeMark
 from src.route.params import MovementParams
 from src.route.planner import _offered
@@ -30,6 +31,9 @@ _FILL_KINDS = frozenset({"hole", "no_way"})  # the notes of the fill that can be
 # the hint at the end of a run (spec 3): [first value], not measured
 _HINT_MIN_READS = 5
 _HINT_MIN_OFF_PX = 3  # the median of her reads; the walker places a read up to `attach_y_px` = 3 px off anyway
+# `height_lines` names no floor narrower than this: the picture of a 15 px one was read wrong in 13 of 1,111 real pictures,
+# that of the wider ones never [first value]
+_HEIGHT_MIN_WIDE_PX = 24
 
 
 def fill_numbers(params: MovementParams, character: CharacterClass) -> tuple[Reach, RowRule]:
@@ -155,6 +159,26 @@ def start_lines(completion: Completion | None, gaps_read: bool, class_name: str)
                      "only. Your map file is unchanged.")
     asked = open_line(completion.open_pairs, gaps_read)
     return lines if asked is None else [*lines, asked]
+
+
+def height_lines(platforms: Sequence[Sequence[Node]], picture: np.ndarray, ropes: Sequence[RopeMark],
+                 kept: Collection[Pos]) -> list[str]:
+    """One line at the start of a run for each platform of the route graph that the minimap `picture` (RGB) shows 3 px or
+    more higher or lower than the map draws it: she may stand where the walker finds no floor, which ends the run
+    ("off_map"). Read by the map editor's own check, so the editor finds the same fault and mends it. Nothing when the
+    picture does not look like this map, or for a platform with a point of `kept` (its height is the user's own choice)."""
+    points = [[HeightPoint(x, y, y) for x, y in (node.minimap_position for node in platform)] for platform in platforms]
+    lines: list[str] = []
+    for platform, found in zip(points, check_heights(points, picture, (), ropes, kept).platforms):
+        first, last = platform[0], platform[-1]
+        if found.source is None or abs(found.change) < _HINT_MIN_OFF_PX or last.x - first.x < _HEIGHT_MIN_WIDE_PX:
+            continue
+        lines.append(f"This map draws the floor from {(first.x, first.y)} to {(last.x, last.y)} {abs(found.change)} px too "
+                     f"{'high' if found.change > 0 else 'low'}: the minimap shows it {'lower' if found.change > 0 else 'higher'}. "
+                     "Helix may lose the character there and end the run after a few seconds. To mend it, press F12, stay on "
+                     "this map in the game and open the map in the map editor: it moves the points of that floor onto the "
+                     "floor, or asks you first, and shows what else is missing. Then press Save and start again.")
+    return lines
 
 
 def _settled_reads(legs_path: Path) -> Iterator[tuple[int, int]]:

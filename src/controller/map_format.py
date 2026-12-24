@@ -197,8 +197,8 @@ _KEPT_ENTRY = re.compile(r"\((\d+),\s*(\d+)\)")
 
 
 def read_outline_kept(lines: Iterable[str], positions: Collection[tuple[int, int]]) -> tuple[frozenset[tuple[int, int]], str | None]:
-    """The `# outline_kept=` line of a map (OUTLINE spec 4), for the editor only: the places of the points whose height the
-    person chose himself, so Helix never moves them. The second value says which line cannot be read, or names a point the
+    """The `# outline_kept=` line of a map (OUTLINE spec 4): the places of the points whose height the person chose
+    himself, so the editor never moves them and a run says nothing about them. The second value says which line cannot be read, or names a point the
     map does not have, and how to fix it. `positions`: the places of the map's nodes. No line reads as none."""
     kept: set[tuple[int, int]] = set()
     end = "Fix it, or delete the line; then Helix may move these points onto the floor line again."
