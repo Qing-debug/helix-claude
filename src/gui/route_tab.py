@@ -126,9 +126,10 @@ def _runLabel(folder: Path) -> str:
     return f"{start}  {map_stem}  {laps} {'lap' if laps == '1' else 'laps'}{' · ' if farm else ''}{', '.join(farm)}"
 
 
-def _runTimes(folder: Path) -> str:
-    """The needs-a-look panel's line with a run's local start and end; what cannot be read is left out."""
-    start = _localStart(readRecord(folder / SESSION_FILE).get("start_utc"))
+def _runTimes(folder: Path, written_at: str) -> str:
+    """The needs-a-look panel's line with a run's local start and end; what cannot be read is left out. `written_at`:
+    when the run wrote its note, for one that ended before it wrote its session file."""
+    start = _localStart(readRecord(folder / SESSION_FILE).get("start_utc", written_at))
     known = [] if start == _UNREAD else [start]
     try:
         ended = datetime.fromtimestamp((folder / STOP_FILE).stat().st_mtime)
@@ -315,6 +316,7 @@ class RouteTab:
         self._elevated = elevated  # RT-FIX-1: `runtime.is_elevated`; a fake in the tests
         self._state_dir = STATE_DIR if state_dir is None else state_dir  # where the needs-a-look note lies
         self._needs: NeedsLook | None = None  # the note as last read (`_readNote`); while there is one, no run starts
+        self._needs_replaced = False  # the panel took another note in place of the one it showed; no click since
         self._head: str | None = None  # git's HEAD, read once by startPolling and handed to every live view and replay
         self._events: queue.Queue[RunEvent] = queue.Queue()  # the session's on_event (the worker's put), drained here
         # Lines for the message list from other threads (the worker's traceback, the session's `log`), drained here
@@ -466,22 +468,26 @@ class RouteTab:
         needs = read_needs_look(self._state_dir)
         if needs == self._needs:
             return
+        # He may be about to press the button for the old one: the click that brings the window back reads the note
+        # (`rereadFocus`, an idle call) before the button is let go
+        self._needs_replaced = self._needs is not None and needs is not None
         self._needs = needs
         if needs is None:
             self.look_panel.hide()
             return
         if needs.detail and (not needs.run_folder or detailText(needs.detail) != needs.detail):
             self._toConsole(needs.detail, True)  # the panel leaves out what this has more
-        self.look_panel.show(needs, _runTimes(Path(needs.run_folder)) if needs.run_folder else "")
+        self.look_panel.show(needs, _runTimes(Path(needs.run_folder), needs.written_at) if needs.run_folder else "")
 
     def _looked(self) -> None:
         """The button "I have looked at the game": the only thing in the app that takes the note away. He has looked at
-        what the panel shows; a note that is another one by now is shown and stays."""
-        shown = self._needs
+        what the panel shows; a note that is another one by now, or that took another's place on the panel since his
+        last click, is shown and stays: the next click clears it."""
         self._readNote()
         if self._needs is None:
             return
-        if self._needs != shown:
+        if self._needs_replaced:
+            self._needs_replaced = False
             self._gui.tell(NOTE_CHANGED_TEXT, error=True)
             return
         answer = clear_after_person_looked(self._state_dir)

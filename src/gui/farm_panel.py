@@ -135,7 +135,7 @@ class NeedsLookPanel:
             self._photo = self._load(needs.picture)
             picture_text = "" if self._photo is not None else NO_PICTURE_TEXT
         else:
-            title, lines = CUT_OFF_TITLE, [CUT_OFF_TEXT, UNREADABLE_TEXT if needs.detail else ""]
+            title, lines = CUT_OFF_TITLE, [CUT_OFF_TEXT, UNREADABLE_TEXT if needs.detail else "", times]
             self._photo, picture_text = None, ""
         self.frame.configure(text=title)
         self.text_label.configure(text="\n".join(line for line in lines if line))

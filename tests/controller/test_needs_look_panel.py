@@ -111,8 +111,11 @@ def test_a_note_without_an_end_blocks_with_its_own_words(farm, note_dir, tmp_pat
         (note_dir / "needs_look.json").write_text(content, encoding="utf-8")
     rig = farm()
     assert shown(rig) and rig.tab.look_panel.frame.cget("text") == "An earlier farm run did not end properly"
-    assert panel_text(rig) == farm_panel.CUT_OFF_TEXT + ("" if line is None else f"\n{line}")
-    assert any("the file cannot be read" in text for text in messages(rig)) == (line is not None)
+    noted = read_needs_look(note_dir)
+    if line is None:  # which run it was: the next one that is cut off would else look the same
+        line = f"Run: {datetime.fromisoformat(noted.written_at).astimezone():%Y-%m-%d %H:%M}"
+    assert panel_text(rig) == f"{farm_panel.CUT_OFF_TEXT}\n{line}"
+    assert any("the file cannot be read" in text for text in messages(rig)) == (content is not None)
     assert start_state(rig) == "disabled"
     rig.tab.look_panel.button.invoke()
     assert start_state(rig) == "normal"
@@ -187,6 +190,34 @@ def test_a_click_never_clears_a_note_he_has_not_seen(farm, note_dir, tmp_path): 
     assert start_state(rig) == "disabled" and rig.tab.status_var.get() == NOTE_CHANGED_TEXT
     rig.tab.look_panel.button.invoke()
     assert read_needs_look(note_dir) is None and not shown(rig)
+
+
+@pytest.mark.parametrize("cut_off", [False, True], ids=["another run's end", "the end of a run that was going"])
+def test_a_note_that_came_up_under_the_click_is_not_cleared_by_it(farm, note_dir, tmp_path, monkeypatch, cut_off):  # noqa: F811
+    """He presses the button from another window: the click first gives Helix the keyboard, which reads the note anew
+    (`rereadFocus`), so the panel changes before the button is let go."""
+    if cut_off:
+        assert is_successful(mark_running(tmp_path / "new", note_dir))
+    else:
+        write_note(note_dir, tmp_path / "old")
+    rig = farm()
+    has_keyboard(rig, monkeypatch, False)
+    (note_dir / "needs_look.json").unlink(missing_ok=cut_off)
+    write_note(note_dir, tmp_path / "new", detail="She died.", code=20, reason="died", look="clear")
+    has_keyboard(rig, monkeypatch, True)
+    assert panel_text(rig).startswith("She died.\n")
+    rig.tab.look_panel.button.invoke()
+    assert read_needs_look(note_dir).detail == "She died." and shown(rig)
+    assert rig.tab.status_var.get() == NOTE_CHANGED_TEXT
+    rig.tab.look_panel.button.invoke()
+    assert read_needs_look(note_dir) is None and not shown(rig)
+
+
+def test_ctrl_c_in_a_command_line_run_has_a_sentence(farm, note_dir, tmp_path):  # noqa: F811
+    folder = tmp_path / "cli"
+    write_note(note_dir, folder, detail="The run ended with stopped (exit 0).", code=0, reason="stopped")
+    (folder / "stop.json").write_text(json.dumps({"reason": "stopped", "trigger_source": "sigint"}), encoding="utf-8")
+    assert panel_text(farm()).startswith("The run was stopped with Ctrl+C in its console.\n")
 
 
 @pytest.mark.parametrize("damage", [Path.unlink, lambda path: path.write_bytes(b"\x89PNG broken")], ids=["gone", "damaged"])

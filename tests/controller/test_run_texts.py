@@ -221,7 +221,8 @@ def test_a_board_with_another_firmware_has_its_own_sentence(board):
 
 
 def test_the_file_of_a_look_that_is_due_is_named_once():
-    assert _ended(1, "link_down/", looks=True).endswith(f"then press Start. {LOOK}")
+    said = _ended(1, "link_down/", looks=True)  # Start is grey until he has looked, so that comes before "press Start"
+    assert said.startswith(f"Ended: The keyboard board stopped answering. {LOOK} Check") and said.endswith("press Start.")
     assert _ended(0, "stopped/agent", looks=True).count("I have looked at the game") == 1
     assert _ended(0, "stopped/window_close", looks=True) == ""
     # the file appeared between Start and the session's own check, whose text names a folder
@@ -337,6 +338,13 @@ def noted(tmp_path):
 ])
 def test_the_panel_says_what_happened_without_advice(code, reason, detail, stop, said, noted):
     assert noted(code, reason, detail, stop) == said
+
+
+def test_a_farm_run_does_not_say_that_no_key_went_out_while_the_capture_was_down(noted):
+    """It may still press keys on a picture up to 2 s old."""
+    assert noted(12, "capture_broken", "", {"error": "OSError: gone"}) == (
+        "Helix's screen capture stopped working (OSError: gone) and starting it again kept failing, so the run stopped.")
+    assert "No key was sent while it was down." in _ended(12, "capture_broken/")
 
 
 def test_the_panel_knows_who_brought_the_game_to_the_front(noted):

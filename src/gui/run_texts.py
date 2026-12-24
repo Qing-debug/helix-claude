@@ -46,11 +46,13 @@ _ON_PURPOSE = {  # exit 0: `ended`'s "<reason>/<source>"
     "stopped/timer": _End("The time limit was reached."),
     "stopped/hotkey": _End("You pressed F12."),
     "stopped/button": _End("You pressed Stop."),
+    "stopped/sigint": _End("The run was stopped with Ctrl+C in its console."),  # a run from the command line
     "stopped/app_focus": _CLICKED_THE_APP,
     "stopped/agent": _ANOTHER_PROGRAM,
     "stopped/window_close": _WINDOW_CLOSES,
     "cancelled/hotkey": _End("You pressed F12 before the first key."),
     "cancelled/button": _End("You pressed Stop before the first key."),
+    "cancelled/sigint": _End("The run was stopped with Ctrl+C before the first key."),
     "cancelled/app_focus": _CLICKED_THE_APP,
     "cancelled/agent": _ANOTHER_PROGRAM,
     "cancelled/window_close": _WINDOW_CLOSES,
@@ -62,6 +64,7 @@ _ON_PURPOSE = {  # exit 0: `ended`'s "<reason>/<source>"
 _ON_PURPOSE_FARM = _ON_PURPOSE | {
     "cancelled/hotkey": _End("You pressed F12 before the bot began to farm."),
     "cancelled/button": _End("You pressed Stop before the bot began to farm."),
+    "cancelled/sigint": _End("The run was stopped with Ctrl+C before the bot began to farm."),
 }
 _ON_PURPOSE_AUTO = _ON_PURPOSE_FARM | {  # a farm run that brings the game to the front itself: no countdown, no click
     "cancelled/countdown_focus": _End(f"{_NOT_STARTED} this Helix window was in front instead of the game.",
@@ -83,6 +86,7 @@ _NO_ROUTE = _End("The map has no route to a rune, so the bot could not go to it 
 _OTHER_PLAYER = _End("Another player was seen on the map.",
                      "Press Start again when you are alone on the map, or change the channel first. If it was a member of "
                      f'your party, untick "{COUNT_PARTY_TEXT}" before you press Start.')
+_NO_KEY_WHILE_DOWN = " No key was sent while it was down."
 _FOR_SAFETY = "The run stopped for safety."  # a farm's end whose own words are missing
 _BY_REASON = {  # stop.json's reason, whatever the exit code
     "link_down": _LINK_DOWN,
@@ -100,7 +104,7 @@ _BY_REASON = {  # stop.json's reason, whatever the exit code
                         "Check that the minimap is open and not covered."),
     "bad_minimap": _BAD_MINIMAP,
     "capture_broken": _End("Helix's screen capture stopped working{error} and starting it again kept failing, so the run "
-                           "stopped. No key was sent while it was down.",
+                           f"stopped.{_NO_KEY_WHILE_DOWN}",
                            "Close Helix and start it again if the minimap does not come back."),
     "unreached": _UNREACHED,
     "no_route": _NO_ROUTE,
@@ -223,9 +227,10 @@ def endedText(code: int | None, text: str, folder: Path | None, first_error: str
         end = _end(code, text, record, folder, first_error, looks, farm, auto)
     if not end.happened:
         return ""
-    said = " ".join(part for part in end if part)
-    if looks and _LOOKED_BUTTON not in said:
-        said = f"{said} {_LOOK_FIRST}"
+    parts = [end.happened, end.advice]
+    if looks and not any(_LOOKED_BUTTON in part for part in parts):
+        parts.insert(1, _LOOK_FIRST)  # before an advice that ends in "press Start": Start is grey until that click
+    said = " ".join(part for part in parts if part)
     if said.startswith(_NOT_STARTED):
         return said
     return f"{'Ended' if ran or not code else 'Could not start'}: {said}"
@@ -303,7 +308,7 @@ def _end(code: int, text: str, record: dict, folder: Path | None, first_error: s
             advice = ""
         return _End(detailText(said), advice)
     if reason in _BY_REASON:
-        return _by_reason(reason, record, folder)
+        return _by_reason(reason, record, folder, farm)
     if code == 0:
         table = _ON_PURPOSE_AUTO if auto else _ON_PURPOSE_FARM if farm else _ON_PURPOSE
         return table.get(reason) or table.get(text) or _UNKNOWN
@@ -315,7 +320,7 @@ def _end(code: int, text: str, record: dict, folder: Path | None, first_error: s
     return _with_stop(_BY_CODE.get(code, _UNKNOWN), record)
 
 
-def _by_reason(reason: str, record: dict, folder: Path | None) -> _End:
+def _by_reason(reason: str, record: dict, folder: Path | None, farm: bool) -> _End:
     """The table's sentence, with what the run folder knows of this end filled in."""
     end = _BY_REASON[reason]
     error = record.get("error")
@@ -323,7 +328,9 @@ def _by_reason(reason: str, record: dict, folder: Path | None) -> _End:
     if reason == session.NO_WAY and error:
         return end._replace(happened=_sentence(error))  # it names both stops
     if reason == "capture_broken":
-        return end._replace(happened=end.happened.format(error=f" ({error})" if error else ""))
+        happened = end.happened.format(error=f" ({error})" if error else "")
+        # A farm run may still press keys on a picture up to 2 s old (`STATE_MAX_AGE_S`, src/farm/safety.py)
+        return end._replace(happened=happened.removesuffix(_NO_KEY_WHILE_DOWN) if farm else happened)
     if reason == "bad_minimap" and (sizes := _SIZE_ERROR_RE.search(error)):
         return end._replace(happened=f"The minimap changed size during the run: it was {sizes[1]}, now it is {sizes[2]}.")
     if reason == session.OTHER_PLAYER and (seen := _other_player_seen(folder)):
