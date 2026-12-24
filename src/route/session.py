@@ -954,7 +954,9 @@ class RunSession:
         (`RouteWalker.stop_now` and `_guard_loop` in walker.py), and a run cancelled before the walk, or left by an
         exception before `walker.run()`, never calls it. With extras, `extras.on_stop()` runs first, before it takes the
         lock (a synchronous fake already holds it: RLock), every time; a raise there is one error line and the walker is
-        still stopped (the stop control calls this once, with no `try` around it, runtime.py `StopControl._work`)."""
+        still stopped (the stop control calls this once, with no `try` around it, runtime.py `StopControl._work`).
+        Once the repair after a lost link has begun, the walk is over and `stop_now` would only send a `release_all` that
+        cuts the repair's tap: the next keys would stay down (B4 2.7a)."""
         extras = self._extras
         if extras is not None:
             try:
@@ -964,7 +966,7 @@ class RunSession:
         with self._stop_lock:
             self._stop_asked = True
             walker = self._walking
-        if walker is not None:
+        if walker is not None and self._repair is None:
             walker.stop_now()
 
     def _stop_asked_now(self) -> bool:
@@ -1028,8 +1030,8 @@ class RunSession:
         """The cleanup step right after release_all: the one key a run sends after its end (B4 2.7a). It does nothing
         unless the link was lost while keys may have been down; `lift_after_link_loss` has the limits. What ended the run
         makes no difference, a person's touch included: a stop means "hands off the keys", and a key that Windows holds is
-        the bot's hand still on it. A stop asked for from here on (F12 or Stop again) ends the repair: who presses it is
-        at the PC and is told which keys to press."""
+        the bot's hand still on it. A stop that a person asks for from here on (F12 or Stop again, `runtime.AT_THE_PC`)
+        ends the repair: who presses it is at the PC and is told which keys to press. Another player does not."""
         keys = layer.left_down()
         if not keys:
             return

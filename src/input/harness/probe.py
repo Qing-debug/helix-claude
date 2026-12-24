@@ -978,9 +978,10 @@ def _hold_not_tested(row: analyze.Row, loss: analyze.Row, events: Sequence[analy
 
 
 def lift_held(ctx: ProbeContext, down: Sequence[Key]) -> dict[str, str]:
-    """The probe's own clean-up, so that it leaves no key down on this PC; it proves nothing about a run: `connect()` if there is no session, one `release_all()`, and one tap of each key that is down after
-    it. Key name -> what lifted it, "release_all" or "tap", else "none" (with the reason). A tap begins with a down, so
-    it is sent only with the test window in front, as every key of a probe; else the key stays down and is reported.
+    """The probe's own clean-up, so that it leaves no key down on this PC; it proves nothing about a run: `connect()` if
+    there is no session, one `release_all()`, and one tap of each key that is down after it. Key name -> what lifted it,
+    "release_all" or "tap", else "none" (with the reason). A tap begins with a down, so it is sent only with the test
+    window in front, as every key of a probe; else the key stays down and is reported.
     If the listener missed an up, the key is not really down and the tap is a fresh press of Alt or Right in the test
     window; no other key is ever tapped, each at most once per call."""
     released = ctx.link.release_all()

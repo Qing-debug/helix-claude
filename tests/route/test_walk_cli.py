@@ -469,6 +469,7 @@ class FakeStop:
         self.trigger_ns: int | None = None
         self.trigger_source: str | None = None
         self.triggers: list[str] = []
+        self._real = runtime.StopControl(on_stop)  # never started: it only counts `asked`
         self.plays_at_trigger: int | None = None
         self.close_calls = 0
         self.sigint: bool | None = None  # what start() was called with (choice 16)
@@ -476,7 +477,7 @@ class FakeStop:
 
     @property
     def asked(self) -> int:
-        return len(self.triggers)
+        return self._real.asked
 
     def start(self, sigint: bool = True):
         self.sigint = sigint
@@ -484,6 +485,7 @@ class FakeStop:
 
     def trigger(self, source: str = "hotkey") -> None:
         self.triggers.append(source)
+        self._real.trigger(source)
         if self.trigger_source is not None:
             return
         self.trigger_ns = time.perf_counter_ns()

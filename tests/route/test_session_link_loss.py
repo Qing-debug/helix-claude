@@ -13,6 +13,7 @@ from src.input import input_layer
 from src.input.actions import keys_of
 from src.input.input_layer import InputError
 from src.input.protocol import Key, key_name
+from src.watch.presence import PresenceEvent
 
 env = test_session.env  # the fixtures, shared
 farm = test_session_farm.farm
@@ -30,6 +31,7 @@ class BreakingLink(HookLink):
         self.connects = 0
         self.down: set[str] = set()  # for Windows
         self.tapped: list[str] = []
+        self.on_tap = lambda: None  # called while a tap is on its way
 
     def connect(self, timeout_s=30.0):
         self.connects += 1
@@ -46,6 +48,10 @@ class BreakingLink(HookLink):
         if not self.alive:
             return Failure(InputError.NOT_CONNECTED)
         if self.connects > 1:
+            released = self.log.count("release_all")
+            self.on_tap()
+            if self.log.count("release_all") > released:  # from another thread: it cuts the tap
+                return Failure(InputError.ABORTED)
             key = key_name(keys_of(steps))
             self.tapped.append(key)
             self.log.append(f"tap {key}")
@@ -112,6 +118,19 @@ def test_a_stop_during_the_repair_ends_it_before_the_next_key(env):
     env.run()
     assert link.tapped == [] and link.down
     assert set(_json(env.out / "stop.json")["link_repair"]["left"]) == link.down
+
+
+@pytest.mark.parametrize("moment", ["while it connects", "in the middle of a tap"])
+def test_another_player_who_comes_during_the_repair_does_not_end_it(env, moment):
+    """Nobody is at the PC then to lift the keys by hand."""
+    link = _break(env)
+    seen = PresenceEvent("joined", 1, ())
+    if moment == "while it connects":
+        link.on_connect = lambda: link.connects > 1 and env.session._on_players(seen)
+    else:
+        link.on_tap = lambda: env.session._on_players(seen)
+    env.run()
+    assert link.tapped and link.down == set() and _json(env.out / "stop.json")["link_repair"]["left"] == []
 
 
 def test_a_stop_with_the_link_alive_sends_no_key(env, farm):

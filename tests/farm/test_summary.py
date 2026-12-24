@@ -311,6 +311,8 @@ def test_a_long_timeline_is_cut_in_the_middle_and_keeps_the_dead_watch(tmp_path)
 @pytest.mark.parametrize(("ms", "stop", "lost", "result", "value"), [
     (200.0, {}, 0, "ok", "stopped by timer: all keys up after 200 ms"),
     (200.1, {}, 0, "bad", "TOO SLOW: stopped by timer, all keys up only after 200 ms"),
+    (4210.0, {"link_repair": {"tapped": ["RIGHT"], "left": [], "why": None}}, 0, "bad", "stopped by timer, but the Bluetooth "
+     "link had broken: all keys up only after 4210 ms, when Helix had connected again and lifted them"),
     (None, {}, 0, "bad", "the board never confirmed that the keys were up"),
     (None, {"trigger_source": "link_down"}, 0, "unknown", "the link was down, so the board could not answer"),
     (None, {"reason": "link_down"}, 0, "unknown", "the link was down, so the board could not answer"),

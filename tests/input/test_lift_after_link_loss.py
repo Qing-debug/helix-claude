@@ -126,6 +126,21 @@ def test_a_release_on_the_way_when_a_schedule_starts_says_nothing_about_that_sch
     assert set(layer.left_down()) == {Key.E, Key.A}
 
 
+def test_a_release_that_reaches_the_board_before_the_schedule_on_its_way_says_nothing_about_that_schedule():
+    """The stop's release overtakes a PLAY that has its number already; then the board vanishes with the key down."""
+    board = Board()
+    layer = _layer(board)
+    real = board.play
+
+    def overtaken(steps):
+        assert is_successful(layer.release_all())
+        return real(steps)
+    board.play = overtaken  # type: ignore[method-assign]
+    board.next_plays = [E.LINK_LOST]
+    layer.tap(Key.RIGHT)
+    assert layer.left_down() == (Key.RIGHT,)
+
+
 def test_alt_is_lifted_before_a_key_that_would_be_a_shortcut_with_it(clock):
     board = Board()
     board.next_plays = [E.ACK_TIMEOUT, E.LINK_LOST]

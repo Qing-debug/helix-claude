@@ -81,9 +81,9 @@ class InputLayer:
     send, so whoever ends the run goes on repeating `release_all()` until the action's thread has returned.
 
     It keeps count of the keys whose way up nobody has confirmed (`left_down`). A schedule's keys are noted before it is
-    sent and struck off once the board has confirmed its end or a `release_all()` that was asked for after it. Once the
-    link is lost nothing is struck off any more: Windows keeps a key down whose board has gone, and a release from the
-    board that comes back does not lift it, only a tap does (measured 2026-12-23, 5 of 5; O-B4-1)."""
+    sent and struck off once the board has confirmed its end or a `release_all()` that was asked for after `play()` had
+    returned. Once the link is lost nothing is struck off any more: Windows keeps a key down whose board has gone, and a
+    release from the board that comes back does not lift it, only a tap does (measured 2026-12-23, 5 of 5; O-B4-1)."""
 
     def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys(),
                  stopped: Callable[[], bool] | None = None) -> None:
@@ -91,7 +91,7 @@ class InputLayer:
         self._model = model
         self._keys = keys
         self._stopped = stopped
-        self._plays = 0  # schedules handed to the link so far
+        self._plays = 0  # schedules whose `play()` has returned
         self._unconfirmed: dict[int, Key] = {}  # number of the schedule -> its keys. Any thread; single dict calls only
         self._link_lost = False
 
@@ -135,7 +135,9 @@ class InputLayer:
         return self._act_checked(actions.switch_window(self._model, n), None)
 
     def release_all(self) -> Result[SendReport, InputError]:
-        upto = self._plays  # read before the call: this release says nothing about a schedule sent after it
+        # Read before the call: this release says nothing about a later schedule, nor about one that is on its way now,
+        # because it may reach the board first. That one's own answer settles it
+        upto = self._plays
         answer = self._link.release_all()
         if is_successful(answer):
             self._confirm(upto)
@@ -186,12 +188,13 @@ class InputLayer:
         """The one place `link.play()` is called."""
         if self._stopped is not None and self._stopped():
             return Failure(InputError.ABORTED)
-        self._plays = n = self._plays + 1
+        n = self._plays + 1
         self._unconfirmed[n] = actions.keys_of(plan.steps)  # before the send: a release on another thread may end it
         played = self._link.play(plan.steps)
+        self._plays = n
         if not is_successful(played):
             error = played.failure()
-            if error in _NOTHING_PRESSED:
+            if error in _NOTHING_PRESSED or error is InputError.ABORTED:  # aborted: never written, or let go by a release
                 self._unconfirmed.pop(n, None)
             if error in _LINK_GONE:
                 self._link_lost = True

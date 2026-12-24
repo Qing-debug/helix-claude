@@ -140,7 +140,7 @@ One sweep over the sorted borders gives each piece to the strongest interval tha
 
 **From when the 30 s and the 120 s count** (`rune_visited`, `runes_solved`): from the later of `first_seen_ns` and the start of §2.2. The rune watch starts before the countdown, and focus and proof take about 10 s, up to a minute, so the 30 s of a rune that was on the map before the start could be over before she may go. In a run without a cast there is no start, and they count from `first_seen_ns`. `to_visit_s` and `to_solve_s` of `runes[]` stay counted from `first_seen_ns`.
 
-**`keys_released`: from the stop to all keys up.** It reads the `release` line (`ReleaseRecord` of B6b, change 10: `source`, `trigger_ns`, `done_ns`, `after_ms`), written once per run after a stop. `trigger_ns` is the moment the stop control was triggered, `done_ns` the moment the PC got the board's answer "all keys up" to the first `release_all` that worked. Both are `perf_counter_ns` of the same process, so they may be subtracted.
+**`keys_released`: from the stop to all keys up.** It reads the `release` line (`ReleaseRecord` of B6b, change 10: `source`, `trigger_ns`, `done_ns`, `after_ms`), written once per run after a stop. `trigger_ns` is the moment the stop control was triggered, `done_ns` the moment the PC got the board's answer "all keys up" to the first `release_all` that worked; after a lost link it is the last tap of the repair (B4 2.7a), so a run that `link_down` ended can be `bad` with some seconds instead of `unknown`. Both are `perf_counter_ns` of the same process, so they may be subtracted.
 - `ms` = `done_ns` less the earlier of `trigger_ns` and `t_ns` of the `safety` line that has `first: true` and `cause` = `source`. For a person's touch that line is the moment the watch heard it; so a wait between hearing it and the trigger is counted too. Without such a line (time limit, F12, an agent's stop) `ms` = `after_ms`.
 - **Too slow = `ms` above 200** (`RELEASE_LIMIT_MS`, §7, phase 1 gate). 200.0 itself is not.
 
@@ -148,6 +148,7 @@ One sweep over the sorted borders gives each piece to the strongest interval tha
 |---|---|---|
 | `ms` from 0 to 200 | `ok` | "stopped by human_input: all keys up after 63 ms" |
 | `ms` above 200 | `bad` | "TOO SLOW: stopped by human_input, all keys up only after 312 ms" |
+| `ms` above 200 and `stop.json` has `link_repair` | `bad` | "stopped by human_input, but the Bluetooth link had broken: all keys up only after 4210 ms, when Helix had connected again and lifted them" |
 | no `release` line although `stop.json` has a `trigger_ns` | `bad` | "the board never confirmed that the keys were up" |
 | the same with source or reason `link_down` | `unknown` | "the link was down, so the board could not answer" |
 | the same with reason `cancelled` | `unknown` | "stopped before the farming began" |
