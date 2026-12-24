@@ -816,7 +816,7 @@ class OverlayFinder:
         title picture is missing: no run starts without it."""
         self._masks, self._layout = tuple(masks), layout
         self._windows = known
-        self._known: dict[int, KnownWindow] = {}                  # the listed overlays that show one, by first_seen_ns
+        self._known: dict[tuple[int, Box], KnownWindow] = {}      # the listed overlays that show one, by age and box
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
@@ -864,7 +864,7 @@ class OverlayFinder:
             if self._is_panel(found, half):
                 kind = "rune_panel"
             elif entry := self._known_window(found, cut.bgr[cut.game_y:], (x1, y1, x2, y2)):
-                known[found.first_seen_ns] = entry
+                known[found.first_seen_ns, found.box] = entry
                 kind, name = entry.kind, entry.name
             overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), kind, name))
         self._known = known
@@ -873,7 +873,7 @@ class OverlayFinder:
     def _known_window(self, found: _Listed, game: np.ndarray, box: Box) -> KnownWindow | None:
         """Asked again in every picture that shows a window there. In the others the overlay is only still listed, for at
         most `MISSES` pictures: a notice that fades out keeps its name then."""
-        return self._known.get(found.first_seen_ns) if found.missed else self._windows.at(game, box)
+        return self._known.get((found.first_seen_ns, found.box)) if found.missed else self._windows.at(game, box)
 
     def _start_again(self) -> None:
         """The game is in front for the first time. What lay over it before (a terminal, a browser) is gone, and the game
