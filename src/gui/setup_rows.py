@@ -2,8 +2,9 @@
 points, what to run and its limits.
 
 `SetupRows` keeps the widgets and their variables; the run control (`RouteTab`) reads them only as one frozen `Choice`
-and asks `problem()` what is still missing. The buttons call `MapleGUI`, which loads the map, sets the class and opens
-the editor. It is the only file of the tab with a `ttk.Combobox` (spec route-tab 5.12).
+and asks `problem()` what is still missing. The map's buttons call `MapleGUI`, which loads the map, sets the class and
+opens the map editor; "Edit profile" opens the profile editor, which is kept here. It is the only file of the tab with a
+`ttk.Combobox` (spec route-tab 5.12).
 """
 import math
 import re
@@ -18,8 +19,10 @@ from returns.pipeline import is_successful
 
 from src.classes.table import CLASS_TABLE, class_data_of
 from src.farm.plan import farm_path_for, load_farm_file, plan_of_map
+from src.gui.profile_editor import ProfileEditor
 from src.gui.profiles import PROFILES_DIR, ProfileEntry, list_profiles
 from src.gui.run_texts import farmSentence
+from src.profile.profile import load_profile
 
 if TYPE_CHECKING:  # gui.py imports this module
     from src.classes.classes import CharacterClass
@@ -32,6 +35,7 @@ NO_CLASS_TEXT = "Choose a character first."
 NO_KEY_TEXT = "This character cannot walk a route yet."
 NO_MAP_TEXT = "Choose a map first."
 EDITOR_OPEN_TEXT = "Close the map editor before Start."
+PROFILE_EDITOR_OPEN_TEXT = "Close the profile editor before Start."
 NO_MAP_NAME = "(none)"  # the Map row before a map is loaded
 NO_PROFILE_CHOSEN_TEXT = "Choose a profile first."
 PROFILE_GONE_TEXT = "its file is gone, or it is for another character now. Choose another one."
@@ -127,6 +131,9 @@ class SetupRows:
                                            postcommand=self._read_profiles)
         self.profile_picker.pack(side=tk.LEFT, padx=4)
         self.profile_picker.bind("<<ComboboxSelected>>", self._on_profile_picked)
+        self.profile_editor: ProfileEditor | None = None  # the last one opened; its window may be closed
+        self.edit_profile_button = tk.Button(row, text="Edit profile", command=self.edit_profile)
+        self.edit_profile_button.pack(side=tk.LEFT, padx=(4, 0))
 
         row = self._row()
         self.map_var = tk.StringVar(master=parent)
@@ -258,6 +265,25 @@ class SetupRows:
             chosen = usable[0]
         self._choose_profile(chosen)
 
+    def edit_profile(self) -> None:
+        """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time. With
+        no profile that can be edited it says why."""
+        if self.profile_editor is not None and self.profile_editor.window.winfo_exists():
+            self.profile_editor.show()
+            return
+        class_key, entry = self._class_key(), self._profile
+        if class_key is None:
+            self._gui.tell(NO_CLASS_TEXT if self._character() is None else NO_KEY_TEXT, error=True)
+            return
+        if entry is None or entry.profile is None:
+            self._gui.tell(self._profile_missing(CLASS_TABLE[class_key].name) or NO_PROFILE_CHOSEN_TEXT, error=True)
+            return
+        read = load_profile(entry.path)
+        if not is_successful(read):
+            self._gui.tell(f"This profile cannot be used: {read.failure().removeprefix(f'{entry.path}: ')}", error=True)
+            return
+        self.profile_editor = ProfileEditor(self._gui.gui, entry.path, read.unwrap(), self.recheck_files)
+
     def _on_profile_picked(self, _event: tk.Event | None = None) -> None:
         self._choose_profile(self._profiles[self.profile_picker.current()])
         self.refresh()
@@ -331,13 +357,17 @@ class SetupRows:
         editor = self._gui.map_editor
         if editor is not None and editor.window.winfo_exists():
             return EDITOR_OPEN_TEXT
+        if self.profile_editor is not None and self.profile_editor.window.winfo_exists():
+            return PROFILE_EDITOR_OPEN_TEXT
         return self._farm_missing(CLASS_TABLE[choice.class_key].name) if choice.kind == "farm" else None
 
     def _farm_missing(self, class_name: str) -> str | None:
+        return self._profile_missing(class_name) or self._farm_problem
+
+    def _profile_missing(self, class_name: str) -> str | None:
+        """Why there is no profile to run with, as a sentence; None with one."""
         if self._profile is not None:
-            if self._profile.error is not None:
-                return f"This profile cannot be used: {self._profile.error}"
-            return self._farm_problem
+            return None if self._profile.error is None else f"This profile cannot be used: {self._profile.error}"
         if self._profiles:
             return NO_PROFILE_CHOSEN_TEXT
         return (f"There is no profile for {class_name} yet: the file that says which key each skill is on belongs in the "
@@ -346,8 +376,8 @@ class SetupRows:
     def lock(self, locked: bool) -> None:
         """Grey everything out for a run, or bring it back (H64)."""
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
-        for widget in (self.choose_map_button, self.edit_map_button, self.minutes_entry, self.laps_entry,
-                       self.countdown_spinbox, self.farm_button, self.walk_button):
+        for widget in (self.choose_map_button, self.edit_map_button, self.edit_profile_button, self.minutes_entry,
+                       self.laps_entry, self.countdown_spinbox, self.farm_button, self.walk_button):
             widget.configure(state=state)
         for picker in (self.character_picker, self.profile_picker):
             picker.configure(state="disabled" if locked else "readonly")
