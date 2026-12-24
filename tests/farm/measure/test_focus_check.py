@@ -26,6 +26,7 @@ from src.farm.measure import focus_check
 from src.farm.measure.focus_check import (
     CASES, COVER, GAME, PERSON_WINDOW, WINDOWS, Case, Desk, GamePicture, Parts, Pass, Seen, judge_pass, judge_try, main)
 from src.farm.start import write_proof
+from src.input import link_repair
 from src.input.harness import probe, soak
 from src.input.link import InputError, SendReport
 from src.input.protocol import Done, Key
@@ -80,7 +81,7 @@ def link_loss(tmp_path: Path, report: str | None, *, heard: tuple[RawEvent, ...]
     """The probe runs while the command listens: its folder and report appear at the first wait. The keys come after 0,
     when the command begins to listen."""
     path = tmp_path / "run" / "link_loss_hold" / "report.txt"
-    write_proof("link_loss", "link_loss", {}, tmp_path, made_with=None)
+    write_proof("link_loss", "link_loss", {}, tmp_path, made_with="x")
     now = [0]
 
     def sleep(seconds: float) -> None:
@@ -215,7 +216,7 @@ def test_what_makes_a_try_right(case: Case, refusal, keys, state, why):
 
 
 def test_wrong_use_changes_nothing(tmp_path):
-    write_proof("link_loss", "link_loss", {}, tmp_path, made_with=None)
+    write_proof("link_loss", "link_loss", {}, tmp_path, made_with="x")
     for argv in (["title"], ["pass"], ["pass", "--pictures", str(tmp_path / "none")], ["link-loss"], ["windows", "--second-monitor", "x"]):
         with pytest.raises(SystemExit) as end:
             main(argv, Parts(state_dir=tmp_path))
@@ -245,6 +246,7 @@ class Room(RawSource):
         self.idle_since = time.perf_counter() - 700
         # what a test changes
         self.agent = True  # brings the tool's window to the front
+        self.raised = WINDOWS[0]  # which one of `windows`
         self.keys_from: int | None = BOARD_NO  # None: nobody hears the board
         self.connecting_is_input = False
         self.up_after_s = 0.0
@@ -265,7 +267,7 @@ class Room(RawSource):
         self.tell(name, "front")
 
     # the board
-    def connect(self):
+    def connect(self, timeout_s: float = 30.0):
         self.calls.append("connect")
         if self.connecting_is_input:
             self.idle_since = time.perf_counter()
@@ -348,7 +350,7 @@ class Unseen(Desk):
         self._labels[name] = cast(Any, SimpleNamespace(configure=lambda text: self.room.reads(text)))
         self.room.order.insert(1, name)
         if self.room.agent and name in (WINDOWS[-1], PERSON_WINDOW):
-            self.room.bring(name if name == PERSON_WINDOW else WINDOWS[0])
+            self.room.bring(name if name == PERSON_WINDOW else self.room.raised)
 
     def _open_game(self, game, at) -> None:
         begin, tries = game.begin, iter(range(1, 99))
@@ -375,6 +377,9 @@ class Unseen(Desk):
 
     def _is_open(self, name) -> bool:
         return name not in self.room.minimised
+
+    def _handle(self, name) -> int:
+        return 1000 + list(self._labels).index(name)
 
 
 class Hidden(Desk):
@@ -447,6 +452,48 @@ def rehearse(monkeypatch, state: Path, room: Room, command: list[str], **numbers
 
 
 @pytest.mark.slow
+def test_the_agent_may_raise_any_window_of_ours(tmp_path, monkeypatch):
+    room = Room()
+    room.raised = WINDOWS[3]
+    assert rehearse(monkeypatch, tmp_path, room, ["windows"]) == 0
+
+
+@pytest.mark.slow
+def test_the_title_bar_of_the_stand_in_has_the_size_of_its_own_monitor():
+    """In a process of its own: the setting holds for the whole thread. The window is never shown."""
+    code = """
+import ctypes, sys
+from ctypes import wintypes as w
+import numpy as np
+from src.farm.measure import focus_check as fc
+class Hidden(fc.Desk):
+    def _window(self, name, at, size):
+        top = super()._window(name, at, size)
+        top.withdraw()
+        return top
+desk = Hidden()
+desk._open_game(fc.GamePicture(np.zeros((768, 1366, 3), np.uint8), (20, 40, 200, 140), (60, 60)), (3940, 663))
+top = desk._tops[fc.GAME]
+top.update()
+u = ctypes.WinDLL("user32")
+u.GetWindowRect.argtypes = u.GetClientRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+u.GetDpiForWindow.argtypes = [w.HWND]
+handle, outer, inner = int(top.frame(), 16), w.RECT(), w.RECT()
+u.GetWindowRect(handle, ctypes.byref(outer))
+u.GetClientRect(handle, ctypes.byref(inner))
+side = (outer.right - outer.left - inner.right) // 2
+above = outer.bottom - outer.top - inner.bottom - side
+dpi = u.GetDpiForWindow(handle)
+want = sum(u.GetSystemMetricsForDpi(n, dpi) for n in (4, 33, 92))
+canvas = top.winfo_children()[0]
+print(above, want, canvas.winfo_x(), canvas.winfo_y())
+sys.exit(not (above == want and canvas.winfo_x() == canvas.winfo_y() == 0))
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.slow
 def test_windows_passes_on_a_pc_where_all_is_well(tmp_path, monkeypatch):
     room = Room()
     assert rehearse(monkeypatch, tmp_path, room, ["windows"]) == 0
@@ -460,6 +507,11 @@ def quiet_is_broken(room: Room, monkeypatch) -> None:
     monkeypatch.setattr(focus_check, "_say", lambda text: (say(text), text.startswith("Now ") and room.touch(MOUSE_NO, "mouse")))
 
 
+def another_program_is_in_front(room: Room, monkeypatch) -> None:
+    """Tk took a window of ours for the one in front, but the keys go elsewhere."""
+    monkeypatch.setattr(room, "_change", lambda before, after: None)
+
+
 def board_breaks(room: Room, monkeypatch) -> None:
     def play(steps):
         room.calls.append("play")
@@ -469,7 +521,8 @@ def board_breaks(room: Room, monkeypatch) -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize(("fault", "code", "keys", "why"), [
-    ({"agent": False}, 3, False, "did not come to the front"),
+    ({"agent": False}, 3, False, f"'{WINDOWS[0]}' to the front, without a key and without the mouse. Its window handle is 1000:"),
+    (another_program_is_in_front, 3, True, "did not reach the test window"),
     ({"connecting_is_input": True}, 1, False, "reset Windows' idle time"),
     ({"keys_from": KEYBOARD_NO}, 1, True, "took the board for one"),
     ({"keys_from": None}, 1, True, "did not hear the board"),
@@ -490,6 +543,28 @@ def test_windows_leaves_no_proof_and_no_key_down_when(tmp_path, monkeypatch, cap
     assert why in capsys.readouterr().out
     assert ("play" in room.calls) is keys
     assert room.calls[-1] == "close" and "release" in room.calls[-3:]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("back", "taps"), [(True, 1), (False, 0)])
+def test_a_link_that_breaks_in_a_hold_leaves_no_key_down(tmp_path, monkeypatch, capsys, back, taps):
+    room = Room()
+    played: list[Any] = []
+    play, connect = room.play, room.connect
+
+    def breaks(steps):
+        played.append(steps)
+        return Failure(InputError.LINK_LOST) if len(played) == 1 else play(steps)
+
+    monkeypatch.setattr(room, "play", breaks)
+    monkeypatch.setattr(room, "connect", lambda timeout_s=30.0: connect() if back or not played else Failure("no board"))
+    monkeypatch.setattr(link_repair, "LIFT_PAUSE_S", 0.05)
+    monkeypatch.setattr(link_repair, "LIFT_LIMIT_S", 0.3)
+    write_proof("m1", "windows", {}, tmp_path, made_with=None)
+    assert rehearse(monkeypatch, tmp_path, room, ["windows"]) == 1
+    assert proof(tmp_path, "m1") == {}
+    assert len(played) == 1 + taps and all(step.mask in (Key(0), Key.RIGHT) for step in played[-1])
+    assert ("on this PC's own keyboard: RIGHT (the board did not come back" in capsys.readouterr().out) is not back
 
 
 def person(room: Room, **other) -> None:
@@ -534,6 +609,36 @@ def test_person_leaves_no_proof_when(tmp_path, monkeypatch, capsys, fault, code,
     assert proof(tmp_path, "m1") == {}
     assert why in capsys.readouterr().out
     assert room.calls.count("play") == plays
+
+
+@pytest.mark.slow
+def test_a_touch_after_the_arrow_came_up_by_itself_is_a_hold_to_repeat(tmp_path, monkeypatch):
+    room = Room()
+    waits = iter([0.6])  # the first move of the mouse comes 0.3 s after the hold of 0.4 s has ended, the second in time
+
+    def mouse() -> None:
+        time.sleep(next(waits, 0.0))
+        room.touch(MOUSE_NO, "mouse")
+
+    person(room, mouse=mouse)
+    assert rehearse(monkeypatch, tmp_path, room, ["windows", "--person"], RELEASE_MAX_S=2.0, LATE_S=1.0) == 0
+    assert room.calls.count("play") == 5
+
+
+@pytest.mark.slow
+def test_each_real_window_has_a_handle_of_its_own():
+    gc.collect()
+    desk = unseen(Hidden)
+    handles: list[int] = []
+
+    def test() -> None:
+        for name in WINDOWS[:2]:
+            desk.open(name, (0, 0))
+            handles.append(desk.handle(name))
+
+    desk.run(test)
+    gc.collect()
+    assert len(set(handles)) == 2 and 0 not in handles
 
 
 @pytest.mark.slow

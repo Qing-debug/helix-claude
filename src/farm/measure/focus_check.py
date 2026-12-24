@@ -7,7 +7,9 @@
 
 `windows`, `windows --person` and `pass` SEND KEYS through the board: with MapleStory closed only (they ask once, H60, H66), on an
 idle PC, as administrator, with a real Bluetooth link. They press Alt+Tab and hold the right arrow, and an arrow goes out
-only while one of the tool's own windows is known to be in front. `link-loss` sends nothing and asks nothing.
+only while one of the tool's own windows is known to be in front. One exception: when the link breaks while a key is
+down, the run's own repair taps that key once, wherever it goes, or it would stay down. `link-loss` sends nothing and asks
+nothing.
 
 Every subcommand first takes its old proof away, so a repeat that fails, is refused or is killed leaves none, and only a
 full pass writes the new one (`start.write_proof`), with the sum of the code from before the test. What was measured goes
@@ -55,9 +57,10 @@ from src.farm.needs_look import STATE_DIR, _now, _write
 from src.farm.safety import SafetyMonitor, StopCause, WatchRules, blind
 from src.farm.start import Part, ProofFile, forget_proof, proof_sum, write_proof
 from src.input.actions import MAX_TABS
-from src.input.input_layer import ActionRecord, InputLayer, Link
+from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import BleLink, InputError
-from src.input.protocol import Key
+from src.input.link_repair import ReconnectLink, lift_after_link_loss
+from src.input.protocol import Key, key_name
 from src.input.timing import TimingModel
 from src.route.ports import RealClock
 from src.route.position import DOT_TO_FOOT_PX
@@ -286,11 +289,17 @@ class Desk:
         self._game: GamePicture | None = None
 
     def _own_pixels(self) -> None:
-        """The places are pixels of the screen, whatever the scaling of a monitor. Before the first window."""
+        """The places are pixels of the screen, whatever the scaling of a monitor, and each title bar has the size of its own
+        monitor. Before the first window, on Tk's thread. For the thread, because python.exe already says for the process
+        that it is "per monitor" of the first kind, and with that Windows gives a window on the second monitor (100 %) the
+        title bar of the first one (150 %): 45 rows where the reader of the title bar wants 31."""
         import ctypes
 
-        with suppress(AttributeError, OSError):
-            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+        user32 = ctypes.WinDLL("user32")
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        if not user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4)):  # per monitor, the second kind
+            raise _End("Windows refused the true size of the title bars")
 
     # --- on Tk's thread
 
@@ -361,7 +370,8 @@ class Desk:
         top = self._window(GAME, at, (width, height))
         top.resizable(False, False)
         canvas = tk.Canvas(top, width=width, height=height, highlightthickness=0, borderwidth=0)
-        canvas.pack()
+        # At its left edge, as the game: Tk reckons with the first monitor's borders, so the window is a few px too large
+        canvas.pack(anchor="nw")
 
         def picture(bgr: np.ndarray) -> Image.Image:
             return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
@@ -407,6 +417,10 @@ class Desk:
 
     def _is_open(self, name: str) -> bool:
         return self._tops[name].state() == "normal"
+
+    def _handle(self, name: str) -> int:
+        self._tops[name].update_idletasks()  # only then has Windows made the frame
+        return int(self._tops[name].wm_frame(), 16)
 
     # --- on the test's thread
 
@@ -457,6 +471,11 @@ class Desk:
     def is_open(self, name: str) -> bool:
         return self.do(lambda: self._is_open(name))
 
+    def handle(self, name: str) -> int:
+        """Windows' own number of this window's frame. The agent raises the window by it from a second shell, so nobody
+        has to look for a window by its title: the stand-in for the game has the game's (H56)."""
+        return self.do(lambda: self._handle(name))
+
     def front(self) -> str | None:
         """Which of our windows has the keyboard; None = a window of another program."""
         return self._front
@@ -469,9 +488,7 @@ class Desk:
 # --- what every subcommand does ---------------------------------------------------------------------------------------
 
 
-class Board(Link, Protocol):
-    def connect(self) -> Result[Any, str]: ...
-
+class Board(ReconnectLink, Protocol):
     def close(self) -> None: ...
 
 
@@ -558,8 +575,9 @@ def _link_loss(report: Path, parts: Parts, facts: dict[str, object]) -> None:
     facts.update(report=str(report), board_events=human.board_events(), touches=[text for _, text in heard.touches])
     facts["slowest_up_ms"] = _slowest_up_ms(report)
     if heard.touches:
-        raise _End("the watch for a person heard input that is not the board's while the link was cut, so a broken link "
-                   f"would end a run as a person's touch: {heard.words()}")
+        raise _End("the watch for a person heard input that is not the board's while it listened, from before the probe to "
+                   "its report; if nobody touched this PC, a broken link would end a run as a person's touch: "
+                   f"{heard.words()}")
     if last_key_ns is None or last_key_ns < _last_cut_ns(report) + _ns(REPEATS_END_S):
         raise _End("the watch for a person did not hear the board again after the last cut, though the run's repair pressed "
                    "keys then: it had gone deaf, so its silence proves nothing")
@@ -645,9 +663,17 @@ class _Tools:
         return result.unwrap()
 
     def wait_for_front(self, name: str) -> None:
-        _say(f">>> Bring this program's window '{name}' to the front, without a key and without the mouse. Waiting up to "
-             f"{FRONT_WAIT_S:.0f} s; no key goes out before that.")
-        if not self.until(lambda: self.desk.front() == name, FRONT_WAIT_S):
+        _say(f">>> Bring this program's window '{name}' to the front, without a key and without the mouse. Its window "
+             f"handle is {self.desk.handle(name)}: raise it by this number, never look for a window by its title. Waiting "
+             f"up to {FRONT_WAIT_S:.0f} s; no key goes out before that.")
+
+        def there() -> bool:
+            front = self.desk.front()
+            if front not in (None, name):
+                self.desk.to_front(name)  # another window of ours is in front, so Windows lets us choose
+            return front == name
+
+        if not self.until(there, FRONT_WAIT_S):
             raise _End(f"the window '{name}' did not come to the front", EXIT_NOT_IN_FRONT)
 
 
@@ -679,7 +705,17 @@ def _board(parts: Parts, desk: Desk, facts: dict[str, object], *, idle: bool) ->
             _keeps_idle(parts, facts, "a release with no key down", release)
         yield _Tools(layer, human, heard, desk, parts)
     finally:
-        run_cleanup([("release", link.release_all), ("input watch", human.stop), ("link", link.close)])
+        run_cleanup([("release", link.release_all), ("keys left down", lambda: _lift(link, layer, desk)),
+                     ("input watch", human.stop), ("link", link.close)])
+
+
+def _lift(link: Board, layer: InputLayer, desk: Desk) -> None:
+    """The run's own repair, with its limits (B4 2.7a): Windows keeps a key down whose board has gone. It does nothing
+    unless the link was lost while a key may have been down."""
+    repair = lift_after_link_loss(link, layer, stopped=desk.stopping.is_set)
+    if repair is not None and repair.left:
+        _say("[review] keys may still be down for Windows. Press and release each of them once on this PC's own keyboard: "
+             f"{', '.join(key_name(key) for key in repair.left)} ({repair.why})")
 
 
 def _keeps_idle(parts: Parts, facts: dict[str, object], what: str, do: Callable[[], None]) -> None:
@@ -789,7 +825,10 @@ def _one_pass(tools: _Tools) -> Pass:
     desk.minimise(MINIMISED)  # only now: minimised in front, it would hand the front to another program
     if not tools.until(lambda: desk.front() == one.start, SLOW_S):
         raise _End(f"the window '{one.start}' did not come to the front", EXIT_NOT_IN_FRONT)
+    began = tools.parts.clock()
     tools.played("the held arrow", layer.walk(Key.RIGHT, REPEAT_MS))
+    if not tools.until(lambda: desk.first("down", began, "Right") is not None, SLOW_S):
+        raise _End("the held arrow did not reach the test window, so another program was in front", EXIT_NOT_IN_FRONT)
     for n in range(1, MAX_TABS + 1):
         name, ms = _switch(tools, n)
         one.came.append(name)
@@ -889,6 +928,8 @@ def _one_hold(tools: _Tools, words: str, devices: tuple[str, ...]) -> tuple[str,
     said = heard.touches[touches:]
     if stop.trigger_source is None or stop.trigger_ns is None:
         return None
+    if is_successful(held):
+        return None  # the arrow came up by itself, at the hold's end: a touch that late shows nothing
     if not devices:
         if any(detail == _SAYS.format("keyboard") for _, detail in said):
             raise _End("F12 was heard as a person's key, so F12 would end a run as a person's touch")
