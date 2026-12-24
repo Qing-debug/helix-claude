@@ -11,7 +11,7 @@ it only when the pictures without the window leave nothing in doubt, and, but fo
 moment (`_any_moment`), when the finder of the run without the window knows the place (`undecided`). The window is seen at
 a point when a cause ends the run at most 1.5 s after the first picture with a changed pixel, no key may go out later than
 that, the look after the end is not clear, no next run may start by itself, and `may_press` says no (to a window that
-fades in: from the third picture at full strength on).
+fades in and has neither the known title nor the anchor to show it: from the third picture at full strength on).
 
 See-through windows are reported and decide nothing (B1b W5). The Lie Detector's two windows come from two screenshots of
 another player's game: a hit shows that the finder knows the title on them, not that Hong's client shows the same.
@@ -234,7 +234,7 @@ def _any_moment(case: Case, box: Box, layout: HudLayout) -> bool:
 
 
 def _judge(before: HudWatch, last: HudState, frames: Sequence[ScreenFrame], window: Window,
-           state_dir: Path) -> tuple[float | None, tuple[str, ...]]:
+           state_dir: Path, *, by_finder: bool) -> tuple[float | None, tuple[str, ...]]:
     """Plays the frames with the window on a copy of the watch; `last` is the state of the picture before them."""
     t0, now = frames[0].t_ns, last.t_ns
     hud = _fork(before)
@@ -279,8 +279,9 @@ def _judge(before: HudWatch, last: HudState, frames: Sequence[ScreenFrame], wind
     full = next(n for n, state in enumerate(states) if window.strength(state.t_ns) >= 1)
     watch = cast(HudWatch, SimpleNamespace(
         wait_newer=lambda after_ns, _: next((state for state in states if state.t_ns > after_ns), None)))
-    # One that fades in is listed when its look has held for two pictures, else it could be a cloud (B1b, `FADE_RESTS`).
-    asked = full + 1 if window.fade_ns else full
+    # One that fades in and that only the finder shows is listed when its look has held for two pictures, else it could
+    # be a cloud (B1b, `FADE_RESTS`). The title and the anchor need no such rest: asked from the first pair on (ADJ298).
+    asked = full + 1 if window.fade_ns and by_finder else full
     yes = [b.t_ns for a, b in zip(states[asked:], states[asked + 1:])
            if may_press(watch, a.t_ns - 1, now_ns=lambda t_ns=b.t_ns: t_ns)]
     if yes:
@@ -358,12 +359,13 @@ def run_point(frames: Sequence[ScreenFrame], t0: int, cases: Sequence[Case], cla
         look = _moving_field(picture) if case.place == "Lie Detector test" else lambda _, same=picture: same
         window = Window(place, look, opened_ns, _FADE_NS.get(case.coming, 0),
                         SEE_THROUGH if case.look == "see-through" else 1.0, case.minimap)
-        if not _any_moment(case, box, layout):
+        by_finder = not _any_moment(case, box, layout)
+        if by_finder:
             full = next(n for n, frame in enumerate(stream) if window.strength(frame.t_ns) >= 1)
             if any(doubts[hole][place][:full + 2]):  # the picture before the window, and each one until it stands
                 outcomes.append(Outcome(case, False, None, (), recording, stream[0].t_ns))
                 continue
-        after_s, wrong = _judge(hud, last, stream, window, state_dir)
+        after_s, wrong = _judge(hud, last, stream, window, state_dir, by_finder=by_finder)
         outcomes.append(Outcome(case, True, after_s, wrong, recording, stream[0].t_ns))
     return outcomes
 
