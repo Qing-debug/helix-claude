@@ -129,7 +129,7 @@ def test_1_a_sim_folder_shows_every_kind_of_step(tmp_path, make_window):
         assert window.panel_label.cget("text") == "\n".join(view.panel)
         assert len(_text_lines(window)) == len(model.why)
         assert _tagged_line(window) == view.why_line + 1
-    assert _title(window).startswith("Route view · ended: max_laps")
+    assert _title(window).startswith("Route view · ended · ")
 
 
 # 2 ---------------------------------------------------------------------------------------------------------------
@@ -595,11 +595,11 @@ def test_7_pressing_play_again_stops_it(tmp_path, make_window):
 
 def test_8_live_hides_the_replay_bar(tmp_path, make_window):
     window = make_window(make_folder(tmp_path))
-    assert window.bar.winfo_manager() == "pack" and window._mode() == "ended: max_laps"
+    assert window.bar.winfo_manager() == "pack" and window._mode() == "ended"
     window.set_live(True)
     assert window.bar.winfo_manager() == "" and _title(window).split(" · ")[1] == "LIVE"
     window.set_live(False)
-    assert window.bar.winfo_manager() == "pack" and _title(window).split(" · ")[1] == "ended: max_laps"
+    assert window.bar.winfo_manager() == "pack" and _title(window).split(" · ")[1] == "ended"
     window.set_mode("LIVE: something")
     assert _title(window).split(" · ")[1] == "LIVE: something"
     window.set_live(True)  # the default comes back
@@ -796,7 +796,7 @@ def test_the_title_names_the_mode_folder_lap_leg_target_and_state(tmp_path, make
     folder = make_folder(tmp_path)
     window = make_window(folder)
     window.show(1)
-    assert _title(window) == f"Route view · ended: max_laps · {folder} · lap 0 · leg 5 -> #6 · planned"
+    assert _title(window) == f"Route view · ended · {folder} · lap 0 · leg 5 -> #6 · planned"
     window.show(25)
     assert _title(window).endswith("· lap 0 · leg 6 -> #7 · ended")
     legs = make_window(make_legs_folder(_sub(tmp_path, "legs")))

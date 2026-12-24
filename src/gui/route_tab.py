@@ -44,7 +44,8 @@ from src.gui.live_minimap import LiveMinimap
 from src.gui.messages import MessageList
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
 from src.gui.run_texts import (COUNT_PARTY_TEXT, DETAILS_STEP, FARM_CLICK_TEXT, LOOK_BEFORE_START_TEXT, LOOK_FIRST_TEXT,
-                               SESSION_FILE, STOP_FILE, detailText, endedText, farmText, readRecord, unexpectedEndText)
+                               SESSION_FILE, STOP_FILE, detailText, endedText, farmText, readRecord, savedEndText,
+                               unexpectedEndText)
 from src.gui.setup_rows import SetupRows, validate_settings
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
@@ -1225,7 +1226,8 @@ class RouteTab:
         """Open (spec 5.11): load the selected run with `load_run` (`load_folder`, with the HEAD `startPolling` read)
         and host it as a replay in place of the idle live minimap or a kept run view (spec 5.2, H69, H70): the shown
         view goes (`_dropView`), the minimap is hidden, the replay is built in `view_frame` and "Back to live minimap"
-        shows over it (`_showBack`, RDO110-D2 answer A). The status line keeps its text. A load that fails and
+        shows over it (`_showBack`, RDO110-D2 answer A). The replay's own status line, under it, says why that run ended
+        (H151); the tab's keeps its text. A load that fails and
         a press with no row selected are told (H72: no press is silent) and leave the view as it was. While the run's worker exists it does nothing, even if
         called directly (the list and Open are greyed out then): `load_folder` redirects stdout process-wide, as the
         run's map load on the worker does, and two overlapping redirects leave stdout on a dead buffer (DBG115). Start
@@ -1243,5 +1245,8 @@ class RouteTab:
             return
         self._dropView()
         self._hideMinimap()
-        self.view = self._make_view(self.view_frame, folder, loaded.unwrap(), live=False)
+        model = loaded.unwrap()
+        self.view = self._make_view(self.view_frame, folder, model, live=False)
+        if model.ended and model.origin != "legs":  # a legs-only run has no `end` line to tell from
+            self.view.set_status(savedEndText(model.end_code, model.end_reason, folder))
         self._showBack()

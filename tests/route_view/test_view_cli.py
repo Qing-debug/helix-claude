@@ -109,7 +109,7 @@ def test_12_a_run_folder_opens_a_window_on_its_last_step(tmp_path, capsys, monke
         assert root.state() == "withdrawn"  # only the recorder was called: nothing was shown
         assert root.title() == f"Route view · {folder}"  # set once by `main`; the window never writes it (RT-4)
         label = windows[-1].title_label.cget("text")
-        assert label.startswith("Route view · ended: max_laps") and label.endswith("· ended")  # the last step is `end`
+        assert label.startswith("Route view · ended · ") and label.endswith("· ended")  # the last step is `end`
     finally:
         destroy_all([root])
 

@@ -13,7 +13,7 @@ from src.farm.needs_look import NeedsLook
 from src.farm.safety import StopCause
 from src.farm.start import _words
 from src.gui import run_texts
-from src.gui.run_texts import detailText, endedText, farmSentence, happenedText, lookText
+from src.gui.run_texts import detailText, endedText, farmSentence, happenedText, lookText, savedEndText
 from src.input.link import VER, InputError, _wrong_version
 from src.route import session
 
@@ -128,6 +128,19 @@ def test_a_reason_nobody_knows_shows_its_detail_or_sends_to_the_details(stopped)
                                           (1, "link_down"), (6, "error"), (7, "error")])
 def test_a_code_without_its_reason_reads_the_same(code, reason):
     assert _ended(code, "none/") == _ended(code, f"{reason}/")
+
+
+@pytest.mark.parametrize("code, reason, stop, sentence", [
+    (0, "max_laps", {}, "Ended: All laps are done."),
+    (0, "stopped", {"trigger_source": "timer"}, "Ended: The time limit was reached."),
+    (13, "unreached", {"stop": 5}, "Ended: The character did not reach stop 5 in 3 tries of 20 s each."),
+    (22, "unknown_window", {"detail": "a window lay over the game"}, "Ended: A window lay over the game."),
+    (0, "stopped", {"trigger_source": "window_close"}, "Ended: The Helix window was closed."),
+    (None, None, {}, "Ended: The run ended for a reason this window does not know."),
+])
+def test_a_saved_run_says_why_it_ended_without_advice(tmp_path, code, reason, stop, sentence):
+    (tmp_path / run_texts.STOP_FILE).write_text(json.dumps({"reason": reason, **stop}), encoding="utf-8")
+    assert savedEndText(code, reason, tmp_path) == sentence
 
 
 def test_ran_decides_between_ended_and_could_not_start(stopped):

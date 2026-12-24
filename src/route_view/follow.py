@@ -34,7 +34,7 @@ from PIL import Image
 
 from src.route.step_log import STEPS_FILE, RunHeader, StepEvent, StepTail
 from src.route_view.model import FRAME_INDEX, FRAMES_DIR, RunModel, read_frame_index
-from src.route_view.window import RouteViewWindow
+from src.route_view.window import ENDED, RouteViewWindow
 
 POLL_MS = 100
 SILENT_S = 10.0  # spec 5.4
@@ -241,12 +241,12 @@ class LiveController:
         """`end` read (spec 5.4; route tab spec 5.2, H68, H69): stop following and leave the window as last drawn. It
         stays live, so no replay bar shows and its last live picture, panel and why lines stay; only the title's mode
         part becomes `ended`: the reason is a code word, and the app says above the view in plain words why the run ended
-        (H151, H196); the why lines keep it. No call on the root and no callback: the owner learns of the end from
+        (H151, H196). No call on the root and no callback: the owner learns of the end from
         `ended`. Runs at most once: if a call in it raises, `update`'s error path does not run it again (RV-9 review m3)."""
         if self.ended:
             return
         self.ended = True
-        self.window.set_mode("ended")
+        self.window.set_mode(ENDED)
 
     def _report(self, text: str) -> None:
         self.window.set_status(text)

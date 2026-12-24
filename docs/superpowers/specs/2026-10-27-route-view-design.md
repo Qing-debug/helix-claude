@@ -421,7 +421,7 @@ plan differs from what the previous one predicted.
 Live mode follows the folder: every 100 ms it reads new complete lines of `steps.jsonl` and `frames/index.jsonl` (a
 line without its newline is left for the next poll) and redraws only when something changed. Per poll it decodes only
 the newest frame, however many index lines arrived. When it reads the `end` event it switches to replay of the same
-folder (H50), drops the live window's no-activate style (section 5.7) and its title says "ended: <reason>". A viewer
+folder (H50), drops the live window's no-activate style (section 5.7) and its title says "ended" (the reason is a code word, H151; the app writes why, in words, under a replay it opens). A viewer
 that missed the walk's ready wait follows the folder with its window hidden and shows it only then, already in replay
 (section 5.9 step 3). With no `end` and no new line for 10 s its title says "no new
 steps for 10 s: the walk is still running or has crashed"; it keeps following. Replay mode loads the folder, then
