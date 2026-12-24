@@ -48,6 +48,7 @@ _NEXT = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
 SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
+JUMP_HOLE = 0.75         # instead of JUMP_ALL after a hole: another place mostly gives 0.90, a 767x597 window among clouds up to 0.61
 _PARTS = tuple(np.s_[rows, columns] for rows in (slice(0, 24), slice(24, 43))
                for columns in (slice(0, 28), slice(28, 57), slice(57, GRID_W)))
 BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how full its box is, how much lies outside it
@@ -67,6 +68,7 @@ SAME_WINDOW = 0.3        # a region and an overlay are one window when they shar
 HOLDS_NS = 400_000_000   # under a mask a tracked overlay goes on only with blocks that hold their look since so near its age
 WORLD_LEFT, WORLD_ALIKE = 0.35, 0.60        # a window has gone: what is left of its difference to the world, and how like it
 WORLD_KEEPS = 0.6        # after a hole: behind a window that shows less of it than this the world does not count as seen
+NO_PATTERN = 1.0         # grey levels squared: a place that varies by less has one colour, and no scene to compare
 SAME_CLOUD = 0.5         # what may still be a cloud was the window, fading in, when they share this much of the box round both
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
 MEMORY_KNOWN = 0.80      # below it a place is undecided
@@ -232,15 +234,18 @@ def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def _unlike(a: np.ndarray, b: np.ndarray, keeps: float = 0.0) -> np.ndarray:
     """The blocks that lie in some square of 3 x 3 blocks where picture `a` does not show the scene of `b`. Brighter, darker
-    or behind another cloud it is the same scene; `keeps` is the share of its contrast that `a` must still show."""
+    or behind another cloud it is the same scene; `keeps` is the share of its contrast that `a` must still show. A place of
+    one colour shows the same only when it still has one colour, as bright as before."""
     def mean(values: np.ndarray) -> np.ndarray:
         return cv2.blur(_mean(values), (3, 3))
 
     a, b = a.astype(np.float32), b.astype(np.float32)
     mean_a, mean_b = mean(a), mean(b)
-    spread = np.maximum(mean(a * a) - mean_a ** 2, 0) * np.maximum(mean(b * b) - mean_b ** 2, 0)
+    spread_a, spread_b = np.maximum(mean(a * a) - mean_a ** 2, 0), np.maximum(mean(b * b) - mean_b ** 2, 0)
     both = mean(a * b) - mean_a * mean_b
-    alike = (both >= WORLD_ALIKE * np.sqrt(spread)) & (both >= keeps * (mean(b * b) - mean_b ** 2))
+    alike = np.where(np.minimum(spread_a, spread_b) >= NO_PATTERN,
+                     (both >= WORLD_ALIKE * np.sqrt(spread_a * spread_b)) & (both >= keeps * spread_b),
+                     (np.maximum(spread_a, spread_b) < NO_PATTERN) & (np.abs(mean_a - mean_b) <= GREY_STEP))
     return cv2.dilate((~alike).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 
 
@@ -453,11 +458,16 @@ class _Search:
         still = _same(half, ring[-1].half)
         shift, moved, out = self._scroll(half, before, still)
         changed = ~still & ~moved & ~out
+        hole = t_ns - ring[-1].t_ns > HOLE_NS
+        if hole:
+            # Meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new. Asked before the
+            # jump: counted as new they make a jump of a big window, and it would be learned as the world.
+            changed &= _unlike(half, before.moved(shift), WORLD_KEEPS)
         new = changed & free
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
         came = still & self._came_new & free & (t_ns - self._since <= WAIT_NS)
         boxes = self._window_boxes(new, new | came)
-        jump = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
+        jump = (int(new.sum()) > (JUMP_HOLE if hole else JUMP_ALL) * self.free_count and boxes is None
                 and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
         if jump:
             shift, moved, out = (0, 0), np.zeros_like(still), np.zeros_like(still)
@@ -470,10 +480,7 @@ class _Search:
         if scroll:
             self._memory_grey, self.known = self._memory_moved(shift)
             self._memory = _half(self._memory_grey)
-        fresh = changed
-        if t_ns - ring[-1].t_ns > HOLE_NS:    # meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new
-            fresh = changed & _unlike(half, before.moved(shift), WORLD_KEEPS)
-        self._note_changes(half, t_ns, still, fresh, scroll)
+        self._note_changes(half, t_ns, still, changed, scroll)
         self._note_closed(half, ring, scroll)
         # What may still be a cloud keeps its memory in a jump, but does not freeze it.
         covered, kept = self._covered(self.listed), self._covered(self._tracked)
@@ -668,7 +675,9 @@ class _Search:
             return None
         free = self._covered([overlay]) & ~_unlike(half, behind)
         now, world = now - now.mean(), world - world.mean()
-        whole = float((now * world).sum()) >= WORLD_ALIKE * float((now * now).sum() * (world * world).sum()) ** 0.5
+        spread_now, spread_world = float((now * now).mean()), float((world * world).mean())
+        whole = (min(spread_now, spread_world) >= NO_PATTERN
+                 and float((now * world).mean()) >= WORLD_ALIKE * (spread_now * spread_world) ** 0.5)
         return free if whole or free[_in(overlay.box)].mean() >= 0.5 else None
 
     def _forget(self, blocks: np.ndarray, t_ns: int) -> None:

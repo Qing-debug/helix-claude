@@ -149,8 +149,7 @@ def test_title_under_a_mask_and_while_not_anchored(empty):
     x1, y1, _, _ = wp.CHAT
     game = wp.paste(empty, wp.made_lie_detector("warning"), (x1, y1))
     finder = OverlayFinder(wp.LAYOUT_MASKS)
-    for n in range(2):
-        look = finder.look(wp.game_cut(game, n, anchored=False), anchored=False)
+    look = [finder.look(wp.game_cut(game, n, anchored=False), anchored=False) for n in range(2)][-1]
     assert [o.box for o in titles(look.overlays)] == [title_box((x1, y1), wp.MADE_TITLE_IN_WINDOW)]
 
 
@@ -314,7 +313,7 @@ def test_window_opened_in_a_jump_is_found_when_the_camera_moves_slowly(size):
     cameras = wp.route(("stand", 3), ("jump", 1))
     x, y = cameras[-1]
     cameras += [(x + way, y) for way in (10, 18, 28, 38, 38, 38, 38)]
-    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(*size, 1), opens=3))
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(size[0], size[1], 1), opens=3))
     assert cause_after(seen, box_of(size), 3) <= 1.5
 
 
@@ -547,6 +546,25 @@ def test_clouds_that_drift_on_in_a_hole_are_no_window_and_a_window_that_opens_in
         at = n if n < 20 else n + 6
         seen.append([o.kind for o in finder.look(wp.game_cut(game, at * wp.PERIOD_NS), anchored=True).overlays])
     assert seen[22:] == ([[]] * 12 if window is None else [["unknown"]] * 12)
+
+
+@pytest.mark.parametrize("window, clouds, colour, strength", [
+    (wp.solid_window(767, 597, "dark"), 0.2, None, 1), (wp.solid_window(400, 300, "dark"), 0, 60, 1),
+    (wp.noise(400, 300, 1), 0, 127, 0.4)])
+def test_window_that_opens_in_a_hole_is_found(window, clouds, colour, strength):
+    """A big one while the clouds drift on beside it: no jump. And one over a place of one colour, which has no pattern,
+    solid or see-through and as bright as the place."""
+    grain = cv2.GaussianBlur(wp.noise(wp.GAME_W, wp.GAME_H, 3), (0, 0), 5)
+    empty = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
+    if colour is not None:
+        empty[60:700, 200:1300] = colour
+    games = [wp.fog(empty, n, px_per_picture=10, share=clouds) for n in (*range(8), *range(14, 22))]
+    games[8:] = [wp.paste(game, window, (300, 85), strength) for game in games[8:]]
+    finder = OverlayFinder()
+    seen = [finder.look(wp.game_cut(game, (n if n < 8 else n + 6) * wp.PERIOD_NS), anchored=True).overlays
+            for n, game in enumerate(games)]
+    box = (300, 85, 300 + window.shape[1], 85 + window.shape[0])
+    assert all(any(is_window(o, box) for o in overlays) for overlays in seen[10:])
 
 
 def test_busy_chat_under_something_new_is_no_window():
