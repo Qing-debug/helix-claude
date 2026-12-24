@@ -1,5 +1,6 @@
 """The profile editor (DES-B7 2.9, unit E1) and its button in the main window."""
 import tkinter as tk
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,7 +8,7 @@ import src.gui.profile_editor as profile_editor
 from src.gui.setup_rows import PROFILE_EDITOR_OPEN_TEXT
 from src.input.protocol import Key
 from src.profile.profile import SkillSetting, load_profile
-from test_farm_tab import farm  # noqa: F401
+from test_farm_tab import farm, write_profile  # noqa: F401
 from test_gui_startup import make_gui  # noqa: F401
 from test_route_tab import make_rig  # noqa: F401
 
@@ -24,6 +25,7 @@ def no_window_on_the_screen(monkeypatch):
         self.withdraw()
 
     monkeypatch.setattr(tk.Toplevel, "__init__", withdrawn)
+    monkeypatch.setattr(tk.Toplevel, "deiconify", lambda self: None)
 
 
 @pytest.fixture
@@ -130,3 +132,56 @@ def test_start_waits_for_the_editor_and_a_broken_profile_opens_none(farm, monkey
     rows.edit_profile_button.invoke()
     assert not rows.profile_editor.window.winfo_exists()
     assert tab.status_var.get().startswith("This profile cannot be used: this is not a UTF-8 JSON file")
+
+
+def test_a_file_that_was_changed_meanwhile_is_not_overwritten(farm):  # noqa: F811
+    rig, editor = opened(farm)
+    editor.keys["interact_key"].set("T")
+    assert editor.save() and editor.save()  # its own save is no change from outside
+    write_profile(rig.profiles, level=54)
+    file = rig.profile.read_bytes()
+    editor.keys["interact_key"].set("Y")
+    assert not editor.save() and editor.status_var.get() == profile_editor.CHANGED_OUTSIDE
+    assert rig.profile.read_bytes() == file
+
+
+def test_the_wheel_over_a_closed_box_picks_no_other_key(farm):  # noqa: F811
+    _, editor = opened(farm)
+    jump = next(box for group in editor.window.winfo_children() for box in group.winfo_children()
+                if box.winfo_class() == "TCombobox")
+    jump.event_generate("<MouseWheel>", delta=-120)
+    assert jump.get() == "ALT" and not editor.unsaved
+
+
+def test_another_profile_chosen_takes_the_place_of_the_first(farm, answers, monkeypatch):  # noqa: F811
+    rig, first = opened(farm)
+    rows, shown = rig.gui.rows, []
+    monkeypatch.setattr(first, "show", lambda: shown.append(True))
+    write_profile(rig.profiles, "other")
+    rows.recheck_files()
+    rows.profile_picker.current(1)
+    rows._on_profile_picked()
+    first.keys["interact_key"].set("T")
+    rows.edit_profile_button.invoke()  # Cancel
+    assert rows.profile_editor is first and shown == [True]
+    answers[0] = False
+    rows.edit_profile_button.invoke()
+    assert not first.window.winfo_exists() and rows.profile_editor.path.stem == "other"
+
+
+def test_closing_helix_asks_for_the_unsaved_changes_of_both_editors(farm, answers, monkeypatch):  # noqa: F811
+    rig, editor = opened(farm)
+    gui, closed = rig.gui, []
+    monkeypatch.setattr(rig.tab, "onAppClose", closed.append)
+    editor.keys["interact_key"].set("T")
+    gui._onClose()  # Cancel
+    assert editor.window.winfo_exists() and answers[1] == 1 and closed == []
+
+    answers[0] = False
+    map_window = tk.Toplevel(gui.gui)
+    says = [False, True]
+    gui.map_editor = SimpleNamespace(window=map_window, _okToClose=lambda: says.pop(0))
+    gui._onClose()  # the profile editor goes, Cancel in the map editor
+    assert not editor.window.winfo_exists() and map_window.winfo_exists() and closed == []
+    gui._onClose()
+    assert not map_window.winfo_exists() and gui.map_editor is None and closed == [gui.gui.destroy]

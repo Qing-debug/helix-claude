@@ -53,6 +53,7 @@ class MapleGUI:
         self.controller = controller
         self.sharedInfo = sharedInfo
         self.map_editor = None  # MapEditor instance when open, None otherwise
+        self._asking_for_map = False  # the map editor's "Save before closing?" box is open
         self._character_locator = None  # built on the first search for the character (_findCharacter)
         self.zoom_factor = 1.0
         self.min_zoom = 0.5
@@ -144,7 +145,14 @@ class MapleGUI:
         return messagebox.askyesno(CLOSE_ANYWAY_TITLE, CLOSE_ANYWAY_MESSAGE, default=messagebox.NO, parent=self.gui)
 
     def _onClose(self):
-        """WM_DELETE_WINDOW: the run control decides when the window may go (it waits for a live run's cleanup)."""
+        """WM_DELETE_WINDOW: an open editor closes first, with its own question when it has unsaved changes; Cancel keeps
+        Helix open. Then the run control decides when the window may go (it waits for a live run's cleanup; no editor is
+        open during a run)."""
+        editor = self.rows.profile_editor
+        if editor is not None and editor.window.winfo_exists() and not editor.close():
+            return
+        if not self._closeMapEditor():
+            return
         if self.route_tab is None:
             self.gui.destroy()
         else:
@@ -317,13 +325,25 @@ class MapleGUI:
             self.map_editor.window.focus_force()
             return
         self.map_editor = MapEditor(self.gui, self.controller, self.sharedInfo)
-        # Close routes through MapEditor._okToClose so the unsaved-changes modal can veto.
-        # We only destroy and clear our reference when it returns True; cancel keeps the window.
-        def _on_editor_close():
-            if self.map_editor._okToClose():
-                self.map_editor.window.destroy()
-                self.map_editor = None
-        self.map_editor.window.protocol("WM_DELETE_WINDOW", _on_editor_close)
+        self.map_editor.window.protocol("WM_DELETE_WINDOW", self._closeMapEditor)
+
+    def _closeMapEditor(self) -> bool:
+        """The map editor's X, and part of closing Helix. `MapEditor._okToClose` asks when something is unsaved; False =
+        the window stays: Cancel, or that question is still open (its box does not hold the main window)."""
+        if self.map_editor is None or not self.map_editor.window.winfo_exists():
+            return True
+        if self._asking_for_map:
+            return False
+        self._asking_for_map = True
+        try:
+            self.map_editor.window.deiconify()  # a minimised editor would hide its question
+            closes = self.map_editor._okToClose()
+        finally:
+            self._asking_for_map = False
+        if closes:
+            self.map_editor.window.destroy()
+            self.map_editor = None
+        return closes
 
     def _sayCaptureGaveUp(self, message):
         """Outside a run, write once in the messages that the capture gave up (CAPRST241 C3, H156): the picture

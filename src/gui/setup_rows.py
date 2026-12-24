@@ -266,12 +266,13 @@ class SetupRows:
         self._choose_profile(chosen)
 
     def edit_profile(self) -> None:
-        """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time. With
-        no profile that can be edited it says why."""
-        if self.profile_editor is not None and self.profile_editor.window.winfo_exists():
-            self.profile_editor.show()
+        """The button "Edit profile": the editor of the chosen profile, as its file is now; one window at a time, so that
+        of another profile closes first. With no profile that can be edited it says why."""
+        class_key, entry, editor = self._class_key(), self._profile, self.profile_editor
+        if editor is not None and editor.window.winfo_exists() and (
+                entry is None or entry.path == editor.path or not editor.close()):
+            editor.show()
             return
-        class_key, entry = self._class_key(), self._profile
         if class_key is None:
             self._gui.tell(NO_CLASS_TEXT if self._character() is None else NO_KEY_TEXT, error=True)
             return

@@ -19,13 +19,16 @@ from returns.result import Failure, Result, Success
 from src.classes.kit import KitSkill, Role, rows_for
 from src.classes.table import CLASS_TABLE
 from src.profile.active_kit import kit_for
-from src.profile.profile import KEY_NAMES, Profile, SkillSetting, key_from_name, key_name, save_profile
+from src.profile.profile import (KEY_NAMES, Profile, SkillSetting, key_from_name, key_name, load_profile,
+                                 save_profile)
 
 NO_KEY = "(none)"
 PET_DRINKS = "none (a pet drinks)"
 PICKABLE = tuple(name for name in KEY_NAMES if name not in ("LEFT", "RIGHT", "UP", "DOWN"))  # the walker's arrows
 TIMES_HINT = ("A skill is pressed again after its duration or its cooldown, whichever is longer. "
               "Empty a box to get the usual number back.")
+CHANGED_OUTSIDE = ("This profile's file was changed or removed after this window opened, so nothing was saved. Close "
+                   "this window without saving, then press Edit profile again.")
 # entry of the profile file -> the words beside its box
 MOVE_LABELS = {"jump": "Jump", "teleport": "Teleport", "up": "Up jump"}
 OTHER_LABELS = {"interact_key": "Interact", "pickup_key": "Pick up", "hp_key": "HP potion", "mp_key": "MP potion"}
@@ -51,6 +54,7 @@ class ProfileEditor:
 
     def __init__(self, parent: tk.Misc, path: Path, profile: Profile, on_saved: Callable[[], None]) -> None:
         self.path, self._profile, self._on_saved = path, profile, on_saved
+        self._asking = False
         data = CLASS_TABLE[profile.class_key]
         self._kit = data.kit
         self.window = tk.Toplevel(parent)
@@ -105,7 +109,9 @@ class ProfileEditor:
         var = tk.StringVar(master=self.window, value=value)
         values = PICKABLE if no_key is None else (no_key, *PICKABLE)
         width = 18 if no_key == PET_DRINKS else 8
-        return ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=width, height=20), var
+        picker = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=width, height=20)
+        picker.bind("<MouseWheel>", lambda _event: "break")  # Tk's own: a wheel turn over a closed box picks another key
+        return picker, var
 
     def _key_box(self, parent: tk.Misc, column: int, entry: str, label: str, value: str) -> None:
         tk.Label(parent, text=label).grid(row=0, column=2 * column, padx=(8, 2))
@@ -226,6 +232,10 @@ class ProfileEditor:
         if not is_successful(edited):
             self.status_var.set(edited.failure())
             return False
+        on_disk = load_profile(self.path)
+        if not is_successful(on_disk) or on_disk.unwrap() != self._profile:  # it would undo what was written there
+            self.status_var.set(CHANGED_OUTSIDE)
+            return False
         profile = edited.unwrap()
         written = save_profile(profile, self.path)
         if not is_successful(written):
@@ -241,12 +251,19 @@ class ProfileEditor:
         self._on_saved()
         return True
 
-    def close(self) -> None:
-        """The close button and the window's X: with unsaved changes it asks first; Cancel keeps the window."""
+    def close(self) -> bool:
+        """The close button and the window's X: with unsaved changes it asks first. False = the window stays: Cancel, a
+        save that could not be, or this question is still open (its box does not hold the main window)."""
+        if self._asking:
+            return False
         if self.unsaved:
+            self._asking = True
+            self.window.deiconify()  # Helix closing with this window minimised: the question must be seen
             answer = messagebox.askyesnocancel(
                 "Unsaved changes", f"You have unsaved changes to {self.path.stem}.\nSave before closing?",
                 parent=self.window)
+            self._asking = False
             if answer is None or (answer and not self.save()):
-                return
+                return False
         self.window.destroy()
+        return True
