@@ -6,17 +6,21 @@ from typing import Any
 
 import pytest
 from returns.pipeline import is_successful
+from returns.result import Failure, Success
 
 from src.classes.classes import Kanna
 from src.classes.table import CLASS_TABLE, ClassData
 from src.farm import engine, start
 from src.farm.choose import ActionKind, choose
+from src.farm.needs_look import read_needs_look
 from src.farm.plan import csv_sha256, default_plan, farm_path_for, save_farm_file
 from src.farm.sim import run as sim_run
 from src.farm.sim.judge import Facts, Verdict, judge_end, judge_order, judge_ordinary
+from src.farm.sim.link import FarmLink
 from src.farm.sim.run import SimFarm
 from src.farm.sim.script import SCRIPTS
 from src.farm.sim.world import FarmParams
+from src.input import input_layer
 from src.input.protocol import Key
 from src.profile.profile import new_profile, save_profile
 from src.route import session
@@ -125,6 +129,27 @@ def test_the_judge_sees_a_key_at_the_moment_of_the_stop(tmp_path: Path):
     assert facts.trigger_ns is not None and farm.script is not None
     late = dataclasses.replace(facts, sent=[*facts.sent, (facts.trigger_ns, (Key.F,))])
     assert "1 schedules began after the stop" in judge_end(late, farm.script.end).text
+
+
+@pytest.mark.parametrize("change", ["once more", "another key", "none sent"])
+def test_the_judge_allows_only_the_named_taps_after_a_lost_link(tmp_path: Path, change: str):
+    farm = _run(tmp_path, SCRIPTS["link_down"].minutes, "link_down")
+    facts: Facts = farm.facts()
+    assert farm.script is not None and judge_end(facts, farm.script.end).result == "PASS"
+    assert facts.stop["link_repair"]["tapped"]
+    end_ns, keys = facts.sent[-1]
+    sent = {"once more": [*facts.sent, (end_ns, keys)], "another key": [*facts.sent[:-1], (end_ns, (Key.F,))],
+            "none sent": facts.sent[:-1]}[change]
+    assert "schedules began after the stop" in judge_end(dataclasses.replace(facts, sent=sent), farm.script.end).text
+
+
+def test_keys_that_nobody_could_lift_stand_in_the_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The board is gone for good at night: the note is what Hong reads in the morning."""
+    monkeypatch.setattr(input_layer, "LIFT_LIMIT_S", 0.01)  # of real time: the simulated sleep takes none
+    monkeypatch.setattr(FarmLink, "connect", lambda self, timeout_s=30.0: Failure("gone") if self.plays else Success(None))
+    farm = _run(tmp_path, SCRIPTS["link_down"].minutes, "link_down")
+    assert farm.facts().stop["link_repair"]["tapped"] == []
+    assert "Press and release each of them once" in str(read_needs_look(farm.state_dir))
 
 
 def test_the_judge_sees_a_stop_that_comes_too_late(tmp_path: Path):

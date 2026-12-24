@@ -493,6 +493,8 @@ class FarmExtras:
         limit, so every step has its own, but for the farm log's: that one takes as long as reading farm.jsonl."""
         cfg = self._cfg
         now_ns = time.perf_counter_ns if self._parts is None else self._parts.clock.now_ns
+        if self._parts is not None and (left := self._parts.keys_left()):  # Hong reads it in the note, hours later
+            self._detail = f"{self._detail} {left}" if self._detail else left
         steps: list[tuple[str, Callable[[], object]]] = [
             ("safety.disarm", cfg.safety.disarm),  # again: a run that ended in `ready` never reached `after_walk`
             ("the last look", lambda: close_run(code, reason, trigger_source, detail=self._detail,
@@ -544,7 +546,8 @@ class FarmExtras:
             self._post(RunEvent("warning", "Helix cannot look for runes in this run, so it will not solve any."))
 
     def _write_release(self) -> None:
-        """Right after the session's own release, so when the keys are up. No line = the board never confirmed one."""
+        """Right after the session's own release and repair, so when the keys are up. No line = the board never confirmed
+        it."""
         if not self._reached_ready or self._parts is None:  # before `ready` no key can be down
             return
         (trigger_ns, source), report = self._parts.trigger(), self._parts.released()
