@@ -342,13 +342,17 @@ def _blobs(file: BinaryIO, at: int, lengths: list[int]) -> list[bytes]:
     return [file.read(length) for length in lengths]
 
 
+def _thinned(recording: Path) -> dict[str, Any] | None:
+    """What `keep` wrote about the recording; None while the kept file does not count or is not there."""
+    if not (recording / KEPT_FILE).is_file():
+        return None
+    return json.loads((recording / "session.json").read_text(encoding="utf-8")).get("thinned")
+
+
 def _picture_files(recording: Path) -> list[Path]:
     """The kept file counts from the moment `session.json` says so: until then it may be half written, and from then on
     some of the others may be deleted."""
-    kept = recording / KEPT_FILE
-    if kept.is_file() and "thinned" in json.loads((recording / "session.json").read_text(encoding="utf-8")):
-        return [kept]
-    return sorted(recording.glob("seg-*.hxp"))
+    return [recording / KEPT_FILE] if _thinned(recording) else sorted(recording.glob("seg-*.hxp"))
 
 
 def _records(folder: Path) -> Iterator[tuple[dict[str, Any], Callable[[], list[bytes]]]]:
@@ -436,7 +440,11 @@ def load_expects(folder: Path) -> list[ExpectCall]:
 
 def full_pace_hours(folder: Path) -> float:
     """The hours recorded at the full pace with the game visible: the time between neighbouring pictures that are at
-    most 0.5 s apart and both anchored. So a rune burst, a cover and the short mode do not count."""
+    most 0.5 s apart and both anchored. So a rune burst, a cover and the short mode do not count. Of a thinned recording:
+    the hours it had when it was whole."""
+    thinned = _thinned(_recording(folder))
+    if thinned is not None:
+        return float(thinned["full_pace_hours"])
     total, before = 0, None
     for header, _ in _records(folder):
         full = header["anchored"] and not header["short"]
@@ -448,6 +456,10 @@ def full_pace_hours(folder: Path) -> float:
 
 # --- making a finished recording small ---------------------------------------------------------------------------------
 
+KILLED = ("If its program was killed, keep never makes it small and the folder stays whole: write the pictures you want with "
+          "python -m src.screen.record export, then move the folder to another drive or delete it yourself")
+
+
 class _Refused(Exception):
     """Exit 2, with this text; nothing was changed."""
 
@@ -455,17 +467,18 @@ class _Refused(Exception):
 def _keep(folder: Path, windows: Path | None) -> int:
     """Keeps the pictures of the clips and one for each 10 s, and deletes the others; every other file stays as it is.
 
-    The clips are the last 60 s and either those of the list `windows` (`{"sha256", "hours", "windows": [{"from_ns",
-    "to_ns", "why"}]}`, written by `src.farm.measure.false_alarms`) or, without a list, what the farm run's own records
-    name (`_run_clips`).
+    The clips are the last 60 s, a farm run's rune visits, and either those of the list `windows` (`{"sha256", "hours",
+    "windows": [{"from_ns", "to_ns", "why"}]}`, written by `src.farm.measure.false_alarms`) or, without a list, what the
+    farm run's own records name (`_run_clips`).
 
     The order is the safety of it: copy, flush to the disk, read back and compare, say so in `session.json`, and only then
     delete. A crash before that sentence leaves the recording as it was, one after it leaves it thinned with some old
     files too many; the same command again finishes it."""
     recording = _under_data(folder)
+    run = recording.parent if (recording.parent / "farm.jsonl").is_file() else None
+    _ended_session(recording, run)               # refuses before the lock puts a file into a run that is still written
     with _alone(recording):
-        run = recording.parent if (recording.parent / "farm.jsonl").is_file() else None
-        session = _ended_session(recording, run)
+        session = _ended_session(recording, run)         # again: another keep may have thinned it since
         seen = [(header["t_ns"], sum(blob["bytes"] for blob in header["blobs"])) for header, _ in _records(recording)]
         if not seen:
             raise _Refused(f"{recording} holds no picture")
@@ -474,11 +487,14 @@ def _keep(folder: Path, windows: Path | None) -> int:
         before = session.get("thinned")
         if before is None:
             kept = _stays(stamps, thinned["clips"])
-            if _free_bytes(recording) < sum(size for t_ns, size in seen if t_ns in kept) + SPARE_BYTES:
-                raise _Refused(f"the drive of {recording} is too full to copy the pictures that stay")
+            needed = sum(size for t_ns, size in seen if t_ns in kept) + SPARE_BYTES
+            if _free_bytes(recording) < needed:
+                raise _Refused(f"the drive of {recording} is too full to copy the pictures that stay: it needs "
+                               f"{math.ceil(needed / 2**30 * 10) / 10} GB free")
             try:
                 _copy(recording, kept)
-                _write_session(recording, session | {"thinned": thinned | {"time": _now(), "pictures": len(kept)}})
+                _write_session(recording, session | {"thinned": thinned | {
+                    "time": _now(), "pictures": len(kept), "full_pace_hours": full_pace_hours(recording)}})
             except OSError:
                 with suppress(OSError):
                     (recording / KEPT_FILE).unlink()
@@ -486,10 +502,13 @@ def _keep(folder: Path, windows: Path | None) -> int:
             print(f"{recording}: {len(kept)} of {len(stamps)} pictures stay, "
                   f"{(recording / KEPT_FILE).stat().st_size / 2**20:.0f} of "
                   f"{sum(path.stat().st_size for path in recording.glob('seg-*.hxp')) / 2**20:.0f} MB")
+        elif _thinned(recording) is None or before.get("pictures") != len(stamps):       # never the last copy of a picture
+            raise _Refused(f"{recording / KEPT_FILE} does not hold the {before.get('pictures')} pictures it should (deleted "
+                           "or damaged?), so nothing more is deleted here; look at what is left with "
+                           "python -m src.screen.record export")
         elif any(before.get(name) != value for name, value in thinned.items()):
-            raise _Refused(f"{recording} was thinned already, with other clips")
-        elif before.get("pictures") != len(stamps):
-            raise _Refused(f"{recording / KEPT_FILE} does not hold the {before.get('pictures')} pictures it should")
+            raise _Refused(f"{recording} was thinned already, with other clips, and what it deleted then is gone; if old "
+                           "seg- files are still there, run keep as it was run then, with the same list or with none")
         else:
             print(f"{recording} was thinned already: {len(stamps)} pictures")
         held = []
@@ -545,11 +564,11 @@ def _ended_session(recording: Path, run: Path | None) -> dict[str, Any]:
     if not known:
         raise _Refused(f"{recording} is not a recording of the game's pictures")
     if "ended" not in session:
-        raise _Refused(f"{recording} is still being written, or its program was killed: session.json names no end")
+        raise _Refused(f"{recording} is still being written: session.json names no end. {KILLED}")
     if run is None:
         return session
     if not (run / "stop.json").is_file():       # a recording that broke off ends before its run
-        raise _Refused(f"the run {run} has not ended: it has no stop.json")
+        raise _Refused(f"the run {run} has not ended: it has no stop.json. {KILLED}")
     for parent in run.parents:                  # a worktree's run has its note in the main checkout, which lies around it
         note = parent / "data" / "farm" / "needs_look.json"
         if not note.exists():
@@ -580,6 +599,8 @@ def _thin_entry(recording: Path, run: Path | None, windows: Path | None, first_n
                 or any(to_ns < first_ns or from_ns > last_ns for from_ns, to_ns, _ in clips)):
             raise _Refused(f"{windows} is the list of another recording: its name says so, or a window outside this one's "
                            "time")
+        if run is not None:
+            clips += _visits(run)            # the list has a rune only from the moment its panel was seen
     elif run is not None:
         clips = _run_clips(run, recording, (last_ns - first_ns) / 3600e9)
     else:
@@ -590,7 +611,8 @@ def _thin_entry(recording: Path, run: Path | None, windows: Path | None, first_n
 
 def _run_clips(run: Path, recording: Path, hours: float) -> list[tuple[int, int, str]]:
     """From the run's own records: every cause that ended it (`safety`), every time without a key because of a window or
-    something else that hid the game (`hold`), the rune calls, and at most 40 numbers per hour that could not be read."""
+    something else that hid the game (`hold`), every rune visit whatever came of it (`runevisit`) and every rune panel, and
+    at most 40 numbers per hour that could not be read."""
     path = run / "farm.jsonl"
     try:
         head, *lines = [json.loads(line) for line in path.read_bytes().splitlines()]
@@ -598,6 +620,7 @@ def _run_clips(run: Path, recording: Path, hours: float) -> list[tuple[int, int,
             raise ValueError("its first line is not that of version 1")
         spans = [("alarm", line["t_ns"], line["t_ns"]) for line in lines if line["kind"] == "safety"]
         spans += [("overlay", line["t_ns"], line["end_ns"]) for line in lines if line["kind"] == "hold"]
+        spans += [("rune", line["t_ns"], line["end_ns"]) for line in lines if line["kind"] == "runevisit"]
         unread = _unread([line for line in lines if line["kind"] == "hud"])
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise _Refused(f"{path} cannot be read, so nobody knows which windows the run met (a list can say it: "
@@ -606,7 +629,24 @@ def _run_clips(run: Path, recording: Path, hours: float) -> list[tuple[int, int,
     step = max(1.0, len(unread) / most)
     spans += [("unread", t_ns, t_ns) for t_ns in (unread[int(i * step)] for i in range(min(most, len(unread))))]
     spans += [("rune", call.t_ns, call.until_ns) for call in load_expects(recording)]
-    return [(a - CLIP_S[why][0] * 10**9, b + CLIP_S[why][1] * 10**9, why) for why, a, b in spans]
+    return [_clip(*span) for span in spans]
+
+
+def _visits(run: Path) -> list[tuple[int, int, str]]:
+    """The rune visits of a farm run whose windows come from a list. A line that cannot be read names none: the list is
+    the way out for a run whose `farm.jsonl` is damaged."""
+    clips = []
+    for line in (run / "farm.jsonl").read_bytes().splitlines():
+        with suppress(ValueError, KeyError, TypeError):
+            entry = json.loads(line)
+            if entry["kind"] == "runevisit":
+                clips.append(_clip("rune", entry["t_ns"], entry["end_ns"]))
+    return clips
+
+
+def _clip(why: str, from_ns: int, to_ns: int) -> tuple[int, int, str]:
+    before_s, after_s = CLIP_S[why]
+    return from_ns - before_s * 10**9, to_ns + after_s * 10**9, why
 
 
 def _unread(huds: list[dict[str, Any]]) -> list[int]:
@@ -706,9 +746,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="a new folder that git ignores (in data/ or scripts/): the pictures show the names of the "
                              "character and of other players")
     keep = commands.add_parser("keep", help="make a finished recording small: most of its pictures are deleted",
-                               description="Keeps the pictures of the last 60 s, of every window and alarm and one for each "
-                               "10 s, and deletes the others. Exit 0 done, 1 not finished (nothing is lost, run it again), "
-                               "2 refused, nothing changed.")
+                               description="Keeps the pictures of the last 60 s, one for each 10 s and the clips, and "
+                               "deletes the others for good. The clips are every rune visit of a farm run and the windows of "
+                               "the list. Without a list they are what the farm run's own records name: what ended it, every "
+                               "time it pressed nothing because of a window, every rune visit, numbers it could not read. An "
+                               "unknown window of less than 1 s that came and went while the run was not looking is in no "
+                               "record, so its pictures go; and a run thinned without a list never counts for the false-alarm "
+                               "budget. So judge it first (src.farm.measure.false_alarms writes the list). Exit 0 done, 1 not "
+                               "finished (nothing is lost, run it again), 2 refused, nothing changed.")
     keep.add_argument("folder", type=Path, help="a run folder of a farm run, or a recording in data/")
     keep.add_argument("--windows", type=Path, help="the list of its windows that false_alarms wrote (keep-<folder>.json); "
                       "without it the farm run's own records name them")

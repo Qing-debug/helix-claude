@@ -18,9 +18,9 @@ import pytest
 import src.screen.record as record
 from src.farm.farm_log import FarmLog
 from src.farm.needs_look import complete_needs_look, mark_running
-from src.farm.records import HoldRecord, HudRecord, SafetyRecord
+from src.farm.records import HoldRecord, HudRecord, RuneVisitRecord, SafetyRecord
 from src.route.session import StopReport
-from src.screen.record import ExpectCall, PictureWriter, load_expects, load_pictures, main
+from src.screen.record import ExpectCall, PictureWriter, full_pace_hours, load_expects, load_pictures, main
 from src.screen.windows import GameCut
 
 S = 1_000_000_000
@@ -32,11 +32,11 @@ def ns(second: float) -> int:
     return round(second * S)
 
 
-def make_pictures(folder: Path, first=1000, last=1300) -> Path:
+def make_pictures(folder: Path, first=1000, last=1300, every_s=1.0) -> Path:
     writer = PictureWriter(folder, print)
     writer.open()
-    for second in range(first, last + 1):
-        writer.add(GameCut(bgr=np.full((48, 64, 3), second % 251, np.uint8), t_ns=ns(second), origin=(0, 0), game_y=0,
+    for second in np.arange(first, last + 1, every_s):
+        writer.add(GameCut(bgr=np.full((48, 64, 3), int(second) % 251, np.uint8), t_ns=ns(second), origin=(0, 0), game_y=0,
                            minimap_box=None, anchored=True))
     writer.add_expect(ExpectCall(ns(1150), "rune_panel", (1, 2, 3, 4), ns(1162)))
     writer.close()
@@ -146,6 +146,44 @@ def test_a_recording_keeps_the_windows_of_the_list(checkout, tmp_path):
     assert keep_with(1033, 1036) == 0
     assert keep_with(1033, 1037) == 2 and keep_with(1033, 1036, sha256="def") == 2        # thinned with another list
     assert files(folder) == small
+
+
+def test_a_thinned_recording_still_says_the_hours_it_had_whole(checkout, tmp_path):
+    folder, listed = make_pictures(checkout / "data" / "a", last=1100, every_s=0.5), tmp_path / "keep-a.json"
+    listed.write_text('{"sha256": "abc", "hours": 0, "windows": []}', encoding="utf-8")
+    hours = full_pace_hours(folder)
+    assert main(["keep", str(folder), "--windows", str(listed)]) == 0
+    assert len(seconds(folder)) < 101 and full_pace_hours(folder) == hours > 0
+
+
+def test_the_last_copy_of_a_picture_is_never_deleted(checkout, tmp_path):
+    folder, listed = make_pictures(checkout / "data" / "a", last=1030), tmp_path / "keep-a.json"
+    old = {path: path.read_bytes() for path in folder.glob("seg-*.hxp")}
+    listed.write_text('{"sha256": "abc", "hours": 0, "windows": []}', encoding="utf-8")
+    command = ["keep", str(folder), "--windows", str(listed)]
+    assert main(command) == 0
+    for path, data in old.items():                          # as a kill before the deletes leaves them; all of them stay
+        path.write_bytes(data)
+    (folder / record.KEPT_FILE).unlink()                    # and somebody took the copy away
+    assert main(command) == 2 and raw(folder, "seg-*.hxp")
+
+
+@pytest.mark.parametrize("with_list", [False, True])
+def test_a_rune_visit_stays_whole_whatever_came_of_it(run, tmp_path, with_list):
+    """No panel was seen in these two, so `expects.jsonl` names neither."""
+    log = FarmLog()
+    log.open(tmp_path / "visits")
+    for start, end, outcome in ((1041.5, 1062, "unreached"), (1121, 1128, "no_panel")):
+        log.write(RuneVisitRecord(ns(start), 0, 0, None, 1, ns(start), ns(end), 1, 0, outcome))
+    log.close(None)
+    lines = (tmp_path / "visits" / "farm.jsonl").read_bytes().splitlines()[1:]
+    listed, damage = tmp_path / "keep-r1.json", b'{"kind": "runevisit", "t_' if with_list else b""
+    listed.write_text('{"sha256": "abc", "hours": 0, "windows": []}', encoding="utf-8")
+    with open(run / "farm.jsonl", "ab") as file:
+        file.write(b"\n".join([*lines, damage]))                  # a list is the way out for a damaged log
+    assert main(["keep", str(run), *(["--windows", str(listed)] if with_list else [])]) == 0
+    visits = {*range(1037, 1063), *range(1116, 1129)}
+    assert seconds(run) == EVERY_10_S | END | visits | (set() if with_list else RUN_CLIPS)
 
 
 class Killed(BaseException):
