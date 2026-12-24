@@ -27,7 +27,8 @@ from src.controller.outline import Completion
 from src.controller.rope_file import (KEEP_OUT_X_PX, KEEP_OUT_Y_PX, RopeFile, RopeMark, free_x, near_rope_end, read_ropes,
                                       rope_file_for, write_ropes)
 from src.controller.rope_finder import SAME_ROPE_PX, find_ropes, median_frame
-from src.gui.outline_panel import IdPair, Outline, OutlineCheck, filledOutline, savedText, storeAnswers
+from src.gui.outline_panel import (IdPair, Outline, OutlineCheck, filledOutline, isKept, keptPlaces, movedPx, savedText,
+                                   storeAnswers)
 from src.classes.table import class_data_of
 from src.route.params import params_of
 from src.route.route_graph import RouteGraph
@@ -122,6 +123,14 @@ ROPE_FIND_STOPPED_TEXTS = {  # and a find that was dropped while it collected
     CAPTURE_DOWN_TEXT: ("The rope find stopped: the screen capture stopped while it was collecting frames. Press Find ropes to "
                         "look for ropes again."),
     CAPTURE_GAVE_UP_TEXT: f"The rope find stopped. {CAPTURE_GAVE_UP_TEXT}"}
+# The height check of the outline (OUTLINE spec 5): why it can't run. The first is the spec's; the other two are for a map
+# that the game may well be showing.
+HEIGHTS_WAIT_TEXT = "Heights are checked when the game shows this map."
+HEIGHTS_BLOCKED_TEXTS = {
+    ROPE_SKIP_DAMAGED_TEXT: "Heights are not checked: this map's rope file could not be read.",
+    ROPE_SKIP_NO_SIZE_TEXT: ("Heights are not checked: the map file does not say which minimap size it was made on. Save the "
+                             "map while the game shows it, then load it again."),
+}
 ROPE_NOTICE_BG = '#fff2b3'     # pale yellow, so it reads as a notice and not as a second status line
 ROPE_NOTICE_FG = '#5c2a00'
 
@@ -194,6 +203,12 @@ class MapEditorState:
     # "gap", and the pairs still open in spite of their end marks. One whose point is gone stays here until the next save.
     gaps: Set[IdPair] = field(default_factory=set)
     still_open: Set[IdPair] = field(default_factory=set)
+    # The points whose height he chose himself (`# outline_kept=`): local_id -> the x it was kept at. A point that was
+    # deleted or stands at another x is not kept any more; read it through `keptPlaces`.
+    kept: Dict[int, int] = field(default_factory=dict)
+    # The points Helix moved onto the floor the minimap shows: local_id -> the y he had given the point. No entry: the point
+    # stands where he put it. A move of his own drops the entry (`OutlineCheck.arrowed`).
+    placed: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -209,7 +224,7 @@ class MapEditor:
         """
         parent_tk:   the main GUI's tk.Tk instance (used as Toplevel parent).
         controller:  shared Controller; the editor uses controller.agent (buildPathGraphFor, characterClass, the edge
-                     tolerance levels). It never looks for the character itself.
+                     tolerance levels).
         sharedInfo:  shared minimap-frame buffer + lock.
         auto_find_ropes: the editor runs the rope find by itself, once when its canvas is built and once after every
                      successful load (AUTOFIND162). Tests turn it off so a window starts no scan of its own.
@@ -227,7 +242,8 @@ class MapEditor:
         self._saved_nodes: Dict[int, EditorNode] = {}
         self._saved_rotation: List[int] = []
         self._saved_ropes: List[RopeMark] = []
-        self._saved_answers: Tuple[Set[IdPair], Set[IdPair]] = (set(), set())  # `state.gaps`, `state.still_open`
+        # `state.gaps`, `state.still_open`, `state.kept`
+        self._saved_answers: Tuple[Set[IdPair], Set[IdPair], Dict[int, int]] = (set(), set(), {})
         # The ropes the editor has seen: those of the loaded or saved file, and those its finds added since. One of them
         # that is no longer on the map was deleted or moved away, and the next save remembers its place (`_effectiveDeleted`).
         # A rope that was only ever marked by hand since the last save is not in it, so removing that remembers nothing.
@@ -240,6 +256,7 @@ class MapEditor:
         self._rope_scan_ticks = 0
         self._rope_scan_generation = 0
         self._rope_scan_auto = False  # the collection in flight (or last run) was started by the editor, not the button
+        self._rope_scan_for_heights = False  # it looks at the heights of the platforms only, and not for ropes (O4b)
         self._rope_notice_is_find_result = False  # the notice on screen reports a find that ended (`_dropStaleRopeNotice`)
 
         self.window = tk.Toplevel(parent_tk)
@@ -271,6 +288,10 @@ class MapEditor:
 
         self._buildLayout()
         self._bindZoomShortcuts()
+        # Any click or key counts as "he is at work" for the height check. Of the window's own bindings Tk runs only the most
+        # exact one, so the arrow keys and Delete say it themselves.
+        self.window.bind("<Button>", self._outline.onInput)
+        self.window.bind("<Key>", self._outline.onInput)
         self._waitForMinimapAndBuildCanvas()
         self._updateCanvas()
 
@@ -502,7 +523,7 @@ class MapEditor:
         outline_section = tk.Frame(self._panel_frame, bg='lightblue')
         outline_section.grid(row=6, column=0, columnspan=3, sticky='ew', padx=PANEL_PADX, pady=(12, 0))
         self._outline = OutlineCheck(self, outline_section, RENDER_SCALE, SECTION_HEADER_FG,
-                                     WINDOW_INITIAL_WIDTH - 4 * PANEL_PADX)
+                                     WINDOW_INITIAL_WIDTH - 5 * PANEL_PADX)  # both paddings, the scroll bar, room to spare
 
         # File section is its own child frame so the buttons can pack(fill=tk.X) inside
         # without mixing geometry managers with the panel grid above.
@@ -797,6 +818,7 @@ class MapEditor:
         further out. A move into a rope's keep-out is allowed: `_renderNodes` draws the red ring and `_validateForSave` blocks
         Save until the node is moved out (Hong, QB241).
         The window's binding does not `break`, and nothing else binds the arrow keys in the editor."""
+        self._outline.onInput()
         if isinstance(getattr(event, "widget", None), TEXT_BOX_WIDGETS):
             return
         sid = self.state.selected_id
@@ -819,6 +841,7 @@ class MapEditor:
                 return  # an off-map node moved further out; an axis that does not move is not checked
             moved.append(new)
         node.pos = (moved[0], moved[1])
+        self._outline.arrowed(sid, up_or_down=dy != 0)
         self._recomputeDirty()
         self._refreshInspector()  # the "pos:" label
         self._refreshRotation()   # a blue node's row shows its position
@@ -831,6 +854,7 @@ class MapEditor:
         """The <Delete> key (Hong, QB235): with a rope selected it deletes that rope, as the panel's "Delete rope" does;
         otherwise `_deleteSelected` does what it always did. The binding is on the window, so a Delete typed in a number
         box (an Entry or Spinbox, which edits its own text first) reaches it too: it does nothing then (R-I2)."""
+        self._outline.onInput()
         if isinstance(getattr(event, "widget", None), TEXT_BOX_WIDGETS):
             return
         if self.state.selected_rope is not None:
@@ -968,7 +992,8 @@ class MapEditor:
     def _findRopes(self, auto=False):
         """The Find ropes button: collect ROPE_SCAN_FRAMES minimap frames, one every ROPE_SCAN_EVERY_MS through the
         window's `after`, then find the ropes in their per-pixel median (`_onRopeScanTick`). Pressed while collecting,
-        it does nothing; before the minimap canvas exists it only says so. `auto` marks the editor's own find
+        it does nothing, but a collection for the heights gives way to it (its end checks the heights too); before the
+        minimap canvas exists it only says so. `auto` marks the editor's own find
         (`_autoFindRopes`): it differs only at the end, in `_finishRopeScan`, and in where it says the minimap is lost: while
         the capture has lost the minimap, restarts or gave up (`read_minimap` gives a message) no collection starts, the
         button says so in the status line and the editor's own find in the rope notice (LOST171, Hong's sweep165-1 = B;
@@ -976,7 +1001,7 @@ class MapEditor:
         if self.minimap_canvas is None:
             self._setStatus(MINIMAP_NOT_FOUND_TEXT)
             return
-        if self._rope_scan_frames is not None:
+        if self._rope_scan_frames is not None and not self._rope_scan_for_heights:
             return
         message = read_minimap(self.sharedInfo)[1]
         if message is not None:  # the frame is the last one before the capture lost the minimap or broke (LOST171)
@@ -985,13 +1010,38 @@ class MapEditor:
             else:
                 self._setStatus(REFUSAL_TEXTS[message])
             return
-        self._rope_scan_generation += 1
-        self._rope_scan_frames = []
-        self._rope_scan_ticks = 0
         self._rope_scan_auto = auto
         self._setStatus(FIND_ROPES_TEXT)
         self._setRopeNotice(f"{ROPE_FINDING_NOTICE}\n{ROPE_HINT_TEXT}")
+        self._startCollection(for_heights=False)
+
+    def _startCollection(self, for_heights: bool) -> None:
+        self._rope_scan_generation += 1
+        self._rope_scan_frames = []
+        self._rope_scan_ticks = 0
+        self._rope_scan_for_heights = for_heights
         self.window.after(ROPE_SCAN_EVERY_MS, self._onRopeScanTick, self._rope_scan_generation)
+
+    def _heightsBlocked(self, picture: Optional[np.ndarray] = None) -> str:
+        """Why the heights of the platforms can't be checked now, as the outline panel says it; "" when they can (OUTLINE
+        spec 5, "Heights need"): the rule of the editor's own rope find, and a live minimap of the map's size, or the `picture` just taken of it."""
+        reason = self._ropeFindSkipReason()
+        if reason in HEIGHTS_BLOCKED_TEXTS:
+            return HEIGHTS_BLOCKED_TEXTS[reason]
+        frame, message = read_minimap(self.sharedInfo) if picture is None else (picture, None)
+        if reason or message is not None or frame is None or self.minimap_canvas_width is None \
+                or self.minimap_canvas_height is None or frame.shape[:2] != (
+                    self.minimap_canvas_height // RENDER_SCALE, self.minimap_canvas_width // RENDER_SCALE):
+            return HEIGHTS_WAIT_TEXT
+        return ""
+
+    def _collectForHeights(self) -> bool:
+        """Take a new picture for the height check, without a word in the status line; `OutlineCheck.checkHeights` gets it.
+        False: a collection runs already (one for the ropes ends with a height check too)."""
+        if self._rope_scan_frames is not None:
+            return False
+        self._startCollection(for_heights=True)
+        return True
 
     def _autoFindRopes(self):
         """The find the editor starts by itself (AUTOFIND162): when its canvas is built and after every successful
@@ -1059,7 +1109,8 @@ class MapEditor:
         capture's state (`message_under_lock`) is read in the same lock take as the frame: a collection that finds the
         minimap lost or the capture stopped is dropped, with no ropes added and the frame not taken (the frames already
         collected are the last ones before that, and the median of them with the ones after it could mix two minimaps;
-        LOST181 m2). The status line says `REFUSAL_TEXTS` and the notice `ROPE_FIND_STOPPED_TEXTS`."""
+        LOST181 m2). The status line says `REFUSAL_TEXTS` and the notice `ROPE_FIND_STOPPED_TEXTS`; a collection for the
+        heights ends without either (the outline panel says that it waits)."""
         frames = self._rope_scan_frames
         if generation != self._rope_scan_generation or frames is None or not self.window.winfo_exists():
             return
@@ -1069,8 +1120,10 @@ class MapEditor:
             copied = None if frame is None else frame.copy()
         if message is not None:
             self._rope_scan_frames = None
-            self._setStatus(REFUSAL_TEXTS[message])
-            self._setRopeNotice(ROPE_FIND_STOPPED_TEXTS[message])
+            if not self._rope_scan_for_heights:
+                self._setStatus(REFUSAL_TEXTS[message])
+                self._setRopeNotice(ROPE_FIND_STOPPED_TEXTS[message])
+            self._outline.pictureDropped()
             return
         if copied is not None:
             frames.append(copied)
@@ -1079,7 +1132,14 @@ class MapEditor:
             self.window.after(ROPE_SCAN_EVERY_MS, self._onRopeScanTick, generation)
             return
         self._rope_scan_frames = None
-        self._finishRopeScan(frames, self._rope_scan_auto)
+        if not self._rope_scan_for_heights:
+            self._finishRopeScan(frames, self._rope_scan_auto)
+            return
+        median = median_frame(frames)
+        if is_successful(median):
+            self._outline.checkHeights(median.unwrap())
+        else:
+            self._outline.pictureDropped()
 
     def _finishRopeScan(self, frames, auto=False):
         """The end of a collection: add the ropes in the median of its frames that no earlier mark is within SAME_ROPE_PX
@@ -1087,11 +1147,12 @@ class MapEditor:
         the editor dirty and are written only by a save. The one exception is the editor's own find (`auto`) on an
         untitled map with no nodes: it has nothing of his to lose and no file to save the ropes to, so the ropes it adds
         join the saved baseline and the map stays clean, until he changes something (AUTOFIND162; Hong: "Only when I
-        press Save")."""
+        press Save"). Then the heights of all platforms are checked on the same picture (OUTLINE spec 3)."""
         median = median_frame(frames)
         if not is_successful(median):
             self._setStatus(median.failure())
             self._setRopeNotice(f"Rope find failed: {median.failure()}\n{ROPE_HINT_TEXT}")
+            self._outline.pictureDropped()
             return
         found = find_ropes(median.unwrap())
         marked = list(self.state.ropes)  # a found rope is skipped only when an earlier mark is that close, not one found now
@@ -1117,6 +1178,7 @@ class MapEditor:
         self._setRopeNotice(ropeFindNotice(len(found), added, skipped), find_result=True)
         self._recomputeDirty()
         self._renderNodes()
+        self._outline.checkHeights(median.unwrap(), after_rope_find=True)
 
     def _recomputeDirty(self):
         """Compare current state against the saved baseline; flip dirty + refresh title only if it changed.
@@ -1131,7 +1193,7 @@ class MapEditor:
             or self.state.rotation_order != self._saved_rotation
             or self.state.ropes != self._saved_ropes
             or set(self._effectiveDeleted()) != set(self.state.deleted_ropes)
-            or (self.state.gaps, self.state.still_open) != self._saved_answers
+            or (self.state.gaps, self.state.still_open, self.state.kept) != self._saved_answers
         )
         if self.state.dirty != was_dirty:
             self._refreshTitle()
@@ -1335,6 +1397,7 @@ class MapEditor:
             minimap_size=minimap_size,
             gaps=outline.gaps,
             still_open=outline.still_open,
+            kept=keptPlaces(self.state),
         )
         if not is_successful(result):
             messagebox.showerror(
@@ -1372,11 +1435,14 @@ class MapEditor:
             return
         self.state.current_file = path
         storeAnswers(self.state, outline)
+        self.state.kept = {local_id: x for local_id, x in self.state.kept.items() if isKept(self.state, local_id)}
+        moved_px = movedPx(self.state, self._saved_nodes)
         self._snapshotSavedBaseline()
         self._refreshInspector()  # an end box of the selected node may be ticked now
         messagebox.showinfo(
             "Saved",
-            savedText(path, outline, len(completion.open_pairs)),
+            savedText(path, outline, len(completion.open_pairs), self._outline.heightQuestionCount(), moved_px,
+                      self._outline.movedOnto()),
             parent=self.window,
         )
 
@@ -1390,7 +1456,7 @@ class MapEditor:
         self._saved_nodes = copy.deepcopy(self.state.nodes)
         self._saved_rotation = list(self.state.rotation_order)
         self._saved_ropes = list(self.state.ropes)  # RopeMark is frozen, so a shallow copy is a snapshot
-        self._saved_answers = (set(self.state.gaps), set(self.state.still_open))
+        self._saved_answers = (set(self.state.gaps), set(self.state.still_open), dict(self.state.kept))
         self.state.deleted_ropes = self._effectiveDeleted()  # before `_known_ropes` is reset: it holds what was deleted
         self._known_ropes = list(self.state.ropes)
         self.state.dirty = False
@@ -1532,6 +1598,9 @@ class MapEditor:
             answers = metadata['outline_gaps']
             self.state.gaps = {(id_at[a], id_at[b]) for a, b in answers.gaps}
             self.state.still_open = {(id_at[a], id_at[b]) for a, b in answers.still_open}
+        kept = metadata.get('outline_kept', ())
+        self.state.kept = {n.local_id: n.pos[0] for n in nodes_list if n.pos in kept}
+        self.state.placed = {}
         self._outline.forget()
         self._snapshotSavedBaseline()
         self._refreshInspector()

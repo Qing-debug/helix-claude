@@ -332,7 +332,8 @@ class RunModel:
     header: RunHeader
     origin: str
     ended: bool
-    end_reason: str | None
+    end_reason: str | None  # the `end` event's code word and exit code: for the app, never shown (H151)
+    end_code: int | None
     nodes: tuple[NodeMark, ...]
     rg: RouteGraph | None
     minimap_size: tuple[int, int] | None
@@ -346,7 +347,8 @@ class RunModel:
                  warnings: tuple[str, ...]) -> None:
         self.folder, self.header, self.origin = folder, header, origin
         self.rg, self.nodes, self.minimap_size, self.warnings = rg, nodes, minimap_size, warnings
-        self.ended, self.end_reason = origin == "legs", None  # a legs-only run has no `end` event and is complete
+        self.end_reason, self.end_code = None, None
+        self.ended = origin == "legs"  # a legs-only run has no `end` event and is complete
         self.events, self.why, self.frames = [], [], []
         self._node_at = node_at
         self._mark_at = {mark.pos: mark for mark in reversed(nodes)}  # the first node in file order wins
@@ -683,12 +685,11 @@ class RunModel:
 
     def _on_end(self, i: int, event: StepEvent, stamp: str) -> list[str]:
         d = event.data
-        self.ended, self.end_reason = True, d["reason"]
-        code = "" if d["code"] is None else f" (exit code {d['code']})"
+        self.ended, self.end_reason, self.end_code = True, d["reason"], d["code"]
         if d["reason"] == "capture_broken":  # H156: the 10 s rule fired with Helix's own screen capture down
-            return [f"{stamp} run ended: capture_broken{code}: Helix's screen capture stopped working and starting it "
-                    "again kept failing, so the run stopped"]
-        return [f"{stamp} run ended: {d['reason'] or 'no reason'}{code}"]
+            return [f"{stamp} run ended: Helix's screen capture stopped working and starting it again kept failing, so "
+                    "the run stopped"]
+        return [f"{stamp} run ended"]  # why, in words, is the app's to say (`src/gui/run_texts.py`)
 
     # -----------------------------------------------------------------------------------------------------------
     # step k

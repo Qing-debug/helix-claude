@@ -3199,6 +3199,7 @@ def test_open_loads_a_replay(make_rig, tmp_path):
     view = tab.view
     assert view is rig.views[0] and not view.live and view.folder == folder and tab.live is None
     assert view.model is not None and len(view.model.events) == len(G) and _one_view(tab) and tab._backShown()
+    assert view._status.get() == "Ended: All laps are done."  # why, in words: the title only says `ended` (H151)
 
 
 @pytest.mark.parametrize("shown", ["minimap", "kept_view"])

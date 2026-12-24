@@ -104,7 +104,7 @@ GOLDEN = {
     25: ["title: ended lap 0 leg 6 -> #7", "warnings: none", "target: #7", "character: 105,42", "aim: none",
          "route: none", "recent: 49,28>68,27 68,27>80,24 101,24>105,24 105,24>105,42",
          "Target  #7 (105, 42)", "Position (105, 42), on #7",
-         "why: 00:08.000 run ended: max_laps (exit code 0)", "frame: none"],
+         "why: 00:08.000 run ended", "frame: none"],
 }
 
 # H87 (ROPE T1): G is a run saved before the change, and its step 20 logged a drop at (105, 24). The planner now always
@@ -144,7 +144,7 @@ WHY_G = [
     "00:07.600 settled (105, 42): on the aim; plan again from there",
     "00:07.650 reached #7",
     "00:07.650 leg ended: reached (0 misses, 0 off-graph, 0 stalls)",
-    "00:08.000 run ended: max_laps (exit code 0)",
+    "00:08.000 run ended",
 ]
 
 # the index into WHY_G of each step's last line
@@ -209,29 +209,29 @@ def test_2_stall_send_failed_and_stop_lines(tmp_path):
 
 def test_2_a_leg_that_ends_on_bad_pictures_says_so(tmp_path):
     """BADPIC240-U3: `leg_end bad_minimap` (the walker's end of the leg that stops the run, H152) has its own line, with
-    the leg's counts as the other leg-end lines; the run's `end` line after it keeps the reason's own name."""
+    the leg's counts as the other leg-end lines; the run's `end` line after it has no code word (H151)."""
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("read_failed", 2.0, "stale"),
               ("leg_end", 11.0, "bad_minimap", 0, 0, 0), ("end", 11.0, "bad_minimap", 12)]
     model = _load(make_folder(tmp_path, events))
     assert model.why[-2:] == [
         "00:10.000 leg ended: the minimap picture was bad for 10 s in a row; the run stops (0 misses, 0 off-graph, "
         "0 stalls)",
-        "00:10.000 run ended: bad_minimap (exit code 12)",
+        "00:10.000 run ended",
     ]
     assert model.ended and model.end_reason == "bad_minimap"
 
 
 def test_2_a_run_that_ends_with_the_capture_down_says_so(tmp_path):
     """H156: the leg ends `bad_minimap` as before (the walker's own words), and the run's end line names the capture's
-    reason in plain words, with the exit code."""
+    reason in plain words."""
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("read_failed", 2.0, "stale"),
               ("leg_end", 11.0, "bad_minimap", 0, 0, 0), ("end", 11.0, "capture_broken", 12)]
     model = _load(make_folder(tmp_path, events))
     assert model.why[-2:] == [
         "00:10.000 leg ended: the minimap picture was bad for 10 s in a row; the run stops (0 misses, 0 off-graph, "
         "0 stalls)",
-        "00:10.000 run ended: capture_broken (exit code 12): Helix's screen capture stopped working and starting it "
-        "again kept failing, so the run stopped",
+        "00:10.000 run ended: Helix's screen capture stopped working and starting it again kept failing, so the "
+        "run stopped",
     ]
     assert model.ended and model.end_reason == "capture_broken"
 
@@ -255,7 +255,7 @@ def test_the_models_size_word_is_the_position_sources():
 def test_2_times_from_one_hour_have_hours(tmp_path):
     events = [("leg", 1.0, 0, 5, (49, 28), (101, 24)), ("reached", 3601.5, (101, 24)), ("end", 3725.25, None, None)]
     model = _load(make_folder(tmp_path, events))
-    assert model.why[1:] == ["1:00:00.500 reached #6", "1:02:04.250 run ended: no reason"]
+    assert model.why[1:] == ["1:00:00.500 reached #6", "1:02:04.250 run ended"]
 
 
 def test_2_the_headers_settle_and_stall_values_are_the_ones_in_the_lines(tmp_path):

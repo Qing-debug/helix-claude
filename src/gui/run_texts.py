@@ -266,11 +266,25 @@ def _happened(needs: "NeedsLook", detail: str) -> str:
             return _AS_PLANNED
     if needs.code is None:
         return _FOR_SAFETY
+    return _from_folder(needs.code, needs.reason, record, folder, farm_run=True)
+
+
+def savedEndText(code: int | None, reason: str | None, folder: Path) -> str:
+    """Why a saved run ended, for its replay: `endedText`'s sentence without advice, which was for that moment. `code` and
+    `reason` are those of the step log's `end` line."""
+    said = _UNKNOWN.happened if code is None else _from_folder(code, reason, readRecord(folder / STOP_FILE), folder)
+    return f"Ended: {said}"
+
+
+def _from_folder(code: int, reason: str | None, record: dict, folder: Path, farm_run: bool = False) -> str:
+    """What happened, from the run folder alone. `record`: its stop.json, or what stands in for it. `farm_run`: known to
+    be one, also when session.json can't say so."""
     farm = readRecord(folder / SESSION_FILE).get("farm")
     auto = isinstance(farm, dict) and farm.get("focus") == "auto"
-    ended_by = f"{needs.reason or 'none'}/{record.get('trigger_source') or ''}"
+    ended_by = f"{reason or 'none'}/{record.get('trigger_source') or ''}"
     record = {**record, "detail": _keys_left(record.get("detail"))[0]}
-    said = _end(needs.code, ended_by, record, folder, "", looks=False, farm=True, auto=auto).happened
+    said = _end(code, ended_by, record, folder, "", looks=False, farm=farm_run or isinstance(farm, dict),
+                auto=auto).happened
     return _sentence(said.removeprefix(_NOT_STARTED)) if said else _WINDOW_CLOSED
 
 

@@ -18,9 +18,9 @@ either (`.title(...)`, `.wm_title(...)`). `tests/route_view/test_view_window.py`
 source for the first group and `window.py` and `follow.py` for the titles. Errors go to the status line.
 
 Where the plan is silent (each decided here, local and reversible):
-- The title label's mode part is `LIVE` while live; `ended: <reason>` (`ended: no reason` for an `end` without one) for a run
-  with an `end` event; `REPLAY (from legs.jsonl)` for a legs-only run; `REPLAY (did not end)` for a steps folder
-  without `end`. `set_mode` overrides it; `set_live` puts the default back (call `set_mode` after it).
+- The title label's mode part is `LIVE` while live; `ended` for a run with an `end` event, without the reason, which is a
+  code word (H151; the app writes why into the status line of a replay it opens); `REPLAY (from legs.jsonl)` for a
+  legs-only run; `REPLAY (did not end)` for a steps folder without `end`. `set_mode` overrides it; `set_live` puts the default back (call `set_mode` after it).
 - `show` reports a background that could not be read in `background_ok` (False), so RV-8's follower can retry at its
   next poll (PF81 m5); the image is read by the named method `_load_image(path)`, which RV-8's tests spy on.
 - A failed read keeps the last good picture only; it does not fall through to `minimap.png` or the dark canvas (the
@@ -61,6 +61,7 @@ PANEL_WIDTH_PX = 450  # the side panel's fixed width: long lines wrap, the windo
 WHY_LINES = 10
 SLIDER_PX = 380
 NO_STEPS = "no steps logged"
+ENDED = "ended"  # the title of a run that has ended, live or replayed: never the reason, a code word (H151)
 _MIN_SIZE = 40  # a dark canvas is at least this many minimap pixels each way
 _MARGIN = 10  # ... and this far past the nodes and logged positions
 _CURRENT = "current"
@@ -443,7 +444,7 @@ class RouteViewWindow:
         if model.origin == "legs":
             return "REPLAY (from legs.jsonl)"
         if model.ended:
-            return f"ended: {model.end_reason or 'no reason'}"
+            return ENDED
         return "REPLAY (did not end)"
 
     def _update_title(self) -> None:
