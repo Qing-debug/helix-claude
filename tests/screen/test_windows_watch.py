@@ -17,6 +17,7 @@ import src.screen.windows as windows
 from src.farm.safety import SafetyMonitor, WatchRules, unsure
 from src.route.runtime import SharedFrame
 from src.screen.layout import DEFAULT_LAYOUT, load_layout
+from src.screen.record import PictureWriter
 from src.screen.types import ScreenFrame
 from src.screen.watch import HudWatch
 from src.screen.windows import OverlayFinder
@@ -196,3 +197,29 @@ def test_reading_that_fails_while_the_game_is_visible_makes_no_window():
         picture = game if moving < 0 else wp.paste(game, wp.noise(256, 192, moving % 3), (800, 256))
         look = finder.look(wp.game_cut(picture, n * wp.PERIOD_NS), anchored=moving < 0 or moving % 3 == 0)
         assert look.overlays == (), n
+
+
+def test_play_lists_each_overlay_with_its_life(tmp_path, capsys):
+    """A window that opens in picture 8 and is gone in picture 15, written down as a run does it."""
+    game, watch = hud.picture("wb-00000"), HudWatch(None, LAYOUT, on_state=lambda _: None, beat=lambda: None,
+                                                    on_error=print, windows=windows.NoWindows())
+    writer = PictureWriter(tmp_path / "pictures", print)
+    writer.open()
+    for n in range(20):
+        watch.step(frame(wp.paste(game, WINDOW, WINDOW_AT) if 8 <= n < 15 else game, n))
+        cut = watch.cut()
+        assert cut is not None
+        writer.add(cut)
+    writer.close()
+    capsys.readouterr()
+
+    assert windows.main(["play", str(tmp_path), "--class-key", "kanna"]) == 0
+    out = capsys.readouterr().out
+    assert "20 pictures, title bar active: True 20, False 0, None 0" in out
+    [life] = [line for line in out.splitlines() if "first seen" in line]
+    assert life.split()[2:4] == ["1.6", "listed"] and "listed      1.8 to      2.8" in life and "unknown" in life
+
+
+def test_play_of_a_folder_without_pictures_says_so(tmp_path, capsys):
+    assert windows.main(["play", str(tmp_path / "nothing")]) == 1
+    assert "no pictures in" in capsys.readouterr().err

@@ -1,18 +1,25 @@
-"""Windows that lie over the game: the seam between HudWatch and the window finder."""
+"""Windows that lie over the game: the seam between HudWatch and the window finder.
+
+    python -m src.screen.windows play <recording> [--class-key kanna]
+
+lists every overlay that a run would have got from the pictures of a recording, with its life, and how often the title
+bar was active. Run it from the repo root. It reads files only."""
 from __future__ import annotations
 
+import argparse
 import copy
+import sys
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol
 
 import cv2
 import numpy as np
 
-from src.screen.layout import HudLayout
+from src.screen.layout import DEFAULT_LAYOUT, HudLayout, load_layout
 from src.screen.title import read_title
 from src.screen.types import Box, Overlay
 
@@ -25,7 +32,8 @@ TITLE_FADING = 0.3       # score at the same place in an older picture that alre
 RING = 13                # half-size pictures kept, 2.6 s at the normal pace
 
 # The search by movement (2.2 to 2.5 of the spec B1b). It works on the half-size picture in blocks of 8 x 8 px, which are
-# 16 x 16 px of the game. A share is a share of the blocks that no mask covers.
+# 16 x 16 px of the game. A share is a share of the blocks that no mask covers. The masks lie on parts of the HUD that
+# come and go (chat, quickslots, buff icons, gauges); a block under one is weak, not blind (`OUTSIDE_MASKS`).
 BLOCK, GRID_W, GRID_H = 8, 85, 48
 GREY_STEP = 10           # px that differ by more are different; a block is the same when at most 15 % of its px are
 _SAME_LIMIT = 38         # 9 of 64 px at 255 give a mean of 35.9, 10 of 64 give 39.8
@@ -57,6 +65,16 @@ SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a wind
 SAME_WINDOW = 0.3        # a region and an overlay are one window when they share this much of the smaller of the two
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
 MEMORY_KNOWN = 0.80      # below it a place is undecided
+OUTSIDE_MASKS = 20       # so many evidence blocks of a window lie outside all masks: a busy chat or gauge alone is none
+
+# The rune panel (2.8). Its place is known from the box of the panel model, which is the arrow field alone: the text band
+# stands above it, and the whole is wider.
+PANEL_WIDE, PANEL_ABOVE, PANEL_BELOW, PANEL_EDGE = 0.95, 1.9, 0.25, 16     # parts of the box's width and height; game px
+PANEL_INSIDE = 0.9                            # so much of an overlay lies in the panel's area
+CALL_LATE_NS = 300_000_000                    # first seen at most this long after the call: it is what the caller saw
+HOLE_NS = 500_000_000                         # two neighbouring pictures further apart than this: a hole (rune burst)
+HOLE_AFTER_CALL_NS = 600_000_000              # a hole that begins at most this long after the call belongs to it
+CALL_SHOWS = 0.5                              # the picture of the call shows the overlay: size and likeness of the look
 
 
 @dataclass(frozen=True)
@@ -176,6 +194,18 @@ class _Kept(NamedTuple):
     shift: tuple[int, int] | None     # how far the world moved since the picture before, game px; None = a jump
 
 
+@dataclass
+class _Call:
+    """One `expect` call, from the first picture after it until `until_ns`."""
+
+    area: Box                         # game px
+    t_ns: int                         # the first picture after the call; never a clock, so that a replay answers the same
+    until_ns: int
+    half: np.ndarray                  # that picture,
+    look: tuple[np.ndarray, np.ndarray] | None            # and how it differs from the memory (`_Search.look_of`)
+    first_seen: set[int] = field(default_factory=set)     # of overlays that count as the panel: after a hole, or by look
+
+
 class _Listed(NamedTuple):
     box: Box                          # in blocks
     first_seen_ns: int
@@ -282,17 +312,22 @@ def _frame(blocks: np.ndarray) -> Box | None:
     # along[y, x] = blocks of row y left of x, down[y, x] = blocks of column x above y
     along = np.pad(np.cumsum(blocks, 1, dtype=np.int32), ((0, 0), (1, 0)))
     down = np.pad(np.cumsum(blocks, 0, dtype=np.int32), ((1, 0), (0, 0)))
-    x1, x2 = np.meshgrid(columns, columns, indexing="ij")             # both in the box, like y1 and y2
-    wide = x2 - x1 + 1
     best, box = 0, None
     for y1 in rows:
-        for y2 in rows[rows >= y1 + FRAME_H - 1]:
-            high = y2 - y1 + 1
+        lower = rows[rows >= y1 + FRAME_H - 1]
+        # Only columns that are full enough between the two rows can be a side: a few of up to 85, and the pairs of columns
+        # are the cost of a look while the camera moves.
+        side = down[np.ix_(lower + 1, columns)] - down[y1, columns] >= (FRAME_SIDE * (lower - y1 + 1))[:, None]
+        for y2, full in zip(lower, side):
+            sides, high = columns[full], y2 - y1 + 1
+            if len(sides) < 2 or sides[-1] - sides[0] + 1 < FRAME_W or (sides[-1] - sides[0] + 1) * high <= best:
+                continue
+            x1, x2 = np.meshgrid(sides, sides, indexing="ij")         # both in the box, like y1 and y2
+            wide = x2 - x1 + 1
             top, bottom = along[y1, x2 + 1] - along[y1, x1], along[y2, x2 + 1] - along[y2, x1]
             left, right = down[y2 + 1, x1] - down[y1, x1], down[y2 + 1, x2] - down[y1, x2]
             corners = (blocks[y1, x1] * 1 + blocks[y1, x2] + blocks[y2, x1] + blocks[y2, x2])
             good = ((wide >= FRAME_W) & (np.minimum(top, bottom) >= FRAME_SIDE * wide)
-                    & (np.minimum(left, right) >= FRAME_SIDE * high)
                     & (top + bottom + left + right - corners >= FRAME_FULL * (2 * (wide + high) - 4)))
             area = np.where(good, wide * high, 0)
             at = int(area.argmax())
@@ -300,6 +335,19 @@ def _frame(blocks: np.ndarray) -> Box | None:
                 best = int(area.flat[at])
                 box = (int(x1.flat[at]), int(y1), int(x2.flat[at]) + 1, int(y2) + 1)
     return box
+
+
+def _shows(now: np.ndarray, then: np.ndarray, size: float, alike: float) -> bool:
+    """Two differences to the memory: the older one is at least `size` of the present one, and like it."""
+    both, size_now, size_then = float(now @ then), float(now @ now) + 1, float(then @ then) + 1
+    return both >= size * size_now and both >= alike * (size_now * size_then) ** 0.5
+
+
+def _panel_area(box: Box) -> Box:
+    """Where the whole rune panel lies, from the box of its arrow field."""
+    y1, y2, w, h, middle = box[1], box[3], box[2] - box[0], box[3] - box[1], (box[0] + box[2]) / 2
+    return (round(middle - PANEL_WIDE * w) - PANEL_EDGE, round(y1 - PANEL_ABOVE * h) - PANEL_EDGE,
+            round(middle + PANEL_WIDE * w) + PANEL_EDGE, round(y2 + PANEL_BELOW * h) + PANEL_EDGE)
 
 
 def _in(box: Box) -> tuple[slice, slice]:
@@ -321,13 +369,17 @@ def _blocks_of(box: Box) -> tuple[slice, slice]:
 
 class _Search:
     """Windows of any look: something else was calmly visible there before, what is there now came without the world
-    bringing it, and it stands still. One value per block; px are kept for the memory and the anchor look only."""
+    bringing it, and it stands still. One value per block; px are kept for the memory and the anchor look only.
+
+    Under a mask (`~free`) lies a part of the HUD: it does not move with the world, so its memory is neither moved nor
+    lost, rule 2 has nothing to add there, and it counts in no share of the camera. Else it is evidence like any other."""
 
     def __init__(self, masks: Sequence[Box]) -> None:
         self.free = np.ones((GRID_H, GRID_W), bool)
         for mask in masks:
             self.free[_blocks_of(mask)] = False
         self.free_count = max(1, int(self.free.sum()))
+        self._masked_px = _px(~self.free, 2 * BLOCK).astype(bool)     # full size
         self._started = False
         self._tracked: list[_Listed] = []
         self.shift: tuple[int, int] | None = (0, 0)
@@ -342,7 +394,7 @@ class _Search:
         self._memory_grey, self._memory = grey.copy(), half.copy()    # full size, because it moves by odd px too; and half
         self._anchor, self._first = half.copy(), half.copy()
         self._grey = grey.copy()                                      # the picture before, full size
-        self.known = self.free.copy()                                # the memory is valid here
+        self.known = np.ones(shape, bool)                             # the memory is valid here
         self._since = np.full(shape, t_ns, np.int64)                  # when the block took its present look (the anchor)
         self._since_picture = np.zeros(shape, np.int32)               # the same as a picture number
         self._came_new = np.zeros(shape, bool)
@@ -368,9 +420,10 @@ class _Search:
         before, free = _Before(self._grey, ring[-1].half), self.free
         still = _same(half, ring[-1].half)
         shift, moved, out = self._scroll(half, before, still)
-        new = free & ~still & ~moved & ~out
+        changed = ~still & ~moved & ~out
+        new = changed & free
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
-        came = still & self._came_new & (t_ns - self._since <= WAIT_NS)
+        came = still & self._came_new & free & (t_ns - self._since <= WAIT_NS)
         boxes = self._window_boxes(new, new | came)
         jump = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
                 and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
@@ -383,10 +436,9 @@ class _Search:
 
         self._count_fixed(before, still, shift)
         if scroll:
-            self._memory_grey = _moved(self._memory_grey, shift)
+            self._memory_grey, self.known = self._memory_moved(shift)
             self._memory = _half(self._memory_grey)
-            self.known = _moved_blocks(self.known, shift) & free
-        self._note_changes(half, t_ns, still, new, scroll)
+        self._note_changes(half, t_ns, still, changed, scroll)
         # What may still be a cloud keeps its memory in a jump, but does not freeze it.
         covered, kept = self._covered(self.listed), self._covered(self._tracked)
         if jump:
@@ -404,7 +456,7 @@ class _Search:
         # A scroll carries the world's memory under the HUD, so the HUD that an effect gives free again differs from it.
         as_first, stood = _same(half, self._first), still & (self._fixed >= 2)
         self._hud |= stood & as_first
-        evidence = ((still & self._came_new & shows) | fades) & free & ~(self._hud & as_first)
+        evidence = ((still & self._came_new & shows) | fades) & ~(self._hud & as_first)
         fixed = stood & free & ~as_first
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
@@ -418,12 +470,29 @@ class _Search:
             for blocks, _ in sure:
                 settled &= ~blocks
             enters = (~self.known & still & wait_over) | moved | out | settled
-            enters &= free & ~covered & ~self._covered(self.listed)
+            enters &= ~covered & ~self._covered(self.listed)
             np.copyto(self._memory, half, where=_px(enters).astype(bool))
             np.copyto(self._memory_grey, grey, where=_px(enters, 2 * BLOCK).astype(bool))
             self.known |= enters
             self._waiting &= ~enters
         np.copyto(self._grey, grey)
+
+    def _memory_moved(self, shift: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+        """(memory at full size, where it is valid) after the world has moved by `shift`; the HUD under a mask stays."""
+        grey, masked = _moved(self._memory_grey, shift), ~self.free
+        np.copyto(grey, self._memory_grey, where=self._masked_px)
+        return grey, (_moved_blocks(self.known & self.free, shift) & self.free) | (self.known & masked)
+
+    def look_of(self, half: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """(how the picture differs from the memory, where that is valid); None before the first picture."""
+        return (cv2.subtract(half, self._memory, dtype=cv2.CV_32F), self.known.copy()) if self._started else None
+
+    def same_look(self, box: Box, half: np.ndarray, older: tuple[np.ndarray, np.ndarray]) -> bool:
+        """What stands in `box` (blocks) differs from the memory as it did in an older picture."""
+        blocks = np.zeros_like(self.known)
+        blocks[_in(box)] = True
+        px = _px(blocks & self.known & older[1]).astype(bool)
+        return bool(px.any()) and _shows(half[px].astype(np.float32) - self._memory[px], older[0][px], CALL_SHOWS, CALL_SHOWS)
 
     # --- did the world move? ------------------------------------------------------------------------------------------
 
@@ -529,6 +598,7 @@ class _Search:
         np.copyto(self._anchor, half, where=_px(changed).astype(bool))
 
     def _forget(self, blocks: np.ndarray, t_ns: int) -> None:
+        blocks = blocks & self.free
         self.known &= ~blocks
         self._waiting |= blocks
         self._lost_ns[blocks] = t_ns
@@ -566,7 +636,7 @@ class _Search:
     def _regions(self, evidence: np.ndarray, fixed: np.ndarray, covered: np.ndarray) -> list[tuple[np.ndarray, Box]]:
         """(blocks, box) of each region. A sky that never moves is given free by a scroll piece by piece, a window comes at
         once: so what rule 2 found, and what came while the world scrolled, counts together only when it came within one
-        picture. Under an overlay everything counts."""
+        picture. Under an overlay everything counts. `OUTSIDE_MASKS` keeps a chat or a gauge from being a window."""
         loose = evidence & (covered | ~self._in_scroll)
         tied = (evidence | fixed) & ~loose
         groups = [loose] + [loose | (tied & ((self._since_picture == n) | (self._since_picture == n + 1)))
@@ -581,6 +651,8 @@ class _Search:
         shown = evidence | fixed
         regions = []
         for blocks, _ in _parts(union):
+            if (shown & blocks & self.free).sum() < OUTSIDE_MASKS:
+                continue
             rows, columns = np.flatnonzero((shown & blocks).any(1)), np.flatnonzero((shown & blocks).any(0))
             regions.append((blocks, (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)))
         return regions
@@ -603,7 +675,7 @@ class _Search:
         for old in self._tracked:
             place = _in(old.box)
             if (old.missed < MISSES and not any(_overlap(old.box, box) >= SAME_WINDOW for _, box in regions)
-                    and gone[place].sum() < 0.5 * max(1, self.free[place].sum())):
+                    and gone[place].mean() < 0.5):
                 listed.append(old._replace(missed=old.missed + 1))
         return listed
 
@@ -623,15 +695,13 @@ class _Search:
             return False
         memory, known = self._memory, blocks & self.known
         if back != (0, 0):
-            memory = _half(_moved(self._memory_grey, (-back[0], -back[1])))
-            known = known & _moved_blocks(self.known, (-back[0], -back[1]))
+            grey, valid = self._memory_moved((-back[0], -back[1]))
+            memory, known = _half(grey), known & valid
         if not known.any():
             return False
         px = _px(known).astype(bool)
-        now = half[px].astype(np.float32) - self._memory[px]
-        then = older[px].astype(np.float32) - memory[px]
-        both, size_now, size_then = float(now @ then), float(now @ now) + 1, float(then @ then) + 1
-        return both >= SHOWS_SIZE * size_now and both >= SHOWS_ALIKE * (size_now * size_then) ** 0.5
+        return _shows(half[px].astype(np.float32) - self._memory[px], older[px].astype(np.float32) - memory[px],
+                      SHOWS_SIZE, SHOWS_ALIKE)
 
 
 class OverlayFinder:
@@ -653,7 +723,9 @@ class OverlayFinder:
         self._grey: np.ndarray | None = None                      # full size, written over by every picture
         self._corner = (0, 0)                                     # screen px of the game picture's top left
         self._expect_lock = threading.Lock()                      # never held during look
-        self._expected: tuple[Literal["rune_panel"], Box, int] | None = None
+        self._expected: tuple[Box, int] | None = None             # a call that no picture has taken up yet
+        self._call: _Call | None = None                           # not in `_search` or `_ring`: these can go back
+        self._last_ns: int | None = None                          # the picture before, whatever it showed
 
     def look(self, cut: GameCut | None, *, anchored: bool) -> WindowLook:
         if cut is None:
@@ -675,6 +747,7 @@ class OverlayFinder:
             self._search.step(self._grey, half, cut.t_ns, self._ring)
         self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
         self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
+        self._follow_call(half, cut.t_ns)
         overlays, seen = [], self._title_seen
         if seen is not None and seen.listed:
             (x, y), (w, h) = seen.place, self._title.size
@@ -682,7 +755,8 @@ class OverlayFinder:
                                     "lie_detector"))
         for found in self._search.listed:
             x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
-            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), "unknown", ""))
+            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns),
+                                    "rune_panel" if self._is_panel(found, half) else "unknown", ""))
         return WindowLook(tuple(overlays), title_active, False)
 
     def _start_again(self) -> None:
@@ -705,7 +779,7 @@ class OverlayFinder:
             if self._away is None:
                 ring = deque(kept._replace(half=kept.half.copy()) for kept in self._ring)  # `look` writes over the old ones
                 self._away, self._hidden = (copy.deepcopy(self._search), ring), False
-            same = _same(half, self._away[1][-1].half)[self._search.free]
+            same = _same(half, self._ring[-1].half)[self._search.free]  # the picture before: clouds add up
             self._hidden |= float(same.mean()) < STANDS
         elif self._away is not None:
             away, self._away = self._away, None
@@ -721,12 +795,49 @@ class OverlayFinder:
             return True
         x, y = self._corner
         place = _blocks_of((box[0] - x, box[1] - y, box[2] - x, box[3] - y))
-        free = int(self._search.free[place].sum())
-        return free == 0 or int(self._search.known[place].sum()) < MEMORY_KNOWN * free
+        known = self._search.known[place]
+        return known.size == 0 or float(known.mean()) < MEMORY_KNOWN
 
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None:
         with self._expect_lock:
-            self._expected = (kind, box, until_ns)
+            self._expected = (box, until_ns)
+
+    def _follow_call(self, half: np.ndarray, t_ns: int) -> None:
+        """After `_search` has seen the picture. A call begins with the first picture after it, and that picture is kept:
+        a see-through panel falls off the list when something moves behind it and comes back with a younger age."""
+        with self._expect_lock:
+            asked, self._expected = self._expected, None
+        last_ns, self._last_ns = self._last_ns, t_ns
+        if asked is not None:
+            (x1, y1, x2, y2), until_ns = asked
+            x, y = self._corner
+            self._call = _Call(_panel_area((x1 - x, y1 - y, x2 - x, y2 - y)), t_ns, until_ns, half.copy(),
+                               self._search.look_of(half))
+        call = self._call
+        if call is None:
+            return
+        if t_ns > call.until_ns:
+            self._call = None
+        elif last_ns is not None and t_ns - last_ns > HOLE_NS and 0 <= last_ns - call.t_ns <= HOLE_AFTER_CALL_NS:
+            call.first_seen.add(t_ns)         # a panel that no picture had listed before the burst is first seen after it
+
+    def _is_panel(self, found: _Listed, half: np.ndarray) -> bool:
+        """The rune panel that `expect` spoke of: it lies in the panel's area, and it stood there at the call. An
+        overlay that has counted as the panel once stays it: its arrows turn, and its look goes on changing."""
+        call = self._call
+        if call is None:
+            return False
+        x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
+        w, h = min(x2, call.area[2]) - max(x1, call.area[0]), min(y2, call.area[3]) - max(y1, call.area[1])
+        if w <= 0 or h <= 0 or w * h < PANEL_INSIDE * (x2 - x1) * (y2 - y1):
+            return False
+        if found.first_seen_ns <= call.t_ns + CALL_LATE_NS or found.first_seen_ns in call.first_seen:
+            return True
+        if _same(call.half, half)[_in(found.box)].mean() < CALL_SHOWS and not (
+                call.look is not None and self._search.same_look(found.box, half, call.look)):
+            return False
+        call.first_seen.add(found.first_seen_ns)
+        return True
 
     def _look_for_title(self, half: np.ndarray, t_ns: int) -> _TitleSeen | None:
         """The title after this picture. Found anywhere it is the same window, so that one that slides in, or the test
@@ -745,3 +856,72 @@ class OverlayFinder:
                 break
             first_ns = older.t_ns
         return _TitleSeen(place, first_ns, listed=first_ns != t_ns, missed=False)
+
+
+# --- python -m src.screen.windows -------------------------------------------------------------------------------------
+
+@dataclass
+class _Life:
+    """One overlay of a recording, from the first picture that lists it to the last."""
+
+    kinds: list[str]                  # in the order they came
+    box: Box                          # the largest, px of the saved cut
+    listed_ns: int
+    last_ns: int
+    pictures: int = 1
+
+
+def _play(folder: Path, class_key: str) -> int:
+    from src.screen.record import load_expects, load_pictures     # they import this module
+    from src.screen.watch import HudWatch
+    layout = load_layout(DEFAULT_LAYOUT).unwrap().for_class(class_key)
+    watch = HudWatch(None, layout, on_state=lambda _: None, beat=lambda: None, on_error=print)     # only stepped
+    lives: dict[tuple[str, int], _Life] = {}
+    titles: Counter[bool | None] = Counter()
+    start_ns, title = 0, "no picture yet"
+    try:
+        calls, frames = deque(load_expects(folder)), load_pictures(folder)
+        for n, frame in enumerate(frames):
+            start_ns = start_ns if n else frame.t_ns
+            while calls and calls[0].t_ns < frame.t_ns:
+                call = calls.popleft()
+                watch.expect(call.kind, call.box, call.until_ns)
+            state = watch.step(frame)
+            titles[state.title_active] += 1
+            if state.title_active != title:
+                title = state.title_active
+                print(f"{(frame.t_ns - start_ns) / 1e9:8.1f} s  title bar active: {title}")
+            for seen in state.overlays:
+                life = lives.setdefault((seen.name, seen.first_seen_ns), _Life([], seen.box, frame.t_ns, frame.t_ns, 0))
+                life.last_ns, life.pictures = frame.t_ns, life.pictures + 1
+                if seen.kind not in life.kinds:
+                    life.kinds.append(seen.kind)
+                if (seen.box[2] - seen.box[0]) * (seen.box[3] - seen.box[1]) > (
+                        (life.box[2] - life.box[0]) * (life.box[3] - life.box[1])):
+                    life.box = seen.box
+    except FileNotFoundError as exc:
+        print(f"no pictures in {folder}: {exc}", file=sys.stderr)
+        return 1
+    pictures = titles.total()
+    print(f"{pictures} pictures, title bar active: "
+          + ", ".join(f"{answer} {titles[answer]}" for answer in (True, False, None)))
+    print(f"{len(lives)} overlays; times in s from the first picture")
+    for (name, first_ns), life in lives.items():
+        first, listed, last = ((t - start_ns) / 1e9 for t in (first_ns, life.listed_ns, life.last_ns))
+        print(f"  first seen {first:8.1f}  listed {listed:8.1f} to {last:8.1f}  oldest {last - first:5.1f} s  "
+              f"pictures {life.pictures:4d}  {' then '.join(life.kinds)}{f' ({name})' if name else ''}  box {life.box}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m src.screen.windows", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    play = parser.add_subparsers(dest="command", required=True).add_parser("play", help="list the overlays of a recording")
+    play.add_argument("folder", type=Path, help="a recording, or a run folder with pictures/ in it")
+    play.add_argument("--class-key", default="", help="the class whose masks and gauges count, as in the layout file")
+    args = parser.parse_args(argv)
+    return _play(args.folder, args.class_key)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
