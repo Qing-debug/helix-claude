@@ -57,8 +57,9 @@ from src.input.harness import analyze, faults, listener, realism, soak
 from src.input.harness.soak import (EXIT_ABORT, EXIT_INTERRUPTED, EXIT_OK, EXIT_REFUSED, FOCUS_RECHECKS,
                                     START_WAIT_S, Command, CommandOutcome, RunWriter)
 from src.input.actions import Plan
-from src.input.input_layer import ActionRecord, InputLayer, LinkRepair, lift_after_link_loss
+from src.input.input_layer import ActionRecord, InputLayer
 from src.input.link import BleLink, InputError, SendReport, SessionInfo
+from src.input.link_repair import LinkRepair, lift_after_link_loss
 from src.input.protocol import MAX_STEPS, Key, Step, key_name, validate_schedule
 from src.input.timing import TimingModel, TimingType, truncated_cdf
 

@@ -20,7 +20,7 @@ from src.farm.sim.link import FarmLink
 from src.farm.sim.run import SimFarm
 from src.farm.sim.script import SCRIPTS
 from src.farm.sim.world import FarmParams
-from src.input import input_layer
+from src.input import link_repair
 from src.input.protocol import Key
 from src.profile.profile import new_profile, save_profile
 from src.route import session
@@ -145,7 +145,7 @@ def test_the_judge_allows_only_the_named_taps_after_a_lost_link(tmp_path: Path, 
 
 def test_keys_that_nobody_could_lift_stand_in_the_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The board is gone for good at night: the note is what Hong reads in the morning."""
-    monkeypatch.setattr(input_layer, "LIFT_LIMIT_S", 0.01)  # of real time: the simulated sleep takes none
+    monkeypatch.setattr(link_repair, "LIFT_LIMIT_S", 0.01)  # of real time: the simulated sleep takes none
     monkeypatch.setattr(FarmLink, "connect", lambda self, timeout_s=30.0: Failure("gone") if self.plays else Success(None))
     farm = _run(tmp_path, SCRIPTS["link_down"].minutes, "link_down")
     assert farm.facts().stop["link_repair"]["tapped"] == []

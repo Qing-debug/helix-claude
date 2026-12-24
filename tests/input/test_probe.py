@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 from returns.result import Failure, Success
 
-from src.input import input_layer
+from src.input import input_layer, link_repair
 from src.input.harness import analyze, faults, listener, probe, soak
 from src.input.harness.listener import VK_BY_KEY
 from src.input.link import InputError, SendReport, SessionInfo
@@ -216,7 +216,7 @@ def no_real_board(monkeypatch):
 @pytest.fixture
 def clock(monkeypatch):
     fc = FakeClock()
-    patch_clock(monkeypatch, fc, soak, input_layer, probe)
+    patch_clock(monkeypatch, fc, soak, input_layer, link_repair, probe)
     monkeypatch.setattr(soak, "_read_answer", lambda: Success("y"))
     monkeypatch.setattr(probe, "_board_list_json", lambda cli: Success(ONE_PORT))
     return fc

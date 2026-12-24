@@ -24,8 +24,9 @@ from returns.result import Failure, Success
 pytestmark = pytest.mark.skipif(sys.platform != "win32",
                                 reason="the harness modules import Windows-only ctypes and winrt names at module level")
 
-SOAK, PROBE, SESSION_STARTS, INPUT_LAYER = (
-    "src.input.harness.soak", "src.input.harness.probe", "src.input.harness.session_starts", "src.input.input_layer")
+SOAK, PROBE, SESSION_STARTS, INPUT_LAYER, LINK_REPAIR = (
+    "src.input.harness.soak", "src.input.harness.probe", "src.input.harness.session_starts", "src.input.input_layer",
+    "src.input.link_repair")
 
 # Every name a test in tests/input patches with `monkeypatch.setattr(<module>, "<name>", ...)` on these modules and
 # that a guard test relies on: the probe set is `PROBES, _board_list_json, _new_link, _start_sink, run_probes, _clock,
@@ -36,6 +37,7 @@ PATCHED = {
     SOAK: ("_read_answer", "_new_link", "_start_sink", "_clock", "_sleep", "check_focus"),
     SESSION_STARTS: ("INJECTORS", "_new_link", "_start_sink", "_clock", "_sleep"),
     INPUT_LAYER: ("_clock", "_sleep"),
+    LINK_REPAIR: ("_clock", "_sleep"),
 }
 SEAMS = [(module, name) for module, names in PATCHED.items() for name in names]
 

@@ -19,7 +19,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
 from src.classes.classes import Kanna
-from src.input import input_layer
+from src.input import input_layer, link_repair
 from src.input.link import InputError
 from src.route import runtime, session, step_log_writer, walk
 from src.route.character import CharacterLocator
@@ -580,8 +580,9 @@ def sim(monkeypatch, tmp_path):
     monkeypatch.setattr(walk, "_make_stop_control", make_stop)
     monkeypatch.setattr(walk, "_is_elevated", lambda: True)  # the walk CLI never relaunches; unelevated it exits 11
     monkeypatch.setattr(walk, "_countdown_s", 0)
-    monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
-    monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
+    for module in (input_layer, link_repair):
+        monkeypatch.setattr(module, "_clock", clock.now_ns)
+        monkeypatch.setattr(module, "_sleep", clock.sleep)
 
     def main(*extra: str) -> int:
         code = walk.main(["--map", str(FIXTURE), "--supervised", "--out", str(env.out), *extra])

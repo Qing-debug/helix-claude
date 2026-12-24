@@ -335,7 +335,7 @@ def test_the_last_end_blocks_every_start(tmp_path: Path):
 
 
 COMMANDS = {"windows": "focus_check windows", "person": "focus_check windows --person", "pass": "focus_check pass",
-            "title": "focus_check title", "link_loss": "focus_check link-loss, after the probe link_loss_hold"}
+            "title": "focus_check title", "link_loss": "focus_check link-loss, started before the probe link_loss_hold"}
 
 
 @pytest.mark.parametrize(("name", "part"), ALL_PARTS)
@@ -369,12 +369,14 @@ def test_a_proof_goes_only_into_its_own_file_and_with_its_sum(tmp_path: Path):
 
 
 CODE = {"src/screen/title.py": b"a\r\nb\r\n", "src/screen/CLAUDE.md": b"note", "assets/hud/gms_hud.json": b"{}",
-        "src/screen/__pycache__/title.pyc": b"1", "src/farm/human_input.py": b"watch\r\n"}
+        "src/screen/__pycache__/title.pyc": b"1", "src/farm/human_input.py": b"watch\r\n",
+        "src/input/link_repair.py": b"tap\r\n"}
 
 
 @pytest.mark.parametrize(("file", "content", "voids"), [
     ("src/screen/title.py", b"a\nc\n", "title"), ("assets/hud/gms_hud.json", b"[]", "title"),
     ("assets/hud/new.png", b"x", "title"), ("src/farm/human_input.py", b"watch # more\n", "person"),
+    ("src/input/link_repair.py", b"tap twice\n", "link_loss"),
     ("src/screen/title.py", b"a\nb\n", None), ("src/screen/__pycache__/title.pyc", b"2", None),
     ("src/screen/CLAUDE.md", b"other", None), ("src/farm/focus.py", b"x", None),
 ])

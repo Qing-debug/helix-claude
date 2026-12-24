@@ -183,8 +183,9 @@ from src.controller.node import Node
 from src.controller.outline import Completion
 from src.controller.path_graph import PathGraph
 from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
-from src.input.input_layer import InputError, InputLayer, Link, LinkRepair, lift_after_link_loss
+from src.input.input_layer import InputError, InputLayer, Link
 from src.input.link import MISSED, QUIET, REFUSED, WARNING_KIND, BleLink, SendReport
+from src.input.link_repair import LinkRepair, lift_after_link_loss
 from src.input.protocol import Key, MoveKeys, Step, key_name
 from src.input.timing import TimingModel
 from src.route import runtime

@@ -39,7 +39,7 @@ from test_walk_cli import (
 )
 
 from src.classes.classes import Kanna
-from src.input import input_layer, link
+from src.input import input_layer, link, link_repair
 from src.input.link import BleLink
 from src.input.protocol import MoveKeys
 from src.route import runtime, session
@@ -160,8 +160,9 @@ def env(monkeypatch, tmp_path):
         return real_run(self)
 
     monkeypatch.setattr(RouteWalker, "run", counting_run)
-    monkeypatch.setattr(input_layer, "_clock", clock.now_ns)
-    monkeypatch.setattr(input_layer, "_sleep", clock.sleep)
+    for module in (input_layer, link_repair):
+        monkeypatch.setattr(module, "_clock", clock.now_ns)
+        monkeypatch.setattr(module, "_sleep", clock.sleep)
 
     def build() -> RunSession:
         settings = RunSettings(map_csv=e.map_csv, character="kanna", laps=e.laps, minutes=None,

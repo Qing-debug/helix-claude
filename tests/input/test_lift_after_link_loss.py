@@ -7,10 +7,11 @@ import pytest
 from returns.pipeline import is_successful
 from returns.result import Failure, Success
 
-from src.input import input_layer
+from src.input import input_layer, link_repair
 from src.input.actions import cast, keys_of
-from src.input.input_layer import LIFT_LIMIT_S, InputLayer, lift_after_link_loss
+from src.input.input_layer import InputLayer
 from src.input.link import InputError
+from src.input.link_repair import LIFT_LIMIT_S, lift_after_link_loss
 from src.input.protocol import Key, key_name
 from src.input.timing import TimingModel
 
@@ -24,7 +25,7 @@ E = InputError
 @pytest.fixture
 def clock(monkeypatch):
     fc = FakeClock()
-    patch_clock(monkeypatch, fc, input_layer)
+    patch_clock(monkeypatch, fc, input_layer, link_repair)
     return fc
 
 
