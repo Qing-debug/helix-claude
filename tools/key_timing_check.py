@@ -771,7 +771,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--commands", type=int, default=2000, help="commands per arm (default 2000, about 27 minutes)")
     parser.add_argument("--seed", type=int, default=1, help="the seed of every arm (default 1)")
     parser.add_argument("--at", type=_at_text, default=None, metavar="X,Y",
-                        help="where the test window goes (default: the right edge of the primary screen, y 0)")
+                        help="where the test window goes (default: the right edge of the primary screen, y 0). It must "
+                        "lie on the second screen: when that one stands lower, give its top left corner")
     parser.add_argument("--screen", action="store_true",
                         help="judge the whole-monitor picture, with HudWatch and the recorder, in place of the pause")
     parser.add_argument("--period", type=_period, default=None, metavar="S",

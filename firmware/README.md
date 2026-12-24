@@ -14,7 +14,7 @@ wire protocol v2 and the board's own identity). That sketchbook copy is read-onl
 | `pair_board.py` | pairs the board with Windows again ("Pairing") |
 | `build/` | compile output (gitignored) |
 
-## Board identity (checked 2026-10-22)
+## Board identity (checked 2026-12-23, after the flash of wire version 2)
 
 | What | Value |
 |---|---|
@@ -22,7 +22,7 @@ wire protocol v2 and the board's own identity). That sketchbook copy is read-onl
 | USB interface | Built-in USB-Serial/JTAG (esptool `USB mode: USB-Serial/JTAG`). No CP210x/CH34x bridge. |
 | USB VID:PID | `0x303A:0x1001` |
 | USB serial / MAC | `10:20:BA:4E:27:70` (the BLE address is `...:71`) |
-| Port | `COM4` on 2026-10-22. **Never hard-code it.** Look it up by VID:PID each time (below), because Windows can assign a new number if the cable moves. |
+| Port | `COM4` on 2026-10-22 and 2026-12-23. **Never hard-code it.** Look it up by VID:PID each time (below), because Windows can assign a new number if the cable moves. |
 | FQBN | `esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc` |
 | Bluetooth device | "Guiness", PnP instance `BTHLE\DEV_1020BA4E2771\8&E129C23&0&1020BA4E2771` |
 
@@ -48,8 +48,19 @@ Windows reads the PnP ID when it pairs and builds its ids from it:
 
 | Pairing | Ids in Windows | State |
 |---|---|---|
-| of 2026-10-22, old firmware | `VID&0205AC_PID&820A_REV&0210` | on the PC until the flash session |
-| after the flash session, step 6 | `VID&0102E5_PID&0000_REV&0200` | not done yet; step 9 writes date and result here |
+| of 2026-10-22, old firmware | `VID&0205AC_PID&820A_REV&0210` | replaced on 2026-12-23 |
+| of 2026-12-23, wire version 2 | `VID&0102E5_PID&0000_REV&0200` | in use; PnP bytes `01e50200000002`, the keyboard entry is there |
+
+Results of that flash session (2026-12-23 and 24, sketch of aec34d7):
+
+| Step | Result |
+|---|---|
+| 2, 3 flash, boot | digest matched; `wire=2`, `HID input report found`, `BONDS=1`, no `ERROR` |
+| 5 keys | `keys` 150 of 150, `delivery` 0 dropped, extra or out of order of 280, both release probes left nothing down |
+| 6 pairing | ids and bytes as above; PONG bonded, encrypted, subscribed |
+| 7 link loss | `delivery` PASS; `link_loss_hold` **FAIL**: left Alt and the right arrow stayed down for Windows in 5 of 5 trials, one tap of each lifted them. The run's own repair (`src/input/link_repair.py`) was built after it and has not passed the probe yet |
+| 7a to 7d | not done: no proof is written, so no unattended in-game run |
+| 8 soak | 3,200 of 3,200 delivered, no link drop in 0.72 h; `realism` passed; `analyze` ended with 1 by "Connection drops" alone, which wants 2 h without a drop |
 
 No model number is added: it would change the attribute table, which Windows keeps from the pairing.
 
@@ -288,6 +299,9 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 > the board works only with the new version of Helix. If you start Helix from the main folder, it will say that it gets
 > no answer from the board ("no PONG"), until that folder is updated. You do not need to repair anything when you see
 > that.
+>
+> Yellow test windows will open during the test, each for some seconds to 45 minutes. Please also write whether I may
+> bring them to the front myself. If not, please click each one once when it appears.
 
 **In every step:**
 - `cd "$REPO"` first. `probe` is `"$PY" -m src.input.harness.probe`, `soak`, `analyze` and `realism` are in the same
@@ -296,8 +310,9 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
   above: `printf 'y\n' | "$PY" -m ...`. Steps 7b, 7d and 8 last longer than an agent's shell allows in the foreground.
 - Run the probes of one step in one call, as the table gives them: the question then comes once, and each probe still
   opens its own window. `focus_check` asks it once in each of 7b, 7c and 7d; the same word of Hong answers it.
-- Nobody clicks the test window. As soon as it appears, raise it from a second shell as `probe --run-sheet`, step 1, says
-  (allowed only because MapleStory is closed, H56). If it is not in front after 120 s, the tool stops with exit 3 (the
+- The test window must be in front. With Hong's word (the request above asks for it) raise it as soon as it appears, as
+  `probe --run-sheet`, step 1, says: by the handle that the tool itself holds, never by a list of the running programs or
+  windows (H56). Without his word he clicks each window once. If it is not in front after 120 s, the tool stops with exit 3 (the
   soak with 1) and has sent nothing: run that step once more, then stop.
 - If a step fails twice, take the way back in its last column and report.
 
@@ -316,7 +331,7 @@ Until step 2 only programs with version 1 reach the board (the main folder's), a
 | 7b | `focus_check windows` (about 15 minutes, 10 of them without a key) | exit 0; the part `windows` in `m1.json` | once more after exit 3 or "close some windows" (only Hong can close his: ask him in step 7c, then run it after that); else keep the output, report it, go on. If Windows does not list the board under its own name, the pairing is not right: step 6 once more, then 1b, 7 and 7a again |
 | 7c | Write to Hong that he is needed now for half a minute; when he says that he is at the PC: `focus_check windows --person`. Then ask him to leave mouse and keyboard alone, and go on when he has answered | exit 0; the part `person` in `m1.json` | once more while he is there; else report it, go on. If he does not come within 15 minutes: do 7d and 8 first and 7c after step 8, never during it |
 | 7d | `focus_check pass` (about 12 minutes) | exit 0; the part `pass` in `m2.json` | once more; else keep the output, report it, go on |
-| 8 | `soak --commands 3200 --seed 1` (about 45 minutes, nobody touches the PC), then `analyze` and `realism` on its folder. Fewer commands cannot pass: `realism` needs 1,000 samples of each judged type | both exit 0 | compare with `$MAIN/data/soak/v3-1`, the last long version 1 soak, before judging |
+| 8 | `soak --commands 3200 --seed 1` (about 45 minutes, nobody touches the PC), then `analyze` and `realism` on its folder. Fewer commands cannot pass: `realism` needs 1,000 samples of each judged type | both exit 0. Known: `analyze` ends with 1 by "Connection drops" alone, because it wants 2 h without a drop and this soak lasts 0.7 h | compare with `$MAIN/data/soak/v3-1`, the last long version 1 soak, before judging |
 | 9 | Write date, ids and results into "Board identity" above; tell Hong that the sitting is over and he can use the PC again | | |
 
 No unattended in-game run until 7, 7a, 7b, 7c and 7d have passed and `focus_check title` (from recordings, no board) has

@@ -838,14 +838,15 @@ def test_run_sheet_says_check_maplestory_by_eye(capsys):
 
 
 def test_run_sheet_describes_the_sink_and_how_to_raise_it(capsys):
-    # A-LFK-R m5, A-M6live, A-V3: the sink may cover the console; click it at once, or the agent raises it by
-    # Get-Process MainWindowHandle (not FindWindow by title)
+    # A-LFK-R m5, A-M6live, A-V3: the sink may cover the console; click it at once, or the agent raises it on Hong's word,
+    # by the listener's own handle and never by a list of the running programs (H56)
     assert probe.main(["--run-sheet"]) == probe.EXIT_OK
     out = capsys.readouterr().out
     assert f"titled '{listener.SINK_TITLE}', topmost and centred" in out
     assert "reading 'Helix test window / click here once, then don't type'" in out
     assert "may cover part of this console, so click it once as soon as it appears" in out
-    assert "Get-Process python, take the MainWindowHandle" in out and "SetForegroundWindow" in out
+    assert "only on his word in the same session" in out
+    assert "Listener.sink_hwnd" in out and "SetForegroundWindow" in out and "Get-Process" not in out
     # A-FC-R m2, A-final-R M-2.1: the fallback is no licence for an unattended live step
     assert "(unattended runs under H15; no key is ever synthesised)" in out
 

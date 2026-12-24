@@ -4494,3 +4494,25 @@ Cost if wrong: he looks away, and she fails the test. Undo: forbid `--watched`. 
 Ruling: the first watched run goes with the finder as it is. A unit of its own (B1b-U2a-4) mends the fault, freezes the finder's numbers again and judges it on new play before any run that nobody watches. Reason: neither review has a finished mend (one cures 4 of 5 cases, the other breaks tests), and every change needs a new judging.
 
 Cost if wrong: now and then a watched run ends for no reason and is started again. Undo: put the mend first. He may overturn it.
+
+## H254 (2026-12-24): When the Bluetooth link breaks while a key is down, Helix connects once more after the run has ended and taps that key once (ruled by the orchestrator)
+
+`notes/SITTING293.md` (row A6), `notes/B4-U8.md`, `notes/B4-U8-M.md` and their reviews; B4 spec 2.7a. Measured with the game closed on 2026-12-23: when the board vanishes while a key is down, Windows keeps that key down (left Alt and the right arrow, 5 of 5 trials). Letting go after the reconnect did not lift them, one tap of each did. In the game she would walk or attack on, and somebody at the PC would type with Alt held down.
+
+Ruling: the clean-up of every run (walk, rune, farm) connects once more, for at most 30 s, and taps each key that may still be down once. This is the one exception to "no key after a run has ended". It holds whatever ended the run, also F12 or a touch. A stop by somebody at the PC during the repair ends it; another player who comes in those seconds does not. If the board doesn't come back, the end line, `stop.json` and the needs-a-look note name the keys to press and release by hand.
+
+Its proof (`link_loss`, needed for runs with nobody at the PC) counts only for the code it was made with, so the repair is a file of its own, `src/input/link_repair.py` (B6b-4a-D2). Not proved with the real board yet: the probe `link_loss_hold` in the next sitting with the game closed decides, and until then there is no run with nobody at the PC.
+
+Cost if wrong: one short press of a key, in the window that is in front. Undo: take the step "link repair" out of `RunSession`'s clean-up. He may overturn it.
+
+## H255 (2026-12-24): A farm run that Hong watches may solve runes; about 1 rune visit in 10 can still end the run for no reason (ruled by the orchestrator)
+
+`notes/B1b-U2b-2b.md`, `notes/B1b-U2b-2bR-opus.md`, `notes/B1b-U2b-2bR-fable.md`, `notes/MERGE13-B.md`. Helix now knows the rune panel while it solves a rune, so the panel no longer ends the run as an unknown window. It also finds windows that lie mostly over the chat, the skill slots, the buffs or the HP bar.
+
+Ruling: `solve_runes` may be on in a watched run. Two faults are accepted there, because both only stop the bot too early:
+- in made play on Wild Pig Land 7 of 70 openings of the panel ended the run as `unknown_window` though no other window was there;
+- where the chat gets a new line about every 0.6 s while the camera moves, Helix may take the chat for a window (11 more false ones in 8 x 50 s of made play; none with a line every 3 s). The one rule tried against it lost real windows.
+
+For up to 12 s after the panel was seen, another window in the panel's place can be taken for the panel: one that opens over the panel itself, or a dark one when the camera moved before the panel closed. Hong sees it, and F12 ends the run. All of this goes to B1b-U2a-4, before any run with nobody at the PC (H253).
+
+Cost if wrong: a watched run ends for no reason and is started again. Undo: `solve_runes` false in the profile. He may overturn it.
