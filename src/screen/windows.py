@@ -63,6 +63,10 @@ FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apa
 FADE_RESTS = 2           # and then its look has held for so many pictures: a window stops, a drifting cloud goes on
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
 SAME_WINDOW = 0.3        # a region and an overlay are one window when they share this much of the smaller of the two
+HOLDS_NS = 400_000_000   # under a mask a tracked overlay goes on only with blocks that hold their look since so near its age
+WORLD_LEFT, WORLD_ALIKE = 0.35, 0.60        # a window has gone: what is left of its difference to the world, and how like it
+WORLD_KEEPS = 0.6        # after a hole: behind a window that shows less of it than this the world does not count as seen
+SAME_CLOUD = 0.5         # what may still be a cloud was the window, fading in, when they share this much of the box round both
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
 MEMORY_KNOWN = 0.80      # below it a place is undecided
 OUTSIDE_MASKS = 20       # so many evidence blocks of a window lie outside all masks: a busy chat or gauge alone is none
@@ -70,6 +74,7 @@ OUTSIDE_MASKS = 20       # so many evidence blocks of a window lie outside all m
 # The rune panel (2.8). Its place is known from the box of the panel model, which is the arrow field alone: the text band
 # stands above it, and the whole is wider.
 PANEL_WIDE, PANEL_ABOVE, PANEL_BELOW, PANEL_EDGE = 0.95, 1.9, 0.25, 16     # parts of the box's width and height; game px
+ARROWS_LARGEST = (480, 130)                   # game px; the real boxes are 394 to 411 x 80 to 96
 PANEL_INSIDE = 0.9                            # so much of an overlay lies in the panel's area
 CALL_LATE_NS = 300_000_000                    # first seen at most this long after the call: it is what the caller saw
 HOLE_NS = 500_000_000                         # two neighbouring pictures further apart than this: a hole (rune burst)
@@ -215,12 +220,27 @@ class _Listed(NamedTuple):
     first_seen_ns: int
     missed: int                       # pictures in a row without a region
     sure: bool                        # a window for the run too; False = it may still be a cloud (`FADE_RESTS`)
+    behind: np.ndarray | None = None  # the picture before it, half size; None: the camera has moved since
 
 
 def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Per block: two half-size pictures show the same there."""
     _, differs = cv2.threshold(cv2.absdiff(a, b), GREY_STEP, 255, cv2.THRESH_BINARY)
     return cv2.resize(differs, (GRID_W, GRID_H), interpolation=cv2.INTER_AREA) <= _SAME_LIMIT
+
+
+def _unlike(a: np.ndarray, b: np.ndarray, keeps: float = 0.0) -> np.ndarray:
+    """The blocks that lie in some square of 3 x 3 blocks where picture `a` does not show the scene of `b`. Brighter, darker
+    or behind another cloud it is the same scene; `keeps` is the share of its contrast that `a` must still show."""
+    def mean(values: np.ndarray) -> np.ndarray:
+        return cv2.blur(_mean(values), (3, 3))
+
+    a, b = a.astype(np.float32), b.astype(np.float32)
+    mean_a, mean_b = mean(a), mean(b)
+    spread = np.maximum(mean(a * a) - mean_a ** 2, 0) * np.maximum(mean(b * b) - mean_b ** 2, 0)
+    both = mean(a * b) - mean_a * mean_b
+    alike = (both >= WORLD_ALIKE * np.sqrt(spread)) & (both >= keeps * (mean(b * b) - mean_b ** 2))
+    return cv2.dilate((~alike).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 
 
 def _mean(values: np.ndarray) -> np.ndarray:
@@ -365,6 +385,13 @@ def _overlap(a: Box, b: Box) -> float:
     return w * h / smaller if w > 0 and h > 0 else 0.0
 
 
+def _shared(a: Box, b: Box) -> float:
+    """How much of the box round both of them the two boxes share."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    both = (max(a[2], b[2]) - min(a[0], b[0])) * (max(a[3], b[3]) - min(a[1], b[1]))
+    return w * h / both if w > 0 and h > 0 else 0.0
+
+
 def _blocks_of(box: Box) -> tuple[slice, slice]:
     """The blocks that a box in game px touches."""
     x1, y1, x2, y2 = box
@@ -442,7 +469,11 @@ class _Search:
         if scroll:
             self._memory_grey, self.known = self._memory_moved(shift)
             self._memory = _half(self._memory_grey)
-        self._note_changes(half, t_ns, still, changed, scroll)
+        fresh = changed
+        if t_ns - ring[-1].t_ns > HOLE_NS:    # meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new
+            fresh = changed & _unlike(half, before.moved(shift), WORLD_KEEPS)
+        self._note_changes(half, t_ns, still, fresh, scroll)
+        self._note_closed(half, ring, scroll)
         # What may still be a cloud keeps its memory in a jump, but does not freeze it.
         covered, kept = self._covered(self.listed), self._covered(self._tracked)
         if jump:
@@ -461,12 +492,18 @@ class _Search:
         as_first, stood = _same(half, self._first), still & (self._fixed >= 2)
         self._hud |= stood & as_first
         evidence = ((still & self._came_new & shows) | fades) & ~(self._hud & as_first)
+        # A chat goes on changing under an overlay, a window keeps its look.
+        alive = np.zeros_like(still)
+        for overlay in self._tracked:
+            alive[_in(overlay.box)] |= np.abs(self._since[_in(overlay.box)] - overlay.first_seen_ns) > HOLDS_NS
+        alive &= evidence & ~free & ~self._faded
+        evidence &= ~alive
         fixed = stood & free & ~as_first
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
         rests = ~self._faded | (self._picture - self._since_picture >= FADE_RESTS)
         sure = regions if rests[evidence].all() else self._regions(evidence & rests, fixed, covered)
-        self._tracked = self._list(regions, [box for _, box in sure], evidence, fixed, gone, half, t_ns, ring)
+        self._tracked = self._list(regions, sure, evidence, fixed, gone, alive, half, t_ns, ring)
 
         if not jump:
             wait_over = ~self._waiting | ((t_ns - self._lost_ns >= WAIT_NS) & (self._calm >= 2))
@@ -601,6 +638,38 @@ class _Search:
         self._way[changed] = 0
         np.copyto(self._anchor, half, where=_px(changed).astype(bool))
 
+    def _note_closed(self, half: np.ndarray, ring: Sequence[_Kept], scroll: bool) -> None:
+        """What a window gives free changes at once, as a window does when it comes. Where clouds have drifted on behind it
+        it is not what the memory holds either. But it did not come, it was there before: so when a tracked overlay has
+        gone, its place is not new, and nothing that is listed there later has its age."""
+        if scroll:
+            self._tracked = [overlay._replace(behind=None) for overlay in self._tracked]
+        left = []
+        for overlay in self._tracked:
+            free = self._given_free(overlay, half, ring)
+            if free is None:
+                left.append(overlay)
+            else:
+                self._came_new[free] = self._faded[free] = False
+        self._tracked = left
+
+    def _given_free(self, overlay: _Listed, half: np.ndarray, ring: Sequence[_Kept]) -> np.ndarray | None:
+        """The blocks that show the world again when the overlay has gone, else None. It has gone when little is left of its
+        difference to the world before it, and that world is seen again, as a whole or in half of the blocks. A window that
+        only changes its look, or another one of its size in its place, shows no world. A smaller one may stand in a part
+        of the place: its blocks are not given free."""
+        x1, y1, x2, y2 = (BLOCK * v for v in overlay.box)
+        place, behind = np.s_[y1:y2, x1:x2], self._memory if overlay.behind is None else overlay.behind
+        world, now = behind[place].astype(np.float32), half[place].astype(np.float32)
+        largest = max((float(np.square(kept.half[place] - world).mean()) for kept in ring
+                       if kept.t_ns >= overlay.first_seen_ns), default=0.0)
+        if np.square(now - world).mean() > WORLD_LEFT * largest:
+            return None
+        free = self._covered([overlay]) & ~_unlike(half, behind)
+        now, world = now - now.mean(), world - world.mean()
+        whole = float((now * world).sum()) >= WORLD_ALIKE * float((now * now).sum() * (world * world).sum()) ** 0.5
+        return free if whole or free[_in(overlay.box)].mean() >= 0.5 else None
+
     def _forget(self, blocks: np.ndarray, t_ns: int) -> None:
         blocks = blocks & self.free
         self.known &= ~blocks
@@ -661,25 +730,37 @@ class _Search:
             regions.append((blocks, (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)))
         return regions
 
-    def _list(self, regions: list[tuple[np.ndarray, Box]], sure: list[Box], evidence: np.ndarray, fixed: np.ndarray,
-              gone: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> list[_Listed]:
-        listed = []
-        for blocks, box in regions:
+    def _list(self, regions: list[tuple[np.ndarray, Box]], sure: list[tuple[np.ndarray, Box]], evidence: np.ndarray,
+              fixed: np.ndarray, gone: np.ndarray, alive: np.ndarray, half: np.ndarray, t_ns: int,
+              ring: Sequence[_Kept]) -> list[_Listed]:
+        listed, found = [], []
+        for region in regions:
+            # What may still be a cloud beside a window makes the window neither larger nor older.
+            windows = [one for one in sure if _overlap(one[1], region[1]) >= SAME_WINDOW]
+            found += [(*one, True) for one in windows] or [(*region, False)]
+        for blocks, box, is_sure in found:
             before = [o for o in self._tracked if _overlap(o.box, box) >= SAME_WINDOW]
-            is_sure = any(o.sure for o in before) or any(_overlap(one, box) >= SAME_WINDOW for one in sure)
-            by_look, by_scroll = blocks & evidence, blocks & fixed
+            if is_sure:
+                before = [o for o in before if o.sure or _shared(o.box, box) >= SAME_CLOUD]
+            is_sure = is_sure or any(o.sure for o in before)
+            by_look, by_scroll = blocks & evidence & self.free, blocks & fixed      # a chat's lines look like older ones
             if before:
                 first_ns = min(o.first_seen_ns for o in before)
             elif by_scroll.sum() > by_look.sum():
                 first_ns = int(np.median(self._since[by_scroll]))
             else:
                 first_ns = self._first_shown(by_look, half, t_ns, ring)
+            masked = blocks & evidence & ~self.free & ~self._faded
+            if not before and masked.sum() > by_look.sum() + by_scroll.sum():       # no older than the chat that makes most of it
+                first_ns = max(first_ns, int(np.median(self._since[masked])))
             if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
-                listed.append(_Listed(box, first_ns, 0, is_sure))
+                behind = before[0].behind if before else next(
+                    (kept.half.copy() for kept in reversed(ring) if kept.t_ns < first_ns), None)
+                listed.append(_Listed(box, first_ns, 0, is_sure, behind))
         for old in self._tracked:
             place = _in(old.box)
             if (old.missed < MISSES and not any(_overlap(old.box, box) >= SAME_WINDOW for _, box in regions)
-                    and gone[place].mean() < 0.5):
+                    and gone[place].mean() < 0.5 and alive[place].sum() < OUTSIDE_MASKS):
                 listed.append(old._replace(missed=old.missed + 1))
         return listed
 
@@ -803,6 +884,9 @@ class OverlayFinder:
         return known.size == 0 or float(known.mean()) < MEMORY_KNOWN
 
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None:
+        """A box larger than any arrow field is passed over: every window inside it would count as the panel."""
+        if box[2] - box[0] > ARROWS_LARGEST[0] or box[3] - box[1] > ARROWS_LARGEST[1]:
+            return
         with self._expect_lock:
             self._expected = (box, until_ns)
 
