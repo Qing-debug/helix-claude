@@ -4123,6 +4123,8 @@ The orchestrator's reading of the second, told to him (not Hong's words): agents
 
 It amends H187 and H188, for night tests. Undo: Hong says so.
 
+Whole farm runs at night wait for H261.
+
 ## H213 (2026-12-22): People outline the platforms with nodes, and the program handles the distances between them (Hong, in chat)
 
 Decision (Hong), verbatim: "for spacing sideways and spacing up and down, you cant reliably expect people to place nodes such that certain distant measurements fit. you expect them to just fully outline the map with nodes and leave it at that"
@@ -4383,7 +4385,7 @@ Ruling: a farm run on a map whose camera scrolls needs somebody who watches it, 
 
 Cost if wrong: farming on scrolling maps with nobody watching waits for one unit. Undo: this entry. He may overturn it.
 
-Amended by H249: `_may_scroll` stays also after the merge of the mended finder.
+Amended by H249: `_may_scroll` stays also after the merge of the mended finder. Amended by H261: refused on every map.
 
 ## H241 (2026-12-23): "Nobody watching" in H240 means nobody at the PC; an agent that looks at pictures does not count (ruled by the orchestrator)
 
@@ -4460,6 +4462,8 @@ Question (B1b-U2a-3-4-D1, ADJ294): the finder looks for the game's bot test, the
 Ruling: yes for a run Hong watches: he sees the window, and F12 or his mouse ends the run. No for a run with nobody at the PC: nothing else is sure to stop the keys then, which is the reason of H240. So `_may_scroll` in `src/farm/start.py` does not go out with the merge of B1b-U2a-3, as H241 said. It goes out when one picture from Hong's own client shows that the title is found there, or when Hong accepts the gap. Reason: he prefers false stops over misses (H5).
 
 Cost if wrong: no farming without him on his two maps until then. Undo: remove `_may_scroll`, its call and its tests. He may overturn it.
+
+Amended by H261: refused on every map, not only where the camera scrolls, and the undo is one constant.
 
 ## H250 (2026-12-23): The farm command has a switch `--watched` for a run that Hong watches (ruled by the orchestrator)
 
@@ -4541,6 +4545,14 @@ Ruling: `focus_check link-loss` starts first, waits up to 20 minutes for the pro
 
 Cost if wrong: one step of the sitting with the game closed is repeated. Undo: `_link_loss` of 77cb17d reads a finished report. He may overturn it.
 
+## H259 (2026-12-24): Two short delays of the window finder are accepted (ruled by the orchestrator)
+
+`notes/ADJ298.md` (B1b-U2a-4-D1, B6a-5b-D1). (1) The rule that keeps a busy chat from being taken for a window makes Helix end the run 0.2 to 0.6 s later in 4 of 521 made openings (windows pasted into recordings for the test). All four fade in slowly while the camera moves; three of them are the bot test's warning with a title that Helix does not know. (2) At a rune, Helix asks before each key whether a window lies over the game. In the first 0.2 s after a window has finished fading in, the answer can still be "no window", because until then it could be a cloud.
+
+Ruling: both stay. The game's bot test (Lie Detector) with the title Helix knows is not touched by either. The other choices bring back runs that end for no reason, because of the chat or of clouds. H249 stays as it is.
+
+Cost if wrong: one interact key or the first arrow keys at a rune go into a window that has just opened, or a run ends up to 0.6 s later. Undo: `CHAT_ALIKE` or `FADE_RESTS` in `src/screen/windows.py`, then a new judging. He may overturn it.
+
 ## H260 (2026-12-24): A map without a farm file is farmed with one attack after every teleport; one potion key may fill HP and MP (Hong; details settled by the orchestrator)
 
 `notes/TELE-ATTACK-plan.md`.
@@ -4566,3 +4578,15 @@ Settled by the orchestrator:
 - Hong's `wild pig land` files stay byte for byte as he saved them. The run uses a corrected copy of the map, because as saved the run ends off the map after about 16 to 21 seconds in the simulator; the copy also lets her walk down the steps (the plan, answer 7).
 
 Cost if wrong: one short run, which Hong watches and ends with F12. Undo: give the map a farm file, or revert the unit TELE-ATTACK. He may overturn any of the settled points.
+
+## H261 (2026-12-24): No farm run with nobody at the PC, on any map, until the bot test was seen on Hong's own game (ruled by the orchestrator; amends H249)
+
+`notes/B6b-5R-fable.md` (B6b-5R-fable-D1), `notes/B6b-5R-opus.md` (B6b-5R-opus-D1).
+
+Question: H249 refuses a run with nobody at the PC only on maps whose camera scrolls. `preflight`, the check before a run, refused it on every map, but the farm command itself did not, so somebody who skipped the check was not stopped on a map whose camera stands still. Which of the two holds?
+
+Ruling: refused on every map, in the start itself. Reason: Helix knows the title of the game's bot test (Lie Detector) only from two pictures of other players. If it looks different on Hong's game, Helix does not find the test every time with a standing camera either (6 of 13 when it fades in for 1 s, H252), and then nothing else is sure to stop the keys. Measuring runs of the farm command are refused too. A run that Hong watches is not touched, nor are the walk and the measuring tool of H169 and H212, which don't use this start.
+
+What waits for it: the whole farm runs at night that H212 allows. They can start when one picture of the bot test from Hong's own game shows that Helix finds its title, or when Hong accepts the gap.
+
+Built as one constant, `BOT_TEST_SEEN` in `src/farm/start.py`: `refuse_start`, `_may_scroll` and `preflight` all ask it. Cost if wrong: no farming at night on small maps until then. Undo: set it to True, which lifts H249 as well. He may overturn it.

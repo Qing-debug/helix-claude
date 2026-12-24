@@ -83,6 +83,14 @@ STATE_WORDS = {
     "no_plan": "cannot plan", "stall": "stalled", "reached": "reached", "leg_end": "leg ended", "end": "ended",
 }
 
+# The step log's code words in the words of the why lines (H151); a word that is not here is shown as it is.
+LEG_ENDS = {"timed_out": "the time for this leg was up", "link_down": "the keyboard board stopped answering",
+            "off_map": "the character stood where the map has no platform"}
+SEND_FAULTS = {"ABORTED": "a stop cut them off", "ACK_TIMEOUT": "the keyboard board did not answer",
+               "REJECTED": "the keyboard board refused them", "TOO_LONG": "too many for one message",
+               "NOT_CONNECTED": "the keyboard board was not connected", "LINK_LOST": "the Bluetooth link broke",
+               "WRITE_FAILED": "the Bluetooth link failed", "NOTIFY_FAILED": "the board could not pass them on to Windows"}
+
 Pos = tuple[int, int]
 _SIZE_WHY = "size"  # position.py SIZE_CHANGED (the model may not import it, 5.8); a test holds the two equal
 _SIZE_TEXT = "the minimap picture is not the size it was at the start"  # a read that failed because of the picture's size
@@ -612,7 +620,7 @@ class RunModel:
     def _on_sent(self, i: int, event: StepEvent, stamp: str) -> list[str]:
         d = event.data
         if d["input"] != "ok":
-            return [f"{stamp} send failed: {d['input']}"]
+            return [f"{stamp} keys not sent as planned: {SEND_FAULTS.get(d['input'], d['input'])}"]
         changes = transitions([Step(delta, Key(mask)) for delta, mask in d["keys"]])
         words = []
         for n, (t_100us, key, is_down) in enumerate(changes):
@@ -680,8 +688,8 @@ class RunModel:
         if d["outcome"] == "bad_minimap":  # H152: the walker's own words for the leg that stops the run (BADPIC240-U3)
             return [f"{stamp} leg ended: the minimap picture was bad for {BAD_PICTURE_STOP_S:g} s in a row; the run "
                     f"stops ({d['misses']} misses, {d['off_graph']} off-graph, {d['stalls']} stalls)"]
-        return [f"{stamp} leg ended: {d['outcome']} ({d['misses']} misses, {d['off_graph']} off-graph, "
-                f"{d['stalls']} stalls)"]
+        return [f"{stamp} leg ended: {LEG_ENDS.get(d['outcome'], d['outcome'])} ({d['misses']} misses, "
+                f"{d['off_graph']} off-graph, {d['stalls']} stalls)"]
 
     def _on_end(self, i: int, event: StepEvent, stamp: str) -> list[str]:
         d = event.data

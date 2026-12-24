@@ -272,9 +272,9 @@ def _happened(needs: "NeedsLook", detail: str) -> str:
 
 def savedEndText(code: int | None, reason: str | None, folder: Path) -> str:
     """Why a saved run ended, for its replay: `endedText`'s sentence without advice, which was for that moment. `code` and
-    `reason` are those of the step log's `end` line."""
-    said = _UNKNOWN.happened if code is None else _from_folder(code, reason, readRecord(folder / STOP_FILE), folder)
-    return f"Ended: {said}"
+    `reason` are those of the step log's `end` line; a simulated run writes no code there, so its reason alone tells."""
+    said = _from_folder(code or 0, reason, readRecord(folder / STOP_FILE), folder)
+    return f"{'Could not start' if code == 5 else 'Ended'}: {said}"
 
 
 def _from_folder(code: int, reason: str | None, record: dict, folder: Path, farm_run: bool = False) -> str:

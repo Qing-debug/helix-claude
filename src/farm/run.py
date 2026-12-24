@@ -5,7 +5,7 @@
 
 It presses keys in the game. `--looked-at` is the start with nobody at the PC: it needs a fresh look at both monitors (the
 `time.time()` of that look), the proofs of `src.farm.start`, a PC nobody has touched for 10 minutes, measured movement
-numbers and a map on which the camera stands still.
+numbers and a map on which the camera stands still. For now it is always refused (H261, `BOT_TEST_SEEN` in `start.py`).
 
 `--watched` is the start for a run that a person sits in front of and watches until it ends: none of these five is asked,
 nor a limit from a profile without an attack. It never sends Alt+Tab, whatever focus the profile has: the person clicks the
@@ -37,7 +37,7 @@ from src.route.session import _print_line
 RUNS = STATE_DIR / "runs"  # in the main checkout, beside the needs-a-look note, which names the run's folder
 _COUNTDOWN_S = 5.0  # only with focus "manual": the profile's, or a watched run
 _WATCHED = ("A watched run: Helix does not bring the game to the front. When it says \"Focus the game window\", click the "
-            "game, then take your hands off the mouse and the keyboard: any touch ends the run.")
+            "title bar of the game, then take your hands off the mouse and the keyboard: any touch ends the run.")
 
 
 def _map(text: str) -> Path:
@@ -87,9 +87,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="nobody is at the PC: time.time() of your look at both monitors just now")
     who.add_argument("--watched", action="store_true",
                      help="a person sits at the PC and watches this run until it ends (an agent that looks at pictures does "
-                          "not count): the checks for a PC with nobody at it are left out, all others stay. Click the "
-                          "game during the countdown, then hands off: any touch ends the run. You watch this run from the "
-                          "PC. Helix knows the game's bot test (Lie Detector) only from two pictures of other players. If "
+                          "not count): the checks for a PC with nobody at it are left out, all others stay. Click the title "
+                          "bar of the game during the countdown, then hands off: any touch ends the run. You watch this run "
+                          "from the PC. Helix knows the game's bot test (Lie Detector) only from two pictures of other players. If "
                           "yours looks different, Helix may not notice it and goes on pressing keys. If you see such a "
                           "window, press F12.")
     parser.add_argument("--laps", type=_laps, help="stop after so many laps")

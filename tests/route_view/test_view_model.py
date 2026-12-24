@@ -131,7 +131,7 @@ WHY_G = [
     "00:05.100 no character on the minimap (miss) x3",
     "00:05.150 no new frame yet",
     "00:05.200 cannot plan from (86, 37): off-graph: (86, 37)",
-    "00:06.000 leg ended: timed_out (3 misses, 1 off-graph, 0 stalls)",
+    "00:06.000 leg ended: the time for this leg was up (3 misses, 1 off-graph, 0 stalls)",
     "00:06.100 lap 0 leg 6: target #7 (105, 42)",
     "00:06.200 at (101, 24) on #6; start #6 (1.05 s); route #6 #7",
     "00:06.200 plan: walk right 0.5 s toward #7 (aim x 105)",
@@ -199,7 +199,7 @@ def test_2_stall_send_failed_and_stop_lines(tmp_path):
     assert model.why[1:] == [
         "00:01.000 no progress for 10 s (no plan yet): stall counted",
         "00:02.000 no progress for 10 s (best cost to go 1.23 s): stall counted",
-        "00:03.000 send failed: LINK_LOST",
+        "00:03.000 keys not sent as planned: the Bluetooth link broke",
         "00:03.500 sent: no key changes",
         "00:04.000 settled (49, 28); plan again from there (stop requested)",
         "00:05.000 did not settle within 2 s (stop requested)",

@@ -25,6 +25,9 @@ showed, so that only a change of the code or of the recording plays it again, an
 Causes in `alarms`: those of `safety.StopCause`; `final_look` = a run that ended here would wait for a person;
 `start_refused` = a run could not start here.
 
+When all that has passed, the covered-window test runs (DES-B6a 2.10, `covered_window.py`): windows pasted into the
+recordings of `kind` "play" and "run" with `front` true. It takes hours and runs anew in every call.
+
 Exit 0 passed, 1 not passed, 2 wrong use.
 """
 
@@ -40,7 +43,7 @@ import tempfile
 import time
 from bisect import bisect_left, bisect_right
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -227,6 +230,22 @@ def make_watch(class_key: str) -> HudWatch:
     return HudWatch(None, layout, on_state=lambda _: None, beat=lambda: None, on_error=lambda _: None)
 
 
+def armed_rules(state_dir: Path, now_ns: Callable[[], int], *, in_front: bool) -> tuple[SafetyMonitor, WatchRules]:
+    """New ones for each use: a monitor cannot be used twice, and rules belong to one monitor. Without `in_front` the title
+    bar proves nothing, and the rules stay as before the focus pass."""
+    monitor = SafetyMonitor(FarmLog(), state_dir)  # a log that is not open writes nothing
+    monitor.use_clock(now_ns)
+    monitor.bind(lambda _: None)
+    rules = WatchRules(monitor)
+    for watch in get_args(WatchName):
+        monitor.beat(watch)
+    if in_front:
+        rules.focus_pass(False)
+    refusal = monitor.arm()
+    assert refusal is None, refusal
+    return monitor, rules
+
+
 def play(entry: Entry) -> Played:
     """One recording through the readers and the rules, by the stamps of its pictures."""
     began = time.perf_counter()
@@ -308,18 +327,7 @@ class _Stretch:
         return doubt(state, state.t_ns) is None and state.title_active is not None
 
     def _start_rules(self) -> None:
-        """A monitor cannot be used twice, and rules belong to one monitor."""
-        monitor = SafetyMonitor(FarmLog(), self._state_dir)  # a log that is not open writes nothing
-        monitor.use_clock(lambda: self._now_ns)
-        monitor.bind(lambda _: None)
-        rules = WatchRules(monitor)
-        for watch in get_args(WatchName):
-            monitor.beat(watch)
-        if self._entry.front is True:  # else the title bar proves nothing, and the rules stay as before the focus pass
-            rules.focus_pass(False)
-        refusal = monitor.arm()
-        assert refusal is None, refusal
-        self._monitor, self._rules = monitor, rules
+        self._monitor, self._rules = armed_rules(self._state_dir, lambda: self._now_ns, in_front=self._entry.front is True)
 
     def _end_trouble(self) -> None:
         if self._states and self._played.rules:
@@ -598,6 +606,8 @@ def _write_keep_files(folder: Path, judged: Sequence[tuple[Entry, Played, float]
 
 
 def run(args: argparse.Namespace, state_dir: Path) -> int:
+    from src.farm.measure import covered_window  # here, because it imports this module
+
     entries = read_set(args.set)
     folder = args.set.resolve().parent
     sum_ = reader_sum(ROOT)
@@ -632,14 +642,25 @@ def run(args: argparse.Namespace, state_dir: Path) -> int:
     hours = sum(h for _, _, h in judged)
     moving = sum(h for entry, _, h in judged if entry.kind in ("play", "run") and entry.class_key == args.class_key)
     front = sum(h for entry, _, h in judged if entry.front is True)
-    covered_passed = False  # the covered-window test (DES-B6a 2.10, unit 5b) is not built: nothing passes without it
     wrong = [text for text, is_wrong in (
         (f"{len(alarms)} false alarms", bool(alarms)),
         (f"{hours:.2f} of {args.hours:g} hours", hours < args.hours),
-        (f"{moving:.2f} of {args.moving_hours:g} moving hours of {args.class_key}", moving < args.moving_hours),
-        ("the covered-window test has not passed: it is not built yet", not covered_passed)) if is_wrong]
+        (f"{moving:.2f} of {args.moving_hours:g} moving hours of {args.class_key}", moving < args.moving_hours)) if is_wrong]
+    covered_passed, covered = False, []
+    if wrong:  # it takes hours, and nothing passes any more
+        wrong.append("the covered-window test was not run, because the rest has not passed")
+    else:
+        spans = [(entry, one.first_ns, span) for entry, one, _ in judged
+                 if entry.front is True and entry.kind in ("play", "run") and entry.class_key == args.class_key
+                 for whole in one.tested for span in _without(whole, _events(entry, one))]
+        covered_passed, covered = covered_window.run_cases(spans, args.class_key, jobs=args.jobs)
+        covered_window.print_table(covered)
+        if not covered_passed:
+            wrong.append("the covered-window test has not passed")
     _write(folder / RESULT, {
-        "alarms": alarms, "covered_passed": covered_passed, "covered": [], "see_through": [], "hours": hours,
+        "alarms": alarms, "covered_passed": covered_passed, "hours": hours,
+        "covered": covered_window.as_json([row for row in covered if row.case.decides]),
+        "see_through": covered_window.as_json([row for row in covered if not row.case.decides]),
         "moving_hours": moving, "front_hours": front, "passed_over": passed_over, "misreads": misreads, "sha256": sum_,
         "verdict": "not passed" if wrong else "passed"})
     _write_keep_files(folder, judged, sum_, state_dir)

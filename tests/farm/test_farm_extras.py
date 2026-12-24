@@ -375,7 +375,8 @@ def test_a_wrong_rune_number_or_name_is_refused_and_leaves_no_note(tmp_path: Pat
     assert read_needs_look(run.state_dir) is None
 
 
-def test_an_unattended_start_without_the_proofs_is_refused(run: Run):
+def test_an_unattended_start_without_the_proofs_is_refused(run: Run, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("src.farm.start.BOT_TEST_SEEN", True)
     run.settings = dataclasses.replace(run.settings, unattended=True, looked_at=0.0)
     assert run.make().session_keys()["farm"]["watched"] is False
     assert run.go() == 5

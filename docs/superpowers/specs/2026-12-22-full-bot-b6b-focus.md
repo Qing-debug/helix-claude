@@ -15,7 +15,7 @@ Out: causes, monitor, rules, `unsure`, the files (B6a); the reader of `title_act
 | `src/farm/focus.py` | `FocusKeeper` | `src.farm.safety`, `src.input`, `src.screen` types, `src.route.ports` |
 | `src/farm/start.py` | `refuse_start`, `StartParts`, `run_start_checks`, `close_run`, `FinalLook` (re-export), `[own]` `proofs_done`, `proof_sum`, `write_proof`, `forget_proof` | `safety`, `needs_look`, `run_end`, `focus`, `human_input`, `plan`, `src.classes.moves`, `src.route.leg_check` |
 | `src/farm/measure/focus_check.py` | M1 and M2: `windows`, `pass`, `title`, `link-loss` | those above, `src.route.runtime`, `src.input.harness.soak` (imported only by `windows` and `pass`, after the arguments are read), `src.farm.measure.false_alarms` (`load_old`, imported only by `title`) |
-| `src/farm/measure/preflight.py` | the machine's half of the checklist | `needs_look`, `start`, `human_input`, `src.route.runtime` |
+| `src/farm/measure/preflight.py` | the machine's half of the checklist | `needs_look`, `start`, `human_input`, `src.farm.measure.false_alarms` (`reader_sum`), `src.route.runtime` |
 | `docs/superpowers/in-game-session.md` | the checklist, text of 2.8 | |
 
 ### 1.3 Gives
@@ -188,7 +188,7 @@ _rope_obeys(): DOWN moves her down by >= MOVED_PX, and then UP moves her up by a
 ### 2.3 `refuse_start` (step 3, inside `prepare()`)
 First that applies:
 1. `read_needs_look()` is not `None` → `The last run's end has not been looked at: <detail or reason>. Picture: <path>.` This is asked of every start; the app has called `clear_after_person_looked()` before it calls `run()`. The state "running" → `The last run was cut off (crash, killed or power cut) and has not been looked at.`
-2. Not unattended → `Success`.
+2. Not unattended → `Success`. Else, as long as `BOT_TEST_SEEN` is False (H261: the Lie Detector is known only from pictures of other players): refused, on every map, measurements too.
 3. `proofs_done()` fails → `Not proven on this PC yet: <each part that is missing or was made with other code>. See docs/superpowers/in-game-session.md.` Three small files in `STATE_DIR` with five parts; the text names each missing one with its command:
 
    | File | Part | Words in the text | Command of `focus_check` |
@@ -215,7 +215,7 @@ Every loop and every step begins with `if p.stopped(): return Failure(StopReport
 | a2 | `plan.minimap_size` against the shape of the newest minimap picture (`p.run.shared`, under its lock); not equal → `This farm file is for a <w>x<h> minimap, the game shows <w>x<h>.` | the same |
 | a3 | `validate_farm(plan, p.run.rg, p.run.ropes, p.kit)`: all problems, one per line | the same |
 | a4 | only `p.unattended and not p.measuring`: `set(unsourced(p.moves)) & numbers_used(p.run.rg, stops)` not empty → `<number> of <class> has not been measured. Write its value and where it comes from into the profile; python -m src.route.harness.measure_moves --supervised --class <key> measures most of them` | `StopReport(5, "not_measured", text)` |
-| a5 | only `p.unattended`, measurements too (H240): the map is larger than the game's picture (`minimap_size * game_px_per_minimap_px` against 1366x768), so the camera scrolls; or the farm file does not give that scale. The text says what to do. This row goes when H240 is lifted | `StopReport(5, "camera_scrolls", text)` |
+| a5 | only `p.unattended`, measurements too (H240): the map is larger than the game's picture (`minimap_size * game_px_per_minimap_px` against 1366x768), so the camera scrolls; or the farm file does not give that scale. The text says what to do. Asked only while `BOT_TEST_SEEN` is False, when 2.3 has refused already | `StopReport(5, "camera_scrolls", text)` |
 | b | below | 28, 20 or 21; 29 when the watch for the picture is dead |
 | c | wait until `all_reported()` and `now - first_beat_ns("watch") >= PLAYER_LOOK_S`, at most `WATCHES_S + PLAYER_LOOK_S` (after `WATCHES_S` it waits only for the 2 s of a player watch that answered late: without them a key could go out before `Presence` can be sure of a player); then `r = p.safety.arm()` in every case (it names a silent watch itself); `r` not `None` → that | 29, 15, 20, 21, 28 |
 | d | only `p.unattended`: `p.idle_seconds()` | `StopCause.HUMAN_INPUT.report(sentence)` |
@@ -307,45 +307,17 @@ Time: `windows` about 15 minutes, 10 of them the quiet part [estimate].
 **`link-loss --report <data/probe/<run>/link_loss_hold/report.txt>`** (→ `link_loss.json`): sends nothing, asks nothing. It proves two things: the run's own repair lifts the held keys after the link broke (B4 2.7a), and the watch for a person does not take a broken link for a person. **It starts BEFORE B4's probe `link_loss_hold`** (B6b-4a-D1), as step 7a of B4's 2.8: only so does the watch hear the five cuts, and the probe cannot listen itself, because `src/input` may import nothing of ours. Its order: `HumanInputWatch` starts (tried again until Windows lists the board) → "Listening" → it waits at most 20 minutes [first value] for the report, whose path the caller names beforehand → 1 s later the watch ends and the report is read. So the probe gets a `--run` name that was never used: when the report's folder is there already, nobody listened, exit 1. PASS only when all of this holds: one line of the report equals `link_loss_hold probe: PASS`, the whole line, and the next one is `slowest up after LINK_LOST: <n> ms` with a number (B4 2.7; seconds, because it counts the reconnecting); the report is less than 1 hour old; the watch reported nothing that is not the board's; **it heard the board again after the last cut**, a key that came at least 1 s after the last `lost_ns` of `link_loss.jsonl` beside the report (B4 2.7), or it had gone deaf at a cut and its silence proves nothing. The repair's taps are such keys: they come more than 1 s after the cut. Keys from before that second do not count: after a cut Windows goes on repeating the held keys, 0.35 to 0.48 s long in run `a6` of 2026-12-23. Path, time and the number of keys heard are kept as facts. Anything else, or no report → nothing is written, the old proof is already gone, exit 1, and all unattended starts are refused. A probe that breaks off writes no report: end the command (Ctrl+C); the old proof is gone. **FAIL goes to the orchestrator** with the report.
 
 ### 2.8 The checklist of an in-game session
-Two halves: `python -m src.farm.measure.preflight --minutes <L> [--gate] --look <file.png>` checks what a program can check, the agent does the rest by eye. Text of `docs/superpowers/in-game-session.md`; each line is done or the session does not start.
+Two halves: `python -m src.farm.measure.preflight --minutes <L> [--gate] --look <file.png>` checks what a program can check, the agent does the rest by eye. The checklist stands once, in the sheet `docs/superpowers/in-game-session.md`; each line is done or the session does not start.
 
 **`preflight`** prints one line per point (`ok`, `NO`, what to do) and gives exit 0 only when all are ok, 2 on wrong use. It opens no board, sends nothing, asks nothing about the game. Points: runs as administrator (`runtime.is_elevated`, else the start gives 11); `refuse_start(unattended=True, looked_at=now)`, that is no needs-a-look file, all five parts of the proofs (each named that is missing or was made with other code), 10 minutes idle, with the remaining minutes printed; the budget's `result.json` (B6a 2.9) is made from today's readers and rules (`sha256`), its list `alarms` is empty and `covered_passed` is true; its hours are at least 1.0 without `--gate`, and with `--gate` at least 5 x L, 2 x L of them moving. It reads these numbers, not the verdict, which belongs to the hours of the command line: the first sessions exist to collect the moving hours, so they cannot be asked for them; free space on the drive of `data/` at least 5 GB per hour (B1a) plus 5 GB; display and standby time-outs on mains power are 0 (`powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` and `SUB_SLEEP STANDBYIDLE`; the last two hex numbers of the output are mains and battery, so the language of Windows does not matter; *run*: both 0 here). `--look` last: `PIL.ImageGrab.grab(all_screens=True)` (*run*: both monitors, 0.3 s) into the named file, also when other points say NO, then the line `looked_at=<time.time()>`. The file goes to the agent's scratch folder, never to `data/`; `preflight --forget <file.png>` deletes it.
 
-```
-A. Once per sitting
- 1. Hong has said in this session what he allows. Flashing, link_loss_hold, M1, M2 "pass": only when he has said that MapleStory is closed.
- 2. The phase report says which gate this is, its length L (first ever 3 minutes), and what is measured.
- 3. Before the first unattended key: the probe link_loss_hold has passed on this board and this PC, focus_check link-loss has written it down (start it before every run of the
-    probe, also a failed one), and windows, windows --person, pass and title have passed. Failed or not run → no unattended session of any kind, not even a measurement.
-    After new firmware or a new pairing: delete m1.json, m2.json and link_loss.json in data/farm of the main folder, then run link-loss with the probe, windows, windows --person, pass and title again.
-    After a change of anything in src/screen or assets/hud run title again (pictures only, a few minutes); after a change of src/farm/human_input.py run windows --person again:
-    Hong is needed for half a minute with the game closed, so give him the text of the refusal. The start refuses until then, also when only this checkout has the change.
- 3a. The budget has been run since the last change to the readers or rules: python -m src.farm.measure.false_alarms --set <set.json> --class-key kanna --hours 1.0 --moving-hours 0
-    (before a gate of L hours: --hours 5xL --moving-hours 2xL).
- 4. preflight (with --gate before a gate run). "NO" on the idle time: wait. After an earlier run that means 10 minutes after its last key.
-    "NO" because the terminal is not elevated: only Hong can change that (H174); stop.
-B. In the 5 minutes before the start: look at the picture of both monitors. Go on only when
- 5. the game lies open on the second monitor, nothing over it, the character stands on the farm map and is alive
- 6. no lock screen, administrator prompt, message box, full-screen remote window; no question waiting in a terminal; no more than 8 windows open:
-    count them on the taskbar in the picture, minimised ones too; no program lists windows (H56)
- 7. no other player's dot. After an end by "other_player": two such looks at least 5 minutes apart
- 8. the pet is out, if the profile leaves the picking up to it
- 9. delete the picture (preflight --forget)
- 9a. While needs_look.json is there, no agent starts anything that sends keys to the game, a walk or a rune run with a person there included (H186).
-C. Start, from an administrator terminal, never with the app's Start button (H187):
-10. python -m src.farm.run --map <csv> --profile <file> --minutes L --looked-at <time>      in the background, so that the agent can go on looking
-D. While it runs
-11. Start nothing that opens a window, not even for a moment: it takes the keyboard. No remote control, no software that makes mouse or key input: it ends the run with 23.
-12. Look at the newest recorded picture about every 15 s. Wrong → create data/farm/stop_now in the main folder. Never Ctrl+C, never kill the process.
-13. Do not touch the PC. If a person comes: the run ends by itself.
-E. After every end
-14. Read stop.json, farm_summary.json, `python -m src.farm.needs_look show`.
-15. A file is there: rule §4.6, point 3. Look at the last 10 s and at a live picture. Anything lay over the game → a second agent, with the pictures and the rule only. A Lie Detector, a test, a question, a message from a person, the login screen, no picture, or two different answers: stop here, only Hong clears.
-    Live picture: preflight --minutes <L> --look <file>; it is taken also when other points say NO.
-    Clear: python -m src.farm.needs_look clear --cause "<what>" [--second "<what the second agent saw>"]; never delete or edit the file.
-16. Never start again by yourself after an unknown window or a death before 15 is done and the cause is written down or repaired.
-17. Write down what was seen, also when nothing was wrong. The pictures join the set of M15. Was the end right? A false alarm: §7.
-```
+**As built (B6b-5):**
+- `--watched` (H250): for a run Hong watches. Only administrator, the needs-a-look note, disk and the two time-outs are checked; when all are ok it asks five questions on its console (he watches to the end; the game free and the minimap whole; where the character stands; no other player; pet and potions). Only `y` or `yes` is a yes, and only from a real console (`isatty`), so an agent's shell cannot answer for him. Without `--watched` nothing is asked: nobody is there.
+- The start without a person has one more point: `BOT_TEST_SEEN` in `start.py`, the constant by which `refuse_start` refuses such a start (2.3, H261). So it says NO today, whatever the rest says.
+- The note, the proofs and the idle time are asked one by one, not through one `refuse_start(unattended=True)`, which would name only the first.
+- `result.json` is read from `data/farm/budget/` of the main folder, or `--result <file>`. A gate needs 5 x L hours, but never under the 1.0 that every start needs.
+- `--look` writes only a new file and marks it inside the PNG; `--forget` deletes only a file with that mark, younger than a day.
+
 After a clean end no human is needed: the next session starts at B, 10 minutes later.
 
 **A person's input in the phase 1 gate** (ruled, ADJ270 item 3). It needs a real device, so it is staged with the game closed in M1 (`--person`: mouse, letter, volume key; same code, same board, elevated). No input is made by software while the game is open (H169). In the game three things stand in for it:
