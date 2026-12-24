@@ -1,13 +1,15 @@
 """The recorder of the game pictures (B1a spec 2.8, thread `game-recorder`): `PictureRecorder` saves what `HudWatch`
 cuts out of the screen, `load_pictures` reads it back so that `HudWatch.step` reads it like a live picture, and
 `python -m src.screen.record export <folder> --last-s 10 --every-s 1 --out <dir>` writes PNG files for an agent to look
-at. It takes the watch's newest cut only: it grabs nothing, presses nothing and asks Windows nothing.
+at. `python -m src.screen.record keep <folder> [--windows <list>]` makes a finished recording small: it deletes pictures
+(`_keep`). The recorder takes the watch's newest cut only: it grabs nothing, presses nothing and asks Windows nothing.
 
 A recording is a folder. `seg-000001.hxp` and so on hold the pictures, a new file every 60 s. A record is the bytes
 `HXP1`, the length of a JSON header (4 bytes, little endian), the header and the blobs: the whole picture as JPEG, then
 as PNG the parts that are read pixel by pixel (the layout's `exact_boxes`, the minimap with 10 px around it, the title
 bar), which the reader pastes back over the JPEG. `session.json` says what the recording is, `expects.jsonl` holds the
-`HudWatch.expect` calls. Times are pictures' stamps (`perf_counter_ns`); boxes are px of the saved cut.
+`HudWatch.expect` calls. Times are pictures' stamps (`perf_counter_ns`); boxes are px of the saved cut. In a thinned
+recording `session.json` has the entry `thinned`, and the pictures are in `kept-000001.hxp`, the same records as before.
 """
 from __future__ import annotations
 
@@ -15,12 +17,14 @@ import argparse
 import hashlib
 import json
 import math
+import msvcrt
 import os
 import shutil
 import struct
 import sys
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -51,6 +55,15 @@ WAIT_S = 0.5                  # the longest wait for a new state
 IDLE_S = 0.05                 # pause when none came: a watch that has ended answers at once
 JOIN_S = 5.0                  # the longest `stop` waits for the thread
 
+# `keep`, spec b1b 2.10
+KEPT_FILE = "kept-000001.hxp"
+THIN_ROW_NS = 10_000_000_000               # one picture for each 10 s stays everywhere: 0.1 GB per hour [first value]
+END_CLIP_S = 60
+CLIP_S = {"alarm": (10, 5), "overlay": (3, 2), "rune": (5, 0), "unread": (2, 8)}     # seconds before and after
+UNREAD_NS = 1_000_000_000                  # a number that nobody could read for this long is worth a clip
+UNREAD_CLIPS_PER_HOUR = 40
+SPARE_BYTES = 2**30                        # stay free on the drive while the kept pictures lie beside the old ones
+
 
 def _free_bytes(folder: Path) -> int:
     return shutil.disk_usage(folder).free
@@ -65,6 +78,21 @@ def _encode(extension: str, picture: np.ndarray, params: list[int]) -> bytes:
     if not done:
         raise OSError(f"cv2 cannot write a {extension} picture")
     return data.tobytes()
+
+
+def _packed(header: dict[str, Any], blobs: Sequence[bytes]) -> bytes:
+    """One record of a file."""
+    text = json.dumps(header, separators=(",", ":")).encode()
+    return b"".join([MAGIC, struct.pack("<I", len(text)), text, *blobs])
+
+
+def _write_session(folder: Path, session: dict[str, Any]) -> None:
+    part = folder / "session.json.part"
+    with open(part, "w", encoding="utf-8") as file:
+        file.write(json.dumps(session, indent=1) + "\n")
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(part, folder / "session.json")                # never half a file
 
 
 def _exact_parts(cut: GameCut, layout: HudLayout) -> list[Box]:
@@ -84,14 +112,13 @@ def _record(cut: GameCut, layout: HudLayout, short: bool) -> bytes:
     blobs = [([0, 0, width, height], "jpg", _encode(".jpg", cut.bgr, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]))]
     blobs += [([x1, y1, x2, y2], "png", _encode(".png", cut.bgr[y1:y2, x1:x2], [cv2.IMWRITE_PNG_COMPRESSION, 1]))
               for x1, y1, x2, y2 in _exact_parts(cut, layout)]
-    header = json.dumps({
+    return _packed({
         "t_ns": int(cut.t_ns), "origin": [int(v) for v in cut.origin], "size": [width, height],
         "game_y": int(cut.game_y),
         "minimap_box": None if cut.minimap_box is None else [int(v) for v in cut.minimap_box],
         "anchored": bool(cut.anchored), "short": short,
         "blobs": [{"box": box, "codec": codec, "bytes": len(data)} for box, codec, data in blobs],
-    }, separators=(",", ":")).encode()
-    return b"".join([MAGIC, struct.pack("<I", len(header)), header, *(data for _, _, data in blobs)])
+    }, [data for _, _, data in blobs])
 
 
 class PictureWriter:
@@ -105,7 +132,7 @@ class PictureWriter:
         self._segment = 0                        # the number of the newest segment
         self._segment_ns = 0                     # the stamp of its first picture
         self._short = False
-        self._short_segments: list[Path] = []    # of the short mode that is on: the only files that are ever deleted
+        self._short_segments: list[Path] = []    # of the short mode that is on: the only files it ever deletes
         self._held_said = False
         self._covered_ns: int | None = None      # the first picture of the stretch without an anchor
         self._pictures = self._left_out = self._expects = 0
@@ -220,9 +247,7 @@ class PictureWriter:
             file.close()
 
     def _save_session(self) -> None:
-        part = self.out / "session.json.part"
-        part.write_text(json.dumps(self._session, indent=1) + "\n", encoding="utf-8")
-        os.replace(part, self.out / "session.json")          # never half a file
+        _write_session(self.out, self._session)
 
 
 class PictureRecorder:
@@ -317,11 +342,25 @@ def _blobs(file: BinaryIO, at: int, lengths: list[int]) -> list[bytes]:
     return [file.read(length) for length in lengths]
 
 
+def _picture_files(recording: Path) -> list[Path]:
+    """The kept file counts from the moment `session.json` says so: until then it may be half written, and from then on
+    some of the others may be deleted."""
+    kept = recording / KEPT_FILE
+    if kept.is_file() and "thinned" in json.loads((recording / "session.json").read_text(encoding="utf-8")):
+        return [kept]
+    return sorted(recording.glob("seg-*.hxp"))
+
+
 def _records(folder: Path) -> Iterator[tuple[dict[str, Any], Callable[[], list[bytes]]]]:
     """Each record's header, in the order of time, and a function that reads its blobs, to be called before the next
-    record is asked for. A file ends at a record that is not whole (a crash in the last write); that is said once."""
+    record is asked for."""
+    yield from _records_in(_picture_files(_recording(folder)))
+
+
+def _records_in(files: Iterable[Path]) -> Iterator[tuple[dict[str, Any], Callable[[], list[bytes]]]]:
+    """A file ends at a record that is not whole (a crash in the last write); that is said once."""
     said = False
-    for path in sorted(_recording(folder).glob("seg-*.hxp")):
+    for path in files:
         try:
             file = open(path, "rb")
         except FileNotFoundError:
@@ -407,6 +446,213 @@ def full_pace_hours(folder: Path) -> float:
     return total / 3600e9
 
 
+# --- making a finished recording small ---------------------------------------------------------------------------------
+
+class _Refused(Exception):
+    """Exit 2, with this text; nothing was changed."""
+
+
+def _keep(folder: Path, windows: Path | None) -> int:
+    """Keeps the pictures of the clips and one for each 10 s, and deletes the others; every other file stays as it is.
+
+    The clips are the last 60 s and either those of the list `windows` (`{"sha256", "hours", "windows": [{"from_ns",
+    "to_ns", "why"}]}`, written by `src.farm.measure.false_alarms`) or, without a list, what the farm run's own records
+    name (`_run_clips`).
+
+    The order is the safety of it: copy, flush to the disk, read back and compare, say so in `session.json`, and only then
+    delete. A crash before that sentence leaves the recording as it was, one after it leaves it thinned with some old
+    files too many; the same command again finishes it."""
+    recording = _under_data(folder)
+    with _alone(recording):
+        run = recording.parent if (recording.parent / "farm.jsonl").is_file() else None
+        session = _ended_session(recording, run)
+        seen = [(header["t_ns"], sum(blob["bytes"] for blob in header["blobs"])) for header, _ in _records(recording)]
+        if not seen:
+            raise _Refused(f"{recording} holds no picture")
+        stamps = [t_ns for t_ns, _ in seen]
+        thinned = _thin_entry(recording, run, windows, stamps[0], stamps[-1])
+        before = session.get("thinned")
+        if before is None:
+            kept = _stays(stamps, thinned["clips"])
+            if _free_bytes(recording) < sum(size for t_ns, size in seen if t_ns in kept) + SPARE_BYTES:
+                raise _Refused(f"the drive of {recording} is too full to copy the pictures that stay")
+            try:
+                _copy(recording, kept)
+                _write_session(recording, session | {"thinned": thinned | {"time": _now(), "pictures": len(kept)}})
+            except OSError:
+                with suppress(OSError):
+                    (recording / KEPT_FILE).unlink()
+                raise
+            print(f"{recording}: {len(kept)} of {len(stamps)} pictures stay, "
+                  f"{(recording / KEPT_FILE).stat().st_size / 2**20:.0f} of "
+                  f"{sum(path.stat().st_size for path in recording.glob('seg-*.hxp')) / 2**20:.0f} MB")
+        elif any(before.get(name) != value for name, value in thinned.items()):
+            raise _Refused(f"{recording} was thinned already, with other clips")
+        elif before.get("pictures") != len(stamps):
+            raise _Refused(f"{recording / KEPT_FILE} does not hold the {before.get('pictures')} pictures it should")
+        else:
+            print(f"{recording} was thinned already: {len(stamps)} pictures")
+        held = []
+        for path in sorted(recording.glob("seg-*.hxp")):
+            try:
+                path.unlink()
+            except OSError:
+                held.append(path.name)
+        if held:
+            print(f"these old files could not be deleted (another program holds them?), so run this again: "
+                  f"{', '.join(held)}", file=sys.stderr)
+        return 1 if held else 0
+
+
+def _under_data(folder: Path) -> Path:
+    """The recording of `folder`, when it lies in the `data/` of a checkout; links are followed first."""
+    try:
+        recording = _recording(folder).resolve()
+    except FileNotFoundError as error:
+        raise _Refused(str(error)) from None
+    if not any(parent.name == "data" and (parent.parent / ".git").exists() for parent in recording.parents):
+        raise _Refused(f"{recording} is not in the data folder of a Helix checkout")
+    return recording
+
+
+@contextmanager
+def _alone(recording: Path) -> Iterator[None]:
+    """One `keep` at a time on a recording: a second one that began before the first had finished could write a poorer
+    copy over the good one. Windows frees the lock when its holder dies."""
+    path = recording / "keep.lock"
+    try:
+        with open(path, "ab") as file:
+            try:
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise _Refused(f"another keep command works on {recording}") from None
+            try:
+                yield
+            finally:
+                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        with suppress(OSError):              # another one has it open
+            path.unlink()
+
+
+def _ended_session(recording: Path, run: Path | None) -> dict[str, Any]:
+    """`session.json` of a recording that has ended, whose run has ended too and needs no look any more."""
+    try:
+        session = json.loads((recording / "session.json").read_text(encoding="utf-8"))
+        known = session["format"] == FORMAT
+    except (OSError, ValueError, KeyError, TypeError):
+        known, session = False, {}
+    if not known:
+        raise _Refused(f"{recording} is not a recording of the game's pictures")
+    if "ended" not in session:
+        raise _Refused(f"{recording} is still being written, or its program was killed: session.json names no end")
+    if run is None:
+        return session
+    if not (run / "stop.json").is_file():       # a recording that broke off ends before its run
+        raise _Refused(f"the run {run} has not ended: it has no stop.json")
+    for parent in run.parents:                  # a worktree's run has its note in the main checkout, which lies around it
+        note = parent / "data" / "farm" / "needs_look.json"
+        if not note.exists():
+            continue
+        try:
+            named = Path(json.loads(note.read_text(encoding="utf-8"))["run_folder"]).resolve()
+        except (OSError, ValueError, KeyError, TypeError):
+            named = run
+        if named == run:
+            raise _Refused(f"somebody still has to look at the end of this run ({note}): "
+                           "python -m src.farm.needs_look show")
+    return session
+
+
+def _thin_entry(recording: Path, run: Path | None, windows: Path | None, first_ns: int, last_ns: int) -> dict[str, Any]:
+    """What `session.json` will say about the input. `sha256` (the readers that judged the recording) and `hours` (what
+    counts for them) are the list's; a recording that nobody judged has none."""
+    entry: dict[str, Any] = {"sha256": None, "hours": 0.0}
+    if windows is not None:
+        try:
+            listed = json.loads(windows.read_text(encoding="utf-8"))
+            entry = {"sha256": str(listed["sha256"]), "hours": float(listed["hours"])}
+            clips = [(int(clip["from_ns"]), int(clip["to_ns"]), str(clip["why"])) for clip in listed["windows"]]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise _Refused(f"{windows} is no list of windows with sha256 and hours: {type(error).__name__}: "
+                           f"{error}") from None
+        if (windows.name not in (f"keep-{recording.name}.json", f"keep-{recording.parent.name}.json")
+                or any(to_ns < first_ns or from_ns > last_ns for from_ns, to_ns, _ in clips)):
+            raise _Refused(f"{windows} is the list of another recording: its name says so, or a window outside this one's "
+                           "time")
+    elif run is not None:
+        clips = _run_clips(run, recording, (last_ns - first_ns) / 3600e9)
+    else:
+        raise _Refused(f"no farm run belongs to {recording}, so its clips must come from a list: --windows")
+    clips.append((last_ns - END_CLIP_S * 10**9, last_ns, "stop"))
+    return entry | {"clips": [{"from_ns": a, "to_ns": b, "why": why} for a, b, why in sorted(clips)]}
+
+
+def _run_clips(run: Path, recording: Path, hours: float) -> list[tuple[int, int, str]]:
+    """From the run's own records: every cause that ended it (`safety`), every time without a key because of a window or
+    something else that hid the game (`hold`), the rune calls, and at most 40 numbers per hour that could not be read."""
+    path = run / "farm.jsonl"
+    try:
+        head, *lines = [json.loads(line) for line in path.read_bytes().splitlines()]
+        if (head["kind"], head["version"]) != ("head", 1):
+            raise ValueError("its first line is not that of version 1")
+        spans = [("alarm", line["t_ns"], line["t_ns"]) for line in lines if line["kind"] == "safety"]
+        spans += [("overlay", line["t_ns"], line["end_ns"]) for line in lines if line["kind"] == "hold"]
+        unread = _unread([line for line in lines if line["kind"] == "hud"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise _Refused(f"{path} cannot be read, so nobody knows which windows the run met (a list can say it: "
+                       f"--windows): {type(error).__name__}: {error}") from None
+    most = max(1, math.ceil(UNREAD_CLIPS_PER_HOUR * hours))
+    step = max(1.0, len(unread) / most)
+    spans += [("unread", t_ns, t_ns) for t_ns in (unread[int(i * step)] for i in range(min(most, len(unread))))]
+    spans += [("rune", call.t_ns, call.until_ns) for call in load_expects(recording)]
+    return [(a - CLIP_S[why][0] * 10**9, b + CLIP_S[why][1] * 10**9, why) for why, a, b in spans]
+
+
+def _unread(huds: list[dict[str, Any]]) -> list[int]:
+    """When a number of the HUD began to be unreadable for a second or more. The run writes a line at every change between
+    readable and not, and at least one a second."""
+    huds.sort(key=lambda line: line["t_ns"])
+    began = set()
+    for name in ("hp", "exp", "exp_points", "level"):
+        since = None
+        for line in huds:
+            if line[name] is not None:
+                since = None
+            elif since is None:
+                since = line["t_ns"]
+            elif line["t_ns"] - since >= UNREAD_NS:
+                began.add(since)
+    return sorted(began)
+
+
+def _stays(stamps: Sequence[int], clips: Sequence[dict[str, Any]]) -> set[int]:
+    """The stamps in a clip and the first of each 10 s, so the recording's first picture always."""
+    row: dict[int, int] = {}
+    for t_ns in stamps:
+        row.setdefault((t_ns - stamps[0]) // THIN_ROW_NS, t_ns)
+    return {t_ns for t_ns in stamps if any(clip["from_ns"] <= t_ns <= clip["to_ns"] for clip in clips)} | {*row.values()}
+
+
+def _copy(recording: Path, kept: set[int]) -> None:
+    """The records of these stamps, unchanged, into the kept file, on the disk and read back. Raises OSError when what is
+    read there is not what was asked for."""
+    path, written, read, there = recording / KEPT_FILE, hashlib.sha256(), hashlib.sha256(), set()
+    with open(path, "wb") as file:               # over what a crash may have left
+        for header, blobs in _records(recording):
+            if header["t_ns"] in kept:
+                data = _packed(header, blobs())
+                file.write(data)
+                written.update(data)
+        file.flush()
+        os.fsync(file.fileno())
+    for header, blobs in _records_in([path]):
+        read.update(_packed(header, blobs()))
+        there.add(header["t_ns"])
+    if there != kept or read.digest() != written.digest():
+        raise OSError(f"{path} does not hold what was written to it")
+
+
 # --- python -m src.screen.record ---------------------------------------------------------------------------------------
 
 def _export(folder: Path, last_s: float, every_s: float, out: Path) -> int:
@@ -459,8 +705,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     export.add_argument("--out", type=Path, required=True,
                         help="a new folder that git ignores (in data/ or scripts/): the pictures show the names of the "
                              "character and of other players")
+    keep = commands.add_parser("keep", help="make a finished recording small: most of its pictures are deleted",
+                               description="Keeps the pictures of the last 60 s, of every window and alarm and one for each "
+                               "10 s, and deletes the others. Exit 0 done, 1 not finished (nothing is lost, run it again), "
+                               "2 refused, nothing changed.")
+    keep.add_argument("folder", type=Path, help="a run folder of a farm run, or a recording in data/")
+    keep.add_argument("--windows", type=Path, help="the list of its windows that false_alarms wrote (keep-<folder>.json); "
+                      "without it the farm run's own records name them")
     args = parser.parse_args(argv)
-    return _export(args.folder, args.last_s, args.every_s, args.out)
+    if args.command == "export":
+        return _export(args.folder, args.last_s, args.every_s, args.out)
+    try:
+        return _keep(args.folder, args.windows)
+    except _Refused as why:
+        print(f"nothing was changed: {why}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"not finished, but no picture is lost; run this again: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

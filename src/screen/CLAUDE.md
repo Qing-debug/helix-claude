@@ -64,10 +64,22 @@ The search by movement compares each block (16 x 16 game px) with a memory of wh
 - `PictureRecorder(hud, out, log)` writes into `out` itself (callers pass `<folder>/pictures`) and takes `hud.wait_newer`, `hud.cut()` and `hud.take_expects()`, nothing else. `PictureWriter` is the same without the thread.
 - A record is `HXP1`, the header's length, a JSON header and blobs: the cut as JPEG 70, then PNGs of `exact_boxes`, the minimap with 10 px around it and the title rows. Never read a number from the JPEG alone.
 - It has no "failed" flag: a write error is one log line that begins `pictures: the recording ended` (`record_game.HudRecording` reads that prefix).
-- Under 6 GB free at the start, or 4 GB later, it keeps only the newest 60 s. The only files ever deleted are those short-mode segments of its own.
+- Under 6 GB free at the start, or 4 GB later, it keeps only the newest 60 s. The only files the recorder ever deletes are those short-mode segments of its own; `keep` (below) deletes too.
 - `full_pace_hours` counts neighbours at most 0.5 s apart (`FULL_PACE_GAP_NS`): with a 0.5 s period it counts almost nothing, so raise it if M4 ends at 0.5 s.
 - `session.json`'s `screen_period_s` is the constant (0.2 today), also when a tool sets a period of its own.
 - Replay: before `step` of a picture at t, give `hud.expect` every `load_expects` call with `t_ns` < t not yet given.
+
+### Making a finished recording small (`keep`)
+
+`python -m src.screen.record keep <run folder or recording> [--windows <list>]`: what stays is one picture for each 10 s, the last 60 s, and the clips; every file but the `seg-` pictures and `session.json` stays byte for byte. It deletes data, never runs by itself, and nothing in the app calls it.
+
+- Where the clips come from: for a farm run its own records (`_run_clips`: `safety`, `hold` and `hud` lines of `farm.jsonl`, `expects.jsonl`); with `--windows` the `keep-<folder>.json` of `src.farm.measure.false_alarms` instead; a recording without a farm run needs that list. `farm.jsonl` names an unknown window only when it held the keys (0.4 s and older, at the engine's next look) or ended the run; the list has every one of 0.4 s.
+- **Judge first, then thin.** A run thinned by its own records gets `sha256` null and 0 hours in `thinned`, so it never counts for the false-alarm budget; one thinned with the list keeps the hours the list names, as long as the readers are the ones that judged it. A thinned recording can't be judged anew: its clips and lone pictures run as tests, and a state that lasts through a hole (the game not in front) is one alarm per clip.
+- The order is the safety of it (`_keep`): copy, `fsync`, read back, `thinned` into `session.json`, delete. `_picture_files` reads the copy only when `session.json` has `thinned`; so a crash before that leaves the old recording and one after it the thinned one, never a mix. Keep both sides in step. The same command again finishes an interrupted one.
+- `keep.lock` lets one `keep` at a time on a recording. Without it a second one that began earlier writes a poorer copy over the good one while the first deletes.
+- Exit 2, nothing changed: not under the `data/` of a checkout; no recording; no `ended` in `session.json` (also a recording whose program was killed: it stays whole); a farm run without `stop.json`; a `needs_look.json` that names this run or can't be read (looked for in every checkout around the folder, because an app in a worktree writes its runs there and the note in the main one); `farm.jsonl` with a line that can't be read; a list of another recording (by its name, `keep-<folder>.json`, or its times); thinned already with other clips; too little space for the copy and 1 GB. Exit 1: a file is held open by a reader, run it again.
+- `full_pace_hours` of a thinned recording counts its clips only, so `record_game list` shows less for it, and a `farm_summary.json` that is built anew says "bad" for `pictures`.
+- Measured on Hong's 7 minutes of play (20261224-090845, 465 MB, 3.9 GB an hour): 85 MB as a farm run, 156 MB with the budget's list (10 alarms), 4 s. From that an hour of farming is reckoned at about 0.4 GB, and at most about 1 GB when 40 numbers were unreadable.
 
 ## Recordings and measurements
 
@@ -77,6 +89,7 @@ Run from the root of a checkout that has this code, with the venv's `python`. A 
 |---|---|---|---|
 | A recording; also the check after a game patch (pass: at least 95 % of its pictures `anchor_ok` with HP, MP and EXP, 20 of them checked by eye) | `python -m src.farm.measure.record_game --minutes 3 --label patch-check` | 3 min | `<main>/data/farm/pictures/<UTC time>-patch-check/pictures/`, about 0.2 GB (4.3 GB an hour) |
 | PNGs of that recording, to look at | `python -m src.screen.record export <that folder> --last-s 180 --every-s 9 --out <new folder under data/>` | seconds | about 20 PNG files |
+| A finished farm run made small (deletes most of its pictures; judge it first) | `python -m src.screen.record keep <run folder>` | seconds | the run's `pictures/`: `kept-000001.hxp` in place of the `seg-` files |
 | All recordings, hours and size | `python -m src.farm.measure.record_game list` | seconds | nothing |
 | M4 part a: what the picture costs the capture of the minimap | `python tools/screen_cost.py --seconds 60` | about 8 min 20 s, PC otherwise idle | `<main>/data/farm/screen_cost/<UTC time>/run-3` and `run-6`, about 0.16 GB; 8 result lines on the console only, so keep them |
 | M4 part b: does the picture make the keys late | `python tools/key_timing_check.py --screen`, after a "fail" again with `--period 0.5` | 3 arms of about 27 min each, a 4th if the keys are later | `data/keytiming/<time>/` of the checkout it runs in: each arm's soak files (`keys.jsonl` is a keylog) and `arm.json`, about 2 GB of made pictures in the HUD arm, and `result.json` |
