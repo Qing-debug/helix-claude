@@ -35,6 +35,42 @@
    ],
    "recording": "20261224-090845-pig-hong-plays",
    "added": "2026-12-24"
+  },
+  {
+   "name": "rune_curse_stage_1",
+   "kind": "known",
+   "size": [
+    672,
+    144
+   ],
+   "look": "window_rune_curse_stage_1.png",
+   "mask": "window_rune_curse_stage_1_mask.png",
+   "seen_at": [
+    336,
+    144,
+    1008,
+    288
+   ],
+   "recording": "20261224-090845-pig-hong-plays",
+   "added": "2026-12-24"
+  },
+  {
+   "name": "rune_curse_stage_4",
+   "kind": "known",
+   "size": [
+    672,
+    144
+   ],
+   "look": "window_rune_curse_stage_4.png",
+   "mask": "window_rune_curse_stage_4_mask.png",
+   "seen_at": [
+    336,
+    144,
+    1008,
+    288
+   ],
+   "recording": "wild_boar_land_2026-12-14",
+   "added": "2026-12-24"
   }
  ]
 }

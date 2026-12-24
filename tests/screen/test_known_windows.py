@@ -18,11 +18,13 @@ S = 1_000_000_000
 KNOWN = load_windows(DEFAULT_WINDOWS).unwrap()
 DATA = Path(__file__).parent / "data"
 AT = (528, 32)                                # where the game shows the banner
+CURSE_AT = (336, 144)
 
 
 def banner(game, at=AT, strength=1.0, name="multikill"):
     entry = next(entry for entry in KNOWN.entries if entry.name == name)
     solid = cv2.morphologyEx(entry.mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((41, 41), np.uint8)) > 0
+    solid |= "curse" in name                    # the finder seldom lists the real one, which is see-through
     (x, y), (h, w), out = at, solid.shape, game.copy()
     shown = cv2.addWeighted(entry.look, strength, game[y:y + h, x:x + w], 1 - strength, 0)
     out[y:y + h, x:x + w][solid] = shown[solid]
@@ -47,7 +49,8 @@ def empty():
     return wp.made_game((400, 200))
 
 
-@pytest.mark.parametrize("name, at", [("multikill", AT), ("multikill_red", AT), ("multikill", (301, 277))])
+@pytest.mark.parametrize("name, at", [("multikill", AT), ("multikill_red", AT), ("multikill", (301, 277)),
+                                      ("rune_curse_stage_1", CURSE_AT), ("rune_curse_stage_4", CURSE_AT)])
 def test_known_by_look_not_by_place(empty, name, at):
     assert [names(look) for look in seen([banner(empty, at, name=name)] * 7)[1:]] == [[("known", name)]] * 6
 
@@ -57,7 +60,8 @@ def test_banner_that_fades_out_is_no_unknown_window(empty):
     assert {name for look in looks for name in names(look)} == {("known", "multikill")}
 
 
-@pytest.mark.parametrize("picture, name", [("multikill-5", "multikill"), ("multikill-6-red", "multikill_red")])
+@pytest.mark.parametrize("picture, name", [("multikill-5", "multikill"), ("multikill-6-red", "multikill_red"),
+                                           ("rune-curse-1", "rune_curse_stage_1")])
 def test_real_banner_that_was_not_learned_from_matches(picture, name):
     game = cv2.imread(str(DATA / f"{picture}.png"))
     assert game is not None
@@ -68,6 +72,13 @@ def test_changed_text_still_matches(empty):
     game = banner(empty)
     cv2.putText(game, "88", (658, 145), cv2.FONT_HERSHEY_SIMPLEX, 1.7, (190, 190, 190), 9)
     assert names(seen([game] * 3)[-1]) == [("known", "multikill")]
+
+
+def test_curse_of_another_stage_with_as_many_digits_matches(empty):
+    game = banner(empty, CURSE_AT, name="rune_curse_stage_1")
+    game[244:262, 596:644] = 30
+    cv2.putText(game, "2: 78%", (596, 259), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (250, 130, 190), 1)
+    assert names(seen([game] * 3)[-1]) == [("known", "rune_curse_stage_1")]
 
 
 @pytest.mark.parametrize("w, h, at", [(200, 150, (600, 30)), (200, 150, (850, 40)), (400, 300, (500, 100))],
@@ -93,6 +104,13 @@ def test_window_that_takes_the_place_of_a_fading_notice_is_unknown_within_two_pi
     ages = [[n * wp.PERIOD_NS - over.first_seen_ns for over in look.overlays if over.kind == "unknown"]
             for n, look in enumerate(looks[6:], 8 + 6)]
     assert all(ages) and ages[-1][0] >= S
+
+
+def test_window_that_came_with_a_notice_does_not_take_its_name_while_both_fade_out(empty):
+    both = wp.paste(banner(empty), wp.solid_window(300, 200, "dark"), (800, 350))
+    looks = seen([both] * 4 + [cv2.addWeighted(both, share, empty, 1 - share, 0) for share in (0.6, 0.3, 0.1)] + [empty] * 3)
+    windows = [over for look in looks for over in look.overlays if over.box[3] > 350]
+    assert len(windows) > 3 and {over.kind for over in windows} == {"unknown"}
 
 
 def test_lie_detector_is_never_known(empty):
