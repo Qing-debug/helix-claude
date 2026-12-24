@@ -546,13 +546,14 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
     return problems
 
 
-def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
+def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit, measuring: bool = False) -> list[str]:
     """What a run with a plan that `validate_farm` accepts leaves out or cannot check, one log line each. The engine
     adds none of its own (DES-B2a §2.9)."""
     data = CLASS_TABLE[plan.class_key]
     notes: list[str] = []
     if plan.after_move_skill:
-        notes.append(f"No farm points for this map: the bot attacks once after every {data.movement_skill}.")
+        if not measuring:  # a measurement attacks only in its trials
+            notes.append(f"No farm points for this map: the bot attacks once after every {data.movement_skill}.")
         notes.append("Helix does not know where this map's portals are. If she presses Up beside one, she leaves the map: "
                      f"keep every node from which she goes up more than {PORTAL_KEEP_X_PX} minimap pixels to the side of "
                      "a portal.")
