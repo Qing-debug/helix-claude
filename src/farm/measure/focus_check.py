@@ -3,8 +3,9 @@
     python -m src.farm.measure.focus_check link-loss --report data/probe/<run>/link_loss_hold/report.txt
     python -m src.farm.measure.focus_check windows [--second-monitor X,Y]
     python -m src.farm.measure.focus_check windows --person
+    python -m src.farm.measure.focus_check pass --pictures data/farm/pictures/<recording> [--second-monitor X,Y]
 
-`windows` and `windows --person` SEND KEYS through the board: with MapleStory closed only (they ask once, H60, H66), on an
+`windows`, `windows --person` and `pass` SEND KEYS through the board: with MapleStory closed only (they ask once, H60, H66), on an
 idle PC, as administrator, with a real Bluetooth link. They press Alt+Tab and hold the right arrow, and an arrow goes out
 only while one of the tool's own windows is known to be in front. `link-loss` sends nothing and asks nothing.
 
@@ -16,6 +17,10 @@ into <STATE_DIR>/focus_check/ either way. Exit codes: 0 passed and written, 1 no
 `link-loss` starts BEFORE the probe `link_loss_hold` (or while a probe listed before it runs) and ends after it: the watch
 for a person listens while the board is cut off five times, and must not take the board's last keys for a person's. Then
 it reads the probe's verdict, which is about the run's own repair, reconnecting included.
+
+`pass` shows a recorded game picture in a window of its own, whose character obeys the arrows, on the game's monitor, and lets
+the real chain of a start (capture, `HudWatch`, `WatchRules`, `FocusKeeper`, board, watch for a person) bring it to the front
+in the cases of 2.7: six in which it must succeed each time, three in which it never may.
 
 Who is in front is known from Tk's <FocusIn> of the tool's own windows alone; Windows is never asked (H56).
 """
@@ -34,26 +39,33 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import partial
-from itertools import pairwise
+from itertools import islice, pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+import cv2
 import numpy as np
 from returns.pipeline import is_successful
-from returns.result import Result
+from returns.result import Failure, Result
 
 from src.farm.farm_log import FarmLog
-from src.farm.focus import SWITCH_PAUSE_S
+from src.farm.focus import SWITCH_PAUSE_S, FocusKeeper
 from src.farm.human_input import HumanInputWatch, RawSource, WindowsRawSource, idle_seconds
 from src.farm.needs_look import STATE_DIR, _now, _write
-from src.farm.safety import SafetyMonitor, StopCause
+from src.farm.safety import SafetyMonitor, StopCause, WatchRules, blind
 from src.farm.start import Part, ProofFile, forget_proof, proof_sum, write_proof
 from src.input.actions import MAX_TABS
 from src.input.input_layer import ActionRecord, InputLayer, Link
 from src.input.link import BleLink, InputError
 from src.input.protocol import Key
 from src.input.timing import TimingModel
-from src.route.runtime import StopControl, is_elevated, run_cleanup
+from src.route.ports import RealClock
+from src.route.position import DOT_TO_FOOT_PX
+from src.route.runtime import SharedFrame, StopControl, is_elevated, make_positions, run_cleanup, start_capture, wait_first_frame
+from src.screen.layout import DEFAULT_LAYOUT, HudLayout, load_layout
+from src.screen.record import load_pictures
+from src.screen.types import SCREEN_PERIOD_S, Box, HudState, ScreenFrame
+from src.screen.watch import HudWatch
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -91,6 +103,17 @@ HOLD_MS = 3000.0
 RELEASE_MAX_S = 0.2  # from the touch to the key up (H169)
 LATE_S = 0.5  # after a hold: until the last events are in
 LAST_WORD_S = 5.0  # so long the last sentence stays in the window
+
+# pass
+GAME = "MapleStory"  # the stand-in has the game's title: the reader of the title bar knows no other
+OTHERS = tuple(f"Helix window {n}" for n in range(1, 7))
+COVER = "Helix window over the minimap"
+TRIES = 5  # per case (phase 0 gate)
+WALK_PX_S = 12.5  # the character on the minimap
+DOT_PX = 6  # from the dot's middle to the edge of the square that is cut out and moved
+REDRAW_MS = 15
+CAPTURE_S = 20.0  # [first value] until the capture has found the stand-in
+PICTURES_MAX = 200  # of a recording: so many are looked at for one that serves
 
 BOARD_KEYS = ("Alt_L", "Tab", "Right", "Left", "Down", "Up")  # the six that may go out here (B6b 2.2)
 
@@ -136,6 +159,103 @@ class Heard(SafetyMonitor):
         return "; ".join(dict.fromkeys(detail for _, detail in self.touches))
 
 
+# --- the stand-in for the game -----------------------------------------------------------------------------------------
+
+Kind = Literal["ground", "wall", "rope", "deaf"]
+
+
+class GamePicture:
+    """A recorded game picture whose character obeys the arrow keys. Pure: it is told each key and asked for the picture.
+    `box` = the minimap in `bgr`, `dot` = the middle of her dot in the minimap."""
+
+    def __init__(self, bgr: np.ndarray, box: Box, dot: tuple[int, int]) -> None:
+        self.bgr, self.box, self._start = bgr, box, dot
+        x1, y1, x2, y2 = box
+        self._empty = bgr[y1:y2, x1:x2].copy()
+        square = self._square(dot)
+        self._dot = self._empty[square].copy()
+        hole = np.zeros(self._empty.shape[:2], np.uint8)
+        hole[square] = 255
+        self._empty = cv2.inpaint(self._empty, hole, 3, cv2.INPAINT_TELEA)
+        self.begin("ground")
+
+    @staticmethod
+    def _square(at: tuple[int, int]) -> tuple[slice, slice]:
+        return slice(at[1] - DOT_PX, at[1] + DOT_PX), slice(at[0] - DOT_PX, at[0] + DOT_PX)
+
+    def begin(self, kind: Kind) -> None:
+        """She stands at her first place again: on the ground, right before a wall, or on a rope; "deaf" = she ignores every
+        key."""
+        self._kind = kind
+        self._moves: tuple[float, float, int, frozenset[str]] = (*self._start, 0, frozenset())  # x, y, since when, the keys
+
+    def key(self, what: Literal["back", "down", "up"], name: str, t_ns: int) -> None:
+        """The window got this key, or lost the keyboard ("back"): then no key is down for the game."""
+        x, y = self._place(t_ns)
+        held = self._moves[3]
+        held = frozenset() if what == "back" else held | {name} if what == "down" else held - {name}
+        self._moves = (x, y, t_ns, held)
+
+    def _place(self, t_ns: int) -> tuple[float, float]:
+        x, y, since_ns, held = self._moves
+        far = WALK_PX_S * (t_ns - since_ns) / 1e9
+        if self._kind == "rope":
+            y += far * (("Down" in held) - ("Up" in held))
+        elif self._kind != "deaf":
+            x += far * (("Right" in held) - ("Left" in held))
+        height, width = self._empty.shape[:2]
+        right = self._start[0] if self._kind == "wall" else width - DOT_PX
+        return min(max(x, DOT_PX), right), min(max(y, DOT_PX), height - DOT_PX)
+
+    def at(self, t_ns: int) -> tuple[int, int]:
+        x, y = self._place(t_ns)
+        return round(x), round(y)
+
+    def minimap(self, t_ns: int) -> np.ndarray:
+        """The minimap with her dot where she is, BGR."""
+        picture = self._empty.copy()
+        picture[self._square(self.at(t_ns))] = self._dot
+        return picture
+
+
+def _layout() -> HudLayout:
+    return load_layout(DEFAULT_LAYOUT).unwrap()
+
+
+def _recorded(folder: str) -> GamePicture:
+    """The first picture of a recording that shows the game free, with her dot on the minimap."""
+    layout = _layout()
+    reader = HudWatch(None, layout, on_state=lambda state: None, beat=lambda: None, on_error=lambda text: None)
+    try:
+        for frame in islice(load_pictures(Path(folder)), PICTURES_MAX):
+            game = _stand_in(frame, layout, reader.step(frame))
+            if game is not None:
+                return game
+    except OSError as error:
+        raise argparse.ArgumentTypeError(f"{folder}: {error}") from error
+    raise argparse.ArgumentTypeError(f"{folder}: no picture shows the whole game free, with the character on the minimap")
+
+
+def _stand_in(frame: ScreenFrame, layout: HudLayout, state: HudState) -> GamePicture | None:
+    width, height = layout.size
+    if frame.bgr.shape != (layout.title_h + height, width, 3) or frame.minimap_box is None or blind(state, state.t_ns):
+        return None
+    x1, y1, x2, y2 = frame.minimap_box
+    alone: Any = SharedFrame()
+    alone.minimap_frame = cv2.cvtColor(frame.bgr[y1:y2, x1:x2], cv2.COLOR_BGR2RGB)
+    positions = make_positions(alone)
+    if isinstance(positions, Failure):
+        raise OSError(positions.failure())
+    read = positions.read()
+    if not is_successful(read):
+        return None
+    x, foot_y = read.unwrap()
+    y = foot_y - DOT_TO_FOOT_PX
+    if not (DOT_PX <= x <= x2 - x1 - DOT_PX and DOT_PX <= y <= y2 - y1 - DOT_PX):
+        return None
+    return GamePicture(frame.bgr[layout.title_h:], (x1, y1 - layout.title_h, x2, y2 - layout.title_h), (x, y))
+
+
 # --- the tool's own windows -------------------------------------------------------------------------------------------
 
 
@@ -163,6 +283,7 @@ class Desk:
         self.seen: list[Seen] = []  # written on Tk's thread only
         self._front: str | None = None
         self.stopping = threading.Event()  # the test shall end: no further key
+        self._game: GamePicture | None = None
 
     def _own_pixels(self) -> None:
         """The places are pixels of the screen, whatever the scaling of a monitor. Before the first window."""
@@ -214,17 +335,56 @@ class Desk:
     def _open(self, name: str, at: tuple[int, int], size: tuple[int, int], text: str, letters: int) -> None:
         import tkinter as tk
 
-        top = tk.Toplevel(self._root)
+        top = self._window(name, at, size)
+        self._labels[name] = tk.Label(top, text=text, font=("Segoe UI", letters), wraplength=size[0] - 40)
+        self._labels[name].pack(expand=True)
+
+    def _window(self, name: str, at: tuple[int, int], size: tuple[int, int]) -> "tk.Toplevel":
+        import tkinter as tk
+
+        top = self._tops[name] = tk.Toplevel(self._root)
         top.title(name)
         top.geometry(f"{size[0]}x{size[1]}+{at[0]}+{at[1]}")
         top.protocol("WM_DELETE_WINDOW", lambda: None)
-        label = tk.Label(top, text=text, font=("Segoe UI", letters), wraplength=size[0] - 40)
-        label.pack(expand=True)
         top.bind("<FocusIn>", partial(self._event, name, "front"))
         top.bind("<FocusOut>", partial(self._event, name, "back"))
         top.bind("<KeyPress>", partial(self._event, name, "down"))
         top.bind("<KeyRelease>", partial(self._event, name, "up"))
-        self._tops[name], self._labels[name] = top, label
+        return top
+
+    def _open_game(self, game: GamePicture, at: tuple[int, int]) -> None:
+        import tkinter as tk
+
+        from PIL import Image, ImageTk
+
+        height, width = game.bgr.shape[:2]
+        top = self._window(GAME, at, (width, height))
+        top.resizable(False, False)
+        canvas = tk.Canvas(top, width=width, height=height, highlightthickness=0, borderwidth=0)
+        canvas.pack()
+
+        def picture(bgr: np.ndarray) -> Image.Image:
+            return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+        world, minimap = (ImageTk.PhotoImage(picture(bgr), master=top) for bgr in (game.bgr, game.minimap(_clock())))
+        canvas.create_image(0, 0, image=world, anchor="nw")
+        canvas.create_image(*game.box[:2], image=minimap, anchor="nw")
+        spot = canvas.create_rectangle(width // 2, height // 2, width // 2 + 8, height // 2 + 8, width=0)
+
+        def redraw(count: int = 0) -> None:
+            assert world is not None  # Tk itself does not keep the pictures alive
+            minimap.paste(picture(game.minimap(_clock())))
+            # The game's picture never rests, and Windows hands over a picture only when something has changed (H77):
+            # without this spot no new one would show that she stands still.
+            canvas.itemconfigure(spot, fill=("#606060", "#707070")[count % 2])
+            top.after(REDRAW_MS, redraw, count + 1)
+
+        self._game = game
+        redraw()
+
+    def _cover(self, box: Box) -> None:
+        self._open(COVER, (box[0], box[1]), (box[2] - box[0], box[3] - box[1]), COVER, 14)
+        self._tops[COVER].attributes("-topmost", True)  # it stays over the game when that comes to the front
 
     def _event(self, name: str, what: Literal["front", "back", "down", "up"], event: "tk.Event[Any]") -> None:
         now = _clock()
@@ -234,6 +394,8 @@ class Desk:
             self._front = None
         key = "" if what in ("front", "back") else event.keysym if event.keysym in BOARD_KEYS else "other"
         self.seen.append(Seen(what, name, key, now))
+        if name == GAME and self._game is not None and what != "front":
+            self._game.key(what, key, now)
 
     def _to_front(self, name: str) -> None:
         self._tops[name].deiconify()
@@ -276,6 +438,13 @@ class Desk:
              letters: int = 14) -> None:
         self.do(lambda: self._open(name, at, size, text or name, letters))
 
+    def open_game(self, game: GamePicture, at: tuple[int, int]) -> None:
+        self.do(lambda: self._open_game(game, at))
+
+    def cover(self, box: Box) -> None:
+        """A window over this part of the screen, for the rest of the test."""
+        self.do(lambda: self._cover(box))
+
     def show(self, name: str, text: str) -> None:
         self.do(lambda: self._labels[name].configure(text=text))
 
@@ -317,6 +486,7 @@ class Parts:
     idle: Callable[[], float | None] = idle_seconds
     desk: Callable[[], Desk] = Desk
     stop_control: Callable[..., StopControl] = StopControl
+    capture: Callable[[SharedFrame], object] = start_capture
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], int] = _clock
 
@@ -475,7 +645,7 @@ class _Tools:
         return result.unwrap()
 
     def wait_for_front(self, name: str) -> None:
-        _say(f">>> Bring the window '{name}' to the front, without a key and without the mouse. Waiting up to "
+        _say(f">>> Bring this program's window '{name}' to the front, without a key and without the mouse. Waiting up to "
              f"{FRONT_WAIT_S:.0f} s; no key goes out before that.")
         if not self.until(lambda: self.desk.front() == name, FRONT_WAIT_S):
             raise _End(f"the window '{name}' did not come to the front", EXIT_NOT_IN_FRONT)
@@ -735,6 +905,117 @@ def _one_hold(tools: _Tools, words: str, devices: tuple[str, ...]) -> tuple[str,
     return said[0][1] if devices else "F12", (up.t_ns - touch_ns) / 1e6
 
 
+# --- pass -------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    others: int = 0  # so many of our windows were in front after the game, so it lies that far back for Alt+Tab
+    kind: Kind = "ground"
+    mode: Literal["auto", "manual"] = "auto"
+    covered: bool = False
+    refusal: str | None = None  # None: it must succeed; else it never may, and this part of the sentence is the right reason
+
+
+CASES = (
+    Case("already in front"),
+    Case("1 window in front of it", others=1),
+    Case("3 windows in front of it", others=3),
+    Case("6 windows in front of it", others=6),
+    Case("a wall on the right", kind="wall"),
+    Case("on a rope", kind="rope"),
+    Case("the window ignores all keys", kind="deaf", refusal="does not obey the arrow keys"),
+    Case("a window of the other monitor is active", others=1, mode="manual", refusal="is not the active window"),
+    Case("a window over the minimap that stays", covered=True, refusal="the minimap or the HP and MP bars are covered"),
+)  # the covered one last: its window stays
+
+
+def judge_try(case: Case, refusal: str | None, seen: Sequence[Seen], state: HudState | None) -> str | None:
+    """Why this try is not what the case asks for. `refusal` = what `FocusKeeper` answered, None = Success; `seen` = what
+    our windows got during it; `state` = the last picture's."""
+    if any(one.key == "other" for one in seen):
+        return "a window got a key that is not one of the six"
+    if case.refusal is None:
+        if refusal is not None:
+            return refusal
+        if case.others == 0 and any(one.key in ("Alt_L", "Tab") or one.what == "back" for one in seen):
+            return "Alt+Tab went out although the game was in front already"
+        return None
+    if refusal is None:
+        return "Helix took the game for ready"
+    if case.refusal not in refusal:
+        return f"refused for another reason, which proves nothing: {refusal}"
+    if case.mode == "manual" and (state is None or not state.anchor_ok or state.title_active is not False):
+        return "refused, but the picture did not show the game free with an inactive title bar, so it proves nothing"
+    return None
+
+
+def _pass(game: GamePicture, second: tuple[int, int], tools: _Tools, facts: dict[str, object]) -> None:
+    desk, at = tools.desk, (second[0] + 100, second[1] + 100)
+    for n, name in enumerate(OTHERS):
+        desk.open(name, (100 + 60 * n, 100 + 60 * n))
+    desk.open_game(game, at)
+    tools.wait_for_front(GAME)
+    shared = SharedFrame()
+    shared.screen_period_s = SCREEN_PERIOD_S
+    tools.parts.capture(shared)
+    found = wait_first_frame(shared, CAPTURE_S)
+    if not is_successful(found):
+        raise _End(f"the capture did not find the stand-in for the game: {found.failure()}")
+    tries: list[dict[str, object]] = []
+    facts["tries"] = tries
+    for case in CASES:
+        if case.covered:
+            x1, y1, x2, y2 = game.box
+            desk.cover((at[0] + x1 - 10, at[1] + y1 - 10, at[0] + x2 + 40, at[1] + y2 + 70))  # both have a frame
+        for n in range(1, TRIES + 1):
+            began, refusal, state = _one_try(case, game, shared, tools)
+            took_s = round((tools.parts.clock() - began) / 1e9, 1)
+            tries.append({"case": case.name, "refusal": refusal, "s": took_s})
+            why = judge_try(case, refusal, [one for one in list(desk.seen) if one.t_ns >= began], state)
+            if why is not None:
+                raise _End(f"{case.name}, try {n} of {TRIES}: {why}")
+        _say(f"{case.name}: {TRIES} of {TRIES}")
+
+
+def _one_try(case: Case, game: GamePicture, shared: SharedFrame, tools: _Tools) -> tuple[int, str | None, HudState | None]:
+    """When it began, all windows in their places, and what it answers: `FocusKeeper`, wired as `FarmExtras.attach` does it, every part but the capture new as in a new run."""
+    desk, heard = tools.desk, tools.heard
+    desk.do(lambda: game.begin(case.kind))
+    for name in (GAME, *OTHERS[:case.others], *([COVER] if case.covered else [])):  # so Alt+Tab has them in this order
+        desk.to_front(name)
+        if not tools.until(lambda name=name: desk.front() == name, SLOW_S):
+            raise _End(f"the window '{name}' did not come to the front", EXIT_NOT_IN_FRONT)
+    tools.pause(max(SWITCH_PAUSE_S, 2 * (shared.screen_period_s or 0)))  # the watch shall not begin with an older picture
+    began = tools.parts.clock()
+    touches, clock = len(heard.touches), RealClock()
+    monitor = SafetyMonitor(FarmLog(), tools.parts.state_dir)
+    monitor.use_clock(clock.now_ns)
+    rules = WatchRules(monitor)
+    hud = HudWatch(shared, _layout(), on_state=rules.on_state, beat=partial(monitor.beat, "hud-watch"),
+                   on_error=partial(rules.on_watch_error, "hud-watch"))
+    positions = make_positions(shared)
+    if isinstance(positions, Failure):
+        raise _End(positions.failure())
+    keeper = FocusKeeper(
+        tools.layer, hud, rules, positions,
+        lambda: desk.stopping.is_set() or heard.dead is not None or len(heard.touches) > touches,  # a person ends it at once
+        board_events=tools.human.board_events, clock=clock, log=lambda text, error: _say(text))
+    started = hud.start()
+    if not is_successful(started):
+        raise _End(started.failure())
+    try:
+        done = keeper.bring_to_front(case.mode)
+        state = hud.latest()
+    finally:
+        hud.stop()
+    tools.pause(LATE_S)
+    if len(heard.touches) > touches:
+        raise _End(f"the watch for a person heard something: {heard.words()}")
+    return began, None if is_successful(done) else done.failure(), state
+
+
 # --- the command ------------------------------------------------------------------------------------------------------
 
 
@@ -753,6 +1034,11 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     windows.add_argument("--person", action="store_true", help="only the part for a person at the PC; SENDS KEYS")
     windows.add_argument("--second-monitor", type=_point, default=SECOND_MONITOR, metavar="X,Y",
                          help=f"its top left corner (default {SECOND_MONITOR[0]},{SECOND_MONITOR[1]})")
+    focus = commands.add_parser("pass", help="brings a stand-in for the game to the front; about 12 minutes; SENDS KEYS")
+    focus.add_argument("--pictures", type=_recorded, required=True, metavar="FOLDER", dest="game",
+                       help="a recording of `python -m src.farm.measure.record_game`")
+    focus.add_argument("--second-monitor", type=_point, default=SECOND_MONITOR, metavar="X,Y",
+                       help="the top left corner of the game's monitor, the one the capture looks at")
     return parser.parse_args(argv)
 
 
@@ -761,6 +1047,9 @@ def main(argv: Sequence[str] | None = None, parts: Parts | None = None) -> int:
     parts = parts or Parts()
     if args.command == "link-loss":
         return _prove("link_loss", "link_loss", parts, partial(_link_loss, args.report, parts))
+    if args.command == "pass":
+        return _prove("m2", "pass", parts, lambda facts: _with_keys(
+            parts, facts, lambda tools: _pass(args.game, args.second_monitor, tools, facts), idle=False))
     if args.person:
         return _prove("m1", "person", parts,
                       lambda facts: _with_keys(parts, facts, lambda tools: _person(tools, facts), idle=False))

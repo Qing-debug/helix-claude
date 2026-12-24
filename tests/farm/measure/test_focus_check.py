@@ -15,17 +15,25 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
+import cv2
+import numpy as np
 import pytest
 from returns.result import Failure, Success
 
 from src.farm.human_input import Device, RawEvent, RawSource
+from src.farm import focus
 from src.farm.measure import focus_check
-from src.farm.measure.focus_check import PERSON_WINDOW, WINDOWS, Desk, Parts, Pass, judge_pass, main
+from src.farm.measure.focus_check import (
+    CASES, COVER, GAME, PERSON_WINDOW, WINDOWS, Case, Desk, GamePicture, Parts, Pass, Seen, judge_pass, judge_try, main)
 from src.farm.start import write_proof
 from src.input.harness import probe, soak
 from src.input.link import InputError, SendReport
 from src.input.protocol import Done, Key
 from src.route.runtime import StopControl
+from src.screen.layout import DEFAULT_LAYOUT, load_layout
+from src.screen.record import PictureWriter
+from src.screen.types import ScreenFrame
+from src.screen.windows import GameCut
 from test_human_input import BOARD, USB_KEYBOARD, USB_MOUSE, Script
 
 GOOD = "trials\nlink_loss_hold probe: PASS\nslowest up after LINK_LOST: 8123 ms\n"
@@ -36,6 +44,35 @@ MOUSE = RawEvent("input", 0, "mouse")
 def proof(state: Path, name: str) -> dict:
     path = state / f"{name}.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+REPO = Path(focus_check.__file__).parents[3]
+SCREEN_DATA = REPO / "tests" / "screen" / "data"
+
+
+def picture_of(path: Path) -> np.ndarray:
+    picture = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    assert picture is not None, path
+    return picture
+
+
+@pytest.fixture(scope="module")
+def recording(tmp_path_factory) -> Path:
+    """One picture: a real title bar and HUD, everything else black, and the minimap of Fossil Foundry 2 with her dot."""
+    layout = load_layout(DEFAULT_LAYOUT).unwrap()
+    minimap = picture_of(REPO / "tests" / "fixtures" / "ff2_minimap.png")
+    height, width = minimap.shape[:2]
+    dot, mask = (picture_of(REPO / "assets" / "chr" / name) for name in ("chr.png", "chr_mask.png"))
+    np.copyto(minimap[60:70, 80:90], dot, where=mask > 0)
+    bgr = np.vstack([picture_of(SCREEN_DATA / "title-active-warm.png"), picture_of(SCREEN_DATA / "wb-00000.png")])
+    x, y = layout.minimap_dx, layout.title_h + layout.minimap_dy[0]
+    bgr[y:y + height, x:x + width] = minimap
+    folder = tmp_path_factory.mktemp("recording")
+    writer = PictureWriter(folder, print)
+    writer.open().unwrap()
+    writer.add(GameCut(bgr, 1, (0, 0), layout.title_h, (x, y, x + width, y + height), True))
+    writer.close()
+    return folder
 
 
 def link_loss(tmp_path: Path, report: str | None, *, heard: tuple[RawEvent, ...] = (KEY,), hours_old: float = 0,
@@ -94,9 +131,11 @@ def test_link_loss_refuses_a_probe_that_ran_before_it_listened(tmp_path):
     assert proof(tmp_path, "link_loss") == {}
 
 
-@pytest.mark.parametrize(("command", "part"), [(["windows"], "windows"), (["windows", "--person"], "person")])
+@pytest.mark.parametrize(("command", "name", "part"), [
+    (["windows"], "m1", "windows"), (["windows", "--person"], "m1", "person"), (["pass", "--pictures"], "m2", "pass")])
 @pytest.mark.parametrize(("elevated", "answer", "code"), [(False, None, 11), (True, "n", 2)])
-def test_a_refused_repeat_touches_no_board_and_leaves_no_proof(tmp_path, monkeypatch, command, part, elevated, answer, code):
+def test_a_refused_repeat_touches_no_board_and_leaves_no_proof(tmp_path, monkeypatch, recording, command, name, part,
+                                                                         elevated, answer, code):
     def no_board():
         raise AssertionError("the board was asked for")
 
@@ -105,9 +144,11 @@ def test_a_refused_repeat_touches_no_board_and_leaves_no_proof(tmp_path, monkeyp
         return answer
 
     monkeypatch.setattr("builtins.input", ask)
-    write_proof("m1", part, {}, tmp_path, made_with="x")
+    if name == "m2":
+        command = [*command, str(recording)]
+    write_proof(name, part, {}, tmp_path, made_with="x")
     assert main(command, Parts(state_dir=tmp_path, elevated=lambda: elevated, link=no_board, desk=no_board)) == code
-    assert proof(tmp_path, "m1") == {}
+    assert proof(tmp_path, name) == {}
     assert soak.PROMPT  # the question is soak's own
 
 
@@ -131,9 +172,51 @@ def test_what_makes_a_pass(change, why):
     assert said is None if why is None else said is not None and why in said
 
 
+@pytest.mark.parametrize(("kind", "keys", "to"), [  # she stands at (50, 30); 12.5 px in a second
+    ("ground", [("down", "Right", 0), ("up", "Right", 240)], (53, 30)),
+    ("ground", [("down", "Left", 0), ("down", "Left", 400), ("up", "Left", 800)], (40, 30)),  # Windows repeats a held key
+    ("ground", [("down", "Right", 0), ("back", "", 800)], (60, 30)),  # the window lost the keyboard with the key down
+    ("ground", [("down", "Up", 0)], (50, 30)),
+    ("wall", [("down", "Right", 0), ("up", "Right", 800), ("down", "Left", 800), ("up", "Left", 1600)], (40, 30)),
+    ("rope", [("down", "Right", 0), ("up", "Right", 400), ("down", "Down", 400), ("up", "Down", 1200)], (50, 40)),
+    ("deaf", [("down", "Right", 0)], (50, 30)),
+])
+def test_where_the_stand_ins_character_goes(kind, keys, to):
+    game = GamePicture(np.zeros((100, 200, 3), np.uint8), (10, 10, 130, 90), (50, 30))
+    game.begin(kind)
+    for what, key, ms in keys:
+        game.key(what, key, ms * 1_000_000)
+    assert game.at(5_000_000_000) == to
+
+
+FRONT, DEAF_GAME, MANUAL, COVERED = CASES[0], CASES[6], CASES[7], CASES[8]
+DISOBEYS = "The game looks active, but the character does not obey the arrow keys."
+FREE = cast(Any, SimpleNamespace(anchor_ok=True, title_active=False))
+
+
+@pytest.mark.parametrize(("case", "refusal", "keys", "state", "why"), [
+    (FRONT, None, ["Right"], FREE, None),
+    (CASES[1], None, ["Alt_L", "Right"], FREE, None),
+    (FRONT, None, ["Alt_L", "Right"], FREE, "in front already"),
+    (FRONT, None, ["Right", "other"], FREE, "not one of the six"),
+    (FRONT, DISOBEYS, [], FREE, "does not obey"),
+    (DEAF_GAME, None, [], FREE, "took the game for ready"),
+    (DEAF_GAME, DISOBEYS, [], FREE, None),
+    (DEAF_GAME, "The board did not play an arrow key.", [], FREE, "another reason"),
+    (MANUAL, "The game is not the active window.", [], FREE, None),
+    (MANUAL, "The game is not the active window.", [], None, "proves nothing"),  # no picture came: the same sentence
+    (MANUAL, "The game is not the active window.", [], SimpleNamespace(anchor_ok=False, title_active=False), "proves nothing"),
+    (MANUAL, "The game is not the active window.", [], SimpleNamespace(anchor_ok=True, title_active=None), "proves nothing"),
+    (COVERED, "Helix did not look for the game, because there is no picture of the game.", [], FREE, "another reason"),
+])
+def test_what_makes_a_try_right(case: Case, refusal, keys, state, why):
+    said = judge_try(case, refusal, [Seen("down", GAME, key, 0) for key in keys], state)
+    assert said is None if why is None else said is not None and why in said
+
+
 def test_wrong_use_changes_nothing(tmp_path):
     write_proof("link_loss", "link_loss", {}, tmp_path, made_with=None)
-    for argv in (["title"], ["link-loss"], ["windows", "--second-monitor", "x"]):
+    for argv in (["title"], ["pass"], ["pass", "--pictures", str(tmp_path / "none")], ["link-loss"], ["windows", "--second-monitor", "x"]):
         with pytest.raises(SystemExit) as end:
             main(argv, Parts(state_dir=tmp_path))
         assert end.value.code == 2
@@ -165,6 +248,7 @@ class Room(RawSource):
         self.keys_from: int | None = BOARD_NO  # None: nobody hears the board
         self.connecting_is_input = False
         self.up_after_s = 0.0
+        self.deaf_from_try = 99  # from this try on the game ignores every key
         self.f12: Callable[[], None] = lambda: None  # of the stop control that is running
         self.acts: dict[str, Callable[[], object]] = {}  # a word of the prompt -> what the person does then
 
@@ -266,6 +350,17 @@ class Unseen(Desk):
         if self.room.agent and name in (WINDOWS[-1], PERSON_WINDOW):
             self.room.bring(name if name == PERSON_WINDOW else WINDOWS[0])
 
+    def _open_game(self, game, at) -> None:
+        begin, tries = game.begin, iter(range(1, 99))
+        game.begin = lambda kind: begin("deaf" if next(tries) >= self.room.deaf_from_try else kind)
+        self._game = game
+        self._open(GAME, at, (0, 0), "", 0)
+        if self.room.agent:
+            self.room.bring(GAME)
+
+    def _cover(self, box) -> None:
+        self._open(COVER, (0, 0), (0, 0), "", 0)
+
     def _to_front(self, name) -> None:
         if self.room.order[0] in self._labels:  # Windows lets only the program in front choose
             self.room.bring(name)
@@ -282,17 +377,52 @@ class Unseen(Desk):
         return name not in self.room.minimised
 
 
-def unseen(room: Room) -> Unseen:
+class Hidden(Desk):
+    """The real windows of the tool, each withdrawn before Tk has shown it."""
+
+    def _own_pixels(self) -> None:
+        pass
+
+    def _window(self, name, at, size) -> tk.Toplevel:
+        top = super()._window(name, at, size)
+        top.withdraw()
+        return top
+
+
+def unseen[D](make: Callable[[], D]) -> D:
     """Tk now and then fails for a moment to read its own files on this PC (`_open_window` in test_gui_startup.py)."""
     for _ in range(3):
         try:
-            return Unseen(room)
+            return make()
         except tk.TclError:
             time.sleep(0.3)
     try:
-        return Unseen(room)
+        return make()
     except tk.TclError as error:
         pytest.skip(f"Tk cannot open a display here: {error}")
+
+
+def film(room: Room, shared: Any) -> None:
+    """The capture: what the monitor of the game shows of `room`, until the rehearsal is over."""
+    titles = [picture_of(SCREEN_DATA / f"title-{state}.png") for state in ("inactive", "active-warm")]
+    screen_ns = 0
+    while (desk := room.desk) is not None and (game := desk._game) is not None:
+        now = time.perf_counter_ns()
+        x1, y1, x2, y2 = game.box
+        minimap, seen = game.minimap(now), COVER not in room.order
+        if seen:
+            with shared.minimap_frame_new:
+                shared.minimap_frame, shared.minimap_frame_ns = cv2.cvtColor(minimap, cv2.COLOR_BGR2RGB), now
+                shared.minimap_frame_new.notify_all()
+        if now - screen_ns >= shared.screen_period_s * 1e9:
+            screen_ns = now
+            whole = np.vstack([titles[room.order[0] == GAME], game.bgr])
+            top = whole.shape[0] - game.bgr.shape[0]
+            whole[y1 + top:y2 + top, x1:x2] = minimap if seen else 200
+            with shared.screen_new:
+                shared.screen = ScreenFrame(whole, now, (x1, y1 + top, x2, y2 + top) if seen else None)
+                shared.screen_new.notify_all()
+        time.sleep(0.02)
 
 
 def rehearse(monkeypatch, state: Path, room: Room, command: list[str], **numbers: float) -> int:
@@ -309,7 +439,8 @@ def rehearse(monkeypatch, state: Path, room: Room, command: list[str], **numbers
     gc.collect()  # a Tk of an earlier test, collected on one of the threads below, would end this process (Tcl_Panic)
     code = main(command, Parts(
         state_dir=state, elevated=lambda: True, link=lambda: room, source=lambda: room,
-        idle=lambda: time.perf_counter() - room.idle_since, desk=lambda: unseen(room), stop_control=Hook))
+        idle=lambda: time.perf_counter() - room.idle_since, desk=lambda: unseen(lambda: Unseen(room)), stop_control=Hook,
+        capture=lambda shared: threading.Thread(target=film, args=(room, shared), daemon=True).start()))
     room.desk = None
     gc.collect()
     return code
@@ -417,6 +548,61 @@ def test_ctrl_c_while_the_arrow_is_held_ends_the_test_and_lets_go(tmp_path, monk
         rehearse(monkeypatch, tmp_path, room, ["windows", "--person"])
     assert room.calls == ["connect", "play", "release", "close", "close"]
     assert proof(tmp_path, "m1") == {}
+
+
+@pytest.mark.slow
+def test_the_real_window_of_the_stand_in_goes_on_drawing_her_where_its_keys_take_her():
+    game = GamePicture(np.zeros((768, 1366, 3), np.uint8), (0, 0, 120, 80), (50, 30))
+    drawn: list[tuple[int, int]] = []
+    minimap = game.minimap
+    game.minimap = lambda t_ns: (drawn.append(game.at(t_ns)), minimap(t_ns))[1]
+
+    def body(desk: Desk) -> None:
+        desk.open_game(game, (0, 0))
+        desk.cover((0, 0, 200, 200))
+        desk.do(lambda: desk._event(GAME, "down", cast(Any, SimpleNamespace(keysym="Right"))))
+        time.sleep(0.3)
+        desk.do(lambda: desk._tops[GAME].event_generate("<FocusOut>"))  # Tk's own event: her key is let go
+        time.sleep(0.2)
+
+    def run(desk: Desk) -> None:
+        desk.run(lambda: body(desk))
+
+    gc.collect()
+    run(unseen(Hidden))
+    gc.collect()
+    assert len(drawn) > 10 and drawn[0] == (50, 30)
+    assert drawn[-1] == drawn[-5] and 53 <= drawn[-1][0] <= 58
+
+
+@pytest.mark.slow
+def test_pass_brings_the_stand_in_to_the_front_in_every_good_case_and_in_no_bad_one(tmp_path, monkeypatch, recording):
+    room = Room()
+    monkeypatch.setattr(focus, "STILL_S", 0.3)
+    assert rehearse(monkeypatch, tmp_path, room, ["pass", "--pictures", str(recording)], TRIES=1, SCREEN_PERIOD_S=0.1) == 0
+    tries = proof(tmp_path, "m2")["pass"]["facts"]["tries"]
+    assert [one["refusal"] is None for one in tries] == [True] * 6 + [False] * 3
+    assert room.calls[-3:] == ["release", "close", "close"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("fault", "code", "keys", "why"), [
+    ({"agent": False}, 3, False, "did not come to the front"),
+    ({"deaf_from_try": 2}, 1, True, "try 2 of 5: The game looks active, but the character does not obey"),
+    ({"keys_from": KEYBOARD_NO}, 1, True, "the watch for a person heard something"),
+    ({"keys_from": None}, 1, True, "did not hear the board's own keys"),
+])
+def test_pass_leaves_no_proof_when(tmp_path, monkeypatch, capsys, recording, fault, code, keys, why):
+    room = Room()
+    for name, value in fault.items():
+        setattr(room, name, value)
+    write_proof("m2", "pass", {}, tmp_path, made_with=None)
+    monkeypatch.setattr(focus, "STILL_S", 0.3)
+    assert rehearse(monkeypatch, tmp_path, room, ["pass", "--pictures", str(recording)], SCREEN_PERIOD_S=0.1) == code
+    assert proof(tmp_path, "m2") == {}
+    assert why in capsys.readouterr().out
+    assert ("play" in room.calls) is keys
+    assert room.calls[-1] == "close" and "release" in room.calls[-3:]
 
 
 def test_an_old_proof_that_cannot_be_taken_away_stops_the_test(tmp_path, monkeypatch):
