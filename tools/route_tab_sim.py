@@ -28,7 +28,7 @@ in the run root, never in the PC's own folder, so a click by this tool never cou
 without the keyboard, and the rule that stops a run when the app gets the keyboard is off, because no Alt+Tab would take it
 away again (A3 has its tests). `--pictures` saves what the window draws, also behind other windows, and never the screen.
 It prints every status text, then what the simulator's judge says. Exit 0 every check passed, 1 one failed or the
-panel is cut off, 2 the run did not start.
+panel is cut off, 2 no run to judge (it did not start, or somebody closed the window).
 
 Run folders: `data/route_tab_sim/<stamp>/` (`cli/`, `app/` and `timing.json` in `measure`; one folder per Start in
 `manual`; `run/`, `farm/` and `profiles/` in `farm`), never `data/route`, so sim runs stay out of the Saved runs list.
@@ -661,6 +661,8 @@ def play_farm(holder: Any, run_root: Path, *, end: str | None = None, minutes: f
     window.after(0, turn)
     with patch.object(setup_rows, "PROFILES_DIR", profiles):  # the window reads the tool's profile, not Hong's
         gui.start()
+    if not problem and not play.verdicts:
+        problem.append("the window was closed before the run could be judged")
     return Failure(problem[0]) if problem else Success(play)
 
 
