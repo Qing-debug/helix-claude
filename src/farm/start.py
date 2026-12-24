@@ -343,14 +343,14 @@ def _plan(p: StartParts) -> Result[FarmPlan, StopReport]:
         unknown = None if p.measuring else _not_measured(p)
         if unknown is not None:
             return Failure(StopReport(5, "not_measured", unknown))
-        scrolls = _may_scroll(plan)
+        scrolls = _may_scroll(plan, p.farm_file.name)
         if scrolls is not None:
             return Failure(StopReport(5, "camera_scrolls", scrolls))
     return Success(plan)
 
 
 def _other_minimap(plan: FarmPlan, run: RunParts) -> str | None:
-    what = "map" if plan.after_move_skill else "farm file"
+    what = "map" if plan.after_move_skill else "farm points"
     with run.shared.minimap_frame_lock:
         frame = run.shared.minimap_frame
     if not isinstance(frame, np.ndarray):
@@ -359,7 +359,8 @@ def _other_minimap(plan: FarmPlan, run: RunParts) -> str | None:
     if (width, height) == plan.minimap_size:
         return None
     made_for = "x".join(map(str, plan.minimap_size))
-    return (f"This {what} is for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
+    made = "This map is" if plan.after_move_skill else "These farm points are"
+    return (f"{made} for a {made_for} minimap, the game shows {width}x{height}. Go to the map of "
             f"{plan.map_csv} and open its whole minimap, or choose the map she stands on.")
 
 
@@ -376,18 +377,18 @@ def _not_measured(p: StartParts) -> str | None:
             f"--class {p.class_key} measures most of them.")
 
 
-def _may_scroll(plan: FarmPlan) -> str | None:
+def _may_scroll(plan: FarmPlan, file: str) -> str | None:
     """H240: None = the whole map fits into the picture, so the camera stands still. The rule and its reason
     `camera_scrolls` stay until a picture from Hong's own client shows that the Lie Detector's title is found there, or
     he accepts the gap (H249)."""
     scale = plan.game_px_per_minimap_px
     watched = "Start the run from the app with somebody who watches it"
     if scale is None and plan.after_move_skill:
-        return ("Without a farm file Helix does not know how big this map is, so it cannot tell whether the camera scrolls "
+        return ("Without farm points Helix does not know how big this map is, so it cannot tell whether the camera scrolls "
                 f"there. {watched}.")
     if scale is None:
-        return ("The farm file does not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
-                f"whether the camera scrolls there. {watched}. Or measure the number and write it into the farm file: the "
+        return ("The farm points do not say how big this map is (game_px_per_minimap_px is missing), so Helix cannot tell "
+                f"whether the camera scrolls there. {watched}. Or measure the number and write it into {file}. It is the "
                 "distance of two places in the game's picture, divided by their distance on the minimap. That helps only on a "
                 f"small map, which fits whole into the game's {GAME_PICTURE[0]}x{GAME_PICTURE[1]} pixels.")
     width, height = (round(side * scale) for side in plan.minimap_size)

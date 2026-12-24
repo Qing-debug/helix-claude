@@ -163,7 +163,7 @@ _ERROR_BEHIND_RE = re.compile(r" stopped working: .*", re.DOTALL)
 _FARM_PATH_RE = re.compile(r"^.*?\.farm\.json: ")
 _FARM_REPAIR = "\nHow to fix it:"
 _FARM_PROBLEM = "  - "
-_FARM_WHERE = "the farm file: "  # in front of a problem that belongs to no one stop (`_FARM_FILE`, src/farm/plan.py)
+_FARM_WHERE = "the farm points: "  # in front of a problem that belongs to no one stop (`_FARM_FILE`, src/farm/plan.py)
 # A farm run ends at any touch once Helix checks the game picture (DES-B6b 1.3), so he has read it before that: these
 # texts stand from the ready line on. The pairs are (the game comes to the front by itself, he clicks it himself).
 _ANY_TOUCH = "any touch stops the bot."

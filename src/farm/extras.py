@@ -316,7 +316,7 @@ class FarmExtras:
             "class_key": cfg.profile.class_key,
             "profile": self._or_none("the profile", lambda: json.loads(cfg.settings.profile.read_text(encoding="utf-8"))),
             "farm_file": str(farm_file),
-            "farm_file_sha256": self._or_none("the farm file", lambda: hashlib.sha256(farm_file.read_bytes()).hexdigest())
+            "farm_file_sha256": self._or_none("the farm points", lambda: hashlib.sha256(farm_file.read_bytes()).hexdigest())
             if farm_file.exists() else None,
             "after_move_skill": not farm_file.exists(),  # one attack after every use of the movement skill (H260)
             "solve_runes": cfg.rune is not None,
@@ -374,8 +374,8 @@ class FarmExtras:
             self._say(line)
         farm_file = cfg.settings.farm_file
         run_roots = {cfg.settings.out.parent, RUN_ROOT, self._state_dir / "runs"}  # its own, the app's, the command's
-        if not farm_file.exists() and _had_farm_file(farm_file, run_roots):
-            lost = ("The last run on this map had a farm file, and now there is none. So this run attacks in another way: "
+        if cfg.plan is None and not farm_file.exists() and _had_farm_file(farm_file, run_roots):
+            lost = ("The last run on this map had farm points, and now there are none. So this run attacks in another way: "
                     f"once after every {cfg.data.movement_skill}. If you do not want that, press F12 and put the file "
                     f"{farm_file.name} back beside the map.")
             self._say(lost, True)
@@ -621,14 +621,15 @@ class FarmExtras:
 
 def _had_farm_file(farm_file: Path, run_roots: set[Path]) -> bool:
     """Whether the newest saved farm run on this map had a farm file, by the `session.json` of the runs: then the file
-    was lost or renamed since. A run that made no leg does not count, else a refused start would use the warning up."""
+    was lost or renamed since. A run without one counts only once it made a leg, else a refused start would use the
+    warning up."""
     newest, had = "", False
     for path in (path for root in run_roots for path in root.glob("*/session.json")):
         try:
             run = json.loads(path.read_text(encoding="utf-8"))
             farm = run["farm"]
             if (Path(farm["farm_file"]).name.lower() == farm_file.name.lower() and run["start_utc"] > newest
-                    and path.with_name(LEGS_FILE).stat().st_size > 0):
+                    and (farm["farm_file_sha256"] is not None or path.with_name(LEGS_FILE).stat().st_size > 0)):
                 newest, had = run["start_utc"], farm["farm_file_sha256"] is not None
         except (OSError, ValueError, KeyError, TypeError):  # a plain walk, or a file that cannot be read
             continue

@@ -291,13 +291,13 @@ def test_no_farm_sentence_names_a_command(tmp_path, stopped):
 
 
 @pytest.mark.parametrize("text, sentence", [
-    ("C:/maps/a.kanna.farm.json: no farm file for this map and class.\nHow to fix it: make one with python x.",
-     "no farm file for this map and class."),
-    ("C:/maps/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed since this farm file was made\n"
-     "How to fix it: run python tools/map_setup.py.", "the map file a.csv has changed since this farm file was made."),
+    ("C:/maps/a.kanna.farm.json: no farm points for this map and class.\nHow to fix it: make one with python x.",
+     "no farm points for this map and class."),
+    ("C:/maps/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed since these farm points were made\n"
+     "How to fix it: run python tools/map_setup.py.", "the map file a.csv has changed since these farm points were made."),
     ("a cannot be used:\n  - first; as it is\n  - second\n  - ... and 3 more\nHow to fix it: x.",
      "first; as it is. And 4 more: press History."),
-    ("This stop is not the same as in the map file. Make the farm file again with python tools/map_setup.py farm.\n"
+    ("This stop is not the same as in the map file. Make the farm points again with python tools/map_setup.py farm.\n"
      "The portal is outside.", "This stop is not the same as in the map file. And 1 more: press History."),
     ("Skill 'x' is unknown. Correct the name; then save.", "Skill 'x' is unknown. Correct the name."),
 ])
@@ -306,9 +306,9 @@ def test_farm_sentence_shows_the_first_problem_and_counts_the_others(text, sente
 
 
 @pytest.mark.parametrize("detail", [  # src/farm/start.py, then a problem of src/farm/plan.py
-    "This farm file is for a 162x61 minimap, the game shows 200x90. Go to the map of a.csv and open its whole minimap, or "
+    "These farm points are for a 162x61 minimap, the game shows 200x90. Go to the map of a.csv and open its whole minimap, or "
     "choose the map she stands on.",
-    "Helix has no picture of the minimap to hold the farm file against. Open the minimap in the game.",
+    "Helix has no picture of the minimap to hold the farm points against. Open the minimap in the game.",
     f"The route: she cannot get to stop 3. Add a node on the way, {farm_plan._SAVE_MAP}",
 ])
 def test_a_refusal_that_names_its_repair_does_not_send_him_to_claude(detail, stopped):

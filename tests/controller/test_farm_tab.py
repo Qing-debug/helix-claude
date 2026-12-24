@@ -205,7 +205,10 @@ def test_missing_and_unusable_farm_points_have_their_own_sentence(farm, monkeypa
     farm_file.unlink()
     rows.recheck_files()
     tab.drainEvents()
-    assert tab.state == "ready"  # a map without a farm file is farmed too (H260)
+    assert tab.state == "not_ready" and tab.status_var.get().startswith("The farm points of this map are gone since you")
+    assert is_successful(rig.gui.controller.loadMap(rig.csv))  # he chooses the map again: farmed without them (H260)
+    tab.drainEvents()
+    assert tab.state == "ready"
     assert rows.farm_points_var.get() == "Farm points: none. Attacks: once after every teleport"
     rig.csv.write_text(rig.csv.read_text(encoding="utf-8").replace("# minimap_size=", "# "), encoding="utf-8")
     rows.recheck_files()
@@ -249,6 +252,7 @@ def test_the_real_factory_takes_what_the_window_gives(farm, farm_file):
     rig = farm(keys={"soul_shatter_icon": Key.S})
     if not farm_file:
         rig.csv.with_name(f"{MAP}.kanna.farm.json").unlink()
+        assert is_successful(rig.gui.controller.loadMap(rig.csv))  # chosen again, without its farm points
     rig.shared.screen_period_s = 0.2
     rig.tab._make_farm = make_farm_session
     rig.tab.startRun()
@@ -269,6 +273,15 @@ def test_a_failed_build_is_said_and_no_worker_starts(farm):
     rig.tab.startRun()
     assert rig.tab.status_var.get() == FARM_BUILD_FAULT_TEXT and rig.tab.worker is None
     assert any("RuntimeError: no luck" in line for line in messages(rig))
+
+
+def test_farm_points_that_went_after_the_last_look_refuse_the_start(farm):
+    rig = farm()
+    rig.csv.with_name(f"{MAP}.kanna.farm.json").unlink()
+    rig.tab.startRun()
+    assert rig.builds == [] and rig.tab.status_var.get() == (
+        f"The farm points of this map are gone since you chose it. Put {MAP}.kanna.farm.json back, or choose the map "
+        "again to farm without them.")
 
 
 @pytest.mark.parametrize("auto", [True, False])

@@ -55,9 +55,9 @@ RESTAMP_RISE_PX = 6       # restamp: a node this far above or below is the same 
 ROPE_FREE_DX = (-7, 5)    # rope_file.free_x of a rope at x 0: nearer to a rope the map editor lets no node be saved
 MAX_LISTED_NODES = 20     # cut-off nodes named in one note
 _SIZE_LINE = re.compile(r"#\s*minimap_size\s*=\s*([1-9]\d*)\s*,\s*([1-9]\d*)")  # as the map editor reads it
-_FARM_FILE = "the farm file"   # the `where` of a problem that belongs to no one stop and not to the route
+_FARM_FILE = "the farm points"  # the `where` of a problem that belongs to no one stop and not to the route
 # the end of every repair in the map editor: `load_farm_file` refuses the changed map and gives the command
-_FARM_FILE_TOO = " If the farm file has to change too, the next start says how."
+_FARM_FILE_TOO = " If the farm points have to change too, the next start says how."
 _SAVE_MAP = f"in the map editor and save the map.{_FARM_FILE_TOO}"
 
 
@@ -113,11 +113,11 @@ def read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        return Failure(f"{path}: no farm file for this map and class.\nHow to fix it: make one with {remake}.")
+        return Failure(f"{path}: no farm points for this map and class.\nHow to fix it: make them with {remake}.")
     except OSError as error:
         return _refused(path, [f"it could not be read: {_reason(error)}"],
                         "make the file readable (permissions, or a program holding it open)")
-    damaged = "the file is damaged or half written: it cannot be read as a farm file"
+    damaged = "the file is damaged or half written: its farm points cannot be read"
     try:
         data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_each_key_once)
     except json.JSONDecodeError as error:
@@ -127,16 +127,16 @@ def read_farm_file(path: Path, class_key: str) -> Result[FarmPlan, str]:
     except (ValueError, RecursionError):
         return _refused(path, [damaged], repair)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
-        return _refused(path, ["the file is not a farm file"], repair)
+        return _refused(path, ["the file does not hold farm points"], repair)
     version = data.get("version")
     if not _is_whole(version) or version < 1:
         return _refused(path, [f'"version" must be the whole number {VERSION}'], repair)
     if version > VERSION:
         return _refused(path, [f"version {version} is newer than this Helix"],
-                        f"update Helix, which reads farm files of version {VERSION}")
+                        f"update Helix, which reads version {VERSION}")
 
     made_for = data.get("class_key")
-    other_class = f"use the farm file of this class, or make one with {remake}"
+    other_class = f"use the farm points of this class, or make them with {remake}"
     if isinstance(made_for, str) and made_for and made_for != class_key:
         return _refused(path, [f"made for {made_for}, but the profile is a {class_key}"], other_class)
     if name is None:
@@ -168,15 +168,15 @@ def load_farm_file(path: Path, node_map: Mapping[Hashable, Node], class_key: str
         sha = csv_sha256(map_csv)
     except (OSError, ValueError) as error:
         return _refused(path, [f"its map file {plan.map_csv} could not be read: {_reason(error)}"],
-                        f"put the map file into the folder of the farm file, or make a new farm file with {remake}")
+                        f"put the map file into the folder of {path.name}, or make new farm points with {remake}")
     if sha != plan.map_sha256:
-        return _refused(path, [f"the map file {plan.map_csv} has changed since this farm file was made"],
+        return _refused(path, [f"the map file {plan.map_csv} has changed since these farm points were made"],
                         f"run {_command('restamp', map_csv, class_key)}; it keeps the farm points if no stop was added, "
                         f"removed, or moved sideways or more than {RESTAMP_RISE_PX} pixels up or down, else make the "
                         f"file again with {remake}")
     differences = _stop_differences(plan.stops, node_map)
     if differences:
-        return _refused(path, differences, f"make the farm file again with {remake}")
+        return _refused(path, differences, f"make the farm points again with {remake}")
     return Success(plan)
 
 
@@ -216,7 +216,7 @@ def restamp(plan: FarmPlan, node_map: Mapping[Hashable, Node], sha: str) -> Resu
     differences = _stop_differences(plan.stops, node_map, RESTAMP_RISE_PX)
     if differences:
         remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
-        return _refused(f"The farm points of {plan.map_csv}", differences, f"make the farm file again with {remake}")
+        return _refused(f"The farm points of {plan.map_csv}", differences, f"make the farm points again with {remake}")
     stops = tuple(replace(stop, pos=pos) for stop, pos in zip(plan.stops, _blue_positions(node_map), strict=True))
     return Success(replace(plan, map_sha256=sha, stops=stops, safe_spot=_safe_spot_now(plan.safe_spot, node_map)))
 
@@ -468,12 +468,12 @@ def _stop_differences(stops: Sequence[StopPlan], node_map: Mapping[Hashable, Nod
     blue = _blue_positions(node_map)
     differences: list[str] = []
     if len(stops) != len(blue):
-        differences.append(f"the farm file has {len(stops)} stops, the map has {len(blue)}")
+        differences.append(f"the farm points have {len(stops)} stops, the map has {len(blue)}")
     for index, (stop, pos) in enumerate(zip_longest(stops, blue)):
         if stop is None:
             differences.append(f"stop {index + 1} at {pos} is only in the map")
         elif pos is None:
-            differences.append(f"stop {index + 1} at {stop.pos} is only in the farm file")
+            differences.append(f"stop {index + 1} at {stop.pos} is only in the farm points")
         else:
             if stop.index != index:
                 differences.append(f"stop {index + 1} has index {stop.index}; in the file it must be {index}")
@@ -523,7 +523,7 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
     are the map's, built for the plan's class; `kit` is what the profile can use."""
     remake = _command("farm", f"maps/{plan.map_csv}", plan.class_key)
     if len(plan.stops) < 2:
-        again = "" if plan.after_move_skill else f" Then make the farm file again with {remake}."
+        again = "" if plan.after_move_skill else f" Then make the farm points again with {remake}."
         return [Problem("the route", (
             f"The map has only {len(plan.stops)} stop(s). Helix needs at least two, because it casts nothing until a "
             "move has shown that its keys reach the game, and with one stop she never moves. Add a second stop (a blue "
@@ -536,10 +536,11 @@ def validate_farm(plan: FarmPlan, rg: RouteGraph, ropes: RopeZones, kit: ActiveK
                  for leg in check_legs(rg, blue, data.name)]
     problems += _stops_on_ropes(plan.stops, ropes)
     problems += _up_moves_at_portals(plan.portals, rg)
-    problems += _points_off_the_map(plan, rg)
+    file = farm_path_for(Path(plan.map_csv), plan.class_key).name  # named where he has to mend something in it
+    problems += _points_off_the_map(plan, rg, file)
     if kit.skills:   # with no skills nothing is cast, so what the plan says of them does not matter
-        problems += _places_that_cannot_be(plan.stops, data)
-        problems += _attacks_without_one(plan.stops, kit)
+        problems += _places_that_cannot_be(plan.stops, data, file)
+        problems += _attacks_without_one(plan.stops, kit, file)
     if plan.after_move_skill:  # there is no farm file, so no text speaks of one
         problems = [replace(problem, text=problem.text.replace(_FARM_FILE_TOO, "")) for problem in problems]
     return problems
@@ -551,9 +552,10 @@ def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
     data = CLASS_TABLE[plan.class_key]
     notes: list[str] = []
     if plan.after_move_skill:
-        notes.append(f"No farm file for this map: the bot attacks once after every {data.movement_skill}.")
+        notes.append(f"No farm points for this map: the bot attacks once after every {data.movement_skill}.")
         notes.append("Helix does not know where this map's portals are. If she presses Up beside one, she leaves the map: "
-                     f"keep every node from which she goes up more than {PORTAL_KEEP_X_PX} pixels away from the portals.")
+                     f"keep every node from which she goes up more than {PORTAL_KEEP_X_PX} minimap pixels to the side of "
+                     "a portal.")
     cut_off = _cut_off(rg, data.name)
     if cut_off:
         named = ", ".join(str(node.minimap_position) for node in cut_off[:MAX_LISTED_NODES])
@@ -561,7 +563,7 @@ def farm_notes(plan: FarmPlan, rg: RouteGraph, kit: ActiveKit) -> list[str]:
         notes.append("A rune there cannot be solved, because she cannot get from stop 1 to these nodes and back: "
                      f"{named}{more}.")
     if not kit.skills and not plan.after_move_skill:
-        notes.append("The profile has no skills: the attacks and casts of the farm file are left out.")
+        notes.append("The profile has no skills: the attacks and casts of the farm points are left out.")
     for skill in data.kit:
         if skill.lives != "placed":
             continue
@@ -586,7 +588,7 @@ def _other_stops(stops: Sequence[StopPlan], blue: Sequence[tuple[int, int]], rem
     """One problem for each stop that is not the map's blue node of the same place in the rotation. `remake` None: the
     plan was made from the map file itself just now."""
     text = ("The map file was saved while this run started. Start the run again." if remake is None else
-            f"This stop is not the same as in the map file. Make the farm file again with {remake}.")
+            f"This stop is not the same as in the map file. Make the farm points again with {remake}.")
     return [Problem(_stop_place(index, pos if stop is None else stop.pos), text)
             for index, (stop, pos) in enumerate(zip_longest(stops, blue))
             if stop is None or (stop.index, stop.pos) != (index, pos)]
@@ -618,17 +620,17 @@ def _up_moves_at_portals(portals: Sequence[tuple[int, int]], rg: RouteGraph) -> 
         if portal is not None:
             problems.append(Problem(_FARM_FILE, (
                 f"She would press Up at the node {node.minimap_position}, right next to the portal at {portal}, and "
-                f"could leave the map. Move this node more than {PORTAL_KEEP_X_PX} pixels away from the portal, or "
+                f"could leave the map. Move this node more than {PORTAL_KEEP_X_PX} minimap pixels away from the portal, or "
                 f"delete it, {_SAVE_MAP}")))
     return problems
 
 
-def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
+def _points_off_the_map(plan: FarmPlan, rg: RouteGraph, file: str) -> list[Problem]:
     """The portals must be on the minimap and the safe spot, where there is one, on a node of the map's file: a node
     Helix added can be gone with another class or version."""
     width, height = plan.minimap_size
     problems = [Problem(_FARM_FILE, f"The portal at {(x, y)} is outside the minimap ({width} x {height}). Correct it "
-                                    "in the farm file.")
+                                    f"in {file}.")
                 for x, y in plan.portals if not (0 <= x < width and 0 <= y < height)]
     if plan.safe_spot is not None and all(node.added or node.minimap_position != plan.safe_spot for node in rg.graph):
         problems.append(Problem(_FARM_FILE, f"The safe spot {plan.safe_spot} is not a point of the map file. Use the "
@@ -636,7 +638,7 @@ def _points_off_the_map(plan: FarmPlan, rg: RouteGraph) -> list[Problem]:
     return problems
 
 
-def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData) -> list[Problem]:
+def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData, file: str) -> list[Problem]:
     """A `place` of a stop takes skills of the class that stay where they are cast. One that the profile cannot use is
     no problem, so that one farm file serves a range of levels."""
     by_id = {skill.id: skill for skill in data.kit}
@@ -645,7 +647,7 @@ def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData) -> list[P
         for skill_id in stop.place:
             skill = by_id.get(skill_id)
             if skill is None:
-                text = (f"The skill '{skill_id}' is not a skill of {data.name}. Correct the name in the farm file, or "
+                text = (f"The skill '{skill_id}' is not a skill of {data.name}. Correct the name in {file}, or "
                         "remove it.")
             elif skill.lives != "placed":
                 text = (f"{skill.name} does not stay where it is cast, so it cannot belong to one stop. Remove it from "
@@ -656,12 +658,12 @@ def _places_that_cannot_be(stops: Sequence[StopPlan], data: ClassData) -> list[P
     return problems
 
 
-def _attacks_without_one(stops: Sequence[StopPlan], kit: ActiveKit) -> list[Problem]:
+def _attacks_without_one(stops: Sequence[StopPlan], kit: ActiveKit, file: str) -> list[Problem]:
     asked = any(stop.attacks > 0 or stop.move_attack > 0 for stop in stops)
     if not asked or any(active.skill.kind is SkillKind.ATTACK for active in kit.skills):
         return []
-    return [Problem(_FARM_FILE, "The farm file asks for attacks, but the profile has no attack with a key. Give an "
-                                "attack a key in the profile, or set attacks and move_attack of every stop to 0.")]
+    return [Problem(_FARM_FILE, "The farm points ask for attacks, but the profile has no attack with a key. Give an "
+                                f"attack a key in the profile, or set attacks and move_attack of every stop to 0 in {file}.")]
 
 
 def _cut_off(rg: RouteGraph, class_name: str) -> list[Node]:

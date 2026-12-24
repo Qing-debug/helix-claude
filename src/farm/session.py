@@ -82,8 +82,9 @@ def make_farm_session(settings: FarmSettings, shared: FarmFrameHolder, *, captur
     if not is_successful(farm_plan):
         return Failure(farm_plan.failure())
     if plan is None and farm_plan.unwrap().after_move_skill and not has_attack:
-        return Failure("the profile has no attack that can be used, and on a map without a farm file the bot attacks once "
-                       f"after every {data.movement_skill}. Give the main attack its key in the profile, then start again")
+        return Failure("the profile has no attack that can be used, and on a map without farm points the bot attacks once "
+                       f"after every {data.movement_skill}. Give the main attack its key in the profile and switch it on, "
+                       "then start again")
     free = runtime.check_out(settings.out, (*session.OUT_FILES, ATTEMPTS_FILE, FARM_LOG, SUMMARY))
     if not is_successful(free):
         return Failure(free.failure())

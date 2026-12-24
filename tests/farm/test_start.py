@@ -176,8 +176,8 @@ def _player(room: Room) -> None:
     (_farm(minimap_size=(162, 82)), 5, "farm_file", "for a 162x82 minimap, the game shows 100x60", FILES[:1]),
     (lambda room: room.answers("validate_farm", [Problem("stop 1", "One."), Problem("stop 2", "Two.")]), 5, "farm_file",
      "stop 1: One.\nstop 2: Two.", FILES),
-    (_farm(game_px_per_minimap_px=None), 5, "camera_scrolls", "write it into the farm file", FILES),  # H240
-    (_farm(game_px_per_minimap_px=None, after_move_skill=True), 5, "camera_scrolls", "Without a farm file", FILES),
+    (_farm(game_px_per_minimap_px=None), 5, "camera_scrolls", "write it into m.kanna.farm.json", FILES),  # H240
+    (_farm(game_px_per_minimap_px=None, after_move_skill=True), 5, "camera_scrolls", "Without farm points", FILES),
     (_farm(game_px_per_minimap_px=13.7), 5, "camera_scrolls", "1370x822", FILES),
     (_farm(minimap_size=(100, 60), game_px_per_minimap_px=12.9), 5, "camera_scrolls", "1290x774", FILES),
     (_shows(dead=True), 20, "died", "dead", FILES),

@@ -503,11 +503,11 @@ def test_a_farm_file_that_was_lost_since_the_last_run_is_said_once(run: Run, tmp
         (folder / "session.json").write_text(json.dumps({"start_utc": f"2026-01-0{day}T00:00:00+00:00", "farm": farm}))
         (folder / "legs.jsonl").write_text(legs)
 
-    earlier("farmed", 1, "ab", "{}\n")
-    earlier("refused before the first leg", 2, None, "")
+    earlier("with farm points, refused before its first leg", 1, "ab", "")
+    earlier("without, refused before its first leg", 2, None, "")
     run.farm_file.unlink()
     assert run.go() == 0, run.lines
-    assert [text for text in run.texts("warning") if "had a farm file, and now there is none" in text]
+    assert [text for text in run.texts("warning") if "had farm points, and now there are none" in text]
     assert not _had_farm_file(run.farm_file, {tmp_path})  # the run just made had none either
 
 
