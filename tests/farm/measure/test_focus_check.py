@@ -22,7 +22,7 @@ from src.farm.human_input import Device, RawEvent, RawSource
 from src.farm.measure import focus_check
 from src.farm.measure.focus_check import PERSON_WINDOW, WINDOWS, Desk, Parts, Pass, judge_pass, main
 from src.farm.start import write_proof
-from src.input.harness import soak
+from src.input.harness import probe, soak
 from src.input.link import InputError, SendReport
 from src.input.protocol import Done, Key
 from src.route.runtime import StopControl
@@ -38,16 +38,20 @@ def proof(state: Path, name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def link_loss(tmp_path: Path, report: str | None, *, heard: tuple[RawEvent, ...] = (KEY,), hours_old: float = 0) -> int:
-    """The probe runs while the command listens: its folder and report appear at the first wait."""
+def link_loss(tmp_path: Path, report: str | None, *, heard: tuple[RawEvent, ...] = (KEY,), hours_old: float = 0,
+              cuts: str = '{"lost_ns": -9000000000}\n{"lost_ns": -1000000000}\n') -> int:
+    """The probe runs while the command listens: its folder and report appear at the first wait. The keys come after 0,
+    when the command begins to listen."""
     path = tmp_path / "run" / "link_loss_hold" / "report.txt"
     write_proof("link_loss", "link_loss", {}, tmp_path, made_with=None)
     now = [0]
 
     def sleep(seconds: float) -> None:
+        assert source.done.wait(5)  # the watch has heard all of it: it runs on its own thread
         now[0] += round(seconds * 1e9)
         if not path.parent.exists():
             path.parent.mkdir(parents=True)
+            path.with_name(focus_check.CUTS_FILE).write_text(cuts, encoding="utf-8")
             if report is not None:
                 path.write_text(report, encoding="utf-8")
                 os.utime(path, (time.time(), time.time() - hours_old * 3600))
@@ -60,6 +64,7 @@ def link_loss(tmp_path: Path, report: str | None, *, heard: tuple[RawEvent, ...]
 def test_link_loss_passes_when_the_probe_did_and_only_the_board_was_heard(tmp_path):
     assert link_loss(tmp_path, GOOD) == 0
     assert proof(tmp_path, "link_loss")["link_loss"]["facts"]["slowest_up_ms"] == 8123
+    assert focus_check.CUTS_FILE == probe.LINK_LOSS_FILE  # another name there would refuse every pass
 
 
 @pytest.mark.parametrize(("report", "more"), [
@@ -74,6 +79,9 @@ def test_link_loss_passes_when_the_probe_did_and_only_the_board_was_heard(tmp_pa
     (GOOD, {"hours_old": 2}),
     (GOOD, {"heard": (KEY, MOUSE)}),
     (GOOD, {"heard": ()}),
+    (GOOD, {"cuts": '{"lost_ns": -9000000000}\n{"lost_ns": -999999999}\n'}),  # only what Windows repeated after the cut
+    (GOOD, {"cuts": ""}),
+    (GOOD, {"cuts": "half a line"}),
 ])
 def test_link_loss_without_a_full_pass_leaves_no_proof(tmp_path, report, more):
     assert link_loss(tmp_path, report, **more) == 1

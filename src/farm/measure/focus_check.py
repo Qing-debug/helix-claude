@@ -21,6 +21,7 @@ Who is in front is known from Tk's <FocusIn> of the tool's own windows alone; Wi
 """
 
 import argparse
+import json
 import queue
 import random
 import re
@@ -67,6 +68,10 @@ SLOWEST_LINE = re.compile(r"slowest up after LINK_LOST: ([0-9]+) ms")
 PROBE_S = 1200.0  # [first value] for the probes `delivery` and `link_loss_hold`, with both waits for their windows
 REPORT_MAX_AGE_S = 3600.0
 SETTLE_S = 1.0  # after the report has appeared: until it is written to its end
+CUTS_FILE = "link_loss.jsonl"  # beside the report, one row per cut (B4 2.7)
+# After a cut Windows went on repeating the held keys for 0.35 to 0.48 s (probe run a6 of 2026-12-23), then it took the
+# board off its list; the run's repair presses its first key more than 1 s after the cut (B4 2.7a).
+REPEATS_END_S = 1.0
 
 # windows
 WINDOWS = ("Helix test window 1", "Helix test window 2", "Helix test window 3", "Helix test window 4")
@@ -363,10 +368,17 @@ def _link_loss(report: Path, parts: Parts, facts: dict[str, object]) -> None:
     try:
         _say("Listening. Start the probe link_loss_hold now, if it does not run yet; nobody touches this PC until this "
              "command has ended.")
-        until = parts.clock() + _ns(PROBE_S)
-        while not report.is_file():
+        began = looked_ns = parts.clock()
+        events, last_key_ns = 0, None  # the last key of the board that was heard came after `last_key_ns`
+        while True:
+            there, now = report.is_file(), parts.clock()
+            if human.board_events() > events:
+                events, last_key_ns = human.board_events(), looked_ns
+            looked_ns = now
+            if there:
+                break
             heard.end_if_dead()
-            if parts.clock() >= until:
+            if now >= began + _ns(PROBE_S):
                 raise _End(f"no report within {PROBE_S / 60:.0f} minutes: {report}")
             parts.sleep(0.25)
         parts.sleep(SETTLE_S)
@@ -378,8 +390,9 @@ def _link_loss(report: Path, parts: Parts, facts: dict[str, object]) -> None:
     if heard.touches:
         raise _End("the watch for a person heard input that is not the board's while the link was cut, so a broken link "
                    f"would end a run as a person's touch: {heard.words()}")
-    if human.board_events() == 0:
-        raise _End("the watch for a person did not hear one key of the board, so its silence proves nothing")
+    if last_key_ns is None or last_key_ns < _last_cut_ns(report) + _ns(REPEATS_END_S):
+        raise _End("the watch for a person did not hear the board again after the last cut, though the run's repair pressed "
+                   "keys then: it had gone deaf, so its silence proves nothing")
 
 
 def _listen_before_the_probe(report: Path, parts: Parts) -> tuple[Heard, HumanInputWatch]:
@@ -407,6 +420,15 @@ def _not_begun(report: Path) -> None:
     if report.parent.exists():
         raise _End(f"the probe has already begun ({report.parent} is there), so nobody listened while it cut the link. "
                    "Start this command first, then the probe with a --run name that was never used")
+
+
+def _last_cut_ns(report: Path) -> int:
+    """When the probe saw its last lost link; `perf_counter_ns` is one clock for all programs of a PC."""
+    path = report.with_name(CUTS_FILE)
+    try:
+        return max(int(json.loads(line)["lost_ns"]) for line in path.read_text(encoding="utf-8").splitlines())
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise _End(f"the probe's list of the cuts cannot be read: {path}: {type(error).__name__}: {error}") from error
 
 
 def _slowest_up_ms(report: Path) -> int:
