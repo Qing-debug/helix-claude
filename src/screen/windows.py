@@ -49,7 +49,7 @@ SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this shar
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
 JUMP_HOLE = 0.75         # instead of JUMP_ALL after a hole: another place mostly gives 0.90, a 767x597 window among clouds up to 0.61
-SOLID = 8                # blocks: after a hole with much drift only squares this large are new; 200 x 150 px holds one, clouds had 7
+SOLID = 8                # blocks: when much has changed over a hole, only squares this large show another scene; 200 x 150 px holds one, clouds had 7
 _PARTS = tuple(np.s_[rows, columns] for rows in (slice(0, 24), slice(24, 43))
                for columns in (slice(0, 28), slice(28, 57), slice(57, GRID_W)))
 BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how full its box is, how much lies outside it
@@ -231,6 +231,11 @@ def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Per block: two half-size pictures show the same there."""
     _, differs = cv2.threshold(cv2.absdiff(a, b), GREY_STEP, 255, cv2.THRESH_BINARY)
     return cv2.resize(differs, (GRID_W, GRID_H), interpolation=cv2.INTER_AREA) <= _SAME_LIMIT
+
+
+def _solid(blocks: np.ndarray) -> np.ndarray:
+    """Without what holds no square of `SOLID` blocks."""
+    return cv2.morphologyEx(blocks.astype(np.uint8), cv2.MORPH_OPEN, np.ones((SOLID, SOLID), np.uint8)).astype(bool)
 
 
 def _unlike(a: np.ndarray, b: np.ndarray, keeps: float = 0.0) -> np.ndarray:
@@ -460,25 +465,29 @@ class _Search:
         shift, moved, out = self._scroll(half, before, still)
         changed = ~still & ~moved & ~out
         hole = t_ns - ring[-1].t_ns > HOLE_NS
+        much = hole and int((changed & free).sum()) > JUMP_ALL * self.free_count     # heavy clouds, or a 767x597 window alone
         if hole:
             # Meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new. Asked before the
-            # jump: counted as new they make a jump of a big window, and it would be learned as the world.
-            drifted = int((changed & free).sum()) > JUMP_ALL * self.free_count
-            changed &= _unlike(half, before.moved(shift), WORLD_KEEPS)
-            if drifted:       # behind heavy clouds the scene itself is not seen again in some places: tatters, no window
-                changed = cv2.morphologyEx(changed.astype(np.uint8), cv2.MORPH_OPEN, np.ones((SOLID, SOLID), np.uint8)).astype(bool)
+            # jump: counted as new they make a jump of a big window, and it would be learned as the world. Behind heavy
+            # clouds the scene itself is not seen again in some places: tatters, no window. `_solid` is asked of the
+            # scene, not of `changed`: a window has blocks that look by chance as the place did.
+            other = _unlike(half, before.moved(shift), WORLD_KEEPS)
+            changed &= _solid(other) if much else other
         new = changed & free
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
         came = still & self._came_new & free & (t_ns - self._since <= WAIT_NS)
         boxes = self._window_boxes(new, new | came)
-        jump = (int(new.sum()) > (JUMP_HOLE if hole else JUMP_ALL) * self.free_count and boxes is None
+        wide = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
                 and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
+        jump = wide and (not hole or int(new.sum()) > JUMP_HOLE * self.free_count)
         if jump:
             shift, moved, out = (0, 0), np.zeros_like(still), np.zeros_like(still)
         scroll = shift != (0, 0)
         unexplained = new if boxes is None else new & ~boxes
-        poor = scroll and int(unexplained.sum()) > (1 - EXPLAINED) * self.free_count
-        self.shift, self.unclear = None if jump else shift, jump or poor
+        # After such a hole the scroll is poor only by what is new without a gap: a poor one forgets a window that opened.
+        badly = unexplained & _solid(changed) if much else unexplained
+        poor = scroll and int(badly.sum()) > (1 - EXPLAINED) * self.free_count
+        self.shift, self.unclear = None if jump else shift, wide or poor
 
         self._count_fixed(before, still, shift)
         if scroll:
