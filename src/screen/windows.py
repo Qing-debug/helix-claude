@@ -49,6 +49,7 @@ SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this shar
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
 JUMP_HOLE = 0.75         # instead of JUMP_ALL after a hole: another place mostly gives 0.90, a 767x597 window among clouds up to 0.61
+SOLID = 8                # blocks: after a hole with much drift only squares this large are new; 200 x 150 px holds one, clouds had 7
 _PARTS = tuple(np.s_[rows, columns] for rows in (slice(0, 24), slice(24, 43))
                for columns in (slice(0, 28), slice(28, 57), slice(57, GRID_W)))
 BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how full its box is, how much lies outside it
@@ -462,7 +463,10 @@ class _Search:
         if hole:
             # Meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new. Asked before the
             # jump: counted as new they make a jump of a big window, and it would be learned as the world.
+            drifted = int((changed & free).sum()) > JUMP_ALL * self.free_count
             changed &= _unlike(half, before.moved(shift), WORLD_KEEPS)
+            if drifted:       # behind heavy clouds the scene itself is not seen again in some places: tatters, no window
+                changed = cv2.morphologyEx(changed.astype(np.uint8), cv2.MORPH_OPEN, np.ones((SOLID, SOLID), np.uint8)).astype(bool)
         new = changed & free
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
         came = still & self._came_new & free & (t_ns - self._since <= WAIT_NS)

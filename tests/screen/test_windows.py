@@ -533,19 +533,21 @@ def test_window_that_closes_under_drifting_clouds_leaves_no_window(opens, stays)
     assert seen[opens + stays + 4:] == [[]] * 16
 
 
-@pytest.mark.parametrize("window, share", [(None, 0.4), (wp.solid_window(*MIDDLE, "dark"), 0.2)])
-def test_clouds_that_drift_on_in_a_hole_are_no_window_and_a_window_that_opens_in_it_is(window, share):
-    """No picture for 1.4 s, as while a rune is solved."""
+@pytest.mark.parametrize("window, share, px, missing", [
+    (None, 0.4, 8, 6), (None, 0.4, 10, 10), (wp.solid_window(*MIDDLE, "dark"), 0.2, 8, 6),
+    (wp.solid_window(200, 150, "dark"), 0.4, 10, 10)])
+def test_clouds_that_drift_on_in_a_hole_are_no_window_and_a_window_that_opens_in_it_is(window, share, px, missing):
+    """No picture for 1.4 s, as while a rune is solved, or for 2.2 s."""
     grain = cv2.GaussianBlur(wp.noise(wp.GAME_W, wp.GAME_H, 3), (0, 0), 5)      # a world with a pattern everywhere
     empty = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
-    games = [wp.fog(empty, n, px_per_picture=8, share=share) for n in (*range(20), *range(26, 40))]
+    games = [wp.fog(empty, n, px_per_picture=px, share=share) for n in (*range(8), *range(8 + missing, 22 + missing))]
     if window is not None:
-        games[20:] = [wp.paste(game, window, AT[MIDDLE]) for game in games[20:]]
+        games[8:] = [wp.paste(game, window, AT[MIDDLE]) for game in games[8:]]
     finder, seen = OverlayFinder(), []
     for n, game in enumerate(games):
-        at = n if n < 20 else n + 6
+        at = n if n < 8 else n + missing
         seen.append([o.kind for o in finder.look(wp.game_cut(game, at * wp.PERIOD_NS), anchored=True).overlays])
-    assert seen[22:] == ([[]] * 12 if window is None else [["unknown"]] * 12)
+    assert seen[10:] == ([[]] * 12 if window is None else [["unknown"]] * 12)
 
 
 @pytest.mark.parametrize("window, clouds, colour, strength", [
