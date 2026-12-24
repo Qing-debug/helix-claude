@@ -399,13 +399,13 @@ file order (root `CLAUDE.md`, "Map CSVs"; `controller.py:94`). Orange nodes are 
 |---|---|
 | `leg` | "lap L leg K: target #n (x, y)" |
 | `planned` | "at (x, y) on <node or segment>; start <node> (<cost>; other start <cost>); route <nodes>" and "plan: <move> toward <node> (aim x <x>)" |
-| `sent` | the keys in order with their times, the reaction wait; or "send failed: <error>" |
+| `sent` | the keys in order with their times, the reaction wait; or "keys not sent as planned: <the error in words>" |
 | `settled` | "settled (x, y): <d> px from the aim; plan again from there"; "did not settle within 2 s" when null |
 | `read_failed` | "no character on the minimap (<why>)" or "no new frame yet", repeats collapsed ("x3") |
 | `no_plan` | "cannot plan from (x, y): <planner message>" |
 | `stall` | "no progress for 10 s (best cost to go <c> s): stall counted" |
 | `reached` | "reached #n" |
-| `leg_end` | "leg ended: <outcome> (<misses> misses, <off_graph> off-graph, <stalls> stalls)" |
+| `leg_end` | "leg ended: <the outcome in words> (<misses> misses, <off_graph> off-graph, <stalls> stalls)" |
 | any re-plan whose route differs from the last prediction | "route changed: expected next <node>, now <node> (landed <d> px short/past)" |
 
 Note (2026-11-14, as-Hong ruling, option B; FLUID176-ROPELABEL): a `planned` event with `toward` null in a run with a

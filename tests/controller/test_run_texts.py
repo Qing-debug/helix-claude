@@ -136,6 +136,8 @@ def test_a_code_without_its_reason_reads_the_same(code, reason):
     (13, "unreached", {"stop": 5}, "Ended: The character did not reach stop 5 in 3 tries of 20 s each."),
     (22, "unknown_window", {"detail": "a window lay over the game"}, "Ended: A window lay over the game."),
     (0, "stopped", {"trigger_source": "window_close"}, "Ended: The Helix window was closed."),
+    (5, "farm_file", {"detail": "The farm file is damaged."}, "Could not start: The farm file is damaged."),
+    (None, "max_laps", {}, "Ended: All laps are done."),  # a simulated run
     (None, None, {}, "Ended: The run ended for a reason this window does not know."),
 ])
 def test_a_saved_run_says_why_it_ended_without_advice(tmp_path, code, reason, stop, sentence):
