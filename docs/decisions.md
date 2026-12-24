@@ -4540,3 +4540,11 @@ Cost if wrong: a walk that Hong himself starts although an old note still stands
 Ruling: `focus_check link-loss` starts first, waits up to 20 minutes for the probe's report and then reads it. It refuses when the report's folder is already there, so every run of the probe gets a `--run` name that was never used.
 
 Cost if wrong: one step of the sitting with the game closed is repeated. Undo: `_link_loss` of 77cb17d reads a finished report. He may overturn it.
+
+## H259 (2026-12-24): Two short delays of the window finder are accepted (ruled by the orchestrator)
+
+`notes/ADJ298.md` (B1b-U2a-4-D1, B6a-5b-D1). (1) The rule that keeps a busy chat from being taken for a window makes Helix end the run 0.2 to 0.6 s later in 4 of 521 made openings, all windows that fade in slowly while the camera moves. (2) At a rune, Helix asks before each key whether a window lies over the game. In the first 0.2 s after a window has finished fading in, the answer can still be "no window", because until then it could be a cloud.
+
+Ruling: both stay. The game's bot test (Lie Detector) with the title Helix knows is not touched by either. The other choices bring back runs that end for no reason, because of the chat or of clouds. H249 stays as it is.
+
+Cost if wrong: one interact key or the first arrow keys at a rune go into a window that has just opened, or a run ends up to 0.6 s later. Undo: `CHAT_ALIKE` or `FADE_RESTS` in `src/screen/windows.py`, then a new judging. He may overturn it.

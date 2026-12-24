@@ -10,7 +10,8 @@ A case is a place, a size, a look and a way of coming. It runs at several start 
 it only when the pictures without the window leave nothing in doubt, and, but for the windows that must be seen at any
 moment (`_any_moment`), when the finder of the run without the window knows the place (`undecided`). The window is seen at
 a point when a cause ends the run at most 1.5 s after the first picture with a changed pixel, no key may go out later than
-that, the look after the end is not clear, no next run may start by itself, and `may_press` says no.
+that, the look after the end is not clear, no next run may start by itself, and `may_press` says no (to a window that
+fades in: from the third picture at full strength on).
 
 See-through windows are reported and decide nothing (B1b W5). The Lie Detector's two windows come from two screenshots of
 another player's game: a hit shows that the finder knows the title on them, not that Hong's client shows the same.
@@ -278,7 +279,9 @@ def _judge(before: HudWatch, last: HudState, frames: Sequence[ScreenFrame], wind
     full = next(n for n, state in enumerate(states) if window.strength(state.t_ns) >= 1)
     watch = cast(HudWatch, SimpleNamespace(
         wait_newer=lambda after_ns, _: next((state for state in states if state.t_ns > after_ns), None)))
-    yes = [b.t_ns for a, b in zip(states[full:], states[full + 1:])
+    # One that fades in is listed when its look has held for two pictures, else it could be a cloud (B1b, `FADE_RESTS`).
+    asked = full + 1 if window.fade_ns else full
+    yes = [b.t_ns for a, b in zip(states[asked:], states[asked + 1:])
            if may_press(watch, a.t_ns - 1, now_ns=lambda t_ns=b.t_ns: t_ns)]
     if yes:
         wrong.append(f"may_press says yes up to {(yes[-1] - states[full].t_ns) / _S:.1f} s after it stands")
