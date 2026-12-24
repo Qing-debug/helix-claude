@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
+import src.farm.measure.covered_window as covered_window
 import src.farm.measure.false_alarms as false_alarms
 from src.farm.measure.false_alarms import Entry, Played, keep_windows, load_old, main, reader_sum
 from src.farm.needs_look import mark_running
@@ -62,6 +63,7 @@ class Bench:
         self._states: dict[str, Sequence[HudState]] = {}
         monkeypatch.setattr(false_alarms, "load_pictures", self._load)
         monkeypatch.setattr(false_alarms, "make_watch", lambda _: self._watch)
+        monkeypatch.setattr(covered_window, "run_cases", lambda *_, **__: (False, []))  # test_covered_window.py
 
     @property
     def _watch(self) -> Any:
@@ -254,7 +256,7 @@ def test_result_and_verdict(bench: Bench) -> None:
     assert result == {"alarms": [], "covered_passed": False, "covered": [], "see_through": [],
                       "hours": pytest.approx(10 / 3600), "moving_hours": 0, "front_hours": pytest.approx(10 / 3600),
                       "passed_over": 0, "misreads": 0, "sha256": reader_sum(false_alarms.ROOT),
-                      "verdict": "not passed"}  # nothing else is wrong: the covered-window test is missing
+                      "verdict": "not passed"}  # nothing else is wrong: the covered-window test has not passed
 
 
 def test_only_a_change_of_the_code_or_of_the_recording_plays_again(bench: Bench, tmp_path: Path,
