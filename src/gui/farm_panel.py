@@ -74,7 +74,8 @@ class FarmNumbers:
 
     def __init__(self, parent: tk.Misc, now_ns: Callable[[], int] = time.perf_counter_ns) -> None:
         self.now_ns = now_ns  # the clock of `FarmStatus.t_ns`
-        self.label = tk.Label(parent, anchor="w", justify=tk.LEFT, wraplength=1090)
+        self.label = tk.Label(parent, anchor="w", justify=tk.LEFT)
+        self.label.bind("<Configure>", lambda event: self.label.configure(wraplength=max(event.width - 8, 1)))
         self._color = self.label.cget("fg")
 
     def show(self, status: FarmStatus, *, running: bool) -> None:

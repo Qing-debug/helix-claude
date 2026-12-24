@@ -310,7 +310,7 @@ def test_constructor_creates_every_c5_attribute_and_touches_nothing_outside_tk(m
         widget = stack.pop()
         classes.append(widget.winfo_class())
         stack.extend(widget.winfo_children())
-    assert classes.count("TCombobox") == 1 and "Toplevel" not in classes  # the rows' picker; no window (spec 5.12)
+    assert classes.count("TCombobox") == 2 and "Toplevel" not in classes  # the rows' character and profile; no window (spec 5.12)
 
 
 def test_the_map_row_follows_the_loaded_map(make_rig):

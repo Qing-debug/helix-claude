@@ -35,7 +35,7 @@ EDITOR_OPEN_TEXT = "Close the map editor before Start."
 NO_MAP_NAME = "(none)"  # the Map row before a map is loaded
 NO_PROFILE_CHOSEN_TEXT = "Choose a profile first."
 # Nobody has proved yet that the board's Alt+Tab brings the game to the front (measurement M2 of DES-B6b). Until then the
-# app runs a profile with focus "auto" as "manual", like `--watched` of src/farm/run.py, and says so beside the profile.
+# app runs a profile with focus "auto" as "manual", like `--watched` of src/farm/run.py, and says so beside "Farm".
 ALT_TAB_PROVED = False
 CLICK_YOURSELF_TEXT = "Helix does not bring the game to the front yet: click the game in the countdown."
 LAPS_HINT = "(empty = until stopped)"
@@ -101,7 +101,7 @@ class Choice:
 
 
 class SetupRows:
-    """The three rows, in `frame`, which the window packs. The map and the class themselves live in the controller's
+    """The four rows, in `frame`, which the window packs. The map and the class themselves live in the controller's
     agent (`CSV_file`, `characterClass`), so there is one truth for "a map is loaded" (src/controller/CLAUDE.md)."""
 
     def __init__(self, parent: tk.Misc, gui: "MapleGUI") -> None:
@@ -126,8 +126,6 @@ class SetupRows:
                                            postcommand=self._read_profiles)
         self.profile_picker.pack(side=tk.LEFT, padx=4)
         self.profile_picker.bind("<<ComboboxSelected>>", self._on_profile_picked)
-        self.focus_var = tk.StringVar(master=parent)
-        tk.Label(row, textvariable=self.focus_var).pack(side=tk.LEFT, padx=(8, 0))
 
         row = self._row()
         self.map_var = tk.StringVar(master=parent)
@@ -149,7 +147,11 @@ class SetupRows:
         self.farm_button.pack(side=tk.LEFT)
         self.walk_button = tk.Radiobutton(row, text="Only walk the route", variable=self.kind_var, value="walk",
                                           command=self._on_kind)
-        self.walk_button.pack(side=tk.LEFT, padx=(0, 16))
+        self.walk_button.pack(side=tk.LEFT)
+        self.focus_var = tk.StringVar(master=parent)
+        tk.Label(row, textvariable=self.focus_var).pack(side=tk.LEFT, padx=(16, 0))
+
+        row = self._row()  # a row of its own: with the kind before them the limits would be wider than the window
         self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
         self.minutes_hint_var = tk.StringVar(master=parent, value=MINUTES_HINT)
         self.minutes_entry = self._field(row, "Minutes", self.minutes_var, self.minutes_hint_var)
