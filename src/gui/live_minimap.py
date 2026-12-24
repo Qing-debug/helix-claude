@@ -1,12 +1,13 @@
-"""The Route tab's idle live minimap (spec 5.2 "What the view area shows", H70; contract C7 of
-docs/superpowers/plans/2026-10-31-route-tab.md).
+"""The main window's idle live minimap (spec 5.2 "What the view area shows", H70; contract C7 of
+docs/superpowers/plans/2026-10-31-route-tab.md; DES-B7 2.1).
 
-Shown in the tab's view area whenever no run view and no replay is: the shared minimap frame at the view's 4x, the
-loaded map's nodes in the view's look and the character where route's `CharacterLocator` finds it. It is not a
-`RouteViewWindow`, which is built for one run folder: it is one Canvas, built once with the tab, packed and hidden by
-the tab (`RouteTab._showMinimap`, `_hideMinimap`). The tab calls `draw()` from its 100 ms drain, on the Tk thread, only
-while the canvas is packed and the Route tab is in front. Nothing here prints, so a miss writes no console line; a
-draw error is passed to `report` (the tab's console-box writer, H71; RDO110-2 [review]) once: a repeat of the last error
+The window's one minimap picture, shown in the view area whenever no run view and no replay is: the shared minimap frame
+at the view's 4x, the loaded map's nodes in the view's look, the character where route's `CharacterLocator` finds it,
+and the nodes drawn with the buttons under it (H20, H136), which `mark` keeps in minimap pixels. It is not a
+`RouteViewWindow`, which is built for one run folder: it is one frame, built once, packed and hidden by `RouteTab`
+(`_showMinimap`, `_hideMinimap`), which calls `draw()` from its 100 ms drain, on the Tk thread, only while the frame is
+packed. Nothing here prints, so a miss writes no line; a
+draw error is passed to `report` (into the message list, H71; RDO110-2 [review]) once: a repeat of the last error
 is not passed again, since the drain draws ten times a second, until a draw succeeds (RDO110-R m6).
 """
 import contextlib
@@ -14,7 +15,7 @@ import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
 from tkinter import font as tkfont
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from PIL import Image, ImageTk
 from returns.pipeline import is_successful
@@ -59,9 +60,10 @@ def _readMarks(csv: Path | None) -> tuple[_Mark, ...]:
 
 
 class LiveMinimap:
-    """C7: `canvas` is built in `parent` and not packed; `draw()` is one redraw and never raises. `report` (RT-8c
-    piece 4) takes a draw error's line; None (the default) drops it."""
+    """C7: `frame` (the picture `canvas` and the row of buttons under it) is built in `parent` and not packed; `draw()` is
+    one redraw and never raises. `report` (RT-8c piece 4) takes a draw error's line; None (the default) drops it."""
 
+    frame: tk.Frame
     canvas: tk.Canvas
 
     def __init__(self, parent: tk.Misc, gui: "MapleGUI", *, report: Callable[[str], None] | None = None) -> None:
@@ -69,8 +71,20 @@ class LiveMinimap:
         self._report = report
         self._reported: str | None = None  # the last error line passed to `report`, until a draw succeeds
         self._gui = gui
-        self.canvas = tk.Canvas(parent, width=NOT_FOUND_PX[0], height=NOT_FOUND_PX[1], bg=DARK, highlightthickness=0,
+        self.frame = tk.Frame(parent)
+        buttons = tk.Frame(self.frame)
+        buttons.pack(side=tk.BOTTOM, anchor=tk.W, pady=4)  # before the canvas: a low window cuts the picture, not the row
+        self.draw_blue_button = tk.Button(buttons, text="draw blue node on character", command=gui.drawBlueNodeOnCharacter)
+        self.draw_orange_button = tk.Button(buttons, text="draw orange node on character",
+                                            command=gui.drawOrangeNodeOnCharacter)
+        self.clear_nodes_button = tk.Button(buttons, text="clear drawn nodes on minimap", command=gui.clearDrawnNodes)
+        self._buttons = (self.draw_blue_button, self.draw_orange_button, self.clear_nodes_button)
+        for button in self._buttons:
+            button.pack(side=tk.LEFT, padx=(0, 8))
+        self.canvas = tk.Canvas(self.frame, width=NOT_FOUND_PX[0], height=NOT_FOUND_PX[1], bg=DARK, highlightthickness=0,
                                 bd=0)
+        self.canvas.pack(side=tk.TOP, anchor=tk.NW)
+        self._drawn: list[_Mark] = []  # the nodes of the two draw buttons, until they are cleared
         self._label_font = tkfont.nametofont("TkDefaultFont", root=parent).copy()
         self._label_font.configure(size=8)  # as the view's labels (route_view/window.py, RouteViewWindow.__init__)
         self._csv: Path | None = None  # the `CSV_file` object the marks were read from
@@ -78,6 +92,19 @@ class LiveMinimap:
         self._locator: CharacterLocator | None = None
         self._locator_tried = False  # built once; a build that failed is not retried
         self._photo: ImageTk.PhotoImage | None = None  # the shown picture, kept so Tk does not drop it
+
+    def lock(self, locked: bool) -> None:
+        """Grey the buttons out for a run, or bring them back (H64)."""
+        state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
+        for button in self._buttons:
+            button.configure(state=state)
+
+    def mark(self, pos: tuple[int, int], blue: bool, label: str) -> None:
+        """Draw a node at `pos` (minimap pixels) from the next redraw on, over the map's own."""
+        self._drawn.append(_Mark(pos, blue, label))
+
+    def clearMarks(self) -> None:
+        self._drawn.clear()
 
     def draw(self) -> None:
         """One redraw: the frame, the nodes, the character; the dark canvas with `NOT_FOUND_TEXT` before the first
@@ -136,6 +163,12 @@ class LiveMinimap:
             if mark.blue:
                 canvas.create_text(x + r + 2, y, text=mark.label, anchor="w", fill=LABEL_FG, font=self._label_font,
                                    tags="label")
+        for mark in self._drawn:
+            x, y, r = mark.pos[0] * s, mark.pos[1] * s, 2 * s
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill="lightblue" if mark.blue else "orange",
+                               outline="lightblue" if mark.blue else "darkorange", tags="drawn")
+            canvas.create_text(x, y - r - 2, text=mark.label, anchor="s", fill="yellow", font=self._label_font,
+                               tags="drawn_label")
         if character is not None:  # as the view draws it (route_view/window.py, RouteViewWindow._draw)
             x, y, r = character[0] * s, character[1] * s, 2 * s
             canvas.create_oval(x - r, y - r, x + r, y + r, fill=CHARACTER, outline="white", tags="character")

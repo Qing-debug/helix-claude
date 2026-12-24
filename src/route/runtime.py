@@ -84,7 +84,7 @@ class StopControl:
                  log: Callable[[str], None] = _print_error) -> None:
         self._on_stop = on_stop
         self._hotkey_vk = hotkey_vk
-        self._log = log  # the app run's log goes to the console box (route tab H71); the CLI's prints on stderr
+        self._log = log  # the app run's log goes to the message list (route tab H71); the CLI's prints on stderr
         # Makes the first trigger() and the first close() one step each. Reentrant because Python runs the SIGINT
         # handler on the main thread between bytecodes, also while the main thread holds this lock (in trigger() from
         # walk's lost-leg sink, or in close()): a plain Lock would deadlock there (B19-R M1).

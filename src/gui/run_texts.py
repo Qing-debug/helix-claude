@@ -13,7 +13,7 @@ from typing import NamedTuple
 from src.route import session
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 
-DETAILS_STEP = "Open the Setup tab"  # what he does to see the messages; every sentence that sends him there is built with it
+DETAILS_STEP = "Press History"  # what he does to see the messages; every sentence that sends him there is built with it
 COUNT_PARTY_TEXT = "Also count party members as other players"  # PD194-D1, H124: the setting's checkbox, on by default
 
 _DETAILS_STEP_INSIDE = DETAILS_STEP[0].lower() + DETAILS_STEP[1:]  # inside a sentence
@@ -172,14 +172,6 @@ def endedText(code: int | None, text: str, folder: Path | None, first_error: str
     if said.startswith(_NOT_STARTED):
         return said
     return f"{'Ended' if ran or not code else 'Could not start'}: {said}"
-
-
-def stopText(code: int | None, text: str) -> str | None:
-    """The status line of a clean end by a stop or a stop before the walk ("" when the app is closing), or None for any
-    other end; `code` and `text` as for `endedText`. The tab writes these to the console box too (QB186, H83)."""
-    if code != 0 or text.partition("/")[0] not in ("stopped", "cancelled") or text not in _ON_PURPOSE:
-        return None
-    return endedText(code, text, None, "", looks=False, ran=True, auto=False)
 
 
 def detailText(detail: str) -> str:

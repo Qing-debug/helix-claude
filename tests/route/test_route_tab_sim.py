@@ -327,7 +327,7 @@ class _FakeTab:
         self.root = root
         self.state = "ready"
         self.worker = None
-        self.laps_var, self.minutes_var, self.countdown_var = _Var(), _Var(), _Var("5")
+        self.rows = SimpleNamespace(laps_var=_Var(), minutes_var=_Var(), countdown_var=_Var("5"))
         self.status_var = _Var("Ready")
 
     def startRun(self) -> None:
@@ -344,12 +344,11 @@ class _FakeTab:
 def test_app_run_closes_the_window_once_the_worker_is_gone(monkeypatch, tmp_path):
     root = _FakeRoot()
     tab = _FakeTab(root)
-    gui = SimpleNamespace(gui=root, route_tab=tab, route_tab_frame=None, notebook=SimpleNamespace(select=lambda f: None),
-                          start=root.mainloop)
+    gui = SimpleNamespace(gui=root, route_tab=tab, rows=tab.rows, start=root.mainloop)
     monkeypatch.setattr(route_tab_sim, "build_app", lambda *a, **k: Success(gui))
     assert route_tab_sim.run_app(runtime.SharedFrame(), None, tmp_path, laps=14) is None
     assert root.destroyed
-    assert (tab.laps_var.get(), tab.minutes_var.get(), tab.countdown_var.get()) == ("14", "", "1")
+    assert (tab.rows.laps_var.get(), tab.rows.minutes_var.get(), tab.rows.countdown_var.get()) == ("14", "", "1")
 
 
 def test_tool_never_names_the_board():

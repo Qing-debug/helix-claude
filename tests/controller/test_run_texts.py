@@ -11,11 +11,11 @@ from returns.result import Failure
 from src.farm import plan as farm_plan
 from src.farm.safety import StopCause
 from src.gui import run_texts
-from src.gui.run_texts import detailText, endedText, farmSentence, stopText
+from src.gui.run_texts import detailText, endedText, farmSentence
 from src.input.link import VER, InputError, _wrong_version
 from src.route import session
 
-DETAILS = "Open the Setup tab to see the details."
+DETAILS = "Press History to see the details."
 LOOK = 'Look at the game, then press "I have looked at the game".'
 CLICKED = "Ended: You clicked this app, so the run stopped. Press Start to run again."
 OTHER_ADVICE = ("Press Start again when you are alone on the map, or change the channel first. If it was a member of your "
@@ -70,8 +70,8 @@ def test_cancelled_and_not_started_read_as_one_sentence(text, walk, auto):
      "Open the map in the map editor. It marks the place without a way, and every place where it needs an answer "
      "from you."),
     (5, "farm_file", "The farm points of this map cannot be used.", "Ask Claude to correct the farm points of this map."),
-    (6, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),
-    (7, "error", "Helix itself failed during the run.", "Open the Setup tab and send the text to Claude."),
+    (6, "error", "Helix itself failed during the run.", "Press History and send the text to Claude."),
+    (7, "error", "Helix itself failed during the run.", "Press History and send the text to Claude."),
     (10, "off_map", "The character stood at a place the map does not know.",
      "Check that the right map is chosen and that the character is on it."),
     (10, "off_graph", "The character stood at a place from where the map has no way on.",
@@ -100,7 +100,7 @@ def test_cancelled_and_not_started_read_as_one_sentence(text, walk, auto):
     (26, "rune_unsolved", None, "Solve the rune by hand, then press Start."),
     (27, "supplies", None, "Fill up the potions and check the potion key in the profile."),
     (28, "hud_unreadable", None, "Check that the whole game is visible, with its status bar at the bottom."),
-    (29, "watch_dead", None, "Press Start again. If it comes back, open the Setup tab and send the text to Claude."),
+    (29, "watch_dead", None, "Press Start again. If it comes back, press History and send the text to Claude."),
 ])
 def test_every_code_and_reason_has_a_sentence(code, reason, happened, advice, stopped):
     """The reason decides, whatever the code. A farm's end brings its own words (`detail`); without them the run stopped
@@ -233,14 +233,6 @@ def test_an_exception_shows_its_text_as_before(tmp_path):
     assert run_texts.UNEXPECTED_END_TEXT == f"Ended: The run stopped unexpectedly. {DETAILS}"
 
 
-def test_stop_text_is_the_status_text_of_a_clean_stop_only():
-    for text in ("stopped/button", "cancelled/countdown_focus", "stopped/window_close"):
-        assert stopText(0, text) == _ended(0, text)
-    for code, text in [(0, "max_laps/"), (0, "stopped/other"), (0, "other/button"), (3, "stopped/button"),
-                       (None, "stopped/button")]:
-        assert stopText(code, text) is None
-
-
 # ---- a farm's own words ------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("detail, shown", [
@@ -288,9 +280,9 @@ def test_no_farm_sentence_names_a_command(tmp_path, stopped):
     ("C:/maps/a.kanna.farm.json cannot be used:\n  - the map file a.csv has changed since this farm file was made\n"
      "How to fix it: run python tools/map_setup.py.", "the map file a.csv has changed since this farm file was made."),
     ("a cannot be used:\n  - first; as it is\n  - second\n  - ... and 3 more\nHow to fix it: x.",
-     "first; as it is. And 4 more: open the Setup tab."),
+     "first; as it is. And 4 more: press History."),
     ("This stop is not the same as in the map file. Make the farm file again with python tools/map_setup.py farm.\n"
-     "The portal is outside.", "This stop is not the same as in the map file. And 1 more: open the Setup tab."),
+     "The portal is outside.", "This stop is not the same as in the map file. And 1 more: press History."),
     ("Skill 'x' is unknown. Correct the name; then save.", "Skill 'x' is unknown. Correct the name."),
 ])
 def test_farm_sentence_shows_the_first_problem_and_counts_the_others(text, sentence):

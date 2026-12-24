@@ -109,7 +109,7 @@ exit 5. A route that does not load is exit 5 with no stop.json, as before.
 
 Every line the session prints goes through its `log` keyword (route tab H71, RDO110-D3 A): the default,
 `_print_line`, prints it as walk always has (an error line on stderr, the rest on stdout), so the CLI is unchanged; the
-Route tab passes its own, which queues the line for the app's console box. The components below the session (runtime's
+Route tab passes its own, which queues the line for the app's message list. The components below the session (runtime's
 `run_cleanup` and stop control, the walker, the step log) get `_error_line`, the same `log` with the error flag set,
 through their own `log` keyword (RT-8c piece 4b, ruling orch 111).
 

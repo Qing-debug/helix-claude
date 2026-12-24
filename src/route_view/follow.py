@@ -40,7 +40,7 @@ POLL_MS = 100
 SILENT_S = 10.0  # spec 5.4
 LIVE = "LIVE"
 SILENT_MODE = "LIVE · no new steps for 10 s: the walk is still running or has crashed"  # spec 5.4, word for word
-REPLAY_HINT = "if the walk has ended or crashed, see the messages on the Setup tab"  # plan choice 11, H71
+REPLAY_HINT = "if the walk has ended or crashed, press History in Helix to see the messages"  # plan choice 11, H71
 
 
 def _print_report(text: str) -> None:
@@ -252,5 +252,5 @@ class LiveController:
     def _report(self, text: str) -> None:
         self.window.set_status(text)
         if text != self._printed:
-            self._report_line(text)  # stdout by default; the Route tab's console box (H71)
+            self._report_line(text)  # stdout by default; the app's message list (H71)
             self._printed = text

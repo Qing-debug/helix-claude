@@ -1,28 +1,28 @@
-"""The Route tab (spec 5.2-5.5, contract C5 of docs/superpowers/plans/2026-10-31-route-tab.md).
+"""The run control of the main window (DES-B7 2.1; spec 5.2-5.5 and contract C5 of
+docs/superpowers/plans/2026-10-31-route-tab.md): everything under the setup rows.
 
 This module is `src.gui`'s one door to the run driver: it imports `src.route.session`, which reaches the input layer
 (import-linter contract "gui reaches input only through the run driver"). The pure helpers below hold the words and the
-rules the tab shows (settings checks, the class key, the countdown line); none of them touches Tk. The sentences about the
-end of a run are in `run_texts.py`.
-`RouteTab` is the tab itself: the top area, the readiness line, Start, the run's worker thread, the 100 ms drain of its
-event queue with the dead-worker watchdog, Stop, the close handler that waits for a live run's cleanup (RT-8a), the
+rules it shows (the countdown line, the saved runs); none of them touches Tk. The sentences about the end of a run are
+in `run_texts.py`, the rows with the character, the map and the limits in `setup_rows.py`.
+`RouteTab` is the control row with Start and Stop, the readiness line, the run's worker thread, the 100 ms drain of its
+event queue with the dead-worker watchdog, the close handler that waits for a live run's cleanup (RT-8a), the
 hosted route view: the run's live view (RT-8b), kept in place and frozen at the end with a "Back to live minimap" button
 (no replay opens, H68, H69, RT-8c), and the idle live minimap shown when no view is (`src/gui/live_minimap.py`, RT-8c,
 H70). Every line a run in the app prints (the worker's traceback, the session's lines, the live view's and the idle
 minimap's errors) goes to the message list (`MapleGUI.note`), not the terminal, through `_toConsole` (H71; RDO110-D3 A),
 and so do the capture's minimap-search lines (H196). A refused Start, a warning and every end are in the list too
-(DES-B7 2.2). The app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`, `formatSize`),
-filled by `startPolling`, Refresh and the end of every run (H83), with each folder's size summed off the Tk thread (`folderSize`, the
-`saved-run-sizes` thread) and drained like the run's events, and Open, which hosts the selected run's replay in place of
-the idle minimap or a kept run view.
+(DES-B7 2.2). The bottom area shows the saved runs or, after a press on History, the message list in their place.
+Also here: the app-focus flag and its stop (RT-9), and the saved-run list (spec 5.11, RT-10): its rows (`savedRuns`,
+`formatSize`), filled by `startPolling`, Refresh and the end of every run (H83), with each folder's size summed off the
+Tk thread (`folderSize`, the `saved-run-sizes` thread) and drained like the run's events, and Open, which hosts the
+selected run's replay in place of the idle minimap or a kept run view.
 """
 import contextlib
 import gc
 import json
-import math
 import os
 import queue
-import re
 import threading
 import time
 import tkinter as tk
@@ -36,9 +36,10 @@ from returns.pipeline import is_successful
 from returns.result import Result
 
 from src.gui.live_minimap import LiveMinimap
+from src.gui.messages import MessageList
 from src.gui.minimap_lost import clear_lost, is_lost, read_minimap, show_lost
 from src.gui.run_texts import COUNT_PARTY_TEXT, DETAILS_STEP, UNEXPECTED_END_TEXT, endedText
-from src.gui.run_texts import stopText as stopText  # the old names stay importable from here until DES-B7 A2b
+from src.gui.setup_rows import SetupRows, validate_settings
 from src.route import runtime, session
 from src.route.leg_log import LAPS_FILE, LEGS_FILE
 from src.route.session import FrameHolder, RunEvent, RunSession, RunSettings
@@ -53,57 +54,6 @@ if TYPE_CHECKING:  # gui.py imports RouteTab, so a runtime import of MapleGUI he
     import numpy as np
 
     from src.gui.gui import MapleGUI
-
-LAPS_ERROR = "Laps must be a whole number of 1 or more"
-MINUTES_ERROR = f"Minutes must be a number above 0 and at most {threading.TIMEOUT_MAX / 60:g}"
-COUNTDOWN_ERROR = "Countdown must be a whole number of seconds from 1 to 60"
-
-_WHOLE_NUMBER = re.compile(r"[0-9]+")  # ASCII digits only: int() would also take "+2", "1_0" and other Unicode digits
-_DECIMAL_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")  # Minutes: ASCII digits and at most one point (RT-7-S1 M2)
-
-
-def _wholeNumber(text: str) -> int | None:
-    """`text` (already stripped) as an int when it is ASCII digits only, else None. Past Python's int-digit limit (4300
-    digits by default) int() raises ValueError; that is None too, so the 100 ms drain never raises (RT-7-S1 M1)."""
-    if not _WHOLE_NUMBER.fullmatch(text):
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
-
-
-def validateSettings(laps: str, minutes: str, countdown: str
-                     ) -> tuple[tuple[int | None, float | None, int] | None, str | None]:
-    """The three field strings (spec 5.3) as `((laps, minutes, countdown), None)`, or `(None, error text)` naming the
-    first bad field. Spaces around a value are ignored; an empty Laps or Minutes means no limit (None)."""
-    laps = laps.strip()
-    laps_value = None
-    if laps:
-        laps_value = _wholeNumber(laps)
-        if laps_value is None or laps_value < 1:
-            return None, LAPS_ERROR
-    minutes = minutes.strip()
-    minutes_value = None
-    if minutes:
-        minutes_value = float(minutes) if _DECIMAL_NUMBER.fullmatch(minutes) else math.nan
-        # nan fails both comparisons; digits past the float range ("9" * 400) read as inf and fail the upper one
-        if not (math.isfinite(minutes_value) and 0 < minutes_value <= threading.TIMEOUT_MAX / 60):
-            return None, MINUTES_ERROR
-    countdown_value = _wholeNumber(countdown.strip())
-    if countdown_value is None or not 1 <= countdown_value <= 60:
-        return None, COUNTDOWN_ERROR
-    return (laps_value, minutes_value, countdown_value), None
-
-
-def classKey(instance: object) -> str | None:
-    """The key of `instance`'s class in `session.CLASSES` (what the run takes, spec 5.3), or None when the class has
-    none. The exact class counts: a subclass of Kanna is another class."""
-    for key, cls in session.CLASSES.items():
-        if type(instance) is cls:
-            return key
-    return None
-
 
 def statusText(text: str) -> str:
     """`text` as the status line shows it (DES-B7 2.2): a text of several lines, such as a map file's bad lines (H16),
@@ -126,7 +76,7 @@ def countdownText(first: int, left: int) -> str:
 SIZE_PENDING_TEXT = "size ..."  # a row's size until the size thread has summed its folder
 _UNREAD = "?"  # a field of a row that cannot be read
 _SESSION_FILE = "session.json"  # the run's settings, as `session.py` writes them (`_SESSION` there)
-# H72's line in the message list ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
+# H72's line ("Replay not opened: <the reason>") for an Open that would otherwise say nothing; the reason's
 # words are RT-10's (RT-10-D1, provisional)
 NO_ROW_SELECTED_TEXT = "Replay not opened: no saved run is selected"
 
@@ -214,12 +164,9 @@ def formatSize(n: int) -> str:
 # ---- the tab ------------------------------------------------------------------------------------------------------
 
 # spec 5.2 (the Ready row) and 5.4 (the checks). The texts of checks 3 and 5 are the plan's (RT-7), check 4's is LOST181's;
-# the rest are the spec's.
-READY_TEXT = "Ready. Press Start, then click the game."
-NO_MAP_TEXT = "Load a map on the Setup tab first."
-NO_CLASS_TEXT = "Choose a character on the Setup tab first."
-NO_KEY_TEXT = "This character cannot walk a route yet."
-EDITOR_OPEN_TEXT = "Close the map editor before Start."
+# the rest are the spec's (those of checks 1 and 2 are in `setup_rows.py`). The Ready row is DES-B7 2.3's, for a walk.
+READY_TEXT = ("Ready. Press Start, then click the game. Stay at the PC: a walk does not see windows over the game, and it "
+              "does not stop when you use the mouse.")
 NO_MINIMAP_TEXT = ("The minimap has not been found yet. Show the game with its minimap on the captured monitor "
                    "(the second monitor, not the main display).")
 # LOST181 (Hong's lost172-1 = B): the capture has lost the minimap, so the frame the checks would read is the last one
@@ -234,7 +181,6 @@ NOT_ELEVATED_START_TEXT = f"Not started: {runtime.NOT_ELEVATED_TEXT}"
 # CAPRST241-D7: a Start after Helix's screen capture gave up is refused as the elevation one is (its CLI twin is `session.py`'s
 # exit 3 with `runtime.CAPTURE_GAVE_UP_TEXT`)
 CAPTURE_GAVE_UP_START_TEXT = f"Not started: {runtime.CAPTURE_GAVE_UP_TEXT}."
-NONE_TEXT = "(none)"  # the Map and Class line before a map is loaded or a character is chosen
 RECORDING_TEXT = f"Recording: on (about {session.RECORD_GB_PER_HOUR:.1f} GB per hour)"  # spec 5.2; information only
 # spec 5.2's run states. Connecting's text is also the session's own `status` event (C1).
 CONNECTING_TEXT = "Connecting to the board..."
@@ -246,6 +192,8 @@ STOPPING_CONNECT_TEXT = "Stopping: waiting for the board connection attempt to e
 CLOSING_TEXT = "Closing - waiting for the run to finish cleaning up..."
 CLOSING_CONNECT_TEXT = "Closing - waiting for the board connection attempt to end (up to 30 s)..."
 BACK_TEXT = "Back to live minimap"  # spec 5.2, H69: shown with a kept run view
+HISTORY_TEXT = "History"  # H155: shows the messages in place of the saved runs; the button is then the way back
+SAVED_RUNS_TEXT = "Saved runs"
 
 FOUND_SHOWN_S = 5  # [first value] how long the status line says that the minimap is found (H161)
 POLL_MS = 100  # the drain's period, and the close handler's (spec 5.5, 5.7)
@@ -282,10 +230,11 @@ def _free_space_text(run_root: Path) -> str:
 
 
 class RouteTab:
-    """The Route tab's top area (spec 5.2), its readiness line and Start up to the run's session (spec 5.3, 5.4).
+    """The run control: the control row, the status line, the picture, the saved runs or the messages, and one run at a
+    time (spec 5.2 to 5.5).
 
-    Everything here runs on the Tk thread. `parent` is the Notebook page the tab fills; `gui` is the `MapleGUI` whose
-    Setup tab holds the map and the class (`controller.agent`, spec 5.3). The keywords are the seams C5 names: tests
+    Everything here runs on the Tk thread. `parent` is the window's frame, which it fills under the rows; `gui` is the
+    `MapleGUI`, whose `rows` hold the map, the class and the limits. The keywords are the seams C5 names: tests
     and the simulator tool pass fakes, and nothing here patches a module name. The constructor calls no `after`, no git
     and no disk probe; `MapleGUI.start` calls `startPolling()`, and Start does the rest."""
 
@@ -295,11 +244,10 @@ class RouteTab:
     stop_button: tk.Button
     open_button: tk.Button
     refresh_button: tk.Button
-    laps_var: tk.StringVar
-    minutes_var: tk.StringVar
-    countdown_var: tk.StringVar
-    count_party_var: tk.BooleanVar
+    rows: SetupRows
     count_party_check: tk.Checkbutton
+    history_button: tk.Button
+    message_list: MessageList
     runs_list: tk.Listbox
     view_frame: tk.Frame
     back_button: tk.Button
@@ -323,6 +271,7 @@ class RouteTab:
                  frame_checks: bool = True, sends_keys: bool = True,
                  elevated: Callable[[], bool] = runtime.is_elevated) -> None:
         self._gui = gui
+        self.rows = gui.rows
         self._make_session = make_session
         self._run_root = run_root
         self._disk_free = disk_free
@@ -370,63 +319,45 @@ class RouteTab:
         self.size_thread = None
         self.app_has_keyboard = threading.Event()  # spec 9: set and cleared by rereadFocus on the Tk thread only
         self.status_var = tk.StringVar(master=parent)  # written by `_showStatus` alone
-        self.map_class_var = tk.StringVar(master=parent)
-        self.laps_var = tk.StringVar(master=parent, value="1")  # one lap (H83); empty: until stopped
-        self.minutes_var = tk.StringVar(master=parent, value="")  # empty: no limit
-        self.countdown_var = tk.StringVar(master=parent, value="5")
-        # PD194-D1, H124: a party member counts as another player unless unticked; like the three above, back to its
-        # default at each app start (PD201-NOSAVE: no settings file)
-        self.count_party_var = tk.BooleanVar(master=parent, value=True)
         self._build(parent)
         self._showMinimap()
         self._refreshReadiness()
 
     def _build(self, parent: tk.Misc) -> None:
-        """The widgets of spec 5.2: the top area, the saved-runs area at the bottom and the container the view will be
-        hosted in between them, with the idle live minimap's canvas built (not packed) in it, and the "Back to live
-        minimap" button in a frame of its own, packed between the top area and the view only while a kept run view is
-        shown (`_showBack`). No dialog, no Toplevel, no Combobox (spec 5.12)."""
+        """The widgets of DES-B7 2.1 under the rows: the control row and the status line at the top, the saved runs or
+        the messages at the bottom, and between them the container of the view, with the idle live minimap built (not
+        packed) in it. The container is packed last, so on a low window it is what gets smaller. The "Back to live
+        minimap" button has a frame of its own, packed above the container only while a kept run view is shown
+        (`_showBack`). No dialog, no Toplevel, no Combobox (spec 5.12)."""
         top = tk.Frame(parent)
-        top.pack(side=tk.TOP, fill=tk.X, padx=8, pady=6)
-        tk.Label(top, textvariable=self.map_class_var, anchor="w").pack(side=tk.TOP, fill=tk.X)
-
-        fields = tk.Frame(top)
-        fields.pack(side=tk.TOP, fill=tk.X, pady=4)
-        tk.Label(fields, text="Laps").pack(side=tk.LEFT)
-        self.laps_entry = tk.Entry(fields, textvariable=self.laps_var, width=6)
-        self.laps_entry.pack(side=tk.LEFT, padx=4)
-        tk.Label(fields, text="(empty = until stopped)").pack(side=tk.LEFT, padx=(0, 16))
-        tk.Label(fields, text="Minutes").pack(side=tk.LEFT)
-        self.minutes_entry = tk.Entry(fields, textvariable=self.minutes_var, width=6)
-        self.minutes_entry.pack(side=tk.LEFT, padx=4)
-        tk.Label(fields, text="(empty = no limit)").pack(side=tk.LEFT, padx=(0, 16))
-        tk.Label(fields, text="Countdown").pack(side=tk.LEFT)
-        self.countdown_spinbox = tk.Spinbox(fields, from_=1, to=60, width=4, textvariable=self.countdown_var)
-        self.countdown_spinbox.pack(side=tk.LEFT, padx=4)
-        tk.Label(fields, text="s").pack(side=tk.LEFT)
-        self.count_party_check = tk.Checkbutton(top, text=COUNT_PARTY_TEXT, variable=self.count_party_var)
-        self.count_party_check.pack(side=tk.TOP, anchor="w")
-
-        buttons = tk.Frame(top)
-        buttons.pack(side=tk.TOP, fill=tk.X, pady=4)
-        self.start_button = tk.Button(buttons, text="Start", command=self.startRun)
+        top.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
+        control = tk.Frame(top)
+        control.pack(side=tk.TOP, fill=tk.X, pady=2)
+        self.start_button = tk.Button(control, text="Start", command=self.startRun)
         self.start_button.pack(side=tk.LEFT)
-        self.stop_button = tk.Button(buttons, text="Stop", state="disabled", command=self.stopRun)
+        self.stop_button = tk.Button(control, text="Stop", state="disabled", command=self.stopRun)
         self.stop_button.pack(side=tk.LEFT, padx=8)
-        self.recording_label = tk.Label(buttons, text=RECORDING_TEXT)
+        self.count_party_check = tk.Checkbutton(control, text=COUNT_PARTY_TEXT, variable=self.rows.count_party_var)
+        self.count_party_check.pack(side=tk.LEFT)
+        self.recording_label = tk.Label(control, text=RECORDING_TEXT)
         self.recording_label.pack(side=tk.RIGHT)
 
         status = tk.Frame(top)
         status.pack(side=tk.TOP, fill=tk.X)
+        self.history_button = tk.Button(status, text=HISTORY_TEXT, command=self.toggleHistory)
+        self.history_button.pack(side=tk.RIGHT, anchor="n")  # before the text, which would else push it out
         tk.Label(status, text="Status:").pack(side=tk.LEFT, anchor="n")
         tk.Label(status, textvariable=self.status_var, anchor="w", justify=tk.LEFT, wraplength=1000
                  ).pack(side=tk.LEFT, fill=tk.X, padx=4)
 
-        saved = tk.Frame(parent)
-        saved.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
+        bottom = tk.Frame(parent)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
+        self.message_list = MessageList(bottom, self._gui.message_log)
+        saved = self._saved_frame = tk.Frame(bottom)
+        saved.pack(side=tk.TOP, fill=tk.X)
         header = tk.Frame(saved)
         header.pack(side=tk.TOP, fill=tk.X)
-        tk.Label(header, text="Saved runs").pack(side=tk.LEFT)
+        tk.Label(header, text=SAVED_RUNS_TEXT).pack(side=tk.LEFT)
         self.refresh_button = tk.Button(header, text="Refresh", command=self.refreshSavedRuns)
         self.refresh_button.pack(side=tk.RIGHT)
         self.open_button = tk.Button(header, text="Open", command=self.openSavedRun)
@@ -446,15 +377,29 @@ class RouteTab:
         self.back_button = tk.Button(self._back_frame, text=BACK_TEXT, command=self.backToLive)
         self.back_button.pack(side=tk.LEFT)
 
-    # -- what the Setup tab holds ------------------------------------------------------------------------------------
+    # -- the messages (H155) ------------------------------------------------------------------------------------------
 
-    def _mapAndClass(self) -> tuple[Path | None, object | None]:
-        """The loaded CSV's path and the chosen character class instance (spec 5.3; `CSV_file` is the one truth for
-        "a map is loaded", src/controller/CLAUDE.md)."""
-        controller = self._gui.controller
-        assert controller is not None  # the app always has one (the default None is for tests)
-        agent = controller.agent
-        return agent.CSVParser.CSV_file, agent.characterClass
+    def toggleHistory(self) -> None:
+        """The History button: the messages in place of the saved runs, or the saved runs again. No window opens (spec
+        5.12). It works during a run too; the click itself stops a walk, as any click on the app does (H64)."""
+        if self._historyShown():
+            self.message_list.pack_forget()
+            self._saved_frame.pack(side=tk.TOP, fill=tk.X)
+        else:
+            self._saved_frame.pack_forget()
+            self.message_list.pack(side=tk.TOP, fill=tk.X)
+            self.message_list.refresh()
+        self.history_button.configure(text=SAVED_RUNS_TEXT if self._historyShown() else HISTORY_TEXT)
+
+    def _historyShown(self) -> bool:
+        return self.message_list.winfo_manager() == "pack"
+
+    def refreshMessages(self) -> None:
+        """`MapleGUI.note` wrote a message: the list takes it now if it shows, else when History opens it."""
+        if self._historyShown():
+            self.message_list.refresh()
+
+    # -- what has to be there before Start ----------------------------------------------------------------------------
 
     def _captureGaveUp(self) -> bool:
         """The capture's tries ran out (`capture_gave_up`, read under the frame lock with a `getattr` default False: a
@@ -465,26 +410,12 @@ class RouteTab:
         with shared.minimap_frame_lock:
             return bool(getattr(shared, "capture_gave_up", False))
 
-    def _minimapFound(self) -> bool:
-        """Check 3 without the message `MapleGUI._minimapReady()` adds (plan choice 8)."""
-        return self._gui.minimap_seen
-
-    def _firstMissing(self, minimap_found: Callable[[], bool]) -> str | None:
-        """Checks 1-3 of spec 5.4 (map and class, editor closed, minimap found): the text of the first that fails, or
-        None. `minimap_found` is `_minimapFound` for the readiness line and `MapleGUI._minimapReady` for Start."""
-        csv, character = self._mapAndClass()
-        if csv is None:
-            return NO_MAP_TEXT
-        if character is None:
-            return NO_CLASS_TEXT
-        if classKey(character) is None:
-            return NO_KEY_TEXT
-        editor = self._gui.map_editor
-        if editor is not None and editor.window.winfo_exists():
-            return EDITOR_OPEN_TEXT
-        if self._frame_checks and not minimap_found():
+    def _firstMissing(self) -> str | None:
+        """The first thing that is missing before Start (DES-B7 2.3), or None: what the rows ask for, then the minimap."""
+        problem = self.rows.problem()
+        if problem is None and self._frame_checks and not self._gui.minimap_seen:
             return NO_MINIMAP_TEXT
-        return None
+        return problem
 
     # -- readiness (spec 5.2 Not ready / Ready, plan choice 8) ---------------------------------------------------------
 
@@ -492,11 +423,8 @@ class RouteTab:
         """Set Start from the field checks and checks 1-3; write the status line only when what it is computed from
         or its text changed since the last write, so a Start refusal (checks 4-7) or an Ended text stays until a
         field, the map, the class or the minimap state changes."""
-        csv, character = self._mapAndClass()
-        self.map_class_var.set(f"Map: {csv.name if csv is not None else NONE_TEXT}   "
-                               f"Class: {type(character).__name__ if character is not None else NONE_TEXT}")
-        fields = (self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
-        problem = validateSettings(*fields)[1] or self._firstMissing(self._minimapFound)
+        self.rows.refresh_map()
+        problem = self._firstMissing()
         text = problem or READY_TEXT
         self.start_button.configure(state="disabled" if problem else "normal")
         written = (self._readinessInputs(), text)
@@ -506,11 +434,10 @@ class RouteTab:
             self.state = "not_ready" if problem else "ready"
 
     def _readinessInputs(self) -> tuple:
-        """What the readiness line is computed from (the three fields, the map, the class, whether a minimap frame
-        came): `_refreshReadiness` and `startRun` both record it in `_written`, so the two cannot drift."""
-        csv, character = self._mapAndClass()
-        fields = (self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
-        return fields, csv, character, self._gui.minimap_seen
+        """What the readiness line is computed from: `_refreshReadiness` and `startRun` both record it in `_written`, so
+        the two cannot drift. Not the party box: Start does not depend on it, so ticking it must not wipe an end."""
+        c = self.rows.choice()
+        return c.laps, c.minutes, c.countdown, c.map_csv, c.class_key, self._gui.minimap_seen
 
     def _setStatus(self, text: str) -> None:
         """The one way to the status line: its own text, which `_showStatus` shows."""
@@ -554,7 +481,7 @@ class RouteTab:
         minimap-search lines (`_drainMinimapLines`), the run's queued
         events, the saved-run sizes queued so far (`_drainSizes`, RT-10), then the watchdog, then the
         readiness refresh (only with no worker, no close waiting and an idle state), then one redraw of the idle live
-        minimap while it is shown and the Route tab is in front (spec 5.2). It reschedules itself in a `finally`, so a
+        minimap while it is shown (spec 5.2, 5.7). It reschedules itself in a `finally`, so a
         step that raises does not end the loop.
 
         The watchdog (spec 5.5): a worker found dead is read as ended only after one more drain of the queue finds no
@@ -564,6 +491,7 @@ class RouteTab:
         step re-reads the saved-run list (`refreshSavedRuns`): the run just ended shows with no press (H83). While the
         worker lives, every `GC_EVERY_POLLS`-th step collects garbage here, on the Tk thread (RT-8a I1)."""
         try:
+            self._gui.watchMinimap()
             self._drainLines()
             self._drainMinimapLines()
             self._dropSearchLine()
@@ -587,7 +515,7 @@ class RouteTab:
                     gc.collect()
             if self.worker is None and self._closing is None and self.state in _IDLE_STATES:
                 self._refreshReadiness()
-            if self._minimapShown() and not self._gui.isSetupTabShown():
+            if self._minimapShown():
                 self.live_minimap.draw()
             self._markRunViewLost()
         finally:
@@ -825,17 +753,17 @@ class RouteTab:
 
     def _showMinimap(self) -> None:
         """Show the idle live minimap (spec 5.2, H70): any hosted view goes (and with it the Back button), then the
-        minimap's canvas is packed."""
+        minimap with its row of buttons is packed."""
         self._dropView()
         if not self._minimapShown():
-            self.live_minimap.canvas.pack(side=tk.TOP, anchor=tk.NW)
+            self.live_minimap.frame.pack(side=tk.TOP, anchor=tk.NW)
 
     def _hideMinimap(self) -> None:
         """Hide the idle live minimap before a view takes the view area; it is not drawn while hidden."""
-        self.live_minimap.canvas.pack_forget()
+        self.live_minimap.frame.pack_forget()
 
     def _minimapShown(self) -> bool:
-        return self.live_minimap.canvas.winfo_manager() == "pack"
+        return self.live_minimap.frame.winfo_manager() == "pack"
 
     def _dropView(self) -> None:
         """Stop the live view's polling and destroy the hosted view, if there is one; no view is left in `view_frame`,
@@ -850,8 +778,7 @@ class RouteTab:
             view.destroy()
 
     def isRunLive(self) -> bool:
-        """Start pressed and the cleanup not finished: the Setup tab's picture is not redrawn while this holds and the
-        Route tab is in front (spec 5.7)."""
+        """Start pressed and the cleanup not finished: only the run writes the status line."""
         return self.state in _LIVE_STATES
 
     def onAppClose(self, destroy: Callable[[], None]) -> None:
@@ -950,11 +877,7 @@ class RouteTab:
         if self._captureGaveUp():  # CAPRST241-D7: nothing in this window can start the capture again
             self._gui.tell(CAPTURE_GAVE_UP_START_TEXT, error=True)
             return
-        settings, error = validateSettings(self.laps_var.get(), self.minutes_var.get(), self.countdown_var.get())
-        if settings is None:
-            self._gui.tell(error or "", error=True)
-            return
-        refusal = self._firstMissing(self._gui._minimapReady)
+        refusal = self._firstMissing()
         if refusal is None and self._frame_checks and is_lost(self._gui.sharedInfo):  # check 4, before the frozen frame is read
             refusal = MINIMAP_LOST_TEXT
         if refusal is None and self._frame_checks and self._gui._findCharacter() is None:
@@ -968,14 +891,15 @@ class RouteTab:
         if not is_successful(session.check_out(out)):
             self._gui.tell(RUN_FOLDER_EXISTS_TEXT, error=True)
             return
-        laps, minutes, countdown = settings
-        csv, character = self._mapAndClass()
-        key = classKey(character)
+        choice = self.rows.choice()
+        settings, _ = validate_settings(choice.laps, choice.minutes, choice.countdown)
         shared = self._gui.sharedInfo
-        assert csv is not None and key is not None and shared is not None  # checks 1-2 passed; the app has a holder
+        assert settings is not None and choice.map_csv is not None and choice.class_key is not None  # `_firstMissing`
+        assert shared is not None  # the app has a holder
+        laps, minutes, countdown = settings
         run = self._make_session(
-            RunSettings(map_csv=csv, character=key, laps=laps, minutes=minutes, countdown_s=countdown, seed=None,
-                        out=out, count_party=self.count_party_var.get()),
+            RunSettings(map_csv=choice.map_csv, character=choice.class_key, laps=laps, minutes=minutes,
+                        countdown_s=countdown, seed=None, out=out, count_party=choice.count_party),
             shared, self._events.put, self._mayWalk, self._postLine)
         self.session = run
         self._written = (self._readinessInputs(), READY_TEXT)  # the inputs this Start used
@@ -1030,12 +954,13 @@ class RouteTab:
         self.stop_button.configure(state="disabled")
 
     def _lockControls(self, locked: bool) -> None:
-        """Spec 5.2's Enabled column and 5.1's Setup lock: during a run only Stop; at the end the settings and the
-        saved runs come back, Stop goes grey and Start is left to the readiness refresh that follows in the drain."""
-        self._gui.setRunLocked(locked)
+        """During a run only Stop works (H64), and History, which changes nothing; at the end everything else comes back,
+        Stop goes grey and Start is left to the readiness refresh that follows in the drain."""
+        self.rows.lock(locked)
+        self.live_minimap.lock(locked)
         state: Literal["normal", "disabled"] = "disabled" if locked else "normal"
-        for widget in (self.laps_entry, self.minutes_entry, self.countdown_spinbox, self.count_party_check,
-                       self.open_button, self.refresh_button, self.runs_list):
+        for widget in (self.count_party_check, self.open_button, self.refresh_button, self.runs_list,
+                       self.message_list.clear_button):
             widget.configure(state=state)
         if locked:
             self.start_button.configure(state="disabled")
@@ -1146,9 +1071,8 @@ class RouteTab:
         """Open (spec 5.11): load the selected run with `load_run` (`load_folder`, with the HEAD `startPolling` read)
         and host it as a replay in place of the idle live minimap or a kept run view (spec 5.2, H69, H70): the shown
         view goes (`_dropView`), the minimap is hidden, the replay is built in `view_frame` and "Back to live minimap"
-        shows over it (`_showBack`, RDO110-D2 answer A). The status line keeps its text. A load that fails puts its
-        error on the status line and leaves the view as it was (so no load is silent, H72); with no row selected
-        nothing loads and the message list gets H72's one line. While the run's worker exists it does nothing, even if
+        shows over it (`_showBack`, RDO110-D2 answer A). The status line keeps its text. A load that fails and
+        a press with no row selected are told (H72: no press is silent) and leave the view as it was. While the run's worker exists it does nothing, even if
         called directly (the list and Open are greyed out then): `load_folder` redirects stdout process-wide, as the
         run's map load on the worker does, and two overlapping redirects leave stdout on a dead buffer (DBG115). Start
         drops a replay before its worker starts, so no run ends while one is shown (`_onEnded` never sees it)."""
@@ -1156,12 +1080,12 @@ class RouteTab:
             return
         selected = self.runs_list.curselection()
         if not selected:
-            self._toConsole(NO_ROW_SELECTED_TEXT, True)
+            self._gui.tell(NO_ROW_SELECTED_TEXT, error=True)
             return
         folder = self._saved[selected[0]].folder
         loaded = self._load_run(folder, repo_root=_REPO, current_git_head=self._head)
         if not is_successful(loaded):
-            self._setStatus(loaded.failure())
+            self._gui.tell(loaded.failure(), error=True)
             return
         self._dropView()
         self._hideMinimap()

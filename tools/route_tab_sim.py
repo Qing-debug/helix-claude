@@ -1,4 +1,4 @@
-"""A simulator copy of the app: the Route tab's timing measurement and Hong's section-9 check (plan RT-12; spec 5.7,
+"""A simulator copy of the app: the main window's timing measurement and Hong's section-9 check (plan RT-12; spec 5.7,
 section 9; H75).
 
     python tools/route_tab_sim.py measure [--laps N]
@@ -11,13 +11,13 @@ makes pictures faster; the pump is not meant to match it), so the
 run writes `minimap.png` and its step log, the recorder saves frames and the live view redraws.
 
 `measure` walks the same settings twice: "cli" (`RunSession.run()` on the main thread, no Tk), then "app" (a real
-`MapleGUI` window whose Route tab presses Start itself, 500 ms after the window starts, and closes once the tab's
-worker is gone; the finish is read from steps.jsonl). It compares the PC's time from the stimulus to the send
+`MapleGUI` window whose Start the tool presses, 500 ms after the window starts, and which closes once the
+run's worker is gone; the finish is read from steps.jsonl). It compares the PC's time from the stimulus to the send
 (`reaction_ms - waited_ms`) of the two runs, prints a table and writes `timing.json` into the run root. Exit 0 with a
 verdict, whatever it says; exit 2 on a refusal (a run that did not finish all its laps, too few sends) or a setup
 failure. An agent may run it on an idle PC (H75): the window it opens takes the keyboard.
 
-`manual` opens the same sim app with the tab's own app-focus check and waits for Hong (plan H-2); exit 0 when the window
+`manual` opens the same sim app with the window's own app-focus check and waits for Hong (plan H-2); exit 0 when the window
 closes. It stays Hong's (H75). F12 does nothing in the sim app: its stop control installs no keyboard hook.
 
 Run folders: `data/route_tab_sim/<stamp>/` (`cli/`, `app/` and `timing.json` in `measure`; one folder per Start in
@@ -261,10 +261,9 @@ def run_app(holder: FrameHolder, setup: SimSetup, run_root: Path, laps: int) -> 
         try:
             tab = gui.route_tab  # looked up now: `start()` builds the tab (RTB-PF f3)
             assert tab is not None
-            gui.notebook.select(gui.route_tab_frame)
-            tab.laps_var.set(str(laps))
-            tab.minutes_var.set("")
-            tab.countdown_var.set(str(APP_COUNTDOWN_S))
+            gui.rows.laps_var.set(str(laps))
+            gui.rows.minutes_var.set("")
+            gui.rows.countdown_var.set(str(APP_COUNTDOWN_S))
             tab.startRun()
             if tab.worker is None:
                 problem.append(f"app run not started: {tab.status_var.get()}")

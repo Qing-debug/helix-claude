@@ -32,8 +32,9 @@ import tk_bans
 from src.classes.classes import Kanna
 from src.gui.live_minimap import LiveMinimap
 from src.gui.minimap_lost import CAPTURE_DOWN_TEXT, CAPTURE_GAVE_UP_TEXT, LOST_REFUSAL_TEXT, LOST_TAG, LOST_TEXT
-from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, classKey, countdownText, defaultSession, folderSize,
-                               formatSize, savedRuns, validateSettings)
+from src.gui.route_tab import (CAPTURE_GAVE_UP_START_TEXT, NOT_ELEVATED_START_TEXT, RouteTab, SavedRun, countdownText,
+                               defaultSession, folderSize, formatSize, savedRuns)
+from src.gui.setup_rows import validate_settings
 from src.input import link
 from src.route import runtime, session
 from src.route.session import RECORD_GB_PER_HOUR, START_FREE_BYTES, RunEvent, RunSession, RunSettings
@@ -64,35 +65,30 @@ RUN_NAME = "2026-10-31T140231Z"
     ("", ".5", "5", (None, 0.5, 5)),
 ])
 def test_validate_settings_accepts(laps, minutes, countdown, expected):
-    assert validateSettings(laps, minutes, countdown) == (expected, None)
+    assert validate_settings(laps, minutes, countdown) == (expected, None)
 
 
 # "\uff12" fullwidth 2, "\u0663" Arabic-Indic 3; past Python's 4300-digit int() limit is refused, not raised (RT-7-S1 M1)
 @pytest.mark.parametrize("laps", ["0", "-1", "1.5", "abc", "1_0", "+2", "²", "\uff12", "\u0663", pytest.param("9" * 4301, id="9x4301"),
                                   pytest.param("0" * 4300 + "1", id="0x4300+1")])
 def test_validate_settings_table_laps(laps):
-    assert validateSettings(laps, "", "5") == (None, LAPS_ERROR)
+    assert validate_settings(laps, "", "5") == (None, LAPS_ERROR)
 
 
 @pytest.mark.parametrize("minutes", ["0", "-1", "abc", "nan", "inf", "1e400", "1_0", str(threading.TIMEOUT_MAX / 60 * 1.01),
                                      "+2", "1e1", "1e-300", "\uff12", "\u0663", "."])  # ASCII digits, one point (M2)
 def test_validate_settings_table_minutes(minutes):
-    assert validateSettings("", minutes, "5") == (None, MINUTES_ERROR)
+    assert validate_settings("", minutes, "5") == (None, MINUTES_ERROR)
 
 
 @pytest.mark.parametrize("countdown", ["0", "61", "", "2.5", "-3", "abc", "+5", "\uff15", pytest.param("9" * 4301, id="9x4301")])
 def test_validate_settings_table_countdown(countdown):
-    assert validateSettings("", "", countdown) == (None, COUNTDOWN_ERROR)
+    assert validate_settings("", "", countdown) == (None, COUNTDOWN_ERROR)
 
 
 def test_validate_settings_names_the_first_bad_field():
-    assert validateSettings("0", "abc", "0") == (None, LAPS_ERROR)
-    assert validateSettings("1", "abc", "0") == (None, MINUTES_ERROR)
-
-
-def test_class_key_is_kanna():
-    assert classKey(Kanna()) == "kanna"
-    assert classKey(object()) is None
+    assert validate_settings("0", "abc", "0") == (None, LAPS_ERROR)
+    assert validate_settings("1", "abc", "0") == (None, MINUTES_ERROR)
 
 
 def test_countdown_text():
@@ -106,9 +102,10 @@ def test_countdown_text():
 
 # ---- the tab ------------------------------------------------------------------------------------------------------
 
-READY = "Ready. Press Start, then click the game."
-NO_MAP = "Load a map on the Setup tab first."
-NO_CLASS = "Choose a character on the Setup tab first."
+READY = ("Ready. Press Start, then click the game. Stay at the PC: a walk does not see windows over the game, and it "
+         "does not stop when you use the mouse.")
+NO_MAP = "Choose a map first."
+NO_CLASS = "Choose a character first."
 NO_KEY = "This character cannot walk a route yet."
 EDITOR_OPEN = "Close the map editor before Start."
 NO_MINIMAP = ("The minimap has not been found yet. Show the game with its minimap on the captured monitor "
@@ -122,7 +119,7 @@ DRIVE_TEXT = (f"Less than {START_FREE_BYTES / 2**30:g} GB free on {{drive}}. "
               "Delete old runs in data/route, then press Start.")
 HEAD = "0123abc"
 # the watchdog's text (DES-B7 2.7)
-UNEXPECTED = "Ended: The run stopped unexpectedly. Open the Setup tab to see the details."
+UNEXPECTED = "Ended: The run stopped unexpectedly. Press History to see the details."
 
 
 class UnkeyedClass(Kanna):
@@ -219,7 +216,7 @@ def make_rig(make_gui, monkeypatch, tmp_path):
         agent.CSVParser.CSV_file = rig.csv
         agent.characterClass = Kanna()
         monkeypatch.setattr(gui, "_findCharacter", lambda: (10, 10))
-        gui._updateCanvas()  # builds the minimap area when there is a frame
+        gui.watchMinimap()  # builds the minimap area when there is a frame
         if drain:
             rig.tab.drainEvents()
         return rig
@@ -283,7 +280,7 @@ def _break(rig, what):
 def test_default_factory_builds_a_route_tab(make_gui):
     gui, _, _ = make_gui()
     assert isinstance(gui.route_tab, RouteTab)
-    assert gui.route_tab_frame.winfo_children()  # the tab's widgets are in the Route tab's frame
+    assert gui.main_frame.winfo_children()  # the tab's widgets are in the window's frame
 
 
 def test_constructor_creates_every_c5_attribute_and_touches_nothing_outside_tk(make_rig):
@@ -291,33 +288,32 @@ def test_constructor_creates_every_c5_attribute_and_touches_nothing_outside_tk(m
     tab, gui = rig.tab, rig.gui
     assert rig.scheduled_by_the_build == []  # no `after`: only MapleGUI.start's startPolling schedules
     assert gui.route_tab is tab
-    assert isinstance(tab.status_var, tk.StringVar) and tab.status_var.get() == NO_MAP
+    assert isinstance(tab.status_var, tk.StringVar) and tab.status_var.get() == NO_CLASS
     assert tab.state == "not_ready"
     for button in (tab.start_button, tab.stop_button, tab.open_button, tab.refresh_button):
         assert isinstance(button, tk.Button)
     assert isinstance(tab.runs_list, tk.Listbox) and isinstance(tab.view_frame, tk.Frame)
-    assert (tab.laps_var.get(), tab.minutes_var.get(), tab.countdown_var.get()) == ("1", "", "5")  # Laps starts at 1 (H83)
+    assert (tab.rows.laps_var.get(), tab.rows.minutes_var.get(), tab.rows.countdown_var.get()) == ("1", "", "5")  # Laps starts at 1 (H83)
     assert (tab.view, tab.live, tab.session, tab.worker, tab.size_thread) == (None, None, None, None, None)
     assert isinstance(tab.app_has_keyboard, threading.Event) and not tab.app_has_keyboard.is_set()
     assert str(tab.stop_button.cget("state")) == "disabled"
     assert isinstance(tab.live_minimap, LiveMinimap)
-    assert tab.view_frame.winfo_children() == tab.view_frame.pack_slaves() == [tab.live_minimap.canvas]  # 5.2
+    assert tab.view_frame.winfo_children() == tab.view_frame.pack_slaves() == [tab.live_minimap.frame]  # 5.2
     classes = []
-    stack = list(gui.route_tab_frame.winfo_children())
+    stack = list(gui.main_frame.winfo_children())
     while stack:
         widget = stack.pop()
         classes.append(widget.winfo_class())
         stack.extend(widget.winfo_children())
-    assert "TCombobox" not in classes and "Toplevel" not in classes  # spec 5.12: no drop-down, no window
+    assert classes.count("TCombobox") == 1 and "Toplevel" not in classes  # the rows' picker; no window (spec 5.12)
 
 
-def test_map_and_class_line(make_rig):
+def test_the_map_row_follows_the_loaded_map(make_rig):
     rig = make_rig()
-    assert rig.tab.map_class_var.get() == "Map: fossil_foundry_2.csv   Class: Kanna"
+    assert rig.tab.rows.map_var.get() == "Map: fossil_foundry_2.csv"
     rig.gui.controller.agent.CSVParser.CSV_file = None
-    rig.gui.controller.agent.characterClass = None
     rig.tab.drainEvents()
-    assert rig.tab.map_class_var.get() == "Map: (none)   Class: (none)"
+    assert rig.tab.rows.map_var.get() == "Map: (none)"
 
 
 def test_recording_line(make_rig):
@@ -349,7 +345,7 @@ def test_ready_and_not_ready_rows(make_rig):
 def test_an_invalid_field_turns_start_off_and_its_text_is_the_status_line(make_rig, field, value, error):
     rig = make_rig()
     tab = rig.tab
-    getattr(tab, field).set(value)
+    getattr(tab.rows, field).set(value)
 
     tab.drainEvents()
 
@@ -358,7 +354,7 @@ def test_an_invalid_field_turns_start_off_and_its_text_is_the_status_line(make_r
     tab.startRun()  # a press that gets through anyway builds nothing
     assert tab.status_var.get() == error and rig.sessions == []
 
-    getattr(tab, field).set({"laps_var": "", "minutes_var": "", "countdown_var": "5"}[field])
+    getattr(tab.rows, field).set({"laps_var": "", "minutes_var": "", "countdown_var": "5"}[field])
     tab.drainEvents()
 
     assert tab.status_var.get() == READY and str(tab.start_button.cget("state")) == "normal"
@@ -549,12 +545,12 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
 
     def give_a_frame():
         rig.shared.minimap_frame = _frame()
-        gui._updateCanvas()
+        gui.watchMinimap()
 
     steps = [
-        (NO_MAP, lambda: setattr(agent.CSVParser, "CSV_file", rig.csv)),
         (NO_CLASS, lambda: setattr(agent, "characterClass", UnkeyedClass())),
         (NO_KEY, lambda: setattr(agent, "characterClass", Kanna())),
+        (NO_MAP, lambda: setattr(agent.CSVParser, "CSV_file", rig.csv)),
         (EDITOR_OPEN, lambda: setattr(gui, "map_editor", None)),
         (NO_MINIMAP, give_a_frame),
         (MINIMAP_LOST, lambda: setattr(rig.shared, "minimap_lost", False)),
@@ -573,8 +569,8 @@ def test_checks_stop_at_the_first_failure_in_spec_order(make_rig, monkeypatch):
 def test_settings_reach_the_session(make_rig):
     rig = make_rig()
     tab = rig.tab
-    tab.laps_var.set(" 2 ")
-    tab.countdown_var.set("5")
+    tab.rows.laps_var.set(" 2 ")
+    tab.rows.countdown_var.set("5")
 
     tab.startRun()
 
@@ -591,8 +587,8 @@ def test_the_party_box_is_a_checkbox_that_starts_ticked(make_rig):
     tab = make_rig().tab
     assert isinstance(tab.count_party_check, tk.Checkbutton)
     assert tab.count_party_check.cget("text") == "Also count party members as other players"
-    assert tab.count_party_var.get() is True
-    assert str(tab.count_party_check.cget("variable")) == str(tab.count_party_var)
+    assert tab.rows.count_party_var.get() is True
+    assert str(tab.count_party_check.cget("variable")) == str(tab.rows.count_party_var)
 
 
 def test_the_default_party_setting_counts_party_members(make_rig):
@@ -604,7 +600,7 @@ def test_the_default_party_setting_counts_party_members(make_rig):
 def test_an_unticked_party_box_reaches_the_session(make_rig):
     rig = make_rig()
     rig.tab.count_party_check.invoke()  # a click, as Hong makes it
-    assert rig.tab.count_party_var.get() is False
+    assert rig.tab.rows.count_party_var.get() is False
 
     rig.tab.startRun()
 
@@ -626,7 +622,7 @@ def test_a_ticked_again_party_box_reaches_the_session(make_rig):
 def test_the_party_choice_reaches_the_default_session(make_rig, ticked):
     """Box -> `RunSettings` -> `defaultSession`'s `RunSession`, which hands it to the watcher (test_session_watch.py)."""
     rig = make_rig(make_session=defaultSession)
-    rig.tab.count_party_var.set(ticked)
+    rig.tab.rows.count_party_var.set(ticked)
     rig.tab.startRun()
     assert rig.tab.session._settings.count_party is ticked  # type: ignore[union-attr]
     assert rig.tab.session._make_watcher is Watcher  # type: ignore[union-attr]
@@ -634,8 +630,8 @@ def test_the_party_choice_reaches_the_default_session(make_rig, ticked):
 
 def test_minutes_and_countdown_reach_the_session(make_rig):
     rig = make_rig()
-    rig.tab.minutes_var.set("1.5")
-    rig.tab.countdown_var.set("60")
+    rig.tab.rows.minutes_var.set("1.5")
+    rig.tab.rows.countdown_var.set("60")
     rig.tab.startRun()
     settings = rig.sessions[0].settings
     assert (settings.laps, settings.minutes, settings.countdown_s) == (1, 1.5, 60)  # Laps starts at 1 (H83)
@@ -700,11 +696,10 @@ def test_start_reads_the_flag_once_from_focus_get(make_rig, monkeypatch, focused
 def test_frame_checks_off_skips_the_minimap_and_character_checks(make_rig, monkeypatch):
     rig = make_rig(frame=False, frame_checks=False)
     monkeypatch.setattr(rig.gui, "_findCharacter", _boom)
-    assert rig.gui.minimap_canvas is None
     assert rig.tab.status_var.get() == READY  # no minimap and still Ready
     rig.tab.startRun()
     assert len(rig.sessions) == 1
-    assert _console(rig.gui).strip() == ""  # `_minimapReady()` was not asked either
+    assert _console(rig.gui).strip() == ""
 
 
 @pytest.mark.parametrize("what", ["minimap_lost", "no_character", "no_disk", "folder_exists"])
@@ -723,7 +718,7 @@ def test_refusal_text_survives_the_next_drain(make_rig, what):
     assert tab.status_var.get() == refusal
     assert str(tab.start_button.cget("state")) == "normal"  # checks 1-3 still pass: Start stays usable
 
-    tab.laps_var.set("3")
+    tab.rows.laps_var.set("3")
     tab.drainEvents()
 
     assert tab.status_var.get() == READY
@@ -824,17 +819,17 @@ def test_a_long_map_error_shows_line_one_and_the_count(make_rig):
     tab.drainEvents()
 
     assert tab.status_var.get() == ("The map file x is not in the expected format. "
-                                    "(open the Setup tab to see all 3 lines)")
+                                    "(press History to see all 3 lines)")
     assert "line 2: 7 cells, expected 6." in _console(rig.gui)
     assert str(tab.start_button.cget("state")) == "disabled"
 
-    tab.laps_var.set("3")  # a readiness input changes: the line is the tab's again
+    tab.rows.laps_var.set("3")  # a readiness input changes: the line is the tab's again
     tab.drainEvents()
     assert tab.status_var.get() == NO_MAP
 
 
 def test_ready_follows_minimap_seen(make_rig):
-    """The tab asks whether a first frame came, not whether the Setup tab has a minimap picture."""
+    """The tab asks whether a first frame came, not whether the picture has been drawn."""
     rig = make_rig(frame=False)
     assert rig.tab.status_var.get() == NO_MINIMAP
 
@@ -848,15 +843,14 @@ def test_ready_follows_minimap_seen(make_rig):
 
 def test_readiness_does_not_print_to_the_console(make_rig):
     rig = make_rig(frame=False)
-    assert rig.gui.minimap_canvas is None
     for _ in range(10):
         rig.tab.drainEvents()
     assert _console(rig.gui).strip() == ""
     assert rig.tab.status_var.get() == NO_MINIMAP
 
-    rig.tab.startRun()  # Start calls `_minimapReady()`, which says so in the Setup console once
+    rig.tab.startRun()
 
-    assert _console(rig.gui).count(gui_module.MINIMAP_NOT_FOUND_MESSAGE) == 1
+    assert _console(rig.gui).count(NO_MINIMAP) == 1
     assert rig.tab.status_var.get() == NO_MINIMAP
 
 
@@ -890,12 +884,6 @@ def test_is_run_live_follows_the_state(make_rig):
                         ("running", True), ("stopping", True), ("ended", False)]:
         tab.state = state
         assert tab.isRunLive() is live, state
-
-
-def test_updating_the_setup_canvas_asks_the_tab_if_a_run_is_live(make_rig):
-    rig = make_rig()
-    rig.gui._updateCanvas()  # calls route_tab.isRunLive(); an AttributeError here is what RT-6's guard would hide
-    assert rig.gui.minimap_canvas is not None
 
 
 def test_mapleGUI_start_starts_the_tabs_polling_before_the_mainloop(monkeypatch):
@@ -980,7 +968,7 @@ def _state(widget):
 
 def _run_controls(tab):
     """Spec 5.2's Enabled column apart from Start and Stop: the settings and the saved runs."""
-    return (tab.laps_entry, tab.minutes_entry, tab.countdown_spinbox, tab.count_party_check, tab.open_button,
+    return (tab.rows.laps_entry, tab.rows.minutes_entry, tab.rows.countdown_spinbox, tab.count_party_check, tab.open_button,
             tab.refresh_button, tab.runs_list)
 
 
@@ -1007,12 +995,12 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
     rig = make_rig()
     tab = rig.tab
     locks = []
-    lock = rig.gui.setRunLocked
-    monkeypatch.setattr(rig.gui, "setRunLocked", lambda locked: (locks.append(locked), lock(locked)))
+    lock = rig.gui.rows.lock
+    monkeypatch.setattr(rig.gui.rows, "lock", lambda locked: (locks.append(locked), lock(locked)))
 
     made, thread = _start(rig)
 
-    assert locks == [True] and _state(rig.gui.load_map_button) == "disabled"  # the Setup tab's lock ran (5.1)
+    assert locks == [True] and _state(rig.gui.rows.choose_map_button) == "disabled"  # the rows' lock ran
     assert (thread.target, thread.args, thread.name, thread.daemon) == (tab._work, (made,), "route-run", True)
     assert thread.started == 1 and tab.worker is thread
     assert (tab.state, tab.status_var.get()) == ("connecting", CONNECTING)
@@ -1040,13 +1028,13 @@ def test_controls_locked_during_run_and_back_after(make_rig, monkeypatch):
 def test_the_party_box_is_grey_during_a_run_keeps_its_choice_and_is_back_after(make_rig, ticked):
     rig = make_rig()
     tab = rig.tab
-    tab.count_party_var.set(ticked)
+    tab.rows.count_party_var.set(ticked)
     assert _state(tab.count_party_check) == "normal"
 
     made, thread = _start(rig)
 
     assert _state(tab.count_party_check) == "disabled"
-    assert tab.count_party_var.get() is ticked  # greyed, not reset
+    assert tab.rows.count_party_var.get() is ticked  # greyed, not reset
     assert made.settings.count_party is ticked
 
     made.on_event(_event("ended", "stopped/button", code=0))
@@ -1054,7 +1042,7 @@ def test_the_party_box_is_grey_during_a_run_keeps_its_choice_and_is_back_after(m
     tab.drainEvents()
 
     assert tab.worker is None and _state(tab.count_party_check) == "normal"
-    assert tab.count_party_var.get() is ticked
+    assert tab.rows.count_party_var.get() is ticked
 
 
 def test_a_field_changed_just_before_start_does_not_overwrite_the_end_text(make_rig):
@@ -1062,7 +1050,7 @@ def test_a_field_changed_just_before_start_does_not_overwrite_the_end_text(make_
     first drain after the worker is cleared must not read the edit as a change and put Ready over the end text."""
     rig = make_rig()
     tab = rig.tab
-    tab.laps_var.set("2")
+    tab.rows.laps_var.set("2")
     made, thread = _start(rig)
     made.on_event(_event("ended", "stopped/button", code=0))
     thread.finish()
@@ -1623,7 +1611,7 @@ def test_a_worker_that_cannot_start_ends_the_run(make_rig, gc_calls, failing):
     assert tab.worker is None and tab.state == "ended"
     assert tab.status_var.get() == UNEXPECTED
     assert tab.calls == [("ended", None, "", "ended", CONNECTING)]  # `_onEnded` once, as for the watchdog
-    assert _state(rig.gui.load_map_button) == "normal"
+    assert _state(rig.gui.rows.choose_map_button) == "normal"
     assert [_state(w) for w in _run_controls(tab)] == ["normal"] * 7 and _state(tab.stop_button) == "disabled"
     assert gc.isenabled()
     assert [name for name, _ in gc_calls] == ([] if failing == "make_thread"
@@ -1710,25 +1698,12 @@ def test_drain_reschedules_when_its_body_raises(make_rig, monkeypatch):
     assert rig.scheduled == [(100, tab.drainEvents)]  # the 100 ms loop goes on (RT-7 M3)
 
 
-def test_setup_canvas_loop_reschedules_when_its_body_raises(make_rig, monkeypatch):
-    rig = make_rig()
-
-    def boom():
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(rig.tab, "isRunLive", boom)
-    rig.scheduled.clear()
-    with pytest.raises(RuntimeError):
-        rig.gui._updateCanvas()
-    assert rig.scheduled == [(10, rig.gui._updateCanvas)]  # the 10 ms loop goes on (RT-6 m3)
-
-
 def test_default_session_builds_the_run_from_the_tabs_settings(make_rig):
     rig = make_rig(make_session=defaultSession)
     tab = rig.tab
-    tab.laps_var.set("3")
-    tab.minutes_var.set("2.5")
-    tab.countdown_var.set("7")
+    tab.rows.laps_var.set("3")
+    tab.rows.minutes_var.set("2.5")
+    tab.rows.countdown_var.set("7")
 
     tab.startRun()
 
@@ -1829,7 +1804,7 @@ def test_close_during_countdown_cancels_then_destroys(make_rig, monkeypatch, cap
     if drain_first:  # the drain finds the worker dead before the close poll does; nothing comes back (RT-8a m1)
         tab.drainEvents()
         assert tab.worker is None and tab.status_var.get() == CLOSING
-        assert _state(rig.gui.load_map_button) == "disabled" and _state(tab.start_button) == "disabled"
+        assert _state(rig.gui.rows.choose_map_button) == "disabled" and _state(tab.start_button) == "disabled"
         assert [_state(w) for w in _run_controls(tab)] == ["disabled"] * 7
     tab.startRun()  # no new run while the window waits to close
     assert len(rig.sessions) == 1 and len(rig.threads) == 1
@@ -2050,7 +2025,6 @@ def test_no_window_style_or_focus_call_during_a_run(make_rig, monkeypatch):
     (`tk.Misc.focus is tk.Misc.focus_set`, yet each name is its own class attribute)."""
     rig = make_rig()
     tab = rig.tab
-    _route_tab_in_front(rig)  # so the drains draw the idle minimap
     called = _record_banned_calls(monkeypatch)
 
     tab.drainEvents()
@@ -2194,25 +2168,25 @@ def _packed(tab):
 
 
 def _one_view(tab):
-    """`view_frame` holds exactly the widgets of one view, `tab.view`'s, and the idle minimap's canvas, hidden."""
+    """`view_frame` holds exactly the widgets of one view, `tab.view`'s, and the idle minimap's frame, hidden."""
     v = tab.view
-    return v is not None and tab.live_minimap.canvas not in _packed(tab) and set(tab.view_frame.winfo_children()) == {
-        v.head, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.canvas}
+    return v is not None and tab.live_minimap.frame not in _packed(tab) and set(tab.view_frame.winfo_children()) == {
+        v.head, v.warn_label, v.main, v.why_frame, v.bar, v.status_label, tab.live_minimap.frame}
 
 
 class FakeMinimap:
     """The fake `make_minimap`'s product: a real, empty Canvas in the parent; `draw()` only counts."""
 
     def __init__(self, parent, gui, report=None):
-        self.canvas = tk.Canvas(parent)
+        self.frame = tk.Frame(parent)
+        self.canvas = tk.Canvas(self.frame)
         self.draws = 0
+
+    def lock(self, locked):
+        pass
 
     def draw(self):
         self.draws += 1
-
-
-def _route_tab_in_front(rig):
-    rig.gui.notebook.select(rig.gui.route_tab_frame)
 
 
 def test_view_rebuilt_per_run_and_kept_at_its_end(make_rig, tmp_path):
@@ -2285,7 +2259,6 @@ def test_zoom_hidden_while_walking_and_shown_on_the_kept_view(make_rig, tmp_path
 def test_zoom_shown_in_an_opened_replay(make_rig, tmp_path):
     """A saved run's replay (Saved runs, Open) shows the zoom buttons on its title line from the start."""
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
-    _route_tab_in_front(rig)
     _saved_replay(rig)
     _fill(rig)
     _open(rig)
@@ -2352,7 +2325,7 @@ def test_end_without_a_live_view(make_rig, tmp_path, case):
     (out / "stop.json").write_text("{}", encoding="utf-8")
     _finish(rig, made, thread, "cancelled/button")
     assert len(rig.views) == views and rig.loads == []
-    assert tab.view is None and _packed(tab) == [tab.live_minimap.canvas] and not tab._backShown()
+    assert tab.view is None and _packed(tab) == [tab.live_minimap.frame] and not tab._backShown()
     assert tab.status_var.get() == "Ended: You pressed Stop before the first key."
     assert rig.log[log:] == (["view0.destroy"] if case == "kept_view" else [])
 
@@ -2363,7 +2336,6 @@ def test_back_to_live(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     _kept_run(rig)
     ended = tab.status_var.get()
     draws = minimap.draws
@@ -2371,7 +2343,7 @@ def test_back_to_live(make_rig, tmp_path):
     assert minimap.draws == draws  # not drawn while the kept view is shown
     assert _zoom_shown(tab.view)  # the kept view shows its zoom buttons
     tab.back_button.invoke()
-    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.canvas] and not tab._backShown()
+    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.frame] and not tab._backShown()
     assert rig.log == ["live0.stop", "view0.destroy"] and tab.status_var.get() == ended
     tab.drainEvents()
     assert minimap.draws == draws + 1 and tab.status_var.get() == ended == "Ended: All laps are done."
@@ -2398,7 +2370,6 @@ def test_back_over_a_saved_runs_replay(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     view = _host_replay(rig, tmp_path / "saved")
     assert _one_view(tab) and tab.view is view and not view.live and tab._backShown()
     assert tab.back_button.cget("text") == "Back to live minimap"
@@ -2406,7 +2377,7 @@ def test_back_over_a_saved_runs_replay(make_rig, tmp_path):
     tab.drainEvents()
     assert minimap.draws == draws  # hidden under the replay: not drawn
     tab.back_button.invoke()
-    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.canvas] and not tab._backShown()
+    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.frame] and not tab._backShown()
     assert rig.log == ["view0.destroy"]
     tab.drainEvents()
     assert minimap.draws == draws + 1
@@ -2418,10 +2389,9 @@ def test_start_leaves_a_saved_runs_replay(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     _host_replay(rig, tmp_path / "saved")
     _start(rig)
-    assert rig.log == ["view0.destroy"] and tab.view is None and _packed(tab) == [minimap.canvas]
+    assert rig.log == ["view0.destroy"] and tab.view is None and _packed(tab) == [minimap.frame]
     assert not tab._backShown()
 
 
@@ -2551,25 +2521,12 @@ def test_idle_tab_shows_the_minimap(make_rig, monkeypatch):
     rig = make_rig()
     tab = rig.tab
     minimap = tab.live_minimap
-    assert tab.view is None and _packed(tab) == [minimap.canvas]
+    assert tab.view is None and _packed(tab) == [minimap.frame]
     draws, real = [], minimap.draw
     monkeypatch.setattr(minimap, "draw", lambda: (draws.append(1), real())[1])
-    _route_tab_in_front(rig)
     tab.drainEvents()
     tab.drainEvents()
     assert len(draws) == 2 and len(minimap.canvas.find_withtag("bg")) == 1  # the shared frame, drawn
-
-
-def test_minimap_not_drawn_while_the_setup_tab_is_shown(make_rig):
-    rig = make_rig(make_minimap=FakeMinimap)
-    tab, gui = rig.tab, rig.gui
-    assert gui.isSetupTabShown() and tab.live_minimap.draws == 0  # make_rig drained once, with Setup in front
-    _route_tab_in_front(rig)
-    tab.drainEvents()
-    gui.notebook.select(gui.setup_tab)
-    tab.drainEvents()
-    tab.drainEvents()
-    assert tab.live_minimap.draws == 1
 
 
 def test_start_leaves_a_kept_view(make_rig, tmp_path):
@@ -2579,7 +2536,6 @@ def test_start_leaves_a_kept_view(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     _kept_run(rig)
     kept = tab.view
     assert _one_view(tab) and rig.log == ["live0.stop"] and tab._backShown() and _zoom_shown(kept)
@@ -2593,12 +2549,12 @@ def test_start_leaves_a_kept_view(make_rig, tmp_path):
     agent.CSVParser.CSV_file = rig.csv
 
     made, _ = _start(rig)
-    assert rig.log == ["live0.stop", "view0.destroy"] and tab.view is None and _packed(tab) == [minimap.canvas]
+    assert rig.log == ["live0.stop", "view0.destroy"] and tab.view is None and _packed(tab) == [minimap.frame]
     assert not tab._backShown()
     for event in (_event("status", CONNECTING), _event("countdown", seconds_left=1)):
         draws = minimap.draws
         _post(rig, made, event)
-        assert tab.view is None and _packed(tab) == [minimap.canvas] and minimap.draws == draws + 1
+        assert tab.view is None and _packed(tab) == [minimap.frame] and minimap.draws == draws + 1
     _write_run(rig.outs[-1], G[:3])
     draws = minimap.draws
     _post(rig, made, _event("running", "Running."))
@@ -2612,7 +2568,6 @@ def test_minimap_hidden_from_running_to_the_end(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     made, thread = _start(rig)
     _write_run(rig.outs[0], G[:5])
     _post(rig, made, _event("running", "Running."))
@@ -2633,7 +2588,6 @@ def test_minimap_hidden_from_running_to_the_end(make_rig, tmp_path):
 def test_no_window_style_or_focus_call_with_the_hosted_view(make_rig, tmp_path, monkeypatch):
     rig = _hosting_rig(make_rig, tmp_path, spy=False)  # the default view, controller, loader and minimap
     tab = rig.tab
-    _route_tab_in_front(rig)
     rig.gui.controller.agent.CSVParser.CSV_file = test_gui_character_buttons.FIXTURE_MAP  # nodes on the minimap
     called = _record_banned_calls(monkeypatch)
     tab.drainEvents()
@@ -2739,7 +2693,6 @@ def test_a_minimap_error_is_one_console_line(make_rig):
     writer (the same error on the next drain is not written again)."""
     rig = make_rig(cls=ConsoleSpyTab)
     tab = rig.tab
-    _route_tab_in_front(rig)
     rig.shared.minimap_frame = np.zeros((2, 2, 2, 2), dtype=np.uint8)  # Image.fromarray cannot read it
     tab.order.clear()
     tab.drainEvents()
@@ -2862,7 +2815,6 @@ def test_focus_rise_with_the_runs_events_still_queued_stops(make_rig, monkeypatc
     drains the queue first, so it tests the run's real state, and the click stops the run (spec 9)."""
     rig = make_rig(make_minimap=FakeMinimap)
     tab = rig.tab
-    _route_tab_in_front(rig)
     focus = _focus_on(rig, monkeypatch)
     made, _ = _start(rig)
     assert tab.state == "connecting" and not tab.app_has_keyboard.is_set()
@@ -2955,12 +2907,12 @@ def test_focus_moving_between_our_widgets_is_not_a_click(make_rig, monkeypatch):
 
     def focus_get():
         reads.append(1)
-        return tab.minutes_entry
+        return tab.rows.minutes_entry
 
     monkeypatch.setattr(rig.gui.gui, "focus_get", focus_get)
     tab.app_has_keyboard.set()  # the app had the keyboard
     root = _real_after_idle(rig, monkeypatch)
-    assert "." in tab.laps_entry.bindtags() and "." in tab.minutes_entry.bindtags()
+    assert "." in tab.rows.laps_entry.bindtags() and "." in tab.rows.minutes_entry.bindtags()
     root.event_generate("<FocusOut>")
     root.event_generate("<FocusIn>")
     root.update_idletasks()
@@ -3240,7 +3192,6 @@ def test_open_replaces_the_minimap_and_a_kept_view(make_rig, tmp_path, shown):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     folder = _saved_replay(rig)
     if shown == "kept_view":
         _kept_run(rig)
@@ -3264,7 +3215,6 @@ def test_back_from_a_replay(make_rig, tmp_path):
     rig = _hosting_rig(make_rig, tmp_path, make_minimap=FakeMinimap)
     tab = rig.tab
     minimap = tab.live_minimap
-    _route_tab_in_front(rig)
     _saved_replay(rig)
     _fill(rig)
     status = tab.status_var.get()
@@ -3272,7 +3222,7 @@ def test_back_from_a_replay(make_rig, tmp_path):
     assert tab.view is rig.views[0] and tab._backShown()
     draws = minimap.draws
     tab.back_button.invoke()
-    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.canvas] and not tab._backShown()
+    assert tab.view is None and tab.live is None and _packed(tab) == [minimap.frame] and not tab._backShown()
     assert rig.log == ["view0.destroy"] and tab.status_var.get() == status
     tab.drainEvents()
     assert minimap.draws == draws + 1
@@ -3383,16 +3333,15 @@ def test_open_a_torn_run_whose_plan_cannot_be_drawn_keeps_the_view(make_rig, tmp
 
 
 def test_open_with_no_row_selected_says_so_in_the_console(make_rig, tmp_path):
-    """H72: a press on Open that opens nothing would be silent, so it prints one error line "Replay not opened: <the
-    reason>" in the console box and changes neither the view nor the status line."""
-    rig = _hosting_rig(make_rig, tmp_path, cls=ConsoleLinesTab)
+    """H72: a press on Open that opens nothing would be silent, so it is told ("Replay not opened: <the reason>": the
+    status line, since the list may be hidden, and the list) and the view stays."""
+    rig = _hosting_rig(make_rig, tmp_path)
     tab = rig.tab
     _saved_replay(rig)
     _fill(rig)
-    status, console = tab.status_var.get(), len(tab.console)
     tab.open_button.invoke()
-    assert tab.console[console:] == [(NO_ROW_SELECTED, True)]
-    assert rig.loads == [] and tab.view is None and tab.status_var.get() == status
+    assert tab.status_var.get() == NO_ROW_SELECTED and _console(rig.gui).count(NO_ROW_SELECTED) == 1
+    assert rig.loads == [] and tab.view is None
 
 
 # ---- RT-FIX-2: Hong's three live-check items (H83) ----------------------------------------------------------------
@@ -3403,9 +3352,9 @@ def test_laps_start_at_one_and_empty_still_means_until_stopped(make_rig, laps_te
     "until stopped" (None), as the label next to it says."""
     rig = make_rig()
     tab = rig.tab
-    assert tab.laps_var.get() == "1"
+    assert tab.rows.laps_var.get() == "1"
     if laps_text is not None:
-        tab.laps_var.set(laps_text)
+        tab.rows.laps_var.set(laps_text)
     tab.startRun()
     assert rig.sessions[0].settings.laps == expected
 
