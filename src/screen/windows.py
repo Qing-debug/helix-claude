@@ -48,6 +48,8 @@ _NEXT = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
 SHIFT_SHARE = 0.12       # the best one is the scroll when it explains this share
 EXPLAINED = 0.80         # enough blocks explained: stop looking for shifts; below it a scroll is poor
 JUMP_ALL, JUMP_PART = 0.45, 0.25            # a jump: new blocks in the whole picture, and in each of its six parts
+JUMP_HOLE = 0.75         # instead of JUMP_ALL after a hole: another place mostly gives 0.90, a 767x597 window among clouds up to 0.61
+SOLID = 8                # blocks: after a hole with much drift only squares this large are new; 200 x 150 px holds one, clouds had 7
 _PARTS = tuple(np.s_[rows, columns] for rows in (slice(0, 24), slice(24, 43))
                for columns in (slice(0, 28), slice(28, 57), slice(57, GRID_W)))
 BOX_FULL, BOX_OUTSIDE = 0.70, 0.15          # one big window is no jump: how full its box is, how much lies outside it
@@ -62,7 +64,13 @@ FADE_RISES = 6           # and grow by this many grey levels over the three pict
 FADE_NS = 1_000_000_000  # the slowest fade; three pictures that lie further apart show no fade
 FADE_RESTS = 2           # and then its look has held for so many pictures: a window stops, a drifting cloud goes on
 SHOWS_SIZE, SHOWS_ALIKE = 0.15, 0.40        # an older picture that shows a window which is still fading in
+CHAT_ALIKE = 0.85        # the same where most of it lies under a mask: the older lines of a chat are a little like the new ones
 SAME_WINDOW = 0.3        # a region and an overlay are one window when they share this much of the smaller of the two
+HOLDS_NS = 400_000_000   # under a mask a tracked overlay goes on only with blocks that hold their look since so near its age
+WORLD_LEFT, WORLD_ALIKE = 0.35, 0.60        # a window has gone: what is left of its difference to the world, and how like it
+WORLD_KEEPS = 0.6        # after a hole: behind a window that shows less of it than this the world does not count as seen
+NO_PATTERN = 1.0         # grey levels squared: a place that varies by less has one colour, and no scene to compare
+SAME_CLOUD = 0.5         # what may still be a cloud was the window, fading in, when they share this much of the box round both
 MISSES = 3               # pictures in a row in which an overlay stays listed without a region
 MEMORY_KNOWN = 0.80      # below it a place is undecided
 OUTSIDE_MASKS = 20       # so many evidence blocks of a window lie outside all masks: a busy chat or gauge alone is none
@@ -70,6 +78,7 @@ OUTSIDE_MASKS = 20       # so many evidence blocks of a window lie outside all m
 # The rune panel (2.8). Its place is known from the box of the panel model, which is the arrow field alone: the text band
 # stands above it, and the whole is wider.
 PANEL_WIDE, PANEL_ABOVE, PANEL_BELOW, PANEL_EDGE = 0.95, 1.9, 0.25, 16     # parts of the box's width and height; game px
+ARROWS_LARGEST = (480, 130)                   # game px; the real boxes are 394 to 411 x 80 to 96
 PANEL_INSIDE = 0.9                            # so much of an overlay lies in the panel's area
 CALL_LATE_NS = 300_000_000                    # first seen at most this long after the call: it is what the caller saw
 HOLE_NS = 500_000_000                         # two neighbouring pictures further apart than this: a hole (rune burst)
@@ -215,12 +224,30 @@ class _Listed(NamedTuple):
     first_seen_ns: int
     missed: int                       # pictures in a row without a region
     sure: bool                        # a window for the run too; False = it may still be a cloud (`FADE_RESTS`)
+    behind: np.ndarray | None = None  # the picture before it, half size; None: the camera has moved since
 
 
 def _same(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Per block: two half-size pictures show the same there."""
     _, differs = cv2.threshold(cv2.absdiff(a, b), GREY_STEP, 255, cv2.THRESH_BINARY)
     return cv2.resize(differs, (GRID_W, GRID_H), interpolation=cv2.INTER_AREA) <= _SAME_LIMIT
+
+
+def _unlike(a: np.ndarray, b: np.ndarray, keeps: float = 0.0) -> np.ndarray:
+    """The blocks that lie in some square of 3 x 3 blocks where picture `a` does not show the scene of `b`. Brighter, darker
+    or behind another cloud it is the same scene; `keeps` is the share of its contrast that `a` must still show. A place of
+    one colour shows the same only when it still has one colour, as bright as before."""
+    def mean(values: np.ndarray) -> np.ndarray:
+        return cv2.blur(_mean(values), (3, 3))
+
+    a, b = a.astype(np.float32), b.astype(np.float32)
+    mean_a, mean_b = mean(a), mean(b)
+    spread_a, spread_b = np.maximum(mean(a * a) - mean_a ** 2, 0), np.maximum(mean(b * b) - mean_b ** 2, 0)
+    both = mean(a * b) - mean_a * mean_b
+    alike = np.where(np.minimum(spread_a, spread_b) >= NO_PATTERN,
+                     (both >= WORLD_ALIKE * np.sqrt(spread_a * spread_b)) & (both >= keeps * spread_b),
+                     (np.maximum(spread_a, spread_b) < NO_PATTERN) & (np.abs(mean_a - mean_b) <= GREY_STEP))
+    return cv2.dilate((~alike).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 
 
 def _mean(values: np.ndarray) -> np.ndarray:
@@ -365,6 +392,13 @@ def _overlap(a: Box, b: Box) -> float:
     return w * h / smaller if w > 0 and h > 0 else 0.0
 
 
+def _shared(a: Box, b: Box) -> float:
+    """How much of the box round both of them the two boxes share."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    both = (max(a[2], b[2]) - min(a[0], b[0])) * (max(a[3], b[3]) - min(a[1], b[1]))
+    return w * h / both if w > 0 and h > 0 else 0.0
+
+
 def _blocks_of(box: Box) -> tuple[slice, slice]:
     """The blocks that a box in game px touches."""
     x1, y1, x2, y2 = box
@@ -425,11 +459,19 @@ class _Search:
         still = _same(half, ring[-1].half)
         shift, moved, out = self._scroll(half, before, still)
         changed = ~still & ~moved & ~out
+        hole = t_ns - ring[-1].t_ns > HOLE_NS
+        if hole:
+            # Meanwhile clouds drift on everywhere: a place that shows the same scene has nothing new. Asked before the
+            # jump: counted as new they make a jump of a big window, and it would be learned as the world.
+            drifted = int((changed & free).sum()) > JUMP_ALL * self.free_count
+            changed &= _unlike(half, before.moved(shift), WORLD_KEEPS)
+            if drifted:       # behind heavy clouds the scene itself is not seen again in some places: tatters, no window
+                changed = cv2.morphologyEx(changed.astype(np.uint8), cv2.MORPH_OPEN, np.ones((SOLID, SOLID), np.uint8)).astype(bool)
         new = changed & free
         # The last step of a fade changes only a part of the window's blocks; the others came just before.
         came = still & self._came_new & free & (t_ns - self._since <= WAIT_NS)
         boxes = self._window_boxes(new, new | came)
-        jump = (int(new.sum()) > JUMP_ALL * self.free_count and boxes is None
+        jump = (int(new.sum()) > (JUMP_HOLE if hole else JUMP_ALL) * self.free_count and boxes is None
                 and all(new[part].sum() > JUMP_PART * free[part].sum() for part in _PARTS))
         if jump:
             shift, moved, out = (0, 0), np.zeros_like(still), np.zeros_like(still)
@@ -443,6 +485,7 @@ class _Search:
             self._memory_grey, self.known = self._memory_moved(shift)
             self._memory = _half(self._memory_grey)
         self._note_changes(half, t_ns, still, changed, scroll)
+        self._note_closed(half, ring, scroll)
         # What may still be a cloud keeps its memory in a jump, but does not freeze it.
         covered, kept = self._covered(self.listed), self._covered(self._tracked)
         if jump:
@@ -461,12 +504,18 @@ class _Search:
         as_first, stood = _same(half, self._first), still & (self._fixed >= 2)
         self._hud |= stood & as_first
         evidence = ((still & self._came_new & shows) | fades) & ~(self._hud & as_first)
+        # A chat goes on changing under an overlay, a window keeps its look.
+        alive = np.zeros_like(still)
+        for overlay in self._tracked:
+            alive[_in(overlay.box)] |= np.abs(self._since[_in(overlay.box)] - overlay.first_seen_ns) > HOLDS_NS
+        alive &= evidence & ~free & ~self._faded
+        evidence &= ~alive
         fixed = stood & free & ~as_first
         regions = self._regions(evidence, fixed, covered)
         gone = (self.known & ~differs) | moved | out
         rests = ~self._faded | (self._picture - self._since_picture >= FADE_RESTS)
         sure = regions if rests[evidence].all() else self._regions(evidence & rests, fixed, covered)
-        self._tracked = self._list(regions, [box for _, box in sure], evidence, fixed, gone, half, t_ns, ring)
+        self._tracked = self._list(regions, sure, evidence, fixed, gone, alive, half, t_ns, ring)
 
         if not jump:
             wait_over = ~self._waiting | ((t_ns - self._lost_ns >= WAIT_NS) & (self._calm >= 2))
@@ -601,6 +650,40 @@ class _Search:
         self._way[changed] = 0
         np.copyto(self._anchor, half, where=_px(changed).astype(bool))
 
+    def _note_closed(self, half: np.ndarray, ring: Sequence[_Kept], scroll: bool) -> None:
+        """What a window gives free changes at once, as a window does when it comes. Where clouds have drifted on behind it
+        it is not what the memory holds either. But it did not come, it was there before: so when a tracked overlay has
+        gone, its place is not new, and nothing that is listed there later has its age."""
+        if scroll:
+            self._tracked = [overlay._replace(behind=None) for overlay in self._tracked]
+        left = []
+        for overlay in self._tracked:
+            free = self._given_free(overlay, half, ring)
+            if free is None:
+                left.append(overlay)
+            else:
+                self._came_new[free] = self._faded[free] = False
+        self._tracked = left
+
+    def _given_free(self, overlay: _Listed, half: np.ndarray, ring: Sequence[_Kept]) -> np.ndarray | None:
+        """The blocks that show the world again when the overlay has gone, else None. It has gone when little is left of its
+        difference to the world before it, and that world is seen again, as a whole or in half of the blocks. A window that
+        only changes its look, or another one of its size in its place, shows no world. A smaller one may stand in a part
+        of the place: its blocks are not given free."""
+        x1, y1, x2, y2 = (BLOCK * v for v in overlay.box)
+        place, behind = np.s_[y1:y2, x1:x2], self._memory if overlay.behind is None else overlay.behind
+        world, now = behind[place].astype(np.float32), half[place].astype(np.float32)
+        largest = max((float(np.square(kept.half[place] - world).mean()) for kept in ring
+                       if kept.t_ns >= overlay.first_seen_ns), default=0.0)
+        if np.square(now - world).mean() > WORLD_LEFT * largest:
+            return None
+        free = self._covered([overlay]) & ~_unlike(half, behind)
+        now, world = now - now.mean(), world - world.mean()
+        spread_now, spread_world = float((now * now).mean()), float((world * world).mean())
+        whole = (min(spread_now, spread_world) >= NO_PATTERN
+                 and float((now * world).mean()) >= WORLD_ALIKE * (spread_now * spread_world) ** 0.5)
+        return free if whole or free[_in(overlay.box)].mean() >= 0.5 else None
+
     def _forget(self, blocks: np.ndarray, t_ns: int) -> None:
         blocks = blocks & self.free
         self.known &= ~blocks
@@ -661,39 +744,53 @@ class _Search:
             regions.append((blocks, (int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1)))
         return regions
 
-    def _list(self, regions: list[tuple[np.ndarray, Box]], sure: list[Box], evidence: np.ndarray, fixed: np.ndarray,
-              gone: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> list[_Listed]:
-        listed = []
-        for blocks, box in regions:
+    def _list(self, regions: list[tuple[np.ndarray, Box]], sure: list[tuple[np.ndarray, Box]], evidence: np.ndarray,
+              fixed: np.ndarray, gone: np.ndarray, alive: np.ndarray, half: np.ndarray, t_ns: int,
+              ring: Sequence[_Kept]) -> list[_Listed]:
+        listed, found = [], []
+        for region in regions:
+            # What may still be a cloud beside a window makes the window neither larger nor older.
+            windows = [one for one in sure if _overlap(one[1], region[1]) >= SAME_WINDOW]
+            found += [(*one, True) for one in windows] or [(*region, False)]
+        for blocks, box, is_sure in found:
             before = [o for o in self._tracked if _overlap(o.box, box) >= SAME_WINDOW]
-            is_sure = any(o.sure for o in before) or any(_overlap(one, box) >= SAME_WINDOW for one in sure)
+            if is_sure:
+                before = [o for o in before if o.sure or _shared(o.box, box) >= SAME_CLOUD]
+            is_sure = is_sure or any(o.sure for o in before)
             by_look, by_scroll = blocks & evidence, blocks & fixed
             if before:
                 first_ns = min(o.first_seen_ns for o in before)
             elif by_scroll.sum() > by_look.sum():
                 first_ns = int(np.median(self._since[by_scroll]))
             else:
-                first_ns = self._first_shown(by_look, half, t_ns, ring)
+                # What makes a core without the masks is no chat.
+                outside = int((by_look & self.free).sum())
+                chat = outside < min(int(by_look.sum()) - outside, CORE_FULL * CORE_W * CORE_H)
+                first_ns = (self._first_shown(by_look & ~self.free, half, t_ns, ring, CHAT_ALIKE) if chat else
+                            self._first_shown(by_look, half, t_ns, ring, SHOWS_ALIKE))
             if first_ns < t_ns:               # one picture cannot tell a window from a skill effect
-                listed.append(_Listed(box, first_ns, 0, is_sure))
+                behind = before[0].behind if before else next(
+                    (kept.half.copy() for kept in reversed(ring) if kept.t_ns < first_ns), None)
+                listed.append(_Listed(box, first_ns, 0, is_sure, behind))
         for old in self._tracked:
             place = _in(old.box)
             if (old.missed < MISSES and not any(_overlap(old.box, box) >= SAME_WINDOW for _, box in regions)
-                    and gone[place].mean() < 0.5):
+                    and gone[place].mean() < 0.5 and alive[place].sum() < OUTSIDE_MASKS):
                 listed.append(old._replace(missed=old.missed + 1))
         return listed
 
-    def _first_shown(self, blocks: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept]) -> int:
+    def _first_shown(self, blocks: np.ndarray, half: np.ndarray, t_ns: int, ring: Sequence[_Kept], alike: float) -> int:
         """The stamp of the oldest picture without a break that shows the window which now stands in `blocks`."""
         first_ns, back = t_ns, self.shift     # back: how far the world has moved since the older picture
         for older in reversed(ring):
-            if _same(older.half, half)[blocks].mean() < 0.5 and not self._fading(blocks, half, older.half, back):
+            if _same(older.half, half)[blocks].mean() < 0.5 and not self._fading(blocks, half, older.half, back, alike):
                 break
             first_ns = older.t_ns
             back = None if back is None or older.shift is None else (back[0] + older.shift[0], back[1] + older.shift[1])
         return first_ns
 
-    def _fading(self, blocks: np.ndarray, half: np.ndarray, older: np.ndarray, back: tuple[int, int] | None) -> bool:
+    def _fading(self, blocks: np.ndarray, half: np.ndarray, older: np.ndarray, back: tuple[int, int] | None,
+                alike: float) -> bool:
         """The older picture already differs from what the memory was then, the way the present one does."""
         if back is None:
             return False
@@ -705,7 +802,7 @@ class _Search:
             return False
         px = _px(known).astype(bool)
         return _shows(half[px].astype(np.float32) - self._memory[px], older[px].astype(np.float32) - memory[px],
-                      SHOWS_SIZE, SHOWS_ALIKE)
+                      SHOWS_SIZE, alike)
 
 
 class OverlayFinder:
@@ -803,6 +900,9 @@ class OverlayFinder:
         return known.size == 0 or float(known.mean()) < MEMORY_KNOWN
 
     def expect(self, kind: Literal["rune_panel"], box: Box, until_ns: int) -> None:
+        """A box larger than any arrow field is passed over: every window inside it would count as the panel."""
+        if box[2] - box[0] > ARROWS_LARGEST[0] or box[3] - box[1] > ARROWS_LARGEST[1]:
+            return
         with self._expect_lock:
             self._expected = (box, until_ns)
 

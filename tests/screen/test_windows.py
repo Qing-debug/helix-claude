@@ -149,8 +149,7 @@ def test_title_under_a_mask_and_while_not_anchored(empty):
     x1, y1, _, _ = wp.CHAT
     game = wp.paste(empty, wp.made_lie_detector("warning"), (x1, y1))
     finder = OverlayFinder(wp.LAYOUT_MASKS)
-    for n in range(2):
-        look = finder.look(wp.game_cut(game, n, anchored=False), anchored=False)
+    look = [finder.look(wp.game_cut(game, n, anchored=False), anchored=False) for n in range(2)][-1]
     assert [o.box for o in titles(look.overlays)] == [title_box((x1, y1), wp.MADE_TITLE_IN_WINDOW)]
 
 
@@ -314,7 +313,7 @@ def test_window_opened_in_a_jump_is_found_when_the_camera_moves_slowly(size):
     cameras = wp.route(("stand", 3), ("jump", 1))
     x, y = cameras[-1]
     cameras += [(x + way, y) for way in (10, 18, 28, 38, 38, 38, 38)]
-    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(*size, 1), opens=3))
+    seen = windows_seen(OverlayFinder(), film(cameras, wp.noise(size[0], size[1], 1), opens=3))
     assert cause_after(seen, box_of(size), 3) <= 1.5
 
 
@@ -519,6 +518,67 @@ def test_window_that_closes_leaves_at_once_and_one_without_a_region_after_three_
         None, None, 1, None, None]
     assert ages(windows_seen(OverlayFinder(), [empty, window, window, *flicker]), box_of(MIDDLE)) == [
         None, None, 1, 2, 3, 4, None, None]
+
+
+@pytest.mark.parametrize("stays", [3, 10])
+@pytest.mark.parametrize("opens", [20, 40])
+def test_window_that_closes_under_drifting_clouds_leaves_no_window(opens, stays):
+    """Where clouds have drifted on since the memory was taken, what the window gives free differs from the memory."""
+    empty = wp.made_game((400, 200)) // 2
+    window = wp.solid_window(*MIDDLE, "light")
+    games = [wp.fog(empty, n, share=0.5) for n in range(opens + stays + 20)]
+    games = [wp.paste(game, window, AT[MIDDLE]) if opens <= n < opens + stays else game for n, game in enumerate(games)]
+    seen = windows_seen(OverlayFinder(), games)
+    assert any(seen[opens:opens + stays])
+    assert seen[opens + stays + 4:] == [[]] * 16
+
+
+@pytest.mark.parametrize("window, share, px, missing", [
+    (None, 0.4, 8, 6), (None, 0.4, 10, 10), (wp.solid_window(*MIDDLE, "dark"), 0.2, 8, 6),
+    (wp.solid_window(200, 150, "dark"), 0.4, 10, 10)])
+def test_clouds_that_drift_on_in_a_hole_are_no_window_and_a_window_that_opens_in_it_is(window, share, px, missing):
+    """No picture for 1.4 s, as while a rune is solved, or for 2.2 s."""
+    grain = cv2.GaussianBlur(wp.noise(wp.GAME_W, wp.GAME_H, 3), (0, 0), 5)      # a world with a pattern everywhere
+    empty = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
+    games = [wp.fog(empty, n, px_per_picture=px, share=share) for n in (*range(8), *range(8 + missing, 22 + missing))]
+    if window is not None:
+        games[8:] = [wp.paste(game, window, AT[MIDDLE]) for game in games[8:]]
+    finder, seen = OverlayFinder(), []
+    for n, game in enumerate(games):
+        at = n if n < 8 else n + missing
+        seen.append([o.kind for o in finder.look(wp.game_cut(game, at * wp.PERIOD_NS), anchored=True).overlays])
+    assert seen[10:] == ([[]] * 12 if window is None else [["unknown"]] * 12)
+
+
+@pytest.mark.parametrize("window, clouds, colour, strength", [
+    (wp.solid_window(767, 597, "dark"), 0.2, None, 1), (wp.solid_window(400, 300, "dark"), 0, 60, 1),
+    (wp.noise(400, 300, 1), 0, 127, 0.4)])
+def test_window_that_opens_in_a_hole_is_found(window, clouds, colour, strength):
+    """A big one while the clouds drift on beside it: no jump. And one over a place of one colour, which has no pattern,
+    solid or see-through and as bright as the place."""
+    grain = cv2.GaussianBlur(wp.noise(wp.GAME_W, wp.GAME_H, 3), (0, 0), 5)
+    empty = np.clip(90 + 4.0 * (grain - grain.mean()), 0, 255).astype(np.uint8)
+    if colour is not None:
+        empty[60:700, 200:1300] = colour
+    games = [wp.fog(empty, n, px_per_picture=10, share=clouds) for n in (*range(8), *range(14, 22))]
+    games[8:] = [wp.paste(game, window, (300, 85), strength) for game in games[8:]]
+    finder = OverlayFinder()
+    seen = [finder.look(wp.game_cut(game, (n if n < 8 else n + 6) * wp.PERIOD_NS), anchored=True).overlays
+            for n, game in enumerate(games)]
+    box = (300, 85, 300 + window.shape[1], 85 + window.shape[0])
+    assert all(any(is_window(o, box) for o in overlays) for overlays in seen[10:])
+
+
+def test_busy_chat_under_something_new_is_no_window():
+    """A strip above the chat comes and stays; the chat's lines go on changing. The strip alone is too low for a window."""
+    (x1, y1, x2, y2), letters = wp.CHAT, np.random.default_rng(5)
+    chats = [cv2.resize(np.where(letters.random(((y2 - y1) // 4, (x2 - x1) // 4, 1)) < 0.5, 200, 40).astype(np.uint8).repeat(3, 2),
+                        (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST) for _ in range(7)]
+    empty = wp.paste(wp.made_game((400, 200)), chats[-1], (x1, y1))
+    strip = wp.paste(empty, wp.solid_window(x2 - x1, 48, "light"), (x1, y1 - 48))
+    games = [empty] * 3 + [wp.paste(strip, chats[n // 2], (x1, y1)) for n in range(12)]
+    seen = windows_seen(OverlayFinder(wp.LAYOUT_MASKS), games)
+    assert all(n - o.first_seen_ns // wp.PERIOD_NS < 5 for n, overlays in enumerate(seen) for o in overlays)
 
 
 def test_two_windows_that_grow_together_keep_the_older_time():
@@ -741,6 +801,12 @@ def test_panel_listed_again_after_5_s_is_the_panel():
     seen = kinds_seen(pictures, call_at=4)
     assert seen[calm + 5:calm + behind] == [[]] * (behind - 5)
     assert seen[-3:] == [["rune_panel"]] * 3
+
+
+def test_call_with_a_box_no_arrow_field_has_is_passed_over():
+    """A wrong box of the model round half the game would hide every window in it."""
+    pictures = film(wp.route(("stand", 10)), PANEL, PANEL_AT, opens=3)
+    assert kinds_seen(pictures, call_at=4, box=(283, 104, 983, 404))[-1] == ["unknown"]
 
 
 def test_window_like_the_panel_after_it_has_closed_is_unknown():
