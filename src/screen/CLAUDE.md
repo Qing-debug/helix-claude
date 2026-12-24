@@ -1,6 +1,6 @@
 # src/screen: what the whole-monitor picture says
 
-Design: `docs/superpowers/specs/2026-12-22-full-bot-b1a-screen.md` (HUD, recorder, the measurement M4) and `…-b1b-windows.md` (windows over the game). The picture comes from the capture (`shared.screen`, `src/vision/CLAUDE.md`, "The whole-monitor picture"). It is off (`SCREEN_PERIOD_S = None`, `types.py`) until M4 has passed, and no walk or farm run reads it yet.
+Design: `docs/superpowers/specs/2026-12-22-full-bot-b1a-screen.md` (HUD, recorder, the measurement M4) and `…-b1b-windows.md` (windows over the game). The picture comes from the capture (`shared.screen`, `src/vision/CLAUDE.md`, "The whole-monitor picture"). It is on: `SCREEN_PERIOD_S = 0.2` (`types.py`) since M4 passed (run `m4-d`, 2026-12-24), so the app takes it from its start, farm run or not. A farm run reads it; walks don't.
 
 Files: `types.py` (values shared with the capture), `layout.py`, `glyphs.py`, `bars.py`, `exp.py` (the HUD of one picture), `watch.py` (`HudWatch`), `windows.py` (the window finder's seam, `OverlayFinder`), `record.py` (the recorder and its reader). `__init__.py` stays empty, `src.vision` may import only `types.py` (import-linter contract m), and this package imports no other package of ours (contract j). Nothing here sends a key, grabs the screen or asks Windows anything.
 
@@ -60,7 +60,7 @@ The search by movement compares each block (16 x 16 game px) with a memory of wh
 - It has no "failed" flag: a write error is one log line that begins `pictures: the recording ended` (`record_game.HudRecording` reads that prefix).
 - Under 6 GB free at the start, or 4 GB later, it keeps only the newest 60 s. The only files ever deleted are those short-mode segments of its own.
 - `full_pace_hours` counts neighbours at most 0.5 s apart (`FULL_PACE_GAP_NS`): with a 0.5 s period it counts almost nothing, so raise it if M4 ends at 0.5 s.
-- `session.json`'s `screen_period_s` is the constant (null today), also when a tool sets a period of its own.
+- `session.json`'s `screen_period_s` is the constant (0.2 today), also when a tool sets a period of its own.
 - Replay: before `step` of a picture at t, give `hud.expect` every `load_expects` call with `t_ns` < t not yet given.
 
 ## Recordings and measurements
@@ -75,7 +75,7 @@ Run from the root of a checkout that has this code, with the venv's `python`. A 
 | M4 part a: what the picture costs the capture of the minimap | `python tools/screen_cost.py --seconds 60` | about 8 min 20 s, PC otherwise idle | `<main>/data/farm/screen_cost/<UTC time>/run-3` and `run-6`, about 0.16 GB; 8 result lines on the console only, so keep them |
 | M4 part b: does the picture make the keys late | `python tools/key_timing_check.py --screen`, after a "fail" again with `--period 0.5` | 3 arms of about 27 min each, a 4th if the keys are later | `data/keytiming/<time>/` of the checkout it runs in: each arm's soak files (`keys.jsonl` is a keylog) and `arm.json`, about 2 GB of made pictures in the HUD arm, and `result.json` |
 
-M4 part b sends keys: it is HONG-GATED, with MapleStory closed (root CLAUDE.md, Safety rules; the tool's docstring). M4's rule (spec 2.10): a "pass" makes `SCREEN_PERIOD_S = 0.2`, with the run's id beside it; a "fail" is tried again at 0.5 s; a second "fail" goes to Hong.
+M4 part b sends keys: it is HONG-GATED, with MapleStory closed (root CLAUDE.md, Safety rules; the tool's docstring). M4's rule (spec 2.10): a "pass" makes `SCREEN_PERIOD_S = 0.2`, with the run's id beside it; a "fail" is tried again at 0.5 s; a second "fail" goes to Hong. It passed at 0.2 s (run `m4-d`, 2026-12-24); undo: `None`.
 
 The three tools that carry `HudWatch` and the recorder as a load share `HudRecording` (`src/farm/measure/record_game.py`). `key_timing_check.py --screen` shows no game, so its watch reads made pictures (`MadeHudWatch`): a change of the layout's places or fonts must keep `tests/input/test_key_timing_check.py` green, or M4 measures a watch that reads nothing.
 

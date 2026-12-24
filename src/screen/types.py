@@ -9,7 +9,7 @@ import numpy as np
 
 Box = tuple[int, int, int, int]       # x1, y1, x2, y2; x2 and y2 exclusive
 
-SCREEN_PERIOD_S: float | None = None  # seconds between two whole-monitor pictures; None = off, until M4 has shown the keys no later with it (C4), then 0.2
+SCREEN_PERIOD_S: float | None = 0.2   # seconds between two whole-monitor pictures; None = off. On since M4 passed (keys no later, C4): run m4-d, 2026-12-24
 
 
 @dataclass(frozen=True)

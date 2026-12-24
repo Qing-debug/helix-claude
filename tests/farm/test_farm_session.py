@@ -158,7 +158,8 @@ def test_a_layout_that_does_not_load_is_refused(files: Files, monkeypatch: pytes
 
 def test_the_pictures_of_the_game_are_switched_on_for_an_own_capture(files: Files, recorded, monkeypatch):
     recorded(files).shared.screen_period_s = None
-    assert "switched off" in files.build(capture_running=False).failure()  # as long as the constant is None (C4)
+    monkeypatch.setattr(farm_session, "SCREEN_PERIOD_S", None)             # M4's undo (B1a 2.10)
+    assert "switched off" in files.build(capture_running=False).failure()
     monkeypatch.setattr(farm_session, "SCREEN_PERIOD_S", 0.2)
     assert is_successful(files.build(capture_running=False)) and files.shared.screen_period_s == 0.2
 
