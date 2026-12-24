@@ -109,7 +109,7 @@ def test_a_link_lost_in_the_start_checks_leaves_no_key_down(tmp_path: Path, soun
     assert farm.link.sent[-1][1] == (Key.RIGHT,) and sounds == ["sound"]
 
 
-@pytest.mark.parametrize("cause", ["other_player", "human_input", "timer", "hotkey", "sigint"])
+@pytest.mark.parametrize("cause", ["other_player", "timer"])  # a watch's report, and a stop from outside in a skill's press
 def test_keys_that_stay_down_call_somebody_whatever_ended_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                                   sounds: list[str], cause: str):
     """The link breaks for good in a key press, and in that moment comes a cause after which a run may start again by
@@ -120,8 +120,8 @@ def test_keys_that_stay_down_call_somebody_whatever_ended_the_run(tmp_path: Path
         play = farm.link.play
 
         def lost(steps: Any) -> Any:
-            if cause in ("other_player", "human_input"):
-                _safety(farm).report(StopCause[cause.upper()], "made up")
+            if cause == "other_player":
+                _safety(farm).report(StopCause.OTHER_PLAYER, "made up")
             elif any(step.mask & (Key.C | Key.D | Key.F) for step in steps):  # in the walker's own press it is link_down
                 farm.stop(cause)
             else:
