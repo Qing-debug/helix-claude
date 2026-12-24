@@ -1,5 +1,6 @@
 """The outlined platforms in the map editor (OUTLINE spec 5, H213): what Helix makes of the points for the chosen class,
-drawn on the minimap, and the panel `Check of the outline` that asks whether there is floor between two points.
+drawn on the minimap, and the panel `Check of the outline` that asks whether there is floor between two points (Q1) and
+whether a platform belongs onto another floor of the minimap picture (Q2, spec 3).
 
 The top half is pure. The answers about floors are kept as pairs of `EditorNode.local_id` (`state.gaps`, answered "gap", and
 `state.still_open`, open in spite of the end marks), so an answer moves with its points. `settledOutline` turns them into
@@ -10,11 +11,12 @@ edit."""
 
 import tkinter as tk
 import tkinter.font as tkfont
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import networkx as nx
+import numpy as np
 from returns.pipeline import is_successful
 
 from src.classes.table import class_data_of
@@ -24,7 +26,8 @@ from src.controller.map_format import BLUE_NODE, ORANGE_NODE, WALK_LINK_PX, orde
 from src.controller.node import Node
 from src.controller.outline import (Completion, OutlineNode, Pair, Pos, Reach, RowRule, _Fill, _find_rows, _platforms,
                                     _Rows, complete, mark_gap)
-from src.controller.rope_file import RopeMark
+from src.controller.outline_heights import Action, HeightPoint, check_heights
+from src.controller.rope_file import RopeMark, near_rope_end
 from src.route.leg_check import check_legs
 from src.route.outline_notes import drawn_platforms, fill_numbers, leg_notes, platform_notes
 from src.route.params import params_of
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
     from src.gui.map_editor import MapEditor, MapEditorState
 
 IdPair = tuple[int, int]  # two `EditorNode.local_id`s, in any order
+PlatformKey = tuple[tuple[int, Pos], ...]  # the points of a platform, left to right: `local_id` and where it stands
 
 
 # --- the points and the answers -------------------------------------------------------------------------------------
@@ -123,6 +127,72 @@ def isKept(state: "MapEditorState", local_id: int) -> bool:
 def keptPlaces(state: "MapEditorState") -> set[Pos]:
     """What a save writes into `# outline_kept=`, and what `check_heights` takes as `kept`."""
     return {state.nodes[local_id].pos for local_id in state.kept if isKept(state, local_id)}
+
+
+# --- the heights ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HeightQuestion:
+    """Q2: whether the platform `key` belongs at `new_ys`, one per point. `change`: the largest, + = lower. It is asked as
+    long as the platform stands as it stood at the check."""
+    key: PlatformKey
+    new_ys: tuple[int, ...]
+    change: int
+
+
+@dataclass(frozen=True)
+class Correction:
+    """The notice of one corrected platform. `to`: where Helix put its points."""
+    to: dict[int, Pos]
+    text: str
+
+
+def _span(numbers: Collection[int]) -> str:
+    low, high = min(numbers), max(numbers)
+    return f"{low}" if low == high else f"{low} to {high}"
+
+
+def _points(count: int) -> str:
+    return "1 point" if count == 1 else f"{count} points"
+
+
+def heightQuestionText(question: HeightQuestion) -> str:
+    """Q2 (spec 5) with the platform's name, both heights and what each answer does."""
+    way = "lower" if question.change > 0 else "higher"
+    places = [pos for _, pos in question.key]
+    return (f"Platform from x {places[0][0]} to x {places[-1][0]} (ringed on the map): the minimap shows a floor "
+            f"{abs(question.change)} px {way} than your points here. Is it this platform?\n"
+            f"Your {_points(len(places))} stand at y {_span([y for _, y in places])}. On that floor (dashed line) they would "
+            f"stand at y {_span(question.new_ys)}. A larger y is lower on the map.\n"
+            "Yes: Helix moves them there. No: they stay, and Helix does not move this platform or ask about its height again.")
+
+
+def floorQuestionText(pair: Pair) -> str:
+    """Q1 (spec 5) with its two points and what each answer means."""
+    return (f"{QUESTION_TEXT}\nThe points are {pair[0]} and {pair[1]}, ringed on the map. Yes: one floor that the character can "
+            "walk along. No: two platforms with a gap between them.")
+
+
+def _correctionText(changes: Sequence[int], xs: Collection[int]) -> str:
+    sizes = [abs(change) for change in changes]
+    if min(changes) > 0 or max(changes) < 0:
+        moved = f"{'down' if changes[0] > 0 else 'up'} by {_span(sizes)} px"
+    else:
+        moved = f"up or down by at most {max(sizes)} px"
+    return (f"Platform from x {min(xs)} to x {max(xs)}: moved {_points(len(changes))} {moved}, onto the floor the minimap "
+            "shows.")
+
+
+def _keepHeights(state: "MapEditorState", local_ids: Iterable[int]) -> None:
+    state.kept.update({local_id: state.nodes[local_id].pos[0] for local_id in local_ids})
+
+
+def movedPx(state: "MapEditorState", saved: dict[int, EditorNode]) -> list[int]:
+    """How far Helix moved each point that it moved since the last save (`saved`: the points then)."""
+    return [abs(state.nodes[local_id].pos[1] - y) for local_id, y in state.placed.items()
+            if local_id in state.nodes
+            and (local_id not in saved or saved[local_id].pos != state.nodes[local_id].pos)]
 
 
 def fillNumbers(agent: MapleAgent) -> tuple[Reach, RowRule]:
@@ -230,9 +300,14 @@ def answerFloor(state: "MapEditorState", pair: Pair, rule: RowRule) -> str:
 # --- what the box after a save says ---------------------------------------------------------------------------------
 
 
-def savedText(path: str, outline: Outline, open_count: int) -> str:
-    """The box after a save (spec 4 and 5)."""
+def savedText(path: str, outline: Outline, open_count: int, height_count: int = 0,
+              moved_px: Collection[int] = ()) -> str:
+    """The box after a save (spec 4 and 5). `open_count`: the pairs without an answer; `height_count`: the open Q2;
+    `moved_px`: `movedPx`."""
     parts = [f"Saved to {path}"]
+    if moved_px:
+        parts.append(f"Helix moved {_points(len(moved_px))} onto the floor the minimap shows (at most {max(moved_px)} px). "
+                     "Put back works until you load another map or close the editor.")
     parts += [f"The gap {a} to {b} is now marked with platform ends. If one of them is not at the very end, move it "
               "there." for a, b in outline.marked]
     if open_count == 1:
@@ -241,6 +316,11 @@ def savedText(path: str, outline: Outline, open_count: int) -> str:
     elif open_count:
         parts.append(f"{open_count} questions are still open (marked ? on the map). Until you answer them, a run takes "
                      "these places as gaps.")
+    if height_count:
+        parts.append("1 question about the height of a platform is still open. Until you answer it, its points stay where "
+                     "they are." if height_count == 1 else
+                     f"{height_count} questions about the height of a platform are still open. Until you answer them, the "
+                     "points stay where they are.")
     return "\n\n".join(parts)
 
 
@@ -354,18 +434,33 @@ CANVAS_TAG_GAP = "editor_outline_gap"
 CANVAS_TAG_QUESTION = "editor_outline_question"
 CANVAS_TAG_RING = "editor_outline_ring"
 CANVAS_TAG_NOTE = "editor_outline_note"
+CANVAS_TAG_CROSS = "editor_outline_cross"          # where he had put a point that Helix moved
+CANVAS_TAG_NEW_HEIGHT = "editor_outline_new_height"  # where Q2 would put the platform
 FLOOR_COLOR, UNREACHED_COLOR, ADDED_COLOR, QUESTION_COLOR = "white", "red", "gray70", "orange"
 QUESTION_TEXT = "Is there floor all the way between these two points?"
+Q1_BUTTONS = ("Yes, floor", "No, a gap")
+Q2_BUTTONS = ("Yes, move the points", "No, leave them")
+UNKNOWN_MAP_TEXT = ("Helix does not recognise this map on the minimap, so it moved no points. If the game shows another map, go "
+                    "to this map and press Find ropes. If this is the right map, stand near both ends of a platform for a "
+                    "second each: Helix then asks before it moves anything.")
+# when the heights of a platform are checked (spec 3) [first values]
+SETTLED_MS = 1000 - UPDATE_MS   # after the outline was worked out, so 1 s after the last edit
+IDLE_MS = 3000                  # no click and no key this long: he is not at work on the selected point's platform either
+BLOCKED_RETRY_MS = 2000         # the minimap was not to be seen: look again after this long
+UNREAD_MS = 700                 # a question that a check put in the place of another takes no answer this long
 LINE_HINT_TEXT = ("If a floor line runs across a gap, right-click the line. To change an answer, right-click the grey dashed "
                   "line.")
 # screen px
 CAP_INSIDE_PX, CAP_OUTSIDE_PX, CAP_HALF_HEIGHT_PX = 8, 12, 7   # a cap stands just outside the dot of the end point
 ADDED_RADIUS_PX = 3
+CROSS_PX = 4
+PUT_BACK_WIDTH_PX = 90          # the button beside the line of a correction
 RING_PAD_PX = 12
 
 
 class OutlineCheck:
-    """Draws the outline on the editor's canvas and asks Q1 in its panel section, one question at a time."""
+    """Draws the outline on the editor's canvas and asks Q1 and Q2 in its panel section, one question at a time. It also says
+    when the heights are checked: `MapEditor` takes the picture (`_collectForHeights`) and gives it to `checkHeights`."""
 
     def __init__(self, editor: "MapEditor", parent: tk.Misc, scale: int, header_color: str, wraplength: int) -> None:
         self._editor = editor
@@ -373,12 +468,26 @@ class OutlineCheck:
         self._edits = 0            # numbers the edits, so only the timer of the last one acts
         self._due = False          # an edit is not worked out yet
         self._clicked: IdPair | None = None  # the pair he clicked on; None: the first open question is asked
-        self._shown: IdPair | None = None    # the pair the panel's question is about
+        self._shown: IdPair | HeightQuestion | None = None  # what the panel's question is about
         self._outline: Outline | None = None  # what `view` was made from
         self._answer = ""
         self._answer_places: set[Pos] = set()  # where the points stood after the answer; another place ends its text
         self._notes_shown: list[tk.Label] = []
         self.view = OutlineView()
+        # the heights
+        self._platforms: tuple[PlatformKey, ...] = ()       # as last worked out
+        self._judged: set[PlatformKey] = set()              # checked since the load as they stood; the others are due
+        self._wanted: set[PlatformKey] = set()              # what the picture now being taken is for
+        self._questions: dict[PlatformKey, HeightQuestion] = {}
+        self._corrections: list[Correction] = []
+        self._map_unknown = False
+        self._blocked = ""         # why due platforms are not checked now
+        self._retrying = False
+        self._settled = -1         # the edit (`_edits`) that was SETTLED_MS ago
+        self._inputs = 0           # numbers his clicks and keys
+        self._idle = True
+        self._unread = False       # `UNREAD_MS`
+        self.put_back_buttons: list[tk.Button] = []
 
         background = "lightblue"
         self._mark_font = tkfont.Font(family=editor._font_section.cget("family"), size=11, weight="bold")
@@ -393,14 +502,12 @@ class OutlineCheck:
         self._answer_label = line(editor._font_body)
         self._count_label = line(editor._font_section)
         self._question_label = line(editor._font_body)
-        self._question_label.config(text=QUESTION_TEXT)
         self._buttons = tk.Frame(parent, bg=background)
-        self.yes_button = tk.Button(self._buttons, text="Yes, floor", font=editor._font_body,
-                                    command=lambda: self._reply(answerFloor))
-        self.no_button = tk.Button(self._buttons, text="No, a gap", font=editor._font_body,
-                                   command=lambda: self._reply(answerGap))
+        self.yes_button = tk.Button(self._buttons, font=editor._font_body, command=lambda: self._reply(True))
+        self.no_button = tk.Button(self._buttons, font=editor._font_body, command=lambda: self._reply(False))
         self.yes_button.pack(side=tk.LEFT, padx=(0, 8), pady=2)
         self.no_button.pack(side=tk.LEFT, pady=2)
+        self._heights_frame = tk.Frame(parent, bg=background)
         self._notes_frame = tk.Frame(parent, bg=background)
         self._wraplength = wraplength
 
@@ -427,6 +534,8 @@ class OutlineCheck:
         character = agent.characterClass
         data = None if character is None else class_data_of(character)
         self._outline = outline
+        self._platforms = tuple(tuple((outline.ids[i], outline.nodes[i].pos) for i in members)
+                                for members in completion.platforms)
         if {node.pos for node in outline.nodes} != self._answer_places:
             self._answer = ""
         self.view = lookAt(outline, completion, rule, None if data is None else data.name,
@@ -435,22 +544,187 @@ class OutlineCheck:
                            editor._buildPreviewRoute(path_graph))
         self._showPanel()
         self.draw()
+        editor.window.after(SETTLED_MS, self._onSettled, self._edits)
 
     def forget(self) -> None:
         """Another map is loaded: nothing said about the last one stays."""
-        self._clicked = None
-        self._answer = ""
+        self._clicked = self._shown = None
+        self._answer = self._blocked = ""
+        self._judged, self._wanted, self._questions, self._corrections = set(), set(), {}, []
+        self._map_unknown = False
 
-    # -- Q1
+    # -- when the heights are checked (spec 3)
 
-    def _asked(self) -> Pair | None:
-        """The pair the panel asks about: the one he clicked while it is still drawn, else the first open question."""
+    def onInput(self, event: object = None) -> None:
+        """A click or a key anywhere in the editor."""
+        self._inputs += 1
+        self._idle = False
+        self._editor.window.after(IDLE_MS, self._onIdle, self._inputs)
+
+    def _onIdle(self, number: int) -> None:
+        if number == self._inputs and self._editor.window.winfo_exists():
+            self._idle = True
+            self._startCheck()
+
+    def _onSettled(self, edit: int) -> None:
+        if edit == self._edits and self._editor.window.winfo_exists():
+            self._settled = edit
+            self._startCheck()
+
+    def _onRetry(self) -> None:
+        self._retrying = False
+        if self._editor.window.winfo_exists():
+            self._startCheck()
+
+    def _hasLeft(self, key: PlatformKey) -> bool:
+        return self._idle or self._editor.state.selected_id not in dict(key)
+
+    def _startCheck(self) -> None:
+        """Have a picture taken for the platforms that are due and that he has left."""
+        if self._due or self._settled != self._edits:
+            return  # an edit is younger than 1 s: its own timer comes
+        wanted = {key for key in self._platforms if key not in self._judged and self._hasLeft(key)}
+        blocked = self._editor._heightsBlocked() if wanted else ""
+        if blocked != self._blocked:
+            self._blocked = blocked
+            self._showPanel()
+        if blocked:
+            self._retryLater()
+        elif wanted and self._editor._collectForHeights():
+            self._wanted = wanted
+
+    def _retryLater(self) -> None:
+        if not self._retrying:
+            self._retrying = True
+            self._editor.window.after(BLOCKED_RETRY_MS, self._onRetry)
+
+    def pictureDropped(self) -> None:
+        """A collection ended without a picture, so the platforms are still due."""
+        self._retryLater()
+
+    def checkHeights(self, picture: np.ndarray, after_rope_find: bool = False) -> None:
+        """Check the platforms this picture was taken for, after a rope find all of them: correct them at once or ask. One
+        that he changed meanwhile, or is at work on, stays due."""
+        if after_rope_find and self._editor._heightsBlocked(picture):
+            return
+        if self._due:
+            self.refresh()
+        if after_rope_find:
+            self._judged = set()
+            self._wanted = set(self._platforms)
+        state = self._editor.state
+
+        def point(local_id: int, pos: Pos) -> HeightPoint:
+            return HeightPoint(*pos, state.placed.get(local_id, pos[1]))
+
+        # All platforms go in, because each is judged beside the others; only the wanted ones are acted on.
+        check = check_heights([[point(*entry) for entry in key] for key in self._platforms], picture, (), state.ropes,
+                              keptPlaces(state), loaded=self._editor._loaded_map is not None)
+        self._map_unknown = check.recognised is False
+        shown, moved, asked = self._shown, 0, 0
+        for key, result in zip(self._platforms, check.platforms):
+            if key not in self._wanted or key in self._judged or not self._hasLeft(key):
+                continue
+            self._judged.add(key)
+            self._questions.pop(key, None)
+            if result.action is Action.MOVE:
+                moved += self._move(key, result.new_ys)
+            elif result.action is Action.ASK:
+                self._questions[key] = HeightQuestion(key, result.new_ys, result.change)
+                asked += 1
+        self._wanted = set()
+        if moved:
+            self._changed(self._answer)
+        else:
+            self._showPanel()
+            self.draw()
+        if moved or asked:  # the panel may be scrolled out of sight
+            said = [f"Helix moved {_points(moved)} onto the floor the minimap shows."] if moved else []
+            said += [f"Helix has {'a question' if asked == 1 else f'{asked} questions'} about the height of "
+                     f"{'a platform' if asked == 1 else 'platforms'}."] if asked else []
+            self._editor._setStatus(" ".join([*said, "Scroll down to \"Check of the outline\"."]))
+        if shown is not None and self._shown != shown:  # another question under his mouse, and he did nothing for it
+            self._unread = True
+            self._editor.window.after(UNREAD_MS, self._onRead)
+        self._startCheck()
+
+    def _onRead(self) -> None:
+        self._unread = False
+
+    # -- the heights change
+
+    def _move(self, key: PlatformKey, new_ys: Sequence[int]) -> int:
+        """Put the platform's points at `new_ys`, remember where he had put them, and write the notice. Returns how many
+        points stand elsewhere now than where he had put them."""
+        state = self._editor.state
+        to = dict[int, Pos]()
+        for (local_id, (x, old_y)), y in zip(key, new_ys):
+            state.nodes[local_id].pos = (x, y)
+            if state.placed.setdefault(local_id, old_y) == y:
+                del state.placed[local_id]
+            else:
+                to[local_id] = (x, y)
+        self._judged.add(tuple((local_id, state.nodes[local_id].pos) for local_id, _ in key))
+        self._corrections = [earlier for earlier in self._corrections if not earlier.to.keys() & dict(key).keys()]
+        if to:
+            changes = [y - state.placed[local_id] for local_id, (_, y) in to.items()]
+            self._corrections.append(Correction(to, _correctionText(changes, [x for _, (x, _) in key])))
+        return len(to)
+
+    def _stillMoved(self, correction: Correction) -> list[int]:
+        """The points that still stand where Helix put them."""
+        state = self._editor.state
+        return [local_id for local_id, pos in correction.to.items()
+                if local_id in state.placed and local_id in state.nodes and state.nodes[local_id].pos == pos]
+
+    def _putBack(self, correction: Correction) -> None:
+        """`Put back`: these points go where he had put them, and Helix leaves the height of the whole platform alone."""
+        if self._due:
+            self.refresh()
+        state = self._editor.state
+        back = self._stillMoved(correction)
+        if not back:
+            return
+        whole = {local_id for key in self._platforms if any(local_id in back for local_id, _ in key) for local_id, _ in key}
+        for local_id in back:
+            state.nodes[local_id].pos = (state.nodes[local_id].pos[0], state.placed.pop(local_id))
+        _keepHeights(state, whole)
+        self._corrections.remove(correction)
+        self._changed(f"Put back: {_points(len(back))} {'stands' if len(back) == 1 else 'stand'} where you had put "
+                      f"{'it' if len(back) == 1 else 'them'}. Helix does not move this platform or ask about its height again.")
+
+    def arrowed(self, local_id: int, up_or_down: bool) -> None:
+        """He moved this point with an arrow key. Up or Down on a point that Helix had moved is a "no" to that correction."""
+        state = self._editor.state
+        if local_id in state.placed:
+            del state.placed[local_id]
+            if up_or_down:
+                state.kept[local_id] = state.nodes[local_id].pos[0]
+
+    def heightQuestionCount(self) -> int:
+        return sum(key in self._questions for key in self._platforms)
+
+    # -- the questions
+
+    def _queue(self) -> list[Pair | HeightQuestion]:
+        """What is open, Q1 before Q2: an answer about floor changes the platforms."""
+        return [*self.view.questions, *(self._questions[key] for key in self._platforms if key in self._questions)]
+
+    def _nameOf(self, question: Pair | HeightQuestion) -> IdPair | HeightQuestion | None:
+        if isinstance(question, HeightQuestion):
+            return question
+        return None if self._outline is None else self._outline.idsOf(question)
+
+    def _asked(self) -> Pair | HeightQuestion | None:
+        """What the panel asks about: the pair he clicked while it is still drawn, else the question it shows already while
+        that is open, else the first open one."""
         nodes = self._editor.state.nodes
         if self._clicked is not None and all(local_id in nodes for local_id in self._clicked):
             left, right = sorted(nodes[local_id].pos for local_id in self._clicked)
             if (left, right) in (*self.view.questions, *self.view.floors, *self.view.gaps):
                 return left, right
-        return self.view.questions[0] if self.view.questions else None
+        queue = self._queue()
+        return next((question for question in queue if self._nameOf(question) == self._shown), queue[0] if queue else None)
 
     def click(self, x: int, y: int, lines: bool = False) -> bool:
         """A click on the map that hit no point and no rope, or with `lines` a right click anywhere on it. True: it was on a
@@ -470,40 +744,66 @@ class OutlineCheck:
 
     def dropClicked(self) -> None:
         if self._clicked is not None:
-            self._clicked = None
+            self._clicked = self._shown = None
             self._showPanel()
             self.draw()
 
-    def _reply(self, answer: Callable[["MapEditorState", Pair, RowRule], str]) -> None:
+    def _reply(self, yes: bool) -> None:
+        if self._unread:
+            return
         shown = self._shown
         if self._due:
             self.refresh()
-        pair = self._asked()
-        if pair is None or self._shown != shown:  # an edit right before the click ended the question he read
+        asked = self._asked()
+        if asked is None or self._shown != shown:  # an edit right before the click ended the question he read
             return
         self._clicked = None
-        self._answer = answer(self._editor.state, pair, fillNumbers(self._editor.controller.agent)[1])
-        self._answer_places = {node.pos for node in self._editor.state.nodes.values()}
-        self._editor._recomputeDirty()
-        self._editor._refreshInspector()
-        self._editor._renderNodes()
+        state = self._editor.state
+        if not isinstance(asked, HeightQuestion):
+            answer = answerFloor if yes else answerGap
+            self._changed(answer(state, asked, fillNumbers(self._editor.controller.agent)[1]))
+            return
+        del self._questions[asked.key]
+        if yes:
+            self._move(asked.key, asked.new_ys)
+            self._changed("")
+        else:
+            _keepHeights(state, (local_id for local_id, _ in asked.key))
+            self._changed("The points stay where they are. Helix does not move this platform or ask about its height again.")
+
+    def _changed(self, answer: str) -> None:
+        """An answer or a check changed the points: `answer` is what the panel says until a point moves."""
+        editor = self._editor
+        self._answer = answer
+        self._answer_places = {node.pos for node in editor.state.nodes.values()}
+        editor._recomputeDirty()
+        editor._refreshInspector()
+        editor._refreshRotation()  # a stop's row shows its position
+        editor._renderNodes()
         self.refresh()
 
     def _showPanel(self) -> None:
-        for widget in (self._answer_label, self._count_label, self._question_label, self._buttons, self._notes_frame):
+        for widget in (self._answer_label, self._count_label, self._question_label, self._buttons, self._heights_frame,
+                       self._notes_frame):
             widget.pack_forget()
         if self._answer:
             self._answer_label.config(text=self._answer)
             self._answer_label.pack(anchor="w")
         asked = self._asked()
-        self._shown = None if asked is None or self._outline is None else self._outline.idsOf(asked)
+        self._shown = None if asked is None else self._nameOf(asked)
         if asked is not None:
-            if asked in self.view.questions:
-                number = self.view.questions.index(asked) + 1
-                self._count_label.config(text=f"Question {number} of {len(self.view.questions)}")
+            queue = self._queue()
+            if asked in queue:
+                self._count_label.config(text=f"Question {queue.index(asked) + 1} of {len(queue)}")
                 self._count_label.pack(anchor="w")
+            self._question_label.config(text=heightQuestionText(asked) if isinstance(asked, HeightQuestion)
+                                        else floorQuestionText(asked))
+            is_height = isinstance(asked, HeightQuestion)
+            for button, text in zip((self.yes_button, self.no_button), Q2_BUTTONS if is_height else Q1_BUTTONS):
+                button.config(text=text)
             self._question_label.pack(anchor="w")
             self._buttons.pack(anchor="w")
+        self._showHeights()
         for label in self._notes_shown:
             label.destroy()
         self._notes_shown = [
@@ -514,6 +814,36 @@ class OutlineCheck:
             label.pack(anchor="w", pady=(4, 0))
         if self._notes_shown:
             self._notes_frame.pack(anchor="w")
+
+    def _showHeights(self) -> None:
+        """What Helix did about the heights, one line and one `Put back` per platform, or why it did nothing."""
+        frame, state, font = self._heights_frame, self._editor.state, self._editor._font_body
+        for widget in frame.winfo_children():
+            widget.destroy()
+        self.put_back_buttons = []
+
+        def line(parent: tk.Misc, text: str, wraplength: int) -> tk.Label:
+            return tk.Label(parent, text=text, bg="lightblue", font=font, justify=tk.LEFT, wraplength=wraplength)
+
+        for text in (self._blocked, UNKNOWN_MAP_TEXT if self._map_unknown else ""):
+            if text:
+                line(frame, text, self._wraplength).pack(anchor="w", pady=(4, 0))
+        for correction in self._corrections:
+            moved = self._stillMoved(correction)
+            text = correction.text
+            near = sum(near_rope_end(state.nodes[local_id].pos, state.ropes) is not None for local_id in moved)
+            if near:
+                text += (" 1 point is now too near a rope: move it sideways." if near == 1 else
+                         f" {near} points are now too near a rope: move them sideways.")
+            row = tk.Frame(frame, bg="lightblue")
+            row.pack(anchor="w", pady=(4, 0))
+            if moved:
+                button = tk.Button(row, text="Put back", font=font, command=lambda c=correction: self._putBack(c))
+                button.pack(side=tk.LEFT, anchor="n", padx=(0, 8))
+                self.put_back_buttons.append(button)
+            line(row, text, self._wraplength - PUT_BACK_WIDTH_PX).pack(side=tk.LEFT, anchor="w")
+        if frame.winfo_children():
+            frame.pack(anchor="w")
 
     # -- the picture
 
@@ -545,6 +875,13 @@ class OutlineCheck:
                 canvas.create_rectangle(
                     x + side * CAP_INSIDE_PX, y - CAP_HALF_HEIGHT_PX, x + side * CAP_OUTSIDE_PX, y + CAP_HALF_HEIGHT_PX,
                     outline=color, fill=color if closed else "", tags=(CANVAS_TAG_CAP, CANVAS_TAG_OUTLINE))
+        nodes = self._editor.state.nodes
+        for local_id, old_y in self._editor.state.placed.items():
+            if local_id in nodes:
+                x, y = nodes[local_id].pos[0] * s, old_y * s
+                for end in (CROSS_PX, -CROSS_PX):
+                    canvas.create_line(x - CROSS_PX, y - end, x + CROSS_PX, y + end, fill=ADDED_COLOR, width=2,
+                                       tags=(CANVAS_TAG_CROSS, CANVAS_TAG_OUTLINE))
         for x, y in view.added:
             canvas.create_oval(x * s - ADDED_RADIUS_PX, y * s - ADDED_RADIUS_PX, x * s + ADDED_RADIUS_PX,
                                y * s + ADDED_RADIUS_PX, outline=ADDED_COLOR, fill="",
@@ -559,9 +896,14 @@ class OutlineCheck:
                                tags=(CANVAS_TAG_NOTE, CANVAS_TAG_OUTLINE))
         asked = self._asked()
         if asked is not None:
-            (ax, ay), (bx, by) = asked
-            canvas.create_oval(ax * s - RING_PAD_PX, min(ay, by) * s - RING_PAD_PX, bx * s + RING_PAD_PX,
-                               max(ay, by) * s + RING_PAD_PX, outline=QUESTION_COLOR, width=2,
+            places = [pos for _, pos in asked.key] if isinstance(asked, HeightQuestion) else list(asked)
+            if isinstance(asked, HeightQuestion):
+                offered = [(x, y) for (x, _), y in zip(places, asked.new_ys)]
+                line(offered, CANVAS_TAG_NEW_HEIGHT, QUESTION_COLOR, 2, (6, 4))
+                places += offered  # the ring holds both heights
+            xs, ys = [x for x, _ in places], [y for _, y in places]
+            canvas.create_oval(min(xs) * s - RING_PAD_PX, min(ys) * s - RING_PAD_PX, max(xs) * s + RING_PAD_PX,
+                               max(ys) * s + RING_PAD_PX, outline=QUESTION_COLOR, width=2,
                                tags=(CANVAS_TAG_RING, CANVAS_TAG_OUTLINE))
         canvas.tag_lower(CANVAS_TAG_OUTLINE)
         if self._editor.minimap_canvas_bg_img_id is not None:
