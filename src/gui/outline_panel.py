@@ -115,6 +115,16 @@ def storeAnswers(state: "MapEditorState", outline: Outline) -> None:
     state.still_open = {outline.idsOf(pair) for pair in outline.still_open}
 
 
+def isKept(state: "MapEditorState", local_id: int) -> bool:
+    """Whether he chose this point's height himself, so Helix must not move it (spec 4, "Kept heights")."""
+    return local_id in state.nodes and state.kept.get(local_id) == state.nodes[local_id].pos[0]
+
+
+def keptPlaces(state: "MapEditorState") -> set[Pos]:
+    """What a save writes into `# outline_kept=`, and what `check_heights` takes as `kept`."""
+    return {state.nodes[local_id].pos for local_id in state.kept if isKept(state, local_id)}
+
+
 def fillNumbers(agent: MapleAgent) -> tuple[Reach, RowRule]:
     """The reach and the level rule of a run with the chosen class; no reach when none is chosen."""
     level = agent.edge_y_tolerance_level

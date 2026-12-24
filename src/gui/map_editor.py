@@ -27,7 +27,8 @@ from src.controller.outline import Completion
 from src.controller.rope_file import (KEEP_OUT_X_PX, KEEP_OUT_Y_PX, RopeFile, RopeMark, free_x, near_rope_end, read_ropes,
                                       rope_file_for, write_ropes)
 from src.controller.rope_finder import SAME_ROPE_PX, find_ropes, median_frame
-from src.gui.outline_panel import IdPair, Outline, OutlineCheck, filledOutline, savedText, storeAnswers
+from src.gui.outline_panel import (IdPair, Outline, OutlineCheck, filledOutline, isKept, keptPlaces, savedText,
+                                   storeAnswers)
 from src.classes.table import class_data_of
 from src.route.params import params_of
 from src.route.route_graph import RouteGraph
@@ -194,6 +195,9 @@ class MapEditorState:
     # "gap", and the pairs still open in spite of their end marks. One whose point is gone stays here until the next save.
     gaps: Set[IdPair] = field(default_factory=set)
     still_open: Set[IdPair] = field(default_factory=set)
+    # The points whose height he chose himself (`# outline_kept=`): local_id -> the x it was kept at. A point that was
+    # deleted or stands at another x is not kept any more; read it through `keptPlaces`.
+    kept: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -227,7 +231,8 @@ class MapEditor:
         self._saved_nodes: Dict[int, EditorNode] = {}
         self._saved_rotation: List[int] = []
         self._saved_ropes: List[RopeMark] = []
-        self._saved_answers: Tuple[Set[IdPair], Set[IdPair]] = (set(), set())  # `state.gaps`, `state.still_open`
+        # `state.gaps`, `state.still_open`, `state.kept`
+        self._saved_answers: Tuple[Set[IdPair], Set[IdPair], Dict[int, int]] = (set(), set(), {})
         # The ropes the editor has seen: those of the loaded or saved file, and those its finds added since. One of them
         # that is no longer on the map was deleted or moved away, and the next save remembers its place (`_effectiveDeleted`).
         # A rope that was only ever marked by hand since the last save is not in it, so removing that remembers nothing.
@@ -1131,7 +1136,7 @@ class MapEditor:
             or self.state.rotation_order != self._saved_rotation
             or self.state.ropes != self._saved_ropes
             or set(self._effectiveDeleted()) != set(self.state.deleted_ropes)
-            or (self.state.gaps, self.state.still_open) != self._saved_answers
+            or (self.state.gaps, self.state.still_open, self.state.kept) != self._saved_answers
         )
         if self.state.dirty != was_dirty:
             self._refreshTitle()
@@ -1335,6 +1340,7 @@ class MapEditor:
             minimap_size=minimap_size,
             gaps=outline.gaps,
             still_open=outline.still_open,
+            kept=keptPlaces(self.state),
         )
         if not is_successful(result):
             messagebox.showerror(
@@ -1372,6 +1378,7 @@ class MapEditor:
             return
         self.state.current_file = path
         storeAnswers(self.state, outline)
+        self.state.kept = {local_id: x for local_id, x in self.state.kept.items() if isKept(self.state, local_id)}
         self._snapshotSavedBaseline()
         self._refreshInspector()  # an end box of the selected node may be ticked now
         messagebox.showinfo(
@@ -1390,7 +1397,7 @@ class MapEditor:
         self._saved_nodes = copy.deepcopy(self.state.nodes)
         self._saved_rotation = list(self.state.rotation_order)
         self._saved_ropes = list(self.state.ropes)  # RopeMark is frozen, so a shallow copy is a snapshot
-        self._saved_answers = (set(self.state.gaps), set(self.state.still_open))
+        self._saved_answers = (set(self.state.gaps), set(self.state.still_open), dict(self.state.kept))
         self.state.deleted_ropes = self._effectiveDeleted()  # before `_known_ropes` is reset: it holds what was deleted
         self._known_ropes = list(self.state.ropes)
         self.state.dirty = False
@@ -1532,6 +1539,8 @@ class MapEditor:
             answers = metadata['outline_gaps']
             self.state.gaps = {(id_at[a], id_at[b]) for a, b in answers.gaps}
             self.state.still_open = {(id_at[a], id_at[b]) for a, b in answers.still_open}
+        kept = metadata.get('outline_kept', ())
+        self.state.kept = {n.local_id: n.pos[0] for n in nodes_list if n.pos in kept}
         self._outline.forget()
         self._snapshotSavedBaseline()
         self._refreshInspector()

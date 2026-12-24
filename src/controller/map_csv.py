@@ -29,9 +29,11 @@ from src.controller.map_format import (
     load_rows,
     ordered_local_ids,
     outline_gaps_line,
+    outline_kept_line,
     pos_to_cell,
     problems_message,
     read_outline_gaps,
+    read_outline_kept,
 )
 
 # The header row write_editor_nodes writes, as a list for csv.writer.
@@ -60,7 +62,8 @@ def read_editor_nodes(
       - rotation_order is a list of local_ids of blue_nodes in file order.
       - metadata is a dict of recognized `# key=value` comment lines.
         Currently recognized: `minimap_size` -> Tuple[int, int], and
-        `outline_gaps` -> map_format.OutlineGaps (only when the line has an
+        `outline_gaps` -> map_format.OutlineGaps, `outline_kept` -> the places
+        of the points Helix must not move (both only when the line has an
         entry). Legacy CSVs (no `#` lines) yield an empty dict.
 
     On any error returns Failure(<reason str>). Caller can decide UX.
@@ -97,6 +100,11 @@ def read_editor_nodes(
         return Failure(problems_message(path, [answers.problem]))
     if answers.gaps or answers.still_open:
         metadata['outline_gaps'] = answers
+    kept, kept_problem = read_outline_kept(file_lines, {node.pos for node in nodes})
+    if kept_problem is not None:
+        return Failure(problems_message(path, [kept_problem]))
+    if kept:
+        metadata['outline_kept'] = kept
     rotation_order = [node.local_id for node in nodes if node.nodetype == BLUE_NODE]
     return Success((nodes, rotation_order, metadata))
 
@@ -108,6 +116,7 @@ def write_editor_nodes(
     minimap_size: Optional[Tuple[int, int]] = None,
     gaps: Collection[Tuple[Tuple[int, int], Tuple[int, int]]] = (),
     still_open: Collection[Tuple[Tuple[int, int], Tuple[int, int]]] = (),
+    kept: Collection[Tuple[int, int]] = (),
 ) -> Result[None, str]:
     """
     Write editor nodes to a CSV at `path`.
@@ -122,7 +131,8 @@ def write_editor_nodes(
     compatible with legacy CSVs (no metadata) and with the runtime.
 
     `gaps` and `still_open` are the person's answers about floors, pairs of
-    points left one first: the `# outline_gaps=` line after it, when there are any.
+    points left one first: the `# outline_gaps=` line, when there are any. `kept` are
+    the places of the points Helix must not move: the `# outline_kept=` line before it.
     """
     try:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -132,9 +142,9 @@ def write_editor_nodes(
                 # Cannot use writer.writerow(["# minimap_size=W,H"]) - the comma in W,H
                 # would trigger CSV quoting and break the `#`-prefix filter on read.
                 f.write(f"# minimap_size={minimap_size[0]},{minimap_size[1]}\r\n")
-            answers = outline_gaps_line(gaps, still_open)
-            if answers is not None:
-                f.write(f"{answers}\r\n")  # by hand for the same reason
+            for line in (outline_kept_line(kept), outline_gaps_line(gaps, still_open)):
+                if line is not None:
+                    f.write(f"{line}\r\n")  # by hand for the same reason
             writer = csv.writer(f, delimiter=",")
             writer.writerow(CSV_HEADER)
             for local_id in ordered_local_ids(nodes, rotation_order):

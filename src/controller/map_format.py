@@ -192,6 +192,40 @@ def outline_gaps_line(
     return f"# {_GAPS_KEY}" + ";".join(f"{left}-{right}{mark}" for (left, right), mark in entries)
 
 
+_KEPT_KEY = "outline_kept="
+_KEPT_ENTRY = re.compile(r"\((\d+),\s*(\d+)\)")
+
+
+def read_outline_kept(lines: Iterable[str], positions: Collection[tuple[int, int]]) -> tuple[frozenset[tuple[int, int]], str | None]:
+    """The `# outline_kept=` line of a map (OUTLINE spec 4), for the editor only: the places of the points whose height the
+    person chose himself, so Helix never moves them. The second value says which line cannot be read, or names a point the
+    map does not have, and how to fix it. `positions`: the places of the map's nodes. No line reads as none."""
+    kept: set[tuple[int, int]] = set()
+    end = "Fix it, or delete the line; then Helix may move these points onto the floor line again."
+    for number, raw in enumerate(lines, start=1):
+        text = raw.strip()
+        if not is_comment(text) or not text[1:].strip().startswith(_KEPT_KEY):
+            continue
+        for entry in text[1:].strip()[len(_KEPT_KEY):].split(";"):
+            found = _KEPT_ENTRY.fullmatch(entry.strip())
+            if found is None:
+                return frozenset(), (f"line {number}: the \"# {_KEPT_KEY}\" line is '{text}'; it must be points like "
+                                     f"\"# {_KEPT_KEY}(62, 1);(70, 0)\". {end}")
+            point = (int(found.group(1)), int(found.group(2)))
+            if point not in positions:
+                return frozenset(), (f"line {number}: the \"# {_KEPT_KEY}\" line names {point}, but this map has no point "
+                                     f"there. {end}")
+            kept.add(point)
+    return frozenset(kept), None
+
+
+def outline_kept_line(kept: Iterable[tuple[int, int]]) -> str | None:
+    """The line `read_outline_kept` reads, without its line end; None when there is no entry. Written by hand like
+    `outline_gaps_line`'s."""
+    places = sorted(set(kept))
+    return f"# {_KEPT_KEY}" + ";".join(map(str, places)) if places else None
+
+
 def is_comment(line: str) -> bool:
     """A `#` line: a comment or metadata such as `# minimap_size=W,H`. Readers skip it."""
     return line.lstrip().startswith("#")
