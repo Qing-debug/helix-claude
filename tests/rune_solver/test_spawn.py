@@ -540,3 +540,13 @@ def test_a_cut_rune_is_found_with_her_dot_9_px_beside_it(real):
     for cut in range(1, 9):
         cropped, at = _cut(frame, WIDE_AT, top=cut)
         assert _ok(real.locate(cropped)) == at, cut
+
+
+def test_a_cut_rune_over_white_ground_is_found(real):
+    """The icon's light ring lets the map through: over snow it is white, up to 48 levels off the icon file."""
+    icon, on = cv2.cvtColor(cv2.imread(str(spawn.RUNE_ICON)), cv2.COLOR_BGR2RGB), cv2.imread(str(spawn.RUNE_MASK), 0) > 0
+    icon[icon.min(axis=2) > 150] = 255
+    frame = _paste(np.full((FRAME_H, FRAME_W, 3), 255, np.uint8), WIDE_AT[0] - 5, WIDE_AT[1] - 5, icon, on)
+    for cut in range(1, 9):
+        cropped, at = _cut(frame, WIDE_AT, top=cut)
+        assert _ok(real.locate(cropped)) == at, cut

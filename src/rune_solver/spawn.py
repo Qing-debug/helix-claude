@@ -19,7 +19,7 @@ Differences from the character locator:
 An icon that the picture's edge cuts (RUNE-EDGE; a rune on a platform at the top of the map) can't pass that match. So
 when it finds nothing, `_find_cut` compares colours at the places where an edge cuts the icon, with `character.py`'s
 `cuts_for` and `cuts_that_fit`: the game draws the icon opaque but for its light ring, so every visible masked pixel must
-be within `COLOUR_TOL` of the icon (but one, `CUT_SPARE`), and at least `MIN_CUT_PX` of them, a purple one too, must be
+be within `CUT_TOL` of the icon (but one, `CUT_SPARE`), and at least `MIN_CUT_PX` of them, a purple one too, must be
 visible. (A purple dot with the outline that all markers share fits in a corner with 5 visible pixels, never with 6.) That
 allows a cut of up to 8 of the 11 rows at the top: the centre is then up to 3 px above the picture. A cut icon with more
 than that one pixel covered is not found.
@@ -50,6 +50,7 @@ MIN_SCORE: float = 0.75
 ICON_RGB: tuple[int, int, int] = (221, 102, 255)
 COLOUR_TOL = 40      # levels per channel
 MIN_COLOUR_PX = 12   # of the icon's 25 purple pixels
+CUT_TOL = 50         # as COLOUR_TOL, for a cut icon: its light ring lets the map through, over white 48 levels off the file
 MIN_CUT_PX = 8       # of the icon's 55 masked pixels, one of them purple, when the picture's edge cuts it
 CUT_SPARE = 1 / 32   # of the visible pixels of a cut icon: one of 32 or more may be covered (her dot 9 px to the right does it)
 
@@ -169,7 +170,7 @@ class RuneLocator:
         (height, width), (icon_h, icon_w) = rgb.shape[:2], self._icon.shape
         cuts = cuts_for(height, width, self._cut_colours, self._rows, self._columns, icon_h, icon_w,
                         coloured=1, seen=MIN_CUT_PX)
-        fits = cuts_that_fit(rgb, cuts, self._cut_colours, COLOUR_TOL, CUT_SPARE)
+        fits = cuts_that_fit(rgb, cuts, self._cut_colours, CUT_TOL, CUT_SPARE)
         # Cut by 5 to 7 on both sides of a corner, it fits at two or three places in a row: the middle one is at most 1 px off.
         return [RuneMatch((int(cuts.left[i]) + icon_w // 2, int(cuts.top[i]) + icon_h // 2), 1.0)
                 for i in fits[len(fits) // 2:][:1]]
