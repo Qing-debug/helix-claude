@@ -24,8 +24,8 @@ OTHER_ADVICE = ("Press Start again when you are alone on the map, or change the 
                 'party, untick "Also count party members as other players" before you press Start.')
 
 
-def _ended(code, text, folder=None, first_error="", *, looks=False, ran=True, auto=False):
-    return endedText(code, text, folder, first_error, looks=looks, ran=ran, auto=auto)
+def _ended(code, text, folder=None, first_error="", *, looks=False, ran=True, farm=False, auto=False):
+    return endedText(code, text, folder, first_error, looks=looks, ran=ran, farm=farm, auto=auto)
 
 
 @pytest.fixture
@@ -339,10 +339,11 @@ def test_the_panel_says_what_happened_without_advice(code, reason, detail, stop,
     assert noted(code, reason, detail, stop) == said
 
 
-def test_the_panel_knows_that_the_bot_had_pressed_keys_before_it_farmed(noted):
-    stop = {"trigger_source": "hotkey"}
-    assert noted(0, "cancelled", "", stop) == "You pressed F12 before the first key."
-    assert noted(0, "cancelled", "", stop, {"farm": {"focus": "auto"}}) == "You pressed F12 before the bot began to farm."
+def test_the_panel_knows_who_brought_the_game_to_the_front(noted):
+    assert noted(0, "cancelled", "", {"trigger_source": "hotkey"}) == "You pressed F12 before the bot began to farm."
+    stop = {"trigger_source": "countdown_focus"}
+    assert noted(0, "cancelled", "", stop, {"farm": {"focus": "auto"}}) == (
+        "This Helix window was in front instead of the game.")
 
 
 def test_the_panel_never_shows_a_reason_word(noted):

@@ -240,7 +240,7 @@ Saved runs: a farm folder's label gets ` · farm, <minutes> min, +<exp> EXP` fro
 ### 2.7 Every end in one plain sentence
 Rule (H151, H196): first what happened, then what Hong can do. No exit code, no reason word, no command, no file name of a code kind. `run_texts.py` builds it as `Ended: <happened> <do>`, `Could not start: <happened> <do>` or, for a sentence that begins with `Not started:`, that sentence alone.
 
-`endedText(code, text, folder, first_error, looks: bool, ran: bool, auto: bool)`; `ran` = a `running` event came in this run; `auto` = a farm run with `focus = "auto"` (asked for by the rows `cancelled` and `countdown_focus`). The start of the sentence: a row that begins with `Not started:` stands alone; else `Ended:` when `ran` or `code == 0`; else `Could not start:`.
+`endedText(code, text, folder, first_error, looks: bool, ran: bool, farm: bool, auto: bool)`; `ran` = a `running` event came in this run; `farm` = a farm run of either kind (asked for by the row `cancelled`); `auto` = one with `focus = "auto"` (asked for by the row `countdown_focus`). The start of the sentence: a row that begins with `Not started:` stands alone; else `Ended:` when `ran` or `code == 0`; else `Could not start:`.
 The sentence itself is looked up in this order; the first match wins:
 1. `code is None` or the watchdog: as today, "the console box on the Setup tab" becomes `Press History to see the details.`
 2. `stop.json` has a `detail` (shared change 1): `<detail> <advice for the reason>`; for `farm_file` the detail goes through `farmSentence` (2.3).
@@ -264,7 +264,7 @@ Rows marked D without a `detail`: `other_player` → `Another player was seen on
 | 0 | `stopped`/`timer` | `The time limit was reached.` | |
 | 0 | `plan_done` | `The measurement is finished.` | |
 | 0 | `stopped` by `hotkey`, `button` | `You pressed F12.` / `You pressed Stop.` | |
-| 0 | `cancelled` by `hotkey`, `button` | `You pressed F12 before the first key.` / `You pressed Stop before the first key.` With `auto` Alt+Tab and a few arrow keys may already have gone out, so there `... before the bot began to farm.` | |
+| 0 | `cancelled` by `hotkey`, `button` | `You pressed F12 before the first key.` / `You pressed Stop before the first key.` In a farm run the arrow keys of the focus proof (with `auto` also Alt+Tab) may already have gone out, so there `... before the bot began to farm.` | |
 | 0 | by `window_close` | no text, as today: the window closes | |
 | 0 | by `app_focus` | `You clicked this app, so the run stopped.` | `Press Start to run again.` |
 | 0 | by `countdown_focus` | auto: `Not started: this Helix window was in front instead of the game.` manual and walk: `Not started: the game was not in front when the countdown ended.` | auto: `Press Start, then take your hands off the mouse and the keyboard.` manual and walk: `Press Start, then click the game before the countdown ends.` |

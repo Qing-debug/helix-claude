@@ -470,3 +470,32 @@ def test_the_rows_fit_the_window(farm):
     rig = farm(focus="auto", minutes=30.0)
     rig.gui.gui.update_idletasks()
     assert rig.gui.rows.frame.winfo_reqwidth() <= 1120 - 16
+
+
+def test_a_stop_while_starting_does_not_say_that_no_key_went_out(farm):
+    """The proof's arrow keys go out while `starting`, also when he clicks the game himself."""
+    rig = farm()
+    started(rig)
+    post(rig, STARTING, RunEvent("ended", "cancelled/hotkey", code=0))
+    assert rig.tab.status_var.get() == "Ended: You pressed F12 before the bot began to farm."
+
+
+def test_start_reads_the_files_once(farm, monkeypatch):
+    """A change found after the run was built would not be in the run."""
+    rig = farm()
+    reads = []
+    monkeypatch.setattr(rig.gui.rows, "recheck_files", lambda: reads.append(len(rig.builds)))
+    rig.tab.app_has_keyboard.clear()
+    monkeypatch.setattr(rig.gui.gui, "focus_get", lambda: rig.tab.start_button)  # the click's rise, not read yet
+    started(rig)
+    assert reads == [0] and rig.tab.app_has_keyboard.is_set()
+
+
+def test_old_numbers_stay_grey_while_the_run_is_stopping(farm):
+    rig = farm()
+    started(rig)
+    post(rig, STARTING, RUNNING, RunEvent("farm", "", data=STATUS))
+    rig.tab.numbers.now_ns = lambda: 20 * SECOND
+    rig.tab.stopRun()
+    rig.tab.drainEvents()
+    assert str(rig.tab.numbers.label.cget("fg")) == OLD_COLOR

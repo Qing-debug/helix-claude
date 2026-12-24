@@ -760,7 +760,7 @@ class RouteTab:
             self.state = "ended"
             self._onEnded(event.code, event.text)
             said = endedText(event.code, event.text, self._out, self._first_error, looks=self._needs is not None,
-                             ran=self._ran, auto=self._auto)
+                             ran=self._ran, farm=self._farm, auto=self._auto)
             self._say(said)
             if said:  # "" while the window closes
                 self._toConsole(said, event.code != 0)
@@ -1035,7 +1035,7 @@ class RouteTab:
         self._warnings = []
         self._run_seq = self._gui.message_log.seq
         self._polls_alive = 0
-        self.rereadFocus()  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
+        self.rereadFocus(files=False)  # spec 9: the flag is read once at Start (still idle here, and no worker: no stop)
         self._lockControls(True)
         self._showMinimap()  # before the collection below, so the dropped view is collected on this thread
         self.state = "connecting"
@@ -1109,7 +1109,7 @@ class RouteTab:
         thread) and makes no Tk call."""
         return not self.app_has_keyboard.is_set()
 
-    def rereadFocus(self) -> None:
+    def rereadFocus(self, files: bool = True) -> None:
         """The app-focus re-read (spec 9, H64), on the Tk thread only: the root's `<FocusIn>` and `<FocusOut>` bindings
         schedule it with `after_idle` (`MapleGUI._setupGUI`) and Start calls it once. `focus_get()` reads Tk's own
         record of which of our widgets has the keyboard (no Windows call): a widget sets `app_has_keyboard`, None
@@ -1131,7 +1131,7 @@ class RouteTab:
         is caught by the watch for a person, and `running` looks at the flag once more (`_showEvent`; DES-B7 2.4).
 
         A rise while nothing runs reads the profiles, the farm points and the needs-a-look note again: he comes back to
-        the window."""
+        the window. Not in Start (`files=False`), which has read them just before and built the run from them."""
         try:
             has_keyboard = self._gui.gui.focus_get() is not None
         except KeyError:
@@ -1142,7 +1142,7 @@ class RouteTab:
         else:
             self.app_has_keyboard.clear()
         run = self.session
-        if rose and self.worker is None and self._closing is None:
+        if files and rose and self.worker is None and self._closing is None:
             self.rows.recheck_files()
             self._readNote()
         if not rose or run is None or self.worker is None:

@@ -57,9 +57,13 @@ _ON_PURPOSE = {  # exit 0: `ended`'s "<reason>/<source>"
     "cancelled/countdown_focus": _End(f"{_NOT_STARTED} the game was not in front when the countdown ended.",
                                       "Press Start, then click the game before the countdown ends."),
 }
-_ON_PURPOSE_AUTO = _ON_PURPOSE | {  # a farm run that brings the game to the front itself has pressed keys by then
+# Every farm run may have pressed keys by then: the arrows that prove the game has the keyboard go out while `starting`,
+# also when he clicks the game himself (`FocusKeeper._prove`, src/farm/focus.py)
+_ON_PURPOSE_FARM = _ON_PURPOSE | {
     "cancelled/hotkey": _End("You pressed F12 before the bot began to farm."),
     "cancelled/button": _End("You pressed Stop before the bot began to farm."),
+}
+_ON_PURPOSE_AUTO = _ON_PURPOSE_FARM | {  # a farm run that brings the game to the front itself: no countdown, no click
     "cancelled/countdown_focus": _End(f"{_NOT_STARTED} this Helix window was in front instead of the game.",
                                       "Press Start, then take your hands off the mouse and the keyboard."),
 }
@@ -205,17 +209,18 @@ _WINDOW_CLOSED = "The Helix window was closed."
 
 
 def endedText(code: int | None, text: str, folder: Path | None, first_error: str, *, looks: bool, ran: bool,
-              auto: bool) -> str:
+              farm: bool = False, auto: bool = False) -> str:
     """The status line for a run that has ended ("" when the app is closing). `code` and `text` are the `ended` event's:
     `text` is `"<stop.json's reason, or none>/<source of the first stop, or empty>"`, and with no code the text of the
     exception that left the run. `folder` is the run folder. `first_error` is this run's first line "error: ...", in
     which the session says why it ends early, "" for none. `looks`: the needs-a-look file exists, so the next Start
-    waits for a person. `ran`: a `running` event came. `auto`: a farm run that brings the game to the front itself."""
+    waits for a person. `ran`: a `running` event came. `farm`: it was a farm run; `auto`: one that brings the game to the
+    front itself."""
     if code is None:
         end = _End(_sentence(text), _SEE_DETAILS)
     else:
         record = {} if folder is None else readRecord(folder / STOP_FILE)
-        end = _end(code, text, record, folder, first_error, looks, auto)
+        end = _end(code, text, record, folder, first_error, looks, farm, auto)
     if not end.happened:
         return ""
     said = " ".join(part for part in end if part)
@@ -248,7 +253,7 @@ def happenedText(needs: "NeedsLook") -> str:
     farm = readRecord(folder / SESSION_FILE).get("farm")
     auto = isinstance(farm, dict) and farm.get("focus") == "auto"
     ended_by = f"{needs.reason or 'none'}/{record.get('trigger_source') or ''}"
-    said = _end(needs.code, ended_by, record, folder, "", False, auto).happened
+    said = _end(needs.code, ended_by, record, folder, "", looks=False, farm=True, auto=auto).happened
     return _sentence(said.removeprefix(_NOT_STARTED)) if said else _WINDOW_CLOSED
 
 
@@ -286,7 +291,8 @@ def _without_command(line: str) -> str:
     return before[:before.rfind(". ") + 1] if command else said
 
 
-def _end(code: int, text: str, record: dict, folder: Path | None, first_error: str, looks: bool, auto: bool) -> _End:
+def _end(code: int, text: str, record: dict, folder: Path | None, first_error: str, looks: bool, farm: bool,
+         auto: bool) -> _End:
     """`record` is the run folder's stop.json, empty when there is none."""
     reason = text.partition("/")[0]
     detail = record.get("detail")
@@ -299,7 +305,7 @@ def _end(code: int, text: str, record: dict, folder: Path | None, first_error: s
     if reason in _BY_REASON:
         return _by_reason(reason, record, folder)
     if code == 0:
-        table = _ON_PURPOSE_AUTO if auto else _ON_PURPOSE
+        table = _ON_PURPOSE_AUTO if auto else _ON_PURPOSE_FARM if farm else _ON_PURPOSE
         return table.get(reason) or table.get(text) or _UNKNOWN
     said_first = _ERROR_FRONT_RE.sub("", first_error)
     if code == 4 and said_first.startswith(_FIRMWARE_ERRORS):
