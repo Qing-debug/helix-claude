@@ -22,6 +22,7 @@ import numpy as np
 from returns.result import Failure, Result, Success
 
 from src.screen.bars import ReadMemory, Readings, read_hud
+from src.screen.known_windows import DEFAULT_WINDOWS, load_windows
 from src.screen.layout import BarSpec, HudLayout
 from src.screen.types import Box, HudState, Overlay, ScreenFrame
 from src.screen.windows import GameCut, NoWindows, OverlayFinder, WindowFinder
@@ -63,8 +64,11 @@ def _lies_over(overlays: tuple[Overlay, ...], box: Box) -> bool:
 
 def _finder_of_a_run(layout: HudLayout) -> tuple[WindowFinder, str | None]:
     """The finder, and why the watch must not start with it."""
+    known = load_windows(DEFAULT_WINDOWS)
+    if isinstance(known, Failure):
+        return NoWindows(), known.failure()
     try:
-        return OverlayFinder([box for boxes in layout.masks.values() for box in boxes], layout), None
+        return OverlayFinder([box for boxes in layout.masks.values() for box in boxes], layout, known.unwrap()), None
     except ValueError as error:
         return NoWindows(), str(error)
 

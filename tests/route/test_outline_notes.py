@@ -3,7 +3,9 @@ map and, at the end, about a floor drawn too high or too low (OUTLINE spec 2 F5,
 its test table)."""
 from pathlib import Path
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from src.classes.classes import Kanna
 from src.controller.map_format import HEADER, ORANGE_NODE
@@ -12,7 +14,7 @@ from src.controller.outline import Reach, RowRule
 from src.controller.rope_file import RopeMark, rope_file_for
 from src.route.leg_check import check_legs
 from src.route.leg_log import LEGS_FILE, JsonlLegLog, LegOutcome, LegRecord, MoveEntry
-from src.route.outline_notes import fill_numbers, leg_notes, open_line, platform_notes, standing_hints
+from src.route.outline_notes import fill_numbers, height_lines, leg_notes, open_line, platform_notes, standing_hints
 from src.route.params import MovementParams
 from src.route.session import _load_route
 
@@ -99,6 +101,30 @@ A, B, C, D = (10, 40), (40, 40), (70, 40), (100, 40)
 ])
 def test_the_line_about_the_places_without_an_answer(pairs, read, line):
     assert open_line(pairs, read) == line
+
+
+# --- the lines at the start of a run about a floor's height -----------------------------------------------------------
+
+
+def drawn_off(ends, wrong, shown):
+    return (f"This map draws the floor from {ends[0]} to {ends[1]} up to 3 px too {wrong}: the minimap shows it {shown}. Helix may "
+            "lose the character there and end the run after a few seconds. To mend it, press F12, stay on this map in the "
+            "game and open the map in the map editor: it moves the points of that floor onto the floor, or asks you first, "
+            "and shows what else is missing. Then press Save and start again.")
+
+
+@pytest.mark.parametrize("places,kept,lines", [  # the picture's floor is where points stand at y 49
+    (((18, 46), (67, 46)), (), [drawn_off(((18, 46), (67, 46)), "high", "lower")]),
+    (((18, 52), (67, 52)), (), [drawn_off(((18, 52), (67, 52)), "low", "higher")]),
+    (((18, 47), (67, 47)), (), []),  # 2 px
+    (((43, 46), (67, 46)), (), [drawn_off(((43, 46), (67, 46)), "high", "lower")]),
+    (((44, 46), (67, 46)), (), []),  # too narrow for the picture alone
+    (((18, 46), (67, 46)), ((67, 46),), []),  # he chose this height himself
+])
+def test_a_floor_drawn_off_the_minimaps_is_named_at_the_start(places, kept, lines):
+    picture = np.array(Image.open(FIXTURES / "wpl_minimap.png").convert("RGB"))
+    ropes = [RopeMark(28, 23, 48), RopeMark(51, 32, 48)]
+    assert height_lines([floor(*places)], picture, ropes, kept) == lines
 
 
 # --- T16: the hint at the end of a run -------------------------------------------------------------------------------

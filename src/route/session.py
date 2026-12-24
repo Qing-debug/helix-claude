@@ -9,9 +9,10 @@ close); a failing step prints `cleanup failed: <step>: ...` and never changes th
 
 What a run says about its map (OUTLINE spec 3 and 5), as ordinary lines, never beside "Running." (H160): before the
 countdown, how many points were added to an outlined map and which places without an answer it takes as gaps
-(`start_lines`; no line for a map with neither); as the very last cleanup step, after the link is closed, one line per
-floor on which `legs.jsonl` shows her mostly 3 px or more above or below the map's line (`standing_hints`; only a run
-that had a leg log, and no line when the file cannot be read).
+(`start_lines`; no line for a map with neither), then, marked as an error, each floor that the first minimap picture
+shows 3 px or more off the map's line (`height_lines`; the run goes on); as the very last cleanup step, after the link is
+closed, one line per floor on which `legs.jsonl` shows her mostly 3 px or more above or below the map's line
+(`standing_hints`; only a run that had a leg log, and no line when the file cannot be read).
 
 Watching for other players (Feature D plan Task 6; PD194-D2 and PD194-D3 made provisionally): with a `make_watcher`
 (walk.py passes `src.watch.watcher.Watcher`; the simulator and `tools/route_tab_sim.py` pass none) the
@@ -163,7 +164,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -192,7 +193,7 @@ from src.route import runtime
 from src.route.bad_picture import BAD_PICTURE_STOP_S
 from src.route.harness.record_minimap import INDEX_NAME, record, shared_frames
 from src.route.leg_check import check_legs
-from src.route.outline_notes import drawn_platforms, fill_numbers, refusal_lines, standing_hints, start_lines
+from src.route.outline_notes import drawn_platforms, fill_numbers, height_lines, refusal_lines, standing_hints, start_lines
 from src.route.leg_log import LAPS_FILE, LEGS_FILE, JsonlLegLog, LapRecord, LegOutcome, LegRecord, LegSink
 from src.route.params import params_for, params_of, vertical_reach_px
 from src.route.position import MinimapPositionSource
@@ -658,7 +659,8 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
     completion: Completion | None  # what the fill of an outlined map found
     platforms: Sequence[Sequence[Node]]  # `completion.platforms` as nodes
     gaps_read: bool  # False: the map's `# outline_gaps=` line could not be read
-    rope_marks: Sequence[RopeMark]  # the rope file's marks, for the hint at the end of the run
+    kept: Collection[tuple[int, int]]  # places of the points whose height the person chose himself
+    rope_marks: Sequence[RopeMark]  # the rope file's marks, for the lines about a floor's height
 
     def __new__(cls, rg: RouteGraph, rotation: tuple, ropes: RopeZones, agent: MapleAgent) -> "_Route":
         route = super().__new__(cls, (rg, rotation, ropes))
@@ -667,6 +669,7 @@ class _Route(tuple[RouteGraph, tuple, RopeZones]):
         route.completion = agent.completion
         route.platforms = drawn_platforms(agent.completion, list(agent.outlined_nodes.values()))
         route.gaps_read = agent.outline_gaps is not None
+        route.kept = agent.outline_kept
         route.rope_marks = agent.ropes
         return route
 
@@ -1310,6 +1313,9 @@ class RunSession:
                 extras.before_countdown()
             for line in start_lines(loaded.completion, loaded.gaps_read, data.name):
                 self._log(line, False)
+            if first_frame is not None:
+                for line in height_lines(rg.terrain.platforms, first_frame, loaded.rope_marks, loaded.kept):
+                    self._log(line, True)
             if self._gate_sends and s.countdown_s == 0:  # the farm run brings the game to the front itself, in ready()
                 self._log("Bringing the game to the front. F12 stops.", False)
             else:

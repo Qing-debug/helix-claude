@@ -3,8 +3,10 @@ portals reach the fill, and the run says what was filled and what is open (spec 
 too high or too low (spec 3)."""
 from pathlib import Path
 
+import numpy as np
 import pytest
 import test_session
+from PIL import Image
 from returns.result import Failure
 from test_session import env  # noqa: F401  (the fixture)
 
@@ -127,6 +129,26 @@ def test_the_run_says_how_many_points_it_added(env, tmp_path):  # noqa: F811
 @pytest.mark.parametrize("comments,line", [((), ASKED), (("# outline_gaps=(28, 40)",), UNREADABLE)])
 def test_the_run_names_the_places_it_takes_as_gaps(env, tmp_path, comments, line):  # noqa: F811
     assert start_lines_of(env, tmp_path / "outline.csv", *comments, rows=OPEN_ROWS)[-1] == line
+
+
+@pytest.mark.parametrize("name,picture,kept,named", [
+    ("wild_pig_land_outline", "wpl_minimap", "", 1),  # Hong's map as saved: 3 px off, and a run on it ended after 17 s
+    ("wild_pig_land_outline", "wpl_minimap", "# outline_kept=(61, 46)\n", 0),
+    ("ff2_marked", "ff2_minimap", "", 0),  # a map that runs well
+])
+def test_the_run_names_a_floor_drawn_off_the_minimaps(env, tmp_path, name, picture, kept, named):  # noqa: F811
+    folder = Path(test_session.FIXTURE).parent
+    env.map_csv = tmp_path / "m.csv"
+    env.map_csv.write_text(kept + (folder / f"{name}.csv").read_text())
+    (tmp_path / "m.ropes.json").write_bytes((folder / f"{name}.ropes.json").read_bytes())
+    env.shared.minimap_frame = np.array(Image.open(folder / f"{picture}.png").convert("RGB"))
+    env.lines = []
+    env.run()
+    start = next(i for i, (text, _) in enumerate(env.lines) if text.startswith("Focus the game window."))
+    found = [(i < start, error) for i, (text, error) in enumerate(env.lines)
+             if text.startswith("This map draws the floor from (18, 46) to (67, 45) ")]
+    assert found == [(True, True)] * named
+    assert sum(text.startswith("This map draws") for text, _ in env.lines) == named
 
 
 class LowerReads:

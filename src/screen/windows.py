@@ -3,11 +3,18 @@
     python -m src.screen.windows play <recording> [--class-key kanna]
 
 lists every overlay that a run would have got from the pictures of a recording, with its life, and how often the title
-bar was active. Run it from the repo root. It reads files only."""
+bar was active. Run it from the repo root. It reads files only.
+
+    python -m src.screen.windows learn <recording> --at 12.4 80.2 151 --box 528 32 864 176 --name multikill
+
+adds a notice of the game to assets/hud/windows.json, so that it ends no run. Only for a notice that is known by name:
+first look at the pictures. `--at`: seconds as `play` prints them, at least three, with another world behind the window
+each time. `--box`: game px, whole 16 px blocks. Then look at the two PNG files it writes."""
 from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import sys
 import threading
 from collections import Counter, deque
@@ -18,15 +25,20 @@ from typing import Literal, NamedTuple, Protocol
 
 import cv2
 import numpy as np
+from returns.result import Failure
 
-from src.screen.layout import DEFAULT_LAYOUT, HudLayout, load_layout
+from src.screen.known_windows import DEFAULT_WINDOWS, KnownWindow, KnownWindows, add_window, learn, load_windows
+from src.screen.layout import DEFAULT_LAYOUT, HudLayout, find_game, load_layout
 from src.screen.title import read_title
-from src.screen.types import Box, Overlay
+from src.screen.types import Box, Overlay, ScreenFrame
 
 # The words LIE DETECTOR in the title of that window, 86x16 px at the game's own size. Cut from a third-party screenshot
 # (tests/fixtures/lie_detector_in_progress_screen.png of github.com/wanliAlex/easymaple, rows 130 to 146, columns 136 to
 # 222). Nobody has seen the window on Hong's client: when it is recorded there, its title replaces this picture.
 LIE_DETECTOR_TITLE = Path(__file__).resolve().parents[2] / "assets" / "hud" / "lie_detector_title.png"
+# Two third-party screenshots of that window, gitignored: `learn` refuses what fits them, and without them.
+LIE_DETECTOR_PICTURES = tuple(f"data/web_minimaps/2026-10-26/gh-easymaple-lie_detector_{name}_screen.png"
+                              for name in ("in_progress", "prep"))
 TITLE_FOUND = 0.7        # score of a title that is there (0.99); 3,376 saved pictures without it give at most 0.65
 TITLE_FADING = 0.3       # score at the same place in an older picture that already shows the title while it fades in
 RING = 13                # half-size pictures kept, 2.6 s at the normal pace
@@ -809,10 +821,13 @@ class OverlayFinder:
     """The `WindowFinder` of a run: the Lie Detector's window by its title, and any window of at least 200 x 150 px that
     comes while the finder looks. The two know nothing of each other, so one window can be listed twice."""
 
-    def __init__(self, masks: Sequence[Box] = (), layout: HudLayout | None = None) -> None:
+    def __init__(self, masks: Sequence[Box] = (), layout: HudLayout | None = None,
+                 known: KnownWindows = KnownWindows()) -> None:
         """`masks` in game px; `layout` for the title bar, which is not read without one. Raises ValueError when the
         title picture is missing: no run starts without it."""
         self._masks, self._layout = tuple(masks), layout
+        self._windows = known
+        self._known: dict[tuple[int, Box], KnownWindow] = {}      # the listed overlays that show one, by age and box
         self._title = TitlePicture(LIE_DETECTOR_TITLE)
         self._title_seen: _TitleSeen | None = None
         self._search = _Search(self._masks)
@@ -849,16 +864,27 @@ class OverlayFinder:
         self._ring.append(_Kept(cut.t_ns, half, self._search.shift))
         self._corner = left, top = int(cut.origin[0]), int(cut.origin[1] + cut.game_y)
         self._follow_call(half, cut.t_ns)
-        overlays, seen = [], self._title_seen
+        overlays, seen, known = [], self._title_seen, {}
         if seen is not None and seen.listed:
             (x, y), (w, h) = seen.place, self._title.size
             overlays.append(Overlay((left + x, top + y, left + x + w, top + y + h), int(seen.first_seen_ns), "unknown",
                                     "lie_detector"))
         for found in self._search.listed:
             x1, y1, x2, y2 = (2 * BLOCK * v for v in found.box)
-            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns),
-                                    "rune_panel" if self._is_panel(found, half) else "unknown", ""))
-        return WindowLook(tuple(overlays), title_active, False)
+            kind, name = "unknown", ""
+            if self._is_panel(found, half):
+                kind = "rune_panel"
+            elif entry := self._known_window(found, cut.bgr[cut.game_y:], (x1, y1, x2, y2)):
+                known[found.first_seen_ns, found.box] = entry
+                kind, name = entry.kind, entry.name
+            overlays.append(Overlay((left + x1, top + y1, left + x2, top + y2), int(found.first_seen_ns), kind, name))
+        self._known = known
+        return WindowLook(tuple(overlays), title_active, any(overlay.kind == "death" for overlay in overlays))
+
+    def _known_window(self, found: _Listed, game: np.ndarray, box: Box) -> KnownWindow | None:
+        """Asked again in every picture that shows a window there. In the others the overlay is only still listed, for at
+        most `MISSES` pictures: a notice that fades out keeps its name then."""
+        return self._known.get((found.first_seen_ns, found.box)) if found.missed else self._windows.at(game, box)
 
     def _start_again(self) -> None:
         """The game is in front for the first time. What lay over it before (a terminal, a browser) is gone, and the game
@@ -1026,13 +1052,63 @@ def _play(folder: Path, class_key: str) -> int:
     return 0
 
 
+def _learn(folder: Path, at_s: Sequence[float], box: Box, name: str, kind: Literal["known", "death"]) -> int:
+    from src.screen.record import load_pictures
+    roots = Path(__file__).resolve().parents                       # a worktree lies inside the checkout that has them
+    files = [next((root / path for root in roots if (root / path).is_file()), None) for path in LIE_DETECTOR_PICTURES]
+    known, layout = load_windows(DEFAULT_WINDOWS), load_layout(DEFAULT_LAYOUT).unwrap()
+    never = [picture for file in files if file is not None and (picture := cv2.imread(str(file))) is not None]
+    if len(never) < len(LIE_DETECTOR_PICTURES):
+        return _refused(f"the Lie Detector's pictures are not on this PC: {', '.join(LIE_DETECTOR_PICTURES)}")
+    if isinstance(known, Failure):
+        return _refused(known.failure())
+    nearest: dict[float, tuple[float, ScreenFrame]] = {}
+    start_ns = None
+    try:
+        for frame in load_pictures(folder):
+            start_ns = frame.t_ns if start_ns is None else start_ns
+            for at in at_s:
+                off = abs((frame.t_ns - start_ns) / 1e9 - at)
+                if at not in nearest or off < nearest[at][0]:
+                    nearest[at] = off, frame
+    except FileNotFoundError as exc:
+        return _refused(f"no pictures in {folder}: {exc}")
+    games = []
+    for t_ns, frame in {frame.t_ns: frame for _, frame in nearest.values()}.items():      # two times may mean one picture
+        place = find_game(frame.bgr, layout)
+        if place is None or start_ns is None:
+            return _refused(f"the picture at {(t_ns - (start_ns or 0)) / 1e9:.1f} s does not show the game")
+        games.append(frame.bgr[place[1]:place[1] + layout.size[1], place[0]:place[0] + layout.size[0]])
+    entry = learn(games, box, name=name, kind=kind, recording=folder.name, added=datetime.date.today().isoformat(),
+                  known=known.unwrap(), never=never)
+    if isinstance(entry, Failure):
+        return _refused(entry.failure())
+    add_window(DEFAULT_WINDOWS, entry.unwrap())
+    print(f"{name}: {int(entry.unwrap().mask.sum())} px from {len(games)} pictures, written to {DEFAULT_WINDOWS}")
+    return 0
+
+
+def _refused(why: str) -> int:
+    print(f"not learned: {why}", file=sys.stderr)
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m src.screen.windows", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    play = parser.add_subparsers(dest="command", required=True).add_parser("play", help="list the overlays of a recording")
+    commands = parser.add_subparsers(dest="command", required=True)
+    play = commands.add_parser("play", help="list the overlays of a recording")
     play.add_argument("folder", type=Path, help="a recording, or a run folder with pictures/ in it")
     play.add_argument("--class-key", default="", help="the class whose masks and gauges count, as in the layout file")
+    new = commands.add_parser("learn", help="add a notice of the game to the known windows")
+    new.add_argument("folder", type=Path, help="as for play")
+    new.add_argument("--at", type=float, nargs="+", required=True, help="seconds from the first picture")
+    new.add_argument("--box", type=int, nargs=4, required=True, metavar=("X1", "Y1", "X2", "Y2"))
+    new.add_argument("--name", required=True)
+    new.add_argument("--kind", choices=("known", "death"), default="known")
     args = parser.parse_args(argv)
+    if args.command == "learn":
+        return _learn(args.folder, args.at, tuple(args.box), args.name, args.kind)
     return _play(args.folder, args.class_key)
 
 

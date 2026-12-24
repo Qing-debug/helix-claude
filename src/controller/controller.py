@@ -6,7 +6,7 @@ from returns.result import Failure, Success, Result
 from returns.pipeline import is_successful
 import networkx as nx
 from src.controller.map_format import (BLUE_NODE, ORANGE_NODE, VERTICAL_LINK_PX, WALK_LINK_PX, OutlineGaps,
-                                       read_outline_gaps)
+                                       read_outline_gaps, read_outline_kept)
 from src.controller.outline import Completion, OutlineNode, Reach, RowRule, complete
 from src.controller.rope_file import RopeMark, read_ropes, rope_file_for
 from src.controller.path_graph import PathGraph
@@ -71,6 +71,7 @@ class MapleAgent:
         self.ropes: tuple[RopeMark, ...] = ()
         self.outline_gaps: frozenset | None = frozenset()  # pairs answered "gap"; None: the line can't be read
         self.outline_still_open: frozenset = frozenset()
+        self.outline_kept: frozenset = frozenset()  # places of the points whose height the person chose himself
         self.completion: Completion | None = None
         self.vertical_reach_px = vertical_reach_px  # the run's own number (params.vertical_reach_px); None = the class's
         self.map_rotation_order = []
@@ -92,6 +93,7 @@ class MapleAgent:
         self.ropes = ()
         self.outline_gaps = frozenset()
         self.outline_still_open = frozenset()
+        self.outline_kept = frozenset()
         self.completion = None
 
 
@@ -149,8 +151,9 @@ class MapleAgent:
         self.CSVParser.CSV_file = Path(csv_path) if csv_path is not None else None
 
     def _readBesideMap(self, path: Path) -> Result[None, str]:
-        """The rope marks beside the map and its `# outline_gaps` line (OUTLINE spec 1 and 4). A rope file that cannot
-        be read refuses the map; a gaps line that cannot be read only leaves every question open."""
+        """The rope marks beside the map and its `# outline_gaps` and `# outline_kept` lines (OUTLINE spec 1 and 4). A rope
+        file that cannot be read refuses the map; a gaps line that cannot be read only leaves every question open, and a
+        kept line that cannot be read keeps no point."""
         roped = read_ropes(rope_file_for(path))
         if not is_successful(roped):
             return Failure(roped.failure())
@@ -158,7 +161,9 @@ class MapleAgent:
         positions = {node.minimap_position for node in self.outlined_nodes.values()}
         try:
             with open(path, "r") as file:
-                answers = read_outline_gaps(file, positions)
+                lines = file.readlines()
+            answers = read_outline_gaps(lines, positions)
+            self.outline_kept, _ = read_outline_kept(lines, positions)
         except (OSError, UnicodeDecodeError):  # the parser has just read it: only a file changed in between
             answers = OutlineGaps(None, frozenset())
         self.outline_gaps = answers.gaps

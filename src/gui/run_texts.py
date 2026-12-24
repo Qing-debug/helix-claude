@@ -97,7 +97,9 @@ _BY_REASON = {  # stop.json's reason, whatever the exit code
                       "Ask Claude to correct the farm points of this map."),
     "error": _FAILED,
     "off_map": _End("The character stood at a place the map does not know.",
-                    "Check that the right map is chosen and that the character is on it."),
+                    f"{DETAILS_STEP}: if a line there names a floor that the map draws too high or too low, mend that floor. "
+                    "Else check that the right map is chosen and that the character is on it. If both are right, open "
+                    "the map in the map editor: a floor may be missing or at the wrong height."),
     "off_graph": _End("The character stood at a place from where the map has no way on.",
                       "Add a node there in the map editor."),
     "no_position": _End("The character was not found on the minimap any more.",
