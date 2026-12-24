@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -32,15 +33,37 @@ class KnownWindow:
     recording: str
     added: str
 
+    @cached_property
+    def _half(self) -> tuple[np.ndarray, np.ndarray]:
+        """The grey look at half size and the weight of each of its px."""
+        return _halved(cv2.cvtColor(self.look, cv2.COLOR_BGR2GRAY)), _halved(self.mask.astype(np.float32))
+
     def place_in(self, picture: np.ndarray) -> tuple[int, int] | None:
-        """Top left of the look in the picture; None when it is not there."""
+        """Top left of the look in the picture; None when it is not there. The half-size picture says where to look, the
+        full-size one whether it is there."""
         h, w = self.mask.shape
         if picture.shape[0] < h or picture.shape[1] < w:
             return None
-        weights = cv2.merge([self.mask.astype(np.uint8)] * 3)
-        x, y = cv2.minMaxLoc(cv2.matchTemplate(picture, self.look, cv2.TM_SQDIFF, mask=weights))[2]
-        off = cv2.absdiff(picture[y:y + h, x:x + w], self.look).max(axis=2)
-        return (int(x), int(y)) if (off[self.mask] <= TOL).mean() >= SHARE_MIN else None
+        look, weights = self._half
+        grey = _halved(cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY))
+        x, y = cv2.minMaxLoc(cv2.matchTemplate(grey, look, cv2.TM_SQDIFF, mask=weights))[2]
+        share, place = max((self._share_at(picture, at), at) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                           if min(at := (2 * x + dx, 2 * y + dy)) >= 0)
+        return place if share >= SHARE_MIN else None
+
+    def _share_at(self, picture: np.ndarray, at: tuple[int, int]) -> float:
+        """The part of the mask's px that look like the look with its top left at `at`."""
+        (x, y), (h, w) = at, self.mask.shape
+        cut = picture[y:y + h, x:x + w]
+        if cut.shape != self.look.shape:
+            return 0.0
+        alike = cv2.inRange(cv2.absdiff(cut, self.look), np.zeros(3), np.full(3, float(TOL)))
+        return cv2.countNonZero(cv2.bitwise_and(alike, alike, mask=self.mask.astype(np.uint8))) / int(self.mask.sum())
+
+
+def _halved(picture: np.ndarray) -> np.ndarray:
+    h, w = picture.shape[:2]
+    return cv2.resize(picture[:h // 2 * 2, :w // 2 * 2], (w // 2, h // 2), interpolation=cv2.INTER_AREA)
 
 
 @dataclass(frozen=True)
