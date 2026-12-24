@@ -12,7 +12,7 @@ from returns.pipeline import is_successful
 from returns.result import Result
 
 from src.farm.engine import REFUSED_IN_A_ROW
-from src.farm.plan import FarmPlan, Node  # `Node` through `plan`, the one module of src.farm that may import it
+from src.farm.plan import FarmPlan, Node, _cut_off  # `Node` through `plan`, the one module of src.farm that may import it
 from src.farm.records import MeasureRecord
 from src.farm.session import MeasureParts
 from src.input.input_layer import ActionRecord
@@ -39,6 +39,11 @@ class MeasureEnd(Exception):
     """The run is ending: the plan returns at once and presses nothing more."""
 
 
+class Lost(Exception):
+    """She is where a farm run ends with 10, 12 or 13. Let it through too: the run ends with 7, and the next start waits
+    until somebody has looked. A plan that returned would end as `plan_done`, after which the next run may start by itself."""
+
+
 class Tool:
     """One per plan. `pos` is the last position read, `held_s` how long the last question before a key took when it held
     or drank, else 0: a trial that times this key against the one before is void then."""
@@ -51,6 +56,7 @@ class Tool:
         self._stands: tuple[int, int] | None = None  # where `still` found her; None after a key or a way
         self._step = 0
         self._refused = 0  # keys in a row
+        self._failed = 0  # tries of `go_to` in a row
         self._last_sign = 0  # of `side_step`
 
     def ask(self) -> float:
@@ -98,7 +104,8 @@ class Tool:
         self._write(t_ns, action, self._clock.now_ns(), None, {"seconds": seconds})
 
     def go_to(self, node: Node) -> bool:
-        """Walks to a node of the map, casting nothing on the way. False: she did not get there in two tries."""
+        """Walks to a node of the map, casting nothing on the way. False: she did not get there in two tries. Raises `Lost`
+        where a farm run ends: off the map, a bad minimap, no move in a whole try, or the third failed try in a row (H153)."""
         run = self.parts.run
         config = dataclasses.replace(run.config, between_legs=None, next_rotation=None, between_moves=self._between_moves)
         # a walker of its own, because the run's asks the engine, which casts. Never `stop_now` on it: the thread that
@@ -108,11 +115,17 @@ class Tool:
         self._stands = None
         for _ in range(2):
             self.ask()
-            outcome = walker.walk_leg(0, 0, None, node).outcome
+            leg = walker.walk_leg(0, 0, None, node)
+            outcome = leg.outcome
             if outcome is LegOutcome.LINK_DOWN:
                 self._link_down("the board is gone")
             if outcome is LegOutcome.REACHED:
+                self._failed = 0
                 return True
+            self._failed += 1
+            if outcome is not LegOutcome.TIMED_OUT or not leg.moves or self._failed == config.failed_legs_stop:
+                self.ask()  # a run that is ending says so itself
+                raise Lost(f"she did not get to {node.minimap_position} on the minimap ({outcome.value})")
         return False
 
     def still(self, track_peak: bool = False) -> _Settle:
@@ -139,10 +152,12 @@ class Tool:
             self._clock.sleep(_POLL_S)
 
     def side_spot(self) -> Node | None:
-        """The node with the most room on both sides from which a side step is safe; None: the map has none."""
+        """The node with the most room on both sides from which a side step is safe, among those she can get to; None: the
+        map has none."""
+        cut_off = _cut_off(self._rg, "her")
         best: tuple[int, Node] | None = None
         for index, platform in enumerate(self._rg.terrain.platforms):
-            for node in platform:
+            for node in (node for node in platform if node not in cut_off):
                 x = node.minimap_position[0]
                 room = min(self._room(index, x, sign) for sign in (1, -1))
                 if any(self._landing(index, x, sign) is not None for sign in (1, -1)) and (best is None or room > best[0]):

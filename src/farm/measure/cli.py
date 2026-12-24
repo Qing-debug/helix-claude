@@ -1,15 +1,16 @@
 """The one command body of the measurements in the game (DES-B9 2.6). Each presses keys in the game:
 
     python -m src.farm.measure.<tool> --map maps/<map>.csv --profile <profile file> --looked-at <time.time()>
-                                      [--farm-file FILE] [--minutes 3] [--out DIR] [the tool's own]
+                                      [--minutes 3] [--out DIR] [the tool's own]
 
 It is a farm run with nobody at the PC whose walk is replaced by the measurement: `make_farm_session` with
 `unattended=True`, and no way around it. So every start check comes before the first key, in the order of
 `src.farm.run`, every watch goes on until the end, and all keys are let go on every way out. It asks nobody anything.
 
-Exit codes, those of `src.farm.run`: 2 wrong arguments, 11 not an administrator, 5 a file or a setting is wrong, 7 a crash,
-else the run's (0 also when the time was over first). What was measured is in `measure_<id>.json` in the run's folder,
-also after a run that was cut short; no tool changes a profile, a farm file or a source file.
+Exit codes, those of `src.farm.run`: 2 wrong arguments, 11 not an administrator, 5 a file or a setting is wrong, 7 a crash
+or a lost character (`toolkit.Lost`; `stop.json` says which), else the run's (0 also when the time was over first). What was
+measured is in `measure_<id>.json` in the run's folder, also after a run that was cut short; no tool changes a profile, a
+farm file or a source file.
 """
 
 import argparse
@@ -64,7 +65,7 @@ class Results:
 
 @dataclass(frozen=True)
 class Measurement:
-    """One tool. `run` measures; it lets `MeasureEnd` through. `arguments` adds the tool's own."""
+    """One tool. `run` measures; it lets `MeasureEnd` and `Lost` through. `arguments` adds the tool's own."""
 
     id: str      # "M6"
     module: str  # "locks"
@@ -78,7 +79,6 @@ def _parser(what: Measurement) -> argparse.ArgumentParser:
                                      "keys in the game, with nobody at the PC; any touch of the mouse or the keyboard ends it.")
     parser.add_argument("--map", type=_map, required=True, help="the map's CSV; its farm file lies beside it")
     parser.add_argument("--profile", type=Path, required=True, help="the character's profile file")
-    parser.add_argument("--farm-file", type=Path, help="default, and the only one a run takes: the one beside the CSV")
     parser.add_argument("--looked-at", type=_looked_at, required=True,
                         help="time.time() of your look at both monitors just now")
     parser.add_argument("--minutes", type=_minutes, default=MINUTES, help=f"stop after so many minutes (default: {MINUTES:g})")
@@ -99,7 +99,7 @@ def main(what: Measurement, argv: list[str] | None = None) -> int:
     if not is_successful(loaded):
         return _refused(loaded.failure())
     class_key = loaded.unwrap().class_key
-    farm_file = args.farm_file or farm_path_for(args.map, class_key)
+    farm_file = farm_path_for(args.map, class_key)
     read = read_farm_file(farm_file, class_key)
     if not is_successful(read):
         return _refused(read.failure())

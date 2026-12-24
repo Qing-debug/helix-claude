@@ -2,19 +2,22 @@
 the game**, with every start check and watch of a farm run with nobody at the PC (`cli.py`):
 
     python -m src.farm.measure.locks --map maps/<map>.csv --profile <profile file> --looked-at <time.time()>
-                                     [--skills ID,ID] [--trials N] [--farm-file FILE] [--minutes 3] [--out DIR]
+                                     [--skills ID,ID] [--trials N] [--minutes 3] [--out DIR]
 
 One trial: she stands still, casts, and some time after the cast she gets the key of a small step to the side. When she
 steps, the lock was over. That time runs from the end of the cast (`done_ns`) to the moment the step is given to the board.
 This is just what the engine waits, so what Bluetooth takes counts for neither.
 
-For each skill: one trial at the longest delay (no step even then: `over_1500`), five to narrow the lock down by halves,
-then five in a row that must all step at the delay that comes out, or 100 ms more, until five do. With `--trials N` there is
-no search: one at the longest delay, the others at the lock time the engine uses now. That is for a skill that can be cast
-only every few minutes.
+For each skill: one trial at the longest delay (no step there twice: `over_1500`), five to narrow the lock down by halves,
+then five in a row that must all step at the delay that comes out, or 100 ms more, until five do. The last trial comes
+50 ms before the longest delay at which she did not step in the search, so she must not step there. When she does, the
+casts had stopped working (the lock time is too short) or the game had missed a step (it is too long).
 
-`why` in a skill's result says why there is no lock time, or why the one there is in doubt. A trial counts for nothing and is done again when a hold or a
-potion came in between, when she did not come to rest, or when something else moved her.
+With `--trials N` there is no search: N - 1 trials at the lock time the engine uses now, and the last one with no delay.
+That is for a skill that can be cast only every few minutes.
+
+`why` in a skill's result says why there is no lock time, or why the one there is in doubt. A trial counts for nothing and
+is done again when a hold or a potion came in between, when she did not come to rest, or when something else moved her.
 """
 
 import argparse
@@ -79,17 +82,18 @@ class _Locks:
         over = lock_ms is None and why is None
         if over:
             why = f"she did not step every time {LONGEST_MS:g} ms after it"
-        elif lock_ms is not None and all(trial.moved for trial in self._trials) and trials is None:
-            why = "she stepped however short the delay was: either it has no lock, or its key did nothing. Look at the pictures"
+        elif lock_ms is not None and self._trials[-1].moved:
+            why = (f"she also stepped only {self._trials[-1].delay_ms} ms after it: it has no lock, or its key did nothing, or "
+                   "the game missed a step before. Look at the pictures and measure again")
         return {"lock_ms": lock_ms, "over_1500": over, "why": why, "trials": [vars(trial) for trial in self._trials]}
 
     def _lock(self, skill: ActiveSkill, trials: int | None) -> int | None:
-        """None: longer than the longest delay."""
+        """None: longer than the longest delay. Else the last trial is the one that must not step."""
         self._spoiled = 0
-        if not self._trial(skill, LONGEST_MS).moved:
-            return None
+        low, high = 0.0, LONGEST_MS
         if trials is None:
-            low, high = 0.0, LONGEST_MS
+            if not any(self._trial(skill, LONGEST_MS).moved for _ in range(2)):
+                return None
             for _ in range(SEARCH):
                 trial = self._trial(skill, (low + high) / 2)
                 if trial.moved:
@@ -103,6 +107,8 @@ class _Locks:
             at_ms = min(at_ms, LONGEST_MS)
             self._spoiled = 0
             if all(self._trial(skill, at_ms).moved for _ in range(times)):
+                self._spoiled = 0
+                self._trial(skill, max(0.0, low - MARGIN_MS))
                 return math.ceil(at_ms)
             if at_ms == LONGEST_MS:
                 return None
@@ -193,8 +199,11 @@ class _Locks:
         arrow = {"up": Key.UP, "down": Key.DOWN, "side": side}.get(skill.skill.arrow)
         if arrow is Key.UP and self._at_portal():
             raise _Skip("it holds Up, and she may stand beside a portal")
-        return self._tool.key("cast", lambda: self._run.layer.cast(skill.key, hold_with=arrow),
-                              skill=skill.skill.id, delay_ms=round(at_ms))
+
+        def send() -> Any:  # with a reaction, as the engine's casts: else they come in even steps of `APART_S` and `still`
+            seen_ns = self._run.clock.now_ns() if self._run.config.use_stimulus else None
+            return self._run.layer.cast(skill.key, hold_with=arrow, stimulus_ns=seen_ns)
+        return self._tool.key("cast", send, skill=skill.skill.id, delay_ms=round(at_ms))
 
     def _at_portal(self) -> bool:
         """The rule of `plan.py` for a way up. An unknown place counts as one."""
@@ -250,8 +259,8 @@ def _trials(text: str) -> int:
 def _arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--skills", type=_skills, help="ids with a comma between them (default: every active skill, the one "
                         "that can be cast again soonest first)")
-    parser.add_argument("--trials", type=_trials, help="no search, only a check of the lock time in use: one trial "
-                        f"{LONGEST_MS:g} ms after the cast, the others at that lock time")
+    parser.add_argument("--trials", type=_trials, help="no search, only a check of the lock time in use: the last trial right "
+                        "after the cast, the others at that lock time")
 
 
 WHAT = Measurement("M6", "locks", "Measures how long she can't act after each skill (M6).", _run, _arguments)

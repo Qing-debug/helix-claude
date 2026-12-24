@@ -61,7 +61,7 @@ def test_lock_found_within_100_ms(tmp_path: Path, true_ms, side):
     found = run.found["strike"]
     assert 0 <= found["lock_ms"] - true_ms <= 100, found
     assert [trial["moved"] for trial in found["trials"]] == [trial["delay_ms"] >= true_ms for trial in found["trials"]]
-    assert len(found["trials"]) == 11
+    assert len(found["trials"]) == 12
     if true_ms:
         assert found["why"] is None and run.written["lines"][0].startswith(f"strike: lock_ms={found['lock_ms']}  # M6 ")
     else:  # a key that does nothing looks the same
@@ -73,7 +73,7 @@ def test_lock_over_1500_is_marked(tmp_path: Path):
     run = Locked(tmp_path, {OTHER: 330, STRIKE: 1600})
     assert list(run.found) == ["strike", "other"]
     assert run.found["strike"]["over_1500"] and run.found["strike"]["lock_ms"] is None
-    assert len(run.found["strike"]["trials"]) == 1
+    assert len(run.found["strike"]["trials"]) == 2  # one alone could be a step that the game missed
     assert not run.found["other"]["over_1500"] and 330 <= run.found["other"]["lock_ms"] <= 430
     assert len(run.written["lines"]) == 1
 
@@ -91,6 +91,10 @@ def _after_a_cast(what: str, casts: range) -> Any:
                     run.world.hp = 0.3
                 elif what == "knock":  # by a monster
                     run.world.sim.knockback(6.0, run.clock.now_ns())
+                elif what == "dead":  # from the next cast on it does nothing
+                    _true_locks(run.world, {STRIKE: 0})
+                elif what == "missed":  # the game loses the step of this trial
+                    run.world.lock_until_ns += 1_200_000_000
                 else:
                     run.link.fail_next = [InputError.WRITE_FAILED]
             return got
@@ -102,9 +106,18 @@ def _after_a_cast(what: str, casts: range) -> Any:
 def test_void_trial_after_a_drink_is_repeated(tmp_path: Path, what, cast):
     run = Locked(tmp_path, {STRIKE: 640}, change=_after_a_cast(what, range(cast, cast + 1)))
     found = run.found["strike"]
-    assert 640 <= found["lock_ms"] <= 740 and len(found["trials"]) == 11
-    assert len(run.world.casts) == 12
+    assert 640 <= found["lock_ms"] <= 740 and len(found["trials"]) == 12
+    assert len(run.world.casts) == 13
     assert len(run.records("drink")) == (what == "drink")
+
+
+@pytest.mark.parametrize(("what", "cast", "true_ms", "wrong"), [("dead", 3, 640, range(300, 640)),
+                                                                ("missed", 2, 330, range(750, 900))])
+def test_a_wrong_lock_time_is_in_doubt(tmp_path: Path, what, cast, true_ms, wrong):
+    """Casts that stop working make it too short, a step that the game loses too long. In both, five of five step."""
+    run = Locked(tmp_path, {STRIKE: true_ms}, change=_after_a_cast(what, range(cast, cast + 1)))
+    found = run.found["strike"]
+    assert found["lock_ms"] in wrong and "measure again" in found["why"] and run.written["lines"] == []
 
 
 def test_a_skill_whose_trials_all_fail_is_given_up(tmp_path: Path):
@@ -119,15 +132,16 @@ def test_a_needed_summon_is_cast_first(tmp_path: Path):
     oni = dataclasses.replace(ONI, duration_s=43.8)  # still out when the fourth cast is due, gone while she stands still for it
     run = Locked(tmp_path, {order: 640, oni: 900}, skills=["order"])
     casts = [cast.skill_id for cast in run.world.casts]
-    assert casts[0] == "oni" and casts.count("order") == 11 and casts.count("oni") >= 3  # again when she has gone
+    assert casts[0] == "oni" and casts.count("order") == 12 and casts.count("oni") >= 3  # again when she has gone
     assert list(run.found) == ["order"] and 640 <= run.found["order"]["lock_ms"] <= 740
 
 
-@pytest.mark.parametrize(("true_ms", "lock_ms", "delays"), [(330, 900, [1500, 900, 900, 900]),
-                                                            (980, 1000, [1500, 900, 1000, 1000, 1000])])
+@pytest.mark.parametrize(("true_ms", "lock_ms", "delays"), [(330, 900, [900, 900, 900]), (0, 900, [900, 900, 900]),
+                                                            (980, 1000, [900, 1000, 1000, 1000])])
 def test_a_check_of_the_lock_time_in_use(tmp_path: Path, true_ms, lock_ms, delays):
     found = Locked(tmp_path, {STRIKE: true_ms}, trials=4).found["strike"]
-    assert found["lock_ms"] == lock_ms and [trial["delay_ms"] for trial in found["trials"]] == delays
+    assert found["lock_ms"] == lock_ms and [trial["delay_ms"] for trial in found["trials"][:-1]] == delays
+    assert found["trials"][-1]["delay_ms"] < 100 and (found["why"] is None) == (true_ms > 0)  # a key that does nothing
 
 
 def test_what_cannot_be_measured_says_why(tmp_path: Path):

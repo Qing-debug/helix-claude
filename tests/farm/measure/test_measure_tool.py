@@ -1,6 +1,7 @@
 """The frame of the measuring tools: `Tool` in whole runs on the simulator, and the one command body. No key, no window."""
 import dataclasses
 import json
+import math
 import sys
 import time
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from src.classes.classes import Kanna
 from src.classes.moves import SideKind
 from src.farm.measure import cli
 from src.farm.measure.toolkit import MeasureEnd, Tool
+from src.farm.needs_look import read_needs_look
 from src.farm.plan import read_farm_file
 from src.farm.session import MeasureParts, make_farm_session
 from src.input.link import InputError
@@ -149,6 +151,31 @@ def test_a_lost_link_ends_with_link_down(tmp_path: Path, what):
     assert run.stop_json()["reason"] == "link_down"
 
 
+@pytest.mark.parametrize(("read", "outcome"), [(lambda x, y: Failure("size"), "bad_minimap"),
+                                               (lambda x, y: Success((x, y + 60)), "off_map"), (None, "timed_out")])
+def test_a_lost_character_does_not_end_as_a_finished_plan(tmp_path: Path, read, outcome):
+    """A farm run ends with 12, 10 or 13 there (H153). After `plan_done` the next run could start by itself."""
+    got: list[bool] = []
+
+    def body(tool: Tool) -> None:
+        far, start = _far(tool), tool.pos or (0, 0)
+        home = min(tool.parts.run.node_map.values(), key=lambda n: math.dist(n.minimap_position, start))
+        if read is not None:
+            tool.parts.run.positions.read = lambda: read(*start)  # pyright: ignore[reportAttributeAccessIssue]
+        for node, dead in ((far, True), (far, False), (home, True), (home, True)):  # `dead`: her keys do nothing
+            run.world.lock_until_ns = run.clock.now_ns() + 1000 * S if dead else 0
+            got.append(tool.go_to(node))
+    run = Measured(tmp_path, body)
+    assert run.go() == 7 and not run.cut
+    end = run.stop_json()
+    assert end["reason"] == "error" and "Lost" in end["error"] and f"({outcome})" in end["error"]
+    assert read_needs_look(run.state_dir) is not None
+    if read is None:  # two failed tries, a way that works, then three more: only those are three in a row
+        assert got == [False, True, False]
+    else:  # at once
+        assert got == [] and "send" not in run.order
+
+
 def test_a_potion_before_a_key_is_written_down(tmp_path: Path):
     """A trial that times this key is void then."""
     held: list[float] = []
@@ -201,6 +228,14 @@ def test_side_step_never_leaves_the_platform(csv, ground, kind):
                 ways.add(sign)
             turns += len(ways) == 2
     assert steps > 4 and turns  # left and right in turn where both are safe
+
+
+def test_the_spot_is_one_she_can_get_to(monkeypatch: pytest.MonkeyPatch):
+    """A node that is cut off is only a note at the start (`farm_notes`), so the widest platform may be one of those."""
+    tool = _tool("fossil_foundry_2.csv")
+    widest = tool.side_spot()
+    monkeypatch.setattr("src.farm.measure.toolkit._cut_off", lambda rg, name: [widest])
+    assert widest is not None and tool.side_spot() not in (None, widest)
 
 
 def test_another_class_steps_with_its_own_move(monkeypatch: pytest.MonkeyPatch):
