@@ -17,7 +17,7 @@ from returns.result import Failure, Result, Success
 from src.input import actions
 from src.input.actions import Plan
 from src.input.link import InputError, SendReport
-from src.input.protocol import Key, MoveKeys, Step
+from src.input.protocol import Key, MoveKeys, Step, key_name
 from src.input.timing import Sample, TimingModel, TimingType
 
 log = logging.getLogger("src.input.input_layer")
@@ -30,6 +30,12 @@ _sleep = time.sleep
 # REJECTED / TOO_LONG pressed nothing, ABORTED means a release already ran, or nothing was sent because the run is
 # stopping, LINK_LOST / NOT_CONNECTED have no link.
 _UNCERTAIN = frozenset({InputError.NOTIFY_FAILED, InputError.ACK_TIMEOUT, InputError.WRITE_FAILED})
+_NOTHING_PRESSED = frozenset({InputError.REJECTED, InputError.TOO_LONG, InputError.NOT_CONNECTED})
+_LINK_GONE = frozenset({InputError.LINK_LOST, InputError.NOT_CONNECTED})
+
+# `lift_after_link_loss`
+LIFT_LIMIT_S = 30.0  # from its start; after that no key is sent
+LIFT_PAUSE_S = 1.0  # between the reconnect and the first tap, as measured on 2026-12-23; also between two tries to connect
 
 
 class Link(Protocol):
@@ -39,6 +45,22 @@ class Link(Protocol):
     def play(self, steps: Sequence[Step]) -> Result[SendReport, InputError]: ...
 
     def release_all(self) -> Result[SendReport, InputError]: ...
+
+
+class ReconnectLink(Link, Protocol):
+    """A link that can be connected again after it was lost."""
+
+    def connect(self, timeout_s: float = 30.0) -> Result[object, str]: ...
+
+
+@dataclass(frozen=True)
+class LinkRepair:
+    """What `lift_after_link_loss` did."""
+
+    tapped: tuple[Key, ...]  # one tap each, confirmed by the board: these are up
+    left: tuple[Key, ...]  # may still be down for Windows: a person has to press and release each of them once
+    why: str | None  # why there are keys in `left`; None without any
+    report: SendReport | None  # of the last tap in `tapped`: with `left` empty, all keys are up since its `done_ns`
 
 
 @dataclass(frozen=True)
@@ -56,7 +78,12 @@ class InputLayer:
     returns `Failure(ABORTED)`. It must return at once and not raise (an `Event.is_set`). It is there because a
     `release_all()` during the reaction wait finds no key down and cuts nothing, so whoever ends a run sets the flag
     first and calls `release_all()` second. One gap stays: flag and release may both fall between the question and the
-    send, so whoever ends the run goes on repeating `release_all()` until the action's thread has returned."""
+    send, so whoever ends the run goes on repeating `release_all()` until the action's thread has returned.
+
+    It keeps count of the keys whose way up nobody has confirmed (`left_down`). A schedule's keys are noted before it is
+    sent and struck off once the board has confirmed its end or a `release_all()` that was asked for after it. Once the
+    link is lost nothing is struck off any more: Windows keeps a key down whose board has gone, and a release from the
+    board that comes back does not lift it, only a tap does (measured 2026-12-23, 5 of 5; O-B4-1)."""
 
     def __init__(self, link: Link, model: TimingModel, keys: MoveKeys = MoveKeys(),
                  stopped: Callable[[], bool] | None = None) -> None:
@@ -64,6 +91,9 @@ class InputLayer:
         self._model = model
         self._keys = keys
         self._stopped = stopped
+        self._plays = 0  # schedules handed to the link so far
+        self._unconfirmed: dict[int, Key] = {}  # number of the schedule -> its keys. Any thread; single dict calls only
+        self._link_lost = False
 
     def tap(self, key: Key, stimulus_ns: int | None = None) -> Result[ActionRecord, InputError]:
         return self._act(actions.tap(self._model, key), stimulus_ns)
@@ -105,7 +135,35 @@ class InputLayer:
         return self._act_checked(actions.switch_window(self._model, n), None)
 
     def release_all(self) -> Result[SendReport, InputError]:
-        return self._link.release_all()
+        upto = self._plays  # read before the call: this release says nothing about a schedule sent after it
+        answer = self._link.release_all()
+        if is_successful(answer):
+            self._confirm(upto)
+        elif answer.failure() in _LINK_GONE:
+            self._link_lost = True
+        return answer
+
+    def left_down(self) -> tuple[Key, ...]:
+        """The keys that may still be down for Windows because the link broke, in the order to tap them. Empty while the
+        link lives, whatever is down, and after `lift_after_link_loss`. NOT_CONNECTED counts as a lost link: a layer
+        with a schedule to its name had a session, and nobody closes the link of a run before its clean-up is over."""
+        mask = Key(0)
+        for keys in list(self._unconfirmed.values()):
+            mask |= keys
+        return actions.lift_order(mask) if self._link_lost else ()
+
+    def _take_left_down(self) -> tuple[Key, ...]:
+        """`left_down`, and forgets it: nobody can ask for the same keys twice."""
+        keys = self.left_down()
+        self._unconfirmed.clear()
+        self._link_lost = False
+        return keys
+
+    def _confirm(self, upto: int) -> None:
+        """All keys of the first `upto` schedules are up; nothing is known of them any more once the link was lost."""
+        if not self._link_lost:
+            for n in [n for n in list(self._unconfirmed) if n <= upto]:
+                self._unconfirmed.pop(n, None)
 
     def _act_checked(self, built: Result[Plan, str], stimulus_ns: int | None) -> Result[ActionRecord, InputError]:
         if not is_successful(built):
@@ -128,11 +186,75 @@ class InputLayer:
         """The one place `link.play()` is called."""
         if self._stopped is not None and self._stopped():
             return Failure(InputError.ABORTED)
+        self._plays = n = self._plays + 1
+        self._unconfirmed[n] = actions.keys_of(plan.steps)  # before the send: a release on another thread may end it
         played = self._link.play(plan.steps)
         if not is_successful(played):
-            if played.failure() in _UNCERTAIN:
+            error = played.failure()
+            if error in _NOTHING_PRESSED:
+                self._unconfirmed.pop(n, None)
+            if error in _LINK_GONE:
+                self._link_lost = True
+            if error in _UNCERTAIN:
                 # A key may be down: release once, discard that result, keep the play's error. A failed release is
                 # never retried (PA-adj1b-D1, PA-rev I2(vii)).
-                self._link.release_all()
+                self.release_all()
             return played
+        self._unconfirmed.pop(n, None)  # also if the link was lost right after its end
+        self._confirm(n)  # every schedule ends with all keys up, and the board's report names every key that is down
         return Success(ActionRecord(plan, reaction, waited_ms, played.unwrap()))
+
+
+def lift_after_link_loss(link: ReconnectLink, layer: InputLayer, *, stopped: Callable[[], bool] = lambda: False,
+                         may_tap: Callable[[], bool] = lambda: True,
+                         sleep: Callable[[float], None] | None = None) -> LinkRepair | None:
+    """The one time that keys are sent after a run has ended (B4 2.7a, O-B4-1): connect once more and tap each key of
+    `layer.left_down()` once, because Windows keeps a key down whose board has gone, so she would walk on for hours.
+
+    Its limits: it does nothing (None) unless the link was lost while keys may have been down, so never after a stop with
+    the link alive. No key is tapped twice: the layer's list is emptied before anything else, so a second call does
+    nothing, and the first tap that the board does not confirm is the last one. Nothing is sent when the board does not
+    come back within `LIFT_LIMIT_S`, nor once `stopped()` (asked before each try to connect and before each tap; for a
+    stop asked for since this began) or not `may_tap()`. What was not tapped is in `left`, for a person to press.
+
+    `link` is the bare link, not the layer's: a run's `InputLayer` sends nothing once it has been stopped, and
+    `_FirstRelease` must not take the release below for the moment at which the keys came up. Runs on the thread of the
+    layer's actions, after the last of them."""
+    keys = layer._take_left_down()
+    if not keys:
+        return None
+    pause = _sleep if sleep is None else sleep
+    deadline_ns = _clock() + int(LIFT_LIMIT_S * 1e9)
+    tapped: list[Key] = []
+    last: SendReport | None = None
+
+    def end(why: str | None) -> LinkRepair:
+        return LinkRepair(tuple(tapped), keys[len(tapped):], why, last)
+
+    why = "the board did not come back"
+    while True:
+        left_s = (deadline_ns - _clock()) / 1e9
+        if stopped():
+            return end("a stop was asked for before the board was back")
+        if left_s <= 0:
+            return end(why)
+        connected = link.connect(timeout_s=left_s)
+        if is_successful(connected):
+            break
+        why = f"the board did not come back: {connected.failure()}"
+        pause(min(LIFT_PAUSE_S, max(0.0, (deadline_ns - _clock()) / 1e9)))
+    link.release_all()  # for a board that never lost its power and still holds the key; for Windows it lifts nothing
+    pause(LIFT_PAUSE_S)
+    for key in keys:
+        if stopped():
+            return end("a stop was asked for before the tap")
+        if _clock() >= deadline_ns:
+            return end(f"the board came back too late (limit {LIFT_LIMIT_S:g} s)")
+        if not may_tap():
+            return end("not tapped: the test window is not in front")
+        played = link.play(actions.tap(layer._model, key).steps)
+        if not is_successful(played):
+            return end(f"the board did not confirm the tap of {key_name(key)}: {played.failure()}")
+        tapped.append(key)
+        last = played.unwrap()
+    return end(None)

@@ -1468,10 +1468,9 @@ def test_only_link_loss_hold_accepts_a_lost_link():
     assert users == ["hold_trial"]
 
 
-# ---- link_loss_hold: does Windows lift a key that is down when the board vanishes?
+# ---- link_loss_hold: does the run's own repair lift the keys that are down when the board vanishes?
 
 LOST_MS, RESET_MS = 1400, 2500  # after esptool's start, as in the old resets (spec 2.7)
-OS_LIFTS = {Key.ALT: 1450, Key.RIGHT: 1500}
 
 
 class HoldLink(ProbeLink):
@@ -1480,14 +1479,15 @@ class HoldLink(ProbeLink):
     `reset()` (the fake of `faults.reset_board`), which plans the ups Windows gives, and returns LINK_LOST. An up is in
     the file only once the fake clock has reached it (`pass_time`, which HoldRig calls after each sleep).
 
-    `trials[i]` changes hold i (the last one counts for all later ones, the default is a Windows that lifts both):
+    `trials[i]` changes hold i (the last one counts for all later ones; the default is what was measured on 2026-12-23:
+    Windows lifts neither key, a release after the reconnect does not, a tap does):
     `ups` = {key: ms after esptool's start, or None: never}; `silent` = no event reaches the listener; `ends` = the hold
     plays to its end before a reset (DONE OK); `no_reset_line` = esptool prints no reset line.
     `release_lifts` / `tap_lifts`: what a repair does; `connect_fails` = the 1-based connects that fail."""
 
-    def __init__(self, clock, keys, trials=(), release_lifts=True, tap_lifts=True, connect_fails=(), **kw):
+    def __init__(self, clock, keys, trials=(), release_lifts=False, tap_lifts=True, connect_fails=(), **kw):
         super().__init__(clock, keys, **kw)
-        self.trials = [{"ups": OS_LIFTS, **t} for t in (trials or [{}])]
+        self.trials = [{"ups": {}, **t} for t in (trials or [{}])]
         self.release_lifts, self.tap_lifts = release_lifts, tap_lifts
         self.connect_fails = set(connect_fails)
         self.keys_path = None
@@ -1621,70 +1621,58 @@ def _verdict(lines):
     return lines[at[0]:at[0] + 2]
 
 
-def test_link_loss_hold_passes_when_windows_lifts_both_keys_five_times(tmp_path, clock, monkeypatch, capsys):
+REPAIR = ["connect", "release_all", "tap ALT", "tap RIGHT"]  # of a run whose link broke under a hold
+
+
+def test_link_loss_hold_passes_when_the_runs_repair_lifts_both_keys_five_times(tmp_path, clock, monkeypatch, capsys):
     r = _hold(tmp_path, clock, monkeypatch)
     assert r.code == probe.EXIT_OK
-    assert _verdict(r.lines) == ["link_loss_hold probe: PASS", "slowest up after LINK_LOST: 100 ms"]
     out = capsys.readouterr()
-    assert _verdict(out.out.splitlines()) == ["link_loss_hold probe: PASS", "slowest up after LINK_LOST: 100 ms"]
+    for lines in (r.lines, out.out.splitlines()):
+        verdict, slowest = _verdict(lines)
+        assert verdict == "link_loss_hold probe: PASS"  # word for word: B6b's `focus_check link-loss`
+        ms = re.fullmatch(r"slowest up after LINK_LOST: (\d+) ms", slowest)
+        assert ms is not None and 1_300 <= int(ms[1]) < 1_400  # the 1 s pause, both taps, RIGHT up after 100 ms
     assert "[review]" not in "\n".join(r.lines) + out.out + out.err
     assert "still down" not in "\n".join(r.lines) + out.out + out.err  # step 7 of the flash session stops on these words
-    # one trial: hold, reset, close, connect; nothing connects or releases before Windows had its time
-    assert r.link.events == ["connect"] + ["hold", "reset", "close", "connect"] * 5 + ["close"]
+    assert r.link.events == ["connect"] + ["hold", "reset", *REPAIR, "close", "connect"] * 5 + ["close"]
     assert r.rig.lookups == 1 and r.link.reset_ports == [("probe-reset", "COM9")] * 5
     assert [row["counted"] for row in r.loss] == [True] * 5 and [row["seq"] for row in r.loss] == list(range(5))
     for row in r.loss:
-        assert row["launch_ns"] < row["lost_ns"] < row["injected_ns"] and row["repairs"] == {}
+        assert row["launch_ns"] < row["lost_ns"] < row["injected_ns"]
+        assert row["repair"] == {"tapped": ["ALT", "RIGHT"], "left": [], "why": None} and row["still_down"] == []
 
 
 def test_link_loss_hold_swallows_nothing(tmp_path, clock, monkeypatch, capsys):
     r = _hold(tmp_path, clock, monkeypatch)
-    assert r.rig.blocked == [frozenset()]  # a swallowed key is never down for Windows, so Windows could not lift it
+    assert r.rig.blocked == [frozenset()]  # a swallowed key is never down for Windows, so the probe would show nothing
     assert "This probe blocks no key." in capsys.readouterr().err
 
 
 def test_link_loss_hold_holds_alt_and_right_for_six_seconds():
     assert [(t, key_name(k), d) for t, k, d in transitions(probe.HOLD_STEPS)] == [
         (0, "ALT", True), (0, "RIGHT", True), (60_000, "RIGHT", False), (60_000, "ALT", False)]
-    assert probe.HOLD_RESET_DELAY_S == 1.0 and probe.HOLD_LIFT_WAIT_S == 5.0
-
-
-@pytest.mark.parametrize("kw, repair, events", [
-    ({}, "release_all", ["release_all", "connect", "release_all"]),
-    ({"release_lifts": False}, "tap", ["release_all", "connect", "release_all", "tap RIGHT"]),
-])
-def test_link_loss_hold_a_key_that_stays_down_fails_with_the_repair_that_worked(tmp_path, clock, monkeypatch, capsys,
-                                                                                kw, repair, events):
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{}, {"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}], **kw)
-    assert r.code == probe.EXIT_OK
-    assert _verdict(r.lines) == [
-        f"link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: {repair})",
-        "slowest up after LINK_LOST: none"]
-    assert f"[review] link_loss_hold: RIGHT stayed down, repair that worked: {repair}" in r.lines
-    assert [row["repairs"] for row in r.loss] == [{}, {"RIGHT": repair}, {}, {}, {}]
-    second = r.link.events.index("hold", r.link.events.index("hold") + 1)
-    assert r.link.events[second:second + 4 + len(events)] == ["hold", "reset", *events, "close", "connect"]
-    assert clock.now - r.loss[1]["lost_ns"] > 5_000 * MS
-    assert "still down" not in "\n".join(r.lines) + capsys.readouterr().err
-
-
-def test_link_loss_hold_waits_five_seconds_for_windows_before_it_repairs(tmp_path, clock, monkeypatch):
-    seen = []
-    lift = probe.lift_held
-    monkeypatch.setattr(probe, "lift_held", lambda ctx, down: seen.append(clock.now) or lift(ctx, down))
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}])
-    assert 5_000 * MS <= seen[0] - r.loss[0]["lost_ns"] <= 5_100 * MS
+    assert probe.HOLD_RESET_DELAY_S == 1.0
 
 
 def test_link_loss_hold_a_key_nothing_lifts_ends_the_trials_and_says_still_down(tmp_path, clock, monkeypatch, capsys):
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}],
-              release_lifts=False, tap_lifts=False)
+    r = _hold(tmp_path, clock, monkeypatch, tap_lifts=False)
     assert r.code == probe.EXIT_STOP and r.link.holds == 1  # no further reset with a key stuck, no probe after it
-    assert _verdict(r.lines)[0].startswith("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: none")
+    assert _verdict(r.lines)[0].startswith("link_loss_hold probe: FAIL (ALT stayed down after the tap of the run's repair")
     assert _verdict(r.lines)[1] == "slowest up after LINK_LOST: none"
-    assert "[review] link_loss_hold: still down: RIGHT" in r.lines
-    assert "[review] link_loss_hold: still down: RIGHT" in capsys.readouterr().err.splitlines()
-    assert r.link.events.count("tap RIGHT") == 2  # the trial's repair and the clean-up
+    assert "[review] link_loss_hold: still down: ALT, RIGHT" in r.lines
+    assert "[review] link_loss_hold: still down: ALT, RIGHT" in capsys.readouterr().err.splitlines()
+    assert r.link.events.count("tap RIGHT") == 2  # the run's repair and the probe's clean-up
+
+
+def test_a_key_that_only_the_clean_up_lifts_fails_the_probe(tmp_path, clock, monkeypatch, capsys):
+    # the fifth trial, so that the number of trials cannot be what fails it; the board is back only for the clean-up
+    r = _hold(tmp_path, clock, monkeypatch, connect_fails=range(10, 41))
+    assert [row["counted"] for row in r.loss] == [True] * 5 and r.loss[4]["still_down"] == ["ALT", "RIGHT"]
+    assert r.code == soak.EXIT_ABORT and r.lines == []  # the connect after the trial failed too: no report, no proof
+    assert probe.link_loss_hold_report(tmp_path / "run" / "link_loss_hold").lines[-2].startswith(
+        "link_loss_hold probe: FAIL (ALT was not tapped by the run's repair: the board did not come back: board not found")
+    assert r.link.down == set() and "still down" not in capsys.readouterr().err
 
 
 def test_a_hold_that_ended_before_the_reset_is_not_tested(tmp_path, clock, monkeypatch):
@@ -1712,47 +1700,35 @@ def test_link_loss_hold_repeats_at_most_three_trials_in_the_whole_probe(tmp_path
     assert _verdict(r.lines)[0] == "link_loss_hold probe: FAIL (only 3 of 5 trials tested)" and r.link.holds == 7
 
 
-def test_a_reset_without_its_line_is_not_tested_and_its_repair_still_fails_the_probe(tmp_path, clock, monkeypatch):
+def test_a_reset_without_its_line_is_not_tested(tmp_path, clock, monkeypatch):
     r = _hold(tmp_path, clock, monkeypatch, trials=[{"no_reset_line": True}, {}])
     assert _verdict(r.lines)[0] == "link_loss_hold probe: PASS" and r.loss[0]["reset"] == "no reset line"
-    r = _hold(tmp_path / "2", clock, monkeypatch,
-              trials=[{"no_reset_line": True, "ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}])
     assert [row["counted"] for row in r.loss] == [False] + [True] * 5
-    assert _verdict(r.lines)[0] == ("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: release_all, "
-                                    "in a try that tested nothing)")
 
 
-def test_an_up_after_the_reset_line_is_a_fail(tmp_path, clock, monkeypatch):
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{}, {"ups": {Key.ALT: 1450, Key.RIGHT: 4000}}, {}])
-    assert _verdict(r.lines) == ["link_loss_hold probe: FAIL (RIGHT went up only after the board was back)",
-                                 "slowest up after LINK_LOST: 2600 ms"]
-    assert [row["repairs"] for row in r.loss] == [{}] * 5
-
-
-def test_a_probe_that_ends_with_a_key_down_connects_and_repairs(tmp_path, clock, monkeypatch, capsys):
-    def boom(*a):
+def test_a_probe_that_ends_before_the_repair_leaves_no_key_down(tmp_path, clock, monkeypatch, capsys):
+    def boom(*a, **k):
         raise RuntimeError("between the lost link and the repair")
-    monkeypatch.setattr(probe, "_hold_not_tested", boom)
-    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: None, Key.RIGHT: None}}])
+    monkeypatch.setattr(probe, "lift_after_link_loss", boom)
+    rig = HoldRig(clock, monkeypatch)
     with pytest.raises(RuntimeError, match="between the lost link"):
         _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
     link = rig.links[0]
-    assert link.events[:6] == ["connect", "hold", "reset", "release_all", "connect", "release_all"]
+    assert link.events[:8] == ["connect", "hold", "reset", "release_all", "connect", "release_all", "tap ALT", "tap RIGHT"]
     assert link.down == set() and link.events[-1] == "close" and rig.sinks[0].stopped
     err = capsys.readouterr().err
-    assert "ALT was down at the end, repair that worked: release_all" in err and "still down" not in err
+    assert "ALT was down at the end, clean-up that worked: tap" in err and "still down" not in err
 
 
 def test_a_clean_up_that_cannot_connect_says_which_keys_are_still_down(tmp_path, clock, monkeypatch, capsys):
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: None, Key.RIGHT: None}}],
-              connect_fails=range(2, 9))
+    r = _hold(tmp_path, clock, monkeypatch, connect_fails=range(2, 99))
     assert r.code == soak.EXIT_ABORT and r.lines == []  # no report, so no proof
     assert "[review] link_loss_hold: still down: ALT, RIGHT" in capsys.readouterr().err.splitlines()
-    assert "board not found" in r.loss[0]["repairs"]["ALT"]
+    assert r.loss[0]["repair"]["left"] == ["ALT", "RIGHT"] and "board not found" in r.loss[0]["repair"]["why"]
 
 
 def test_a_connect_that_fails_after_a_trial_ends_the_probe_without_a_report(tmp_path, clock, monkeypatch, capsys):
-    r = _hold(tmp_path, clock, monkeypatch, connect_fails=(2,))
+    r = _hold(tmp_path, clock, monkeypatch, connect_fails=(3,))
     assert r.code == soak.EXIT_ABORT and r.lines == [] and len(r.loss) == 1 and r.link.holds == 1
     assert "board not found" in capsys.readouterr().err
 
@@ -1760,7 +1736,7 @@ def test_a_connect_that_fails_after_a_trial_ends_the_probe_without_a_report(tmp_
 def test_a_reused_run_name_leaves_no_report_of_the_earlier_run(tmp_path, clock, monkeypatch):
     # `focus_check link-loss` takes a PASS of the last hour from report.txt: a repeat that breaks off must not leave one
     assert _verdict(_hold(tmp_path, clock, monkeypatch).lines)[0] == "link_loss_hold probe: PASS"
-    r = _hold(tmp_path, clock, monkeypatch, connect_fails=(3,))
+    r = _hold(tmp_path, clock, monkeypatch, connect_fails=(5,))
     assert r.code == soak.EXIT_ABORT and r.lines == [] and len(r.loss) == 2
     r = _hold(tmp_path, clock, monkeypatch)
     assert _verdict(r.lines)[0] == "link_loss_hold probe: PASS" and len(r.loss) == 5
@@ -1775,7 +1751,7 @@ def test_link_loss_hold_without_a_port_sends_nothing(tmp_path, clock, monkeypatc
 
 
 def test_ctrl_c_during_a_hold_starts_no_reset(tmp_path, clock, monkeypatch):
-    rig = HoldRig(clock, monkeypatch)
+    rig = HoldRig(clock, monkeypatch, release_lifts=True)  # the link lives: the board lifts its keys itself
     monkeypatch.setattr(probe, "HOLD_RESET_DELAY_S", 30.0)
 
     def play(steps):
@@ -1792,17 +1768,19 @@ def test_ctrl_c_during_a_hold_starts_no_reset(tmp_path, clock, monkeypatch):
 # ---- link_loss_hold's report on written-out logs
 
 def _hold_logs(tmp_path, *trials):
-    """A closed run folder with one hold per trial: (ups in ms after esptool's start, repairs). The stamps are the old
-    resets': LINK_LOST 1.4 s and the reset line 2.5 s after the start."""
+    """A closed run folder with one hold per trial: (ups in ms after esptool's start, the keys the repair tapped, the
+    keys down after it). LINK_LOST comes 1.4 s and the reset line 2.5 s after the start, as in the old resets."""
     commands, keys, loss = [], [], []
-    for i, (ups, repairs) in enumerate(trials):
+    for i, (ups, tapped, still) in enumerate(trials):
         t = (i + 1) * 30_000 * MS
         launch = t + 1_500 * MS
         commands.append({"seq": i, "action": "alt_right_hold", "stimulus_ns": t, "status": "LINK_LOST",
                          "error": "LINK_LOST"})
         loss.append({"seq": i, "launch_ns": launch, "injected_ns": launch + RESET_MS * MS,
                      "lost_ns": launch + LOST_MS * MS, "counted": True, "not_tested": None, "reset": "OK",
-                     "repairs": repairs})
+                     "repair": {"tapped": tapped, "left": [k for k in ("ALT", "RIGHT") if k not in tapped],
+                                "why": None if len(tapped) == 2 else "the board did not come back"},
+                     "still_down": still})
         for key in (Key.ALT, Key.RIGHT):
             row = {"vk": VK_BY_KEY[key], "injected": False, "tick_ms": 0, "repeat": False}
             keys.append(row | {"qpc_ns": t + 300 * MS, "down": True})
@@ -1814,58 +1792,50 @@ def _hold_logs(tmp_path, *trials):
     return probe.link_loss_hold_report(run)
 
 
-GOOD = ({Key.ALT: 1450, Key.RIGHT: 1712}, {})
+BOTH = ["ALT", "RIGHT"]
+GOOD = ({Key.ALT: 5500, Key.RIGHT: 5712}, BOTH, [])
 
 
-def test_hold_report_passes_when_every_up_came_before_the_reset_line(tmp_path):
-    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, GOOD)
-    assert _verdict(rep.lines) == ["link_loss_hold probe: PASS", "slowest up after LINK_LOST: 312 ms"]
+def test_hold_report_counts_from_link_lost_to_the_last_up_of_all_trials(tmp_path):
+    rep = _hold_logs(tmp_path, GOOD, GOOD, ({Key.ALT: 9000, Key.RIGHT: 9250}, BOTH, []), GOOD, GOOD)
+    assert _verdict(rep.lines) == ["link_loss_hold probe: PASS", "slowest up after LINK_LOST: 7850 ms"]
     assert rep.review == [] and rep.stop is None
 
 
-def test_hold_report_counts_an_up_before_link_lost_as_0_ms(tmp_path):
-    rep = _hold_logs(tmp_path, *[({Key.ALT: 200, Key.RIGHT: 1300}, {})] * 5)
-    assert _verdict(rep.lines) == ["link_loss_hold probe: PASS", "slowest up after LINK_LOST: 0 ms"]
+@pytest.mark.parametrize("trial, why", [
+    # up in the log, but only through the probe's clean-up after the trial
+    (({Key.ALT: 9000, Key.RIGHT: 5500}, BOTH, ["ALT"]), "ALT stayed down after the tap of the run's repair"),
+    # Windows lifted it once by itself: that proves nothing about the repair of the next run
+    (({Key.ALT: 1450, Key.RIGHT: 1450}, [], []), "ALT was not tapped by the run's repair: the board did not come back; "
+     "RIGHT was not tapped by the run's repair: the board did not come back"),
+])
+def test_hold_report_passes_only_through_the_runs_own_repair(tmp_path, trial, why):
+    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, trial)
+    assert _verdict(rep.lines) == [f"link_loss_hold probe: FAIL ({why})", "slowest up after LINK_LOST: none"]
 
 
-@pytest.mark.parametrize("ms, passes", [(RESET_MS - 1, True), (RESET_MS, False), (RESET_MS + 1, False)])
-def test_hold_report_an_up_counts_only_before_the_reset_line(tmp_path, ms, passes):
-    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.ALT: ms, Key.RIGHT: 1450}, {}))
-    assert (_verdict(rep.lines)[0] == "link_loss_hold probe: PASS") is passes
-    if not passes:
-        assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (ALT went up only after the board was back)"
-        assert rep.review == ["ALT went up only after the board was back"]
-
-
-def test_hold_report_a_key_that_never_goes_up_fails_without_a_repair_row(tmp_path):
-    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.RIGHT: 1450}, {}))
-    assert _verdict(rep.lines)[0].startswith("link_loss_hold probe: FAIL (ALT stayed down")
+def test_hold_report_a_key_down_at_the_end_stops_the_probes_after_it(tmp_path):
+    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.RIGHT: 5500}, BOTH, ["ALT"]))
     assert _verdict(rep.lines)[1] == "slowest up after LINK_LOST: none" and "still down: ALT" in rep.review
     assert rep.stop == "still down: ALT"
 
 
-def test_hold_report_an_up_after_a_repair_is_no_lift_by_windows(tmp_path):
-    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.ALT: 8000, Key.RIGHT: 1450}, {"ALT": "tap"}))
-    assert _verdict(rep.lines) == ["link_loss_hold probe: FAIL (ALT stayed down, repair that worked: tap)",
-                                   "slowest up after LINK_LOST: none"]
-
-
 def test_hold_report_judges_the_logs_not_the_counted_mark(tmp_path):
     # ALT went up before esptool started: the hold had ended, whatever the row says
-    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.ALT: -100, Key.RIGHT: 1450}, {}))
+    rep = _hold_logs(tmp_path, GOOD, GOOD, GOOD, GOOD, ({Key.ALT: -100, Key.RIGHT: 5500}, BOTH, []))
     assert _verdict(rep.lines)[0] == "link_loss_hold probe: FAIL (only 4 of 5 trials tested)"
     assert any("ALT went up before the reset" in line for line in rep.lines)
 
 
 def test_a_repair_taps_no_key_while_the_test_window_is_not_in_front(tmp_path, clock, monkeypatch, capsys):
     # the tap's down would go to the window in front; a key left down is reported, and README step 7 says what to do
-    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}], release_lifts=False)
+    rig = HoldRig(clock, monkeypatch)
     rig.sink_kw = {"away_from_check": 3}  # 1 the start wait, 2 the hold, 3 the repair
     _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
     assert [e for e in rig.links[0].events if e.startswith("tap")] == []
     lines = _report(tmp_path, "link_loss_hold").splitlines()
-    assert _verdict(lines)[0].startswith("link_loss_hold probe: FAIL (RIGHT stayed down, repair that worked: none, not tapped")
-    assert "[review] link_loss_hold: still down: RIGHT" in capsys.readouterr().err.splitlines()
+    assert _verdict(lines)[0].startswith("link_loss_hold probe: FAIL (ALT was not tapped by the run's repair: not tapped: the test")
+    assert "[review] link_loss_hold: still down: ALT, RIGHT" in capsys.readouterr().err.splitlines()
 
 
 def test_a_reused_run_name_leaves_no_report_of_a_probe_never_reached(tmp_path, clock, monkeypatch):
@@ -1919,7 +1889,7 @@ def test_xt_the_trial_waits_for_the_end_of_the_reset(tmp_path, clock, monkeypatc
 
 
 def test_xt_a_live_link_is_released_without_a_new_connect(tmp_path, clock, monkeypatch):
-    rig = HoldRig(clock, monkeypatch)
+    rig = HoldRig(clock, monkeypatch, release_lifts=True)
 
     def boom(*a):
         link = rig.links[0]
@@ -1928,15 +1898,6 @@ def test_xt_a_live_link_is_released_without_a_new_connect(tmp_path, clock, monke
     monkeypatch.setattr(HoldLink, "play", boom)
     _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
     assert rig.links[0].events[:2] == ["connect", "release_all"] and rig.links[0].events.count("connect") == 1
-
-
-def test_xt_the_repair_gives_windows_a_second_after_each_try(tmp_path, clock, monkeypatch):
-    slept = []
-    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}], release_lifts=False)
-    real = rig._sleep
-    monkeypatch.setattr(probe, "_sleep", lambda s: (slept.append(s), real(s)))
-    _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
-    assert slept.count(probe.HOLD_REPAIR_WAIT_S) == 2
 
 
 def test_xt_a_damaged_log_row_does_not_count(tmp_path):
@@ -1980,42 +1941,13 @@ def test_xt_the_downs_of_an_earlier_trial_start_no_reset(tmp_path, clock, monkey
     assert r.link.events.count("reset") == 5
 
 
-def test_xt_a_repair_that_breaks_off_still_leaves_the_trials_row(tmp_path, clock, monkeypatch):
-    lift, calls = probe.lift_held, []
-
-    def once(ctx, down):
-        calls.append(down)
-        if len(calls) == 1:
-            raise KeyboardInterrupt
-        return lift(ctx, down)
-    monkeypatch.setattr(probe, "lift_held", once)
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}])
-    assert r.code == soak.EXIT_INTERRUPTED and len(calls) == 2 and r.link.down == set()
-    assert len(r.loss) == 1 and r.loss[0]["counted"] and r.loss[0]["repairs"] == {}
-
-
-def test_the_repair_gives_release_all_a_second_before_it_taps(tmp_path, clock, monkeypatch):
-    def release_all(self):  # a board whose all-up report reaches the listener 0.9 s after the call
-        self.events.append("release_all")
-        if not self.connected:
-            return Failure(InputError.NOT_CONNECTED)
-        self.planned += [(self.clock.now + 900 * MS, key) for key in self.down]
-        return Success(None)
-    monkeypatch.setattr(HoldLink, "release_all", release_all)
-    r = _hold(tmp_path, clock, monkeypatch, trials=[{}, {"ups": {Key.ALT: 1450, Key.RIGHT: None}}, {}])
-    assert [row["repairs"] for row in r.loss] == [{}, {"RIGHT": "release_all"}, {}, {}, {}]
-    assert "tap RIGHT" not in r.link.events
-
-
-def test_a_trial_whose_repair_breaks_off_still_writes_its_row(tmp_path, clock, monkeypatch):
-    def boom(ctx, down):
-        raise RuntimeError("in the repair")
-    monkeypatch.setattr(probe, "lift_held", boom)
-    rig = HoldRig(clock, monkeypatch, trials=[{"ups": {Key.ALT: 1450, Key.RIGHT: None}}])
-    with pytest.raises(RuntimeError, match="in the repair"):
-        _run(tmp_path, clock, probes=("link_loss_hold",), rig=rig)
-    rows = _rows(tmp_path / "run" / "link_loss_hold" / "link_loss.jsonl")
-    assert len(rows) == 1 and rows[0]["counted"] is True and rows[0]["repairs"] == {}
+def test_a_trial_whose_repair_breaks_off_still_writes_its_row_and_leaves_no_key_down(tmp_path, clock, monkeypatch):
+    def boom(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(probe, "lift_after_link_loss", boom)
+    r = _hold(tmp_path, clock, monkeypatch)
+    assert r.code == soak.EXIT_INTERRUPTED and r.link.down == set()  # the clean-up's taps
+    assert [(row["counted"], row["repair"], row["still_down"]) for row in r.loss] == [(True, None, ["ALT", "RIGHT"])]
 
 
 def test_hold_report_a_hold_that_did_not_end_link_lost_is_not_tested(tmp_path):
@@ -2120,8 +2052,7 @@ def test_a_link_loss_hold_that_ends_early_leaves_no_earlier_report(tmp_path, clo
     probes = ("link_loss_hold", "one")
     assert _run(tmp_path, clock, probes=probes, rig=HoldRig(clock, monkeypatch))[0] == probe.EXIT_OK
     assert all(r.exists() for r in reports)
-    stuck = {"trials": [{"ups": {Key.ALT: 1450, Key.RIGHT: None}}], "release_lifts": False, "tap_lifts": False}
-    kw = {"no_port_of_its_own": {}, "no_connect_after_a_reset": {"connect_fails": (2,)}, "a_key_still_down": stuck}[end]
+    kw = {"no_port_of_its_own": {}, "no_connect_after_a_reset": {"connect_fails": (3,)}, "a_key_still_down": {"tap_lifts": False}}[end]
     rig = HoldRig(clock, monkeypatch, **kw)
     if end == "no_port_of_its_own":
         monkeypatch.setattr(faults, "find_board_port", lambda: Failure("found 0 ports"))

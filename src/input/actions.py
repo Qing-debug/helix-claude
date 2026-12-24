@@ -23,6 +23,7 @@ MAX_WALK_INTENDED_MS = 13_107.1  # 2 x 6553.55: above this every WALK draw (>= T
 
 _DOWN, _UP = True, False
 _ARROWS = frozenset({Key.LEFT, Key.RIGHT, Key.UP, Key.DOWN})
+_MODIFIERS = (Key.ALT, Key.CTRL, Key.SHIFT)
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,21 @@ class Plan:
     name: str
     steps: tuple[Step, ...]
     samples: tuple[Sample, ...]
+
+
+def keys_of(steps: Sequence[Step]) -> Key:
+    """Every key that is down at some point of the schedule, as one mask."""
+    mask = Key(0)
+    for step in steps:
+        mask |= step.mask
+    return mask
+
+
+def lift_order(mask: Key) -> tuple[Key, ...]:
+    """The keys of `mask`, one by one, in the order in which keys that Windows still holds are tapped: Alt, Ctrl and
+    Shift first. While one of those is down, a tap of another key is a shortcut (Alt + F4 closes the game, Alt + Tab
+    changes the window)."""
+    return tuple(key for key in (*_MODIFIERS, *(key for key in CODE_BY_KEY if key not in _MODIFIERS)) if key & mask)
 
 
 def _wire(ms: float) -> int:
