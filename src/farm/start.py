@@ -487,7 +487,8 @@ def _to_the_front(p: StartParts) -> StopReport | None:
 
 def close_run(code: int, reason: str | None, trigger_source: str | None, *, detail: str, reached_ready: bool,
               hud: HudWatch | None, run_folder: Path, state_dir: Path = STATE_DIR,
-              now_ns: Callable[[], int] = time.perf_counter_ns) -> FinalLook | None:
+              now_ns: Callable[[], int] = time.perf_counter_ns,
+              end_sound: Callable[[], None] | None = None) -> FinalLook | None:
     """After the keys are up and `stop.json` is written: looks at the game, then takes the needs-a-look note away or
     writes the end into it. Never raises; after an error the note stays as it was, "running", and blocks the next start.
     None = the run ended before its start checks, so nobody looked."""
@@ -516,7 +517,7 @@ def close_run(code: int, reason: str | None, trigger_source: str | None, *, deta
             if not is_successful(gone):
                 _logger.error("%s", gone.failure())
     if sound:
-        play_end_sound()  # last, because it takes up to 3 s
+        (end_sound or play_end_sound)()  # last, because it takes up to 3 s
     return look
 
 

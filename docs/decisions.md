@@ -4476,3 +4476,21 @@ No code can check that somebody really watches: that is the rule in the root CLA
 Ruling: a run started with `--watched` counts as `focus` "manual", whatever the profile says, also after M2: a line in the terminal says so, and he clicks the game in the 5 s after "Focus the game window". If the game is not in front then, the run ends with 24 (`no_focus`) and no key goes out. Reason: refusing such a start would make him change the profile that the night runs share, and "manual" left in it would stop the next night run.
 
 Built in `src/farm/run.py`, `src/farm/session.py` and `FarmSettings.focus`; `session.json` has the value that counted (`farm.focus`). Cost if wrong: one click he makes himself. Undo: take `focus="manual"` out of `run.py`. He may overturn it.
+
+## H252 (2026-12-23): The window finder is part of every farm run, and its late finds are accepted for a run Hong watches only (ruled by the orchestrator; final figures for H249)
+
+`notes/ADJ294.md`, `notes/B1b-U2a-3.md` (piece 5), `notes/B1b-U2a-3R-opus.md`. With this merge every farm run looks for windows over the game, so H246 is met. H249 was ruled on a few openings; the finder has been frozen and judged once since then, on made play.
+
+What it finds within 1.5 s: the Lie Detector (the game's bot test) by the title Helix knows, every time (108 of 108). If the title looks different on Hong's client, the test itself is found 12 of 12 times when it opens at once before a standing camera, 6 of 13 when it fades in for 1 s (5 were not found within 5 s), and never while the camera moves (0 of 60). Other windows that fade in while the camera moves are often late (0.5 s fade: 146 of 198 within 1.5 s; 1 s fade: 30 of 198, and 186 within 10 s).
+
+Ruling: H249 stands. Enough for a run Hong watches, because he sees the window and F12 or his mouse ends the run; not for a run with nobody at the PC on a map whose camera scrolls, so `_may_scroll` in `src/farm/start.py` stays (H240). He is told before each watched run that a test that looks different may go unnoticed.
+
+Cost if wrong: he looks away, and she fails the test. Undo: forbid `--watched`. He may overturn it.
+
+## H253 (2026-12-23): Helix may end a watched run because of a window that has just closed; this is mended before any run nobody watches (ruled by the orchestrator)
+
+`notes/B1b-U2a-3R-opus.md`, `notes/B1b-U2a-3R-fable.md` (B1b-U2a-3R-D1). When a window closes on a map with drifting clouds, Helix sometimes takes the place it gave free for a window again and ends the run as "unknown window" though nothing is there (7 of 101 closings in one review, 5 of 140 in the other, on pictures of Wild Pig Land). It only stops too early; no key goes wrong.
+
+Ruling: the first watched run goes with the finder as it is. A unit of its own (B1b-U2a-4) mends the fault, freezes the finder's numbers again and judges it on new play before any run that nobody watches. Reason: neither review has a finished mend (one cures 4 of 5 cases, the other breaks tests), and every change needs a new judging.
+
+Cost if wrong: now and then a watched run ends for no reason and is started again. Undo: put the mend first. He may overturn it.

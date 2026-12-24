@@ -49,7 +49,7 @@ def test_every_kind_of_record_is_one_line(tmp_path):
     assert [line["kind"] for line in lines] == [
         "cast", "drink", "runevisit", "hud", "safety", "measure", "runeseen", "hold", "release", "runewatch"]
     assert lines[0] == {"kind": "cast", "t_ns": 5, "lap": 1, "leg": 2, "pos": [3, 4], "skill": "a_skill", "key": "A",
-                        "why": "attack", "done_ns": 9, "error": None}
+                        "why": "attack", "done_ns": 9, "error": None, "facing": None, "down_ns": None}
     assert lines[5]["data"] == {"lock_ms": 640.0}
 
 

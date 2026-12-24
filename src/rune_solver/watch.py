@@ -34,6 +34,9 @@ Where the plan is silent:
 - `dot` is called only for a look without a match while a rune is present or recent, outside both locks.
 - `start()` after a `stop()` that came first starts a thread that ends at once: the stop event stays set.
 - `stop()` joins for at most 5 s; a thread still inside the locator after that is left to end on its own (a daemon).
+
+A watch that has stopped working says so by itself (`fault`, DES-B5b 2.8), because `latest()` then keeps its last
+sighting with `present=True` for ever: a farm run would go back to that place after every round.
 """
 
 import numbers
@@ -52,6 +55,7 @@ if TYPE_CHECKING:
     from src.route.walker import Clock
 
 THREAD_NAME = "rune-watch"
+BROKEN_LOOKS = 5  # failed looks in a row, about one a second, after which the watch counts as broken [first value]
 _JOIN_TIMEOUT_S = 5.0
 
 
@@ -106,11 +110,13 @@ class RuneWatch:
         self._lock = threading.Lock()
         self._current: RuneSighting | None = None
         self._sightings: list[RuneSighting] = []
+        self._fault: str | None = None  # under the lock too; once set it stays
         # Only `look` uses these (one thread at a time; see the module docstring).
         self._last_frame = None  # a reference, not an id()
         self._prev_look_ns: int | None = None
         self._in_multi_run = False
         self._logged: set[str] = set()
+        self._failed_looks = 0  # in a row
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -128,6 +134,7 @@ class RuneWatch:
 
     def stop(self) -> None:
         """Stop the thread and join it for at most 5 s. Idempotent; works before `start`."""
+        self.fault()  # a thread that had ended before now is a fault; afterwards nobody could tell
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(_JOIN_TIMEOUT_S)
@@ -142,6 +149,18 @@ class RuneWatch:
         one, oldest first. Thread-safe; still readable after `stop`."""
         with self._lock:
             return tuple(self._sightings)
+
+    def fault(self) -> str | None:
+        """Why this watch does not see runes any more, the same sentence from then on; None while it works. A look without
+        a new picture is no fault: it neither counts nor ends a row of failed ones. Any thread, but not while another one is
+        inside `start`."""
+        thread = self._thread
+        # in this order: a thread that `stop` ended had the event set before it ended
+        ended = thread is not None and not thread.is_alive() and not self._stop_event.is_set()
+        with self._lock:
+            if self._fault is None and ended:
+                self._fault = "its thread has ended"
+            return self._fault
 
     def look(self) -> RuneSighting | None:
         """One look (the module docstring's steps); returns `latest()`."""
@@ -158,9 +177,11 @@ class RuneWatch:
         found = self._locator.locate_all(copy)
         if not is_successful(found):
             self._log_once(f"rune watch: {found.failure()}")
+            self._look_failed(str(found.failure()))
             return self.latest()
         matches: tuple[RuneMatch, ...] = found.unwrap()
         if not matches and self._hidden(copy):  # not a look
+            self._failed_looks = 0  # but the locators work
             return self.latest()
         self._note_multi(matches)
         with self._lock:
@@ -181,6 +202,7 @@ class RuneWatch:
                     self._current = replace(current, pos=pos, last_seen_ns=t_ns, present=True, looks_absent=0)
                     self._sightings[-1] = replace(self._sightings[-1], last_seen_ns=t_ns)  # the current rune's entry
             self._prev_look_ns = t_ns
+            self._failed_looks = 0
             return self._current
 
     def _hidden(self, frame: np.ndarray) -> bool:
@@ -203,6 +225,12 @@ class RuneWatch:
             self._log(f"rune watch: {len(matches)} matches {listed}; using the strongest")
         self._in_multi_run = True
 
+    def _look_failed(self, text: str) -> None:
+        self._failed_looks += 1
+        with self._lock:
+            if self._fault is None and self._failed_looks >= BROKEN_LOOKS:
+                self._fault = f"every look failed: {text}"
+
     def _log_once(self, line: str) -> None:
         if line not in self._logged:
             self._logged.add(line)
@@ -214,4 +242,5 @@ class RuneWatch:
                 self.look()
             except Exception as error:  # a locator bug: a dead watch would leave the trip on an old sighting forever
                 self._log_once(f"rune watch: look failed: {type(error).__name__}: {error}")
+                self._look_failed(f"{type(error).__name__}: {error}")
             self._stop_event.wait(self._period_s)

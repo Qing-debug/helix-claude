@@ -362,14 +362,25 @@ def _casts(run: RunFiles) -> dict[str, Line]:
     return out
 
 
+def _visits_to(run: RunFiles, rune: int) -> list[Line]:
+    """The visits in which something was done for the rune. One of 0 rounds began nothing: the rune was gone before it."""
+    return [v for v in run.of("runevisit") if v["rune"] == rune and v["rounds"] > 0]
+
+
+def _solve_of(visits: list[Line]) -> Line | None:
+    """The visit that solved the rune of `visits`. A `solved` one before another try was judged wrongly: the rune came back."""
+    last = next((v for v in reversed(visits) if v["outcome"] != "rune_gone"), None)
+    return last if last is not None and last["outcome"] == "solved" else None
+
+
 def _runes(run: RunFiles) -> list[Line]:
     seen, visits = run.of("runeseen"), run.of("runevisit")
     start = run.start_ns
     runes = []
     for number in sorted({x["rune"] for x in [*seen, *visits]}):
-        mine = [v for v in visits if v["rune"] == number]
-        first = next((x["first_seen_ns"] for x in [*seen, *mine] if x["rune"] == number))
-        solved = next((v for v in mine if v["outcome"] == "solved"), None)
+        mine = _visits_to(run, number)
+        first = next(x["first_seen_ns"] for x in [*seen, *visits] if x["rune"] == number)
+        solved = _solve_of(mine)
         since = first if start is None else max(first, start)
         row: Line = {"rune": number, "first_seen_ns": first, "visits": len(mine),
                      "rounds": sum(v["rounds"] for v in mine), "tries": sum(v["tries"] for v in mine),
@@ -486,9 +497,9 @@ def _rune_checks(run: RunFiles) -> list[Check]:
         late = []
         for rune in runes:
             since = rune["first_seen_ns"] if run.start_ns is None else max(rune["first_seen_ns"], run.start_ns)
-            done = [v[field] for v in run.of("runevisit")
-                    if v["rune"] == rune["rune"] and (name == "rune_visited" or v["outcome"] == "solved")]
-            if not rune.get("too_late") and not (done and done[0] - since <= seconds * NS):
+            visits = _visits_to(run, rune["rune"])
+            done = _solve_of(visits) if name == "runes_solved" else next(iter(visits), None)
+            if not rune.get("too_late") and not (done is not None and done[field] - since <= seconds * NS):
                 late.append(rune["rune"])
         if late:
             check = Check(name, "bad", f"rune {', '.join(map(str, late))} of {len(runes)}", limit)

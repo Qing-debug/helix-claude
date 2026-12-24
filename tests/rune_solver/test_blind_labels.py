@@ -374,3 +374,12 @@ def test_a_missing_file_is_no_verdict(tmp_path, capsys, name):
     assert signoff(folder) == 2
     done = capsys.readouterr()
     assert name in done.err and "PASSED" not in done.out
+
+
+def test_a_run_whose_rune_watch_stopped_working_cannot_be_judged(tmp_path: Path, capsys):
+    """Nobody would have seen a wrongly solved rune come back, so its ten solves prove nothing."""
+    folder = Play().write(tmp_path / "run")
+    stop = json.loads((folder / "stop.json").read_text())
+    (folder / "stop.json").write_text(json.dumps({**stop, "rune_watch_fault": "its thread has ended"}))
+    assert signoff(folder) == 2
+    assert "the rune watch stopped working (its thread has ended)" in capsys.readouterr().err

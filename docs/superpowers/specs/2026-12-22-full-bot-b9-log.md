@@ -23,6 +23,8 @@ Design = `2026-12-22-full-bot-system-design.md` (3c6aa6b). Code checked on `p2-b
 
 Records (`src/farm/records.py`, B2a: ten types, all in B2a §2.10; among them `RuneSeenRecord` and `HoldRecord` of S8, S9, and `ReleaseRecord` of B6b, change 10, and `RuneWatchRecord` of B2b S13, both written by B2b) · `exp_gain`, `ExpReading`, `HudWatch.step/latest`, `load_pictures`, `load_expects` (B1) · `StopReport` (B2b) · `MeasureParts`, `FarmSettings`, `make_farm_session` (B2b) · `phases_for`, `Phase`, `numbers_from`, `MoveSample`, `append_sample` (B10) · `ActiveKit`, `ActiveSkill` (B3; ids of its §2.2) · `FarmPlan.portals`, `load_farm_file` (B8) · `InputLayer.cast` (B4) · run files that exist: `session.json`, `stop.json`, `laps.jsonl`, `legs.jsonl`, `steps.jsonl` (`src/route/session.py`, `leg_log.py`, `step_log.py`).
 
+`CastRecord` also holds `facing` ("left", "right" or null: the way she faces as the skill goes out) and `down_ns` (when the skill's key went down, null when the send failed): B2b-F7, `judge_farm.py` reads both.
+
 ### 1.3 Gives
 
 | Name | To | Thread | Failure |

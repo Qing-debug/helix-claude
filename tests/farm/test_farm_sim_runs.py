@@ -9,7 +9,7 @@ from returns.pipeline import is_successful
 
 from src.classes.classes import Kanna
 from src.classes.table import CLASS_TABLE, ClassData
-from src.farm import engine
+from src.farm import engine, start
 from src.farm.choose import ActionKind, choose
 from src.farm.plan import csv_sha256, default_plan, farm_path_for, save_farm_file
 from src.farm.sim import run as sim_run
@@ -67,13 +67,20 @@ def test_thirty_minutes_pass(tmp_path: Path, seed: int):
 
 
 def test_waves_are_asked_on_the_small_map(tmp_path: Path):
-    verdicts = _run(tmp_path, files=_files(tmp_path, SMALL, attacks=1)).verdicts()
-    assert set(_results(verdicts).values()) == {"PASS"}, verdicts
+    farm = _run(tmp_path, files=_files(tmp_path, SMALL, attacks=1))
+    assert set(_results(farm.verdicts()).values()) == {"PASS"}, farm.verdicts()
+    facts = farm.facts()
+    for missed, result in ((1, "PASS"), (2, "FAIL")):
+        casts = [cast for cast in facts.casts if not 5 <= cast.refill < 5 + missed]
+        assert _results(judge_ordinary(dataclasses.replace(facts, casts=casts)))["d"] == result
 
 
 @pytest.mark.parametrize("name", sorted(SCRIPTS))
-def test_every_script_ends_as_it_must(tmp_path: Path, name: str):
+def test_every_script_ends_as_it_must(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch):
+    sounds: list[str] = []
+    monkeypatch.setattr(start, "play_end_sound", lambda: sounds.append(name))
     verdicts = _run(tmp_path, SCRIPTS[name].minutes, name).verdicts()
+    assert not sounds  # a made-up run is silent also when it leaves a needs-a-look note
     assert all(verdict.result == "PASS" for verdict in verdicts), verdicts
 
 
