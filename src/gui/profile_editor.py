@@ -36,11 +36,13 @@ OTHER_LABELS = {"interact_key": "Interact", "pickup_key": "Pick up", "hp_key": "
 NO_KEY_WORDS = {"pickup_key": NO_KEY, "hp_key": PET_DRINKS, "mp_key": PET_DRINKS}  # the others must have a key
 # entry of the profile file -> the words before its box, a percentage of the full bar
 PART_LABELS = {"hp_low": "Drink the HP potion below", "mp_low": "Drink the MP potion below",
-               "hp_before_rune": "Before a rune, drink HP below"}
+               "hp_before_rune": "Before a rune, drink the HP potion below"}
 LOOT_WORDS = {"pet": "a pet picks up", "key": "Helix presses the Pick up key"}
 NO_PICKUP_KEY = ("Loot: Helix is to pick up, so choose a key at Pick up, or choose that a pet picks up. "
                  "Nothing was saved.")
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
+_SCREEN_USED = 85  # per cent of the screen's height the window takes at most; the rest is the title bar and the taskbar
+_TITLE_BAR = 16  # about half its height: a point in it, below the window's y
 
 
 def _shown(number: float | None) -> str:
@@ -58,6 +60,16 @@ def _number(text: str) -> float:
 
 def _dot(text: str) -> str:
     return " (use a point, not a comma)" if "," in text else ""
+
+
+def opening_place(at: tuple[int, int, int], size: tuple[int, int], screen: tuple[int, int]) -> tuple[int, int]:
+    """The x and y for a window of `size` over the window `at` (x, y, width): at its x and y, moved up and left as far
+    as needed for the lower right corner, where Save stands, to be on the screen. Tk knows the size of the main screen
+    only, so with the middle of `at`'s title bar on another one it is the x and y of `at`."""
+    x, y, width = at
+    if not (0 <= x + width // 2 < screen[0] and 0 <= y + _TITLE_BAR < screen[1]):
+        return x, y
+    return max(0, min(x, screen[0] - size[0])), max(0, min(y, screen[1] * _SCREEN_USED // 100 - size[1]))
 
 
 @dataclass
@@ -80,8 +92,30 @@ class ProfileEditor:
         data = self._data = CLASS_TABLE[profile.class_key]
         self._kit = data.kit
         self.window = tk.Toplevel(parent)
+        self.window.withdraw()  # shown at the end, in its size
         self.window.protocol("WM_DELETE_WINDOW", self.close)
-        head = tk.Frame(self.window)
+        # packed first, so Save and Close keep their place in a window that is too low for all of its rows
+        bottom = self._bottom = tk.Frame(self.window)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=8)
+        self.close_button = tk.Button(bottom, text="Close", command=self.close)
+        self.close_button.pack(side=tk.RIGHT)
+        self.save_button = tk.Button(bottom, text="Save", command=self.save)
+        self.save_button.pack(side=tk.RIGHT, padx=8)
+        self.status_var = tk.StringVar(master=self.window)
+        tk.Label(bottom, textvariable=self.status_var, justify=tk.LEFT, wraplength=420).pack(side=tk.LEFT)
+
+        self._view = tk.Canvas(self.window, highlightthickness=0)  # all the rest scrolls in it
+        scrollbar = tk.Scrollbar(self.window, command=self._view.yview)
+        self._view.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self._view.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        bottom.lift()  # made first, but the Tab key comes to it last
+        self.body = tk.Frame(self._view)
+        self._view.create_window(0, 0, anchor=tk.NW, window=self.body)
+        self.body.bind("<Configure>", self._fit)
+        self.window.bind("<MouseWheel>", self._wheel)
+
+        head = tk.Frame(self.body)
         head.pack(anchor=tk.W, padx=8, pady=(8, 4))
         tk.Label(head, text=f"Profile: {path.stem}    Class: {data.name}    Level").pack(side=tk.LEFT)
         self.level_var = tk.StringVar(master=self.window, value=str(profile.level))
@@ -107,35 +141,55 @@ class ProfileEditor:
         for row, skill in enumerate(data.kit, start=1):
             self._skill_row(table, row, skill)
         self.later_var = tk.StringVar(master=self.window)
-        tk.Label(self.window, textvariable=self.later_var, justify=tk.LEFT, wraplength=900).pack(anchor=tk.W, padx=8)
-        tk.Label(self.window, text=f"{TIMES_HINT}\nThe main attack has no times of its own: Helix presses it after "
-                                   f"every {data.movement_skill}, or as a map's farm points say.",
+        tk.Label(self.body, textvariable=self.later_var, justify=tk.LEFT, wraplength=900).pack(anchor=tk.W, padx=8)
+        tk.Label(self.body, text=f"{TIMES_HINT}\nThe main attack has no times of its own: Helix presses it after "
+                                 f"every {data.movement_skill}, or as a map's farm points say.",
                  justify=tk.LEFT).pack(anchor=tk.W, padx=8)
         self._limits()
-        self._set_in_game = tk.LabelFrame(self.window, text="Set in the game", padx=4, pady=4)
+        self._set_in_game = tk.LabelFrame(self.body, text="Set in the game", padx=4, pady=4)
         self.hints_var = tk.StringVar(master=self.window)
         tk.Label(self._set_in_game, textvariable=self.hints_var, justify=tk.LEFT, wraplength=900).pack(anchor=tk.W)
-
-        bottom = self._bottom = tk.Frame(self.window)
-        bottom.pack(fill=tk.X, padx=8, pady=8)
-        self.close_button = tk.Button(bottom, text="Close", command=self.close)
-        self.close_button.pack(side=tk.RIGHT)
-        self.save_button = tk.Button(bottom, text="Save", command=self.save)
-        self.save_button.pack(side=tk.RIGHT, padx=8)
-        self.status_var = tk.StringVar(master=self.window)
-        tk.Label(bottom, textvariable=self.status_var, justify=tk.LEFT, wraplength=420).pack(side=tk.LEFT)
 
         self._follow_level()
         self._saved = self._values()
         for var in self._vars():
             var.trace_add("write", self._on_edit)
-        self.level_var.trace_add("write", self._follow_level)
+        self.level_var.trace_add("write", self._on_level)
         self._retitle()
+        self._settle(parent.winfo_toplevel())
+        self.window.deiconify()
 
     # -- building ------------------------------------------------------------------------------------------------------
 
+    def _settle(self, at: tk.Misc) -> None:
+        """The window takes the size of its rows and stands at `at`'s place, moved so that Save is on the screen."""
+        self.window.update_idletasks()  # the sizes of the rows, which `_fit` reads
+        self._fit()
+        self.window.update_idletasks()  # the size the window asks for then
+        x, y = opening_place((at.winfo_x(), at.winfo_y(), at.winfo_width()),
+                             (self.window.winfo_reqwidth(), self.window.winfo_reqheight()),
+                             (self.window.winfo_screenwidth(), self.window.winfo_screenheight()))
+        self.window.geometry(f"+{x}+{y}")
+
+    def _on_level(self, *_trace: str) -> None:
+        self._follow_level()
+        self._settle(self.window)  # more rows: it moves up where it stands, so that Save stays on the screen
+
+    def _fit(self, _event: tk.Event | None = None) -> None:
+        """The window asks for the size of its rows, but never for more than the screen has (`_SCREEN_USED`)."""
+        width, height = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        most = self.window.winfo_screenheight() * _SCREEN_USED // 100 - self._bottom.winfo_reqheight()
+        self._view.configure(scrollregion=(0, 0, width, height), height=min(height, most),
+                             width=min(width, self.window.winfo_screenwidth() * 95 // 100))
+
+    def _wheel(self, event: tk.Event) -> str:
+        """Scrolls the window, also over a closed key box, where Tk's own binding would pick another key."""
+        if self._view.yview() != (0.0, 1.0):
+            self._view.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
+
     def _group(self, title: str) -> tk.LabelFrame:
-        group = tk.LabelFrame(self.window, text=title, padx=4, pady=4)
+        group = tk.LabelFrame(self.body, text=title, padx=4, pady=4)
         group.pack(fill=tk.X, padx=8, pady=4)
         return group
 
@@ -144,7 +198,7 @@ class ProfileEditor:
         values = PICKABLE if no_key is None else (no_key, *PICKABLE)
         width = 18 if no_key == PET_DRINKS else 8
         picker = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=width, height=20)
-        picker.bind("<MouseWheel>", lambda _event: "break")  # Tk's own: a wheel turn over a closed box picks another key
+        picker.bind("<MouseWheel>", self._wheel)
         return picker, var
 
     def _key_box(self, parent: tk.Misc, column: int, entry: str, label: str,
@@ -234,7 +288,7 @@ class ProfileEditor:
                 widget.grid() if self._needed[entry] else widget.grid_remove()
         self.hints_var.set("\n".join(moves.unwrap().game_settings))
         if self.hints_var.get():
-            self._set_in_game.pack(fill=tk.X, padx=8, pady=4, before=self._bottom)
+            self._set_in_game.pack(fill=tk.X, padx=8, pady=4)
         else:
             self._set_in_game.pack_forget()
 
@@ -298,8 +352,9 @@ class ProfileEditor:
         if not text:
             return Success(getattr(Profile, entry))
         value = _number(text)
-        if not 0 <= value <= 100:  # nan fails this too
-            return Failure(f"{PART_LABELS[entry]}: write a percentage from 0 to 100{_dot(text)}. Nothing was saved.")
+        if not (value == 0 or 1 <= value <= 100):  # nan fails this too; 0.5 is somebody's word for 50 %
+            return Failure(f"{PART_LABELS[entry]}: write a percentage from 1 to 100, for example 50{_dot(text)}, or 0 "
+                           "for never. Nothing was saved.")
         return Success(value / 100)
 
     def _minutes(self) -> Result[float | None, str]:

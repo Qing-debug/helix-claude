@@ -133,10 +133,10 @@ def test_a_level_or_a_limit_that_cannot_be_says_why(farm):  # noqa: F811
     for var, text, said in (
             (editor.level_var, "", "Level: write a whole number from 1 to 300. Nothing was saved."),
             (editor.level_var, "5", "Level: Kanna has no moves before level 10. Nothing was written."),
-            (editor.parts["hp_low"], "101",
-             "Drink the HP potion below: write a percentage from 0 to 100. Nothing was saved."),
-            (editor.parts["mp_low"], "12,5", "Drink the MP potion below: write a percentage from 0 to 100 (use a "
-                                             "point, not a comma). Nothing was saved."),
+            (editor.parts["hp_low"], "0.5", "Drink the HP potion below: write a percentage from 1 to 100, for example "
+                                            "50, or 0 for never. Nothing was saved."),
+            (editor.parts["mp_low"], "12,5", "Drink the MP potion below: write a percentage from 1 to 100, for example "
+                                             "50 (use a point, not a comma), or 0 for never. Nothing was saved."),
             (editor.minutes_var, "0", "Stop a farm run after: write a number of minutes above 0, or leave the box "
                                       "empty for no limit. Nothing was saved.")):
         before = var.get()
@@ -201,10 +201,53 @@ def test_a_file_that_was_changed_meanwhile_is_not_overwritten(farm):  # noqa: F8
 
 def test_the_wheel_over_a_closed_box_picks_no_other_key(farm):  # noqa: F811
     _, editor = opened(farm)
-    jump = next(box for group in editor.window.winfo_children() for box in group.winfo_children()
+    jump = next(box for group in editor.body.winfo_children() for box in group.winfo_children()
                 if box.winfo_class() == "TCombobox")
     jump.event_generate("<MouseWheel>", delta=-120)
     assert jump.get() == "ALT" and not editor.unsaved
+
+
+@pytest.mark.parametrize("height", [768, 1080])
+def test_save_is_on_the_screen_when_the_rows_are_not(farm, monkeypatch, height):  # noqa: F811
+    monkeypatch.setattr(tk.Toplevel, "winfo_screenheight", lambda self: height)
+    _, editor = opened(farm, level=200)
+    editor.window.update_idletasks()
+    assert editor.body.winfo_reqheight() > height * 0.85  # else this shows nothing
+    assert editor.window.winfo_reqheight() <= height * 0.87  # the buttons' own margins
+    assert not str(editor.save_button).startswith(str(editor.body))
+    editor.body.master.configure(yscrollincrement=20)  # a hidden canvas is 1 px high, and a step is a tenth of that
+    editor.window.event_generate("<MouseWheel>", delta=-120)
+    assert editor.body.master.yview()[0] > 0.0
+
+
+@pytest.mark.parametrize("at, place", [
+    ((200, 10, 1120), (200, 10)),  # there is room: at Helix's place
+    ((200, 700, 1120), (200, 18)),  # up, until the lower edge is on the screen, also from far down
+    ((900, 10, 1120), (873, 10)),  # and left
+    ((-8, -8, 1936), (0, 0)),  # a maximized window
+    ((2000, 300, 1120), (2000, 300)),  # a monitor to the right, whose size Tk does not know
+    ((200, 1100, 1120), (200, 1100)),  # and one below
+])
+def test_the_editor_opens_at_helix_and_on_the_screen(at, place):
+    assert profile_editor.opening_place(at, (1047, 900), (1920, 1080)) == place
+
+
+def test_it_opens_over_helix_and_moves_up_when_its_rows_grow(farm, monkeypatch):  # noqa: F811
+    places = []
+    monkeypatch.setattr(tk.Toplevel, "geometry", lambda self, new=None: places.append(new))
+    monkeypatch.setattr(tk.Toplevel, "winfo_screenwidth", lambda self: 1920)
+    monkeypatch.setattr(tk.Toplevel, "winfo_screenheight", lambda self: 1080)
+    rig = farm(keys=KEYS, skills={}, hp_key=Key.N1)
+    for name, value in (("winfo_x", 300), ("winfo_y", 700), ("winfo_width", 1120)):
+        monkeypatch.setattr(rig.gui.gui, name, lambda value=value: value)
+    rig.gui.rows.edit_profile_button.invoke()
+    editor = rig.gui.rows.profile_editor
+    y = max(0, 918 - editor.window.winfo_reqheight())  # 918 = the 85 % of 1080 lines that the window takes at most
+    assert places == [f"+300+{y}"]
+    for name, value in (("winfo_x", 300), ("winfo_y", y), ("winfo_width", 1000)):
+        monkeypatch.setattr(editor.window, name, lambda value=value: value)  # as if it stood there
+    editor.level_var.set("200")
+    assert places[-1] == f"+300+{max(0, 918 - editor.window.winfo_reqheight())}" and places[-1] != places[0]
 
 
 def test_another_profile_chosen_takes_the_place_of_the_first(farm, answers, monkeypatch):  # noqa: F811
