@@ -132,6 +132,32 @@ The time runs from the first picture that shows a change, after a hole from the 
 **Frozen (B1b-U2a-4, before its judging).** WORLD_LEFT 0.35, WORLD_ALIKE 0.60, WORLD_KEEPS 0.6, SAME_CLOUD 0.5, HOLDS_NS 0.4 s, CHAT_ALIKE 0.85, ARROWS_LARGEST 480 x 130; every other constant as in B1b-U2a-3-5. **Frozen again (B1b-U2a-5, before its judging):** the same, and NO_PATTERN 1.0, JUMP_HOLE 0.75 and SOLID 8. A change after the judging is a decision and needs new play.
 **Judged once on new play (B1b-U2a-4; the finder of 99006c0 -> the frozen one).** Closing windows that came back as a window: 5 of 48 -> 0 of 48 (new pictures of the recordings, clouds). Rune visits ended by `unknown_window`: 14 of 48 -> 0 of 48. Made play with a living HUD, 13.3 minutes: false windows of 1.0 s or older 79 -> 67 (57 of the 67 under a sky that never moves; with a chat line every 0.6 s 31 -> 21); touching the chat box 8 -> 4 of the 66 and 62 whose boxes were printed. Real windows found within 5 s: 486 of 521 -> 486 of 521; within 1.5 s 410 -> 408. **Later than before: 4 openings, all fading in over 1.0 s while the camera moves**, by 0.2 to 0.6 s, three of them the Lie Detector's warning by the search alone (its title is untouched); `CHAT_ALIKE` does it. Time per look: unchanged.
 
+**Judged once: finder 40679b2, before the last mend of its rule after a hole (B1b-U2a-5b and 5c).** 37d557f -> 40679b2, raw. The cases with a hole have to be judged again for the mended finder. A = Hong's play of 2026-12-24 (`20261224-090845-pig-hong-plays`, pictures 0 to 990), B = the same recording: 990 to 1676 as recorded, 60 to 260 with a part painted one colour, 760 to 960 with made clouds. "A window opens in a hole" counts it found when it is listed 1.0 s old within the 26 pictures after the hole (about 5 s), in brackets within 1.5 s; solid = full strength, see-through = 0.6 and less; moved or stands = the camera over the hole.
+
+| window that opens in a hole | A | B as recorded | B one colour | B clouds |
+|---|---|---|---|---|
+| moved, 767x597 solid | 75 (41) -> 80 (56) of 87 | 78 (54) -> 77 (69) of 87 | | |
+| moved, 767x597 see-through | 14 (11) -> 21 (18) of 87 | 13 (7) -> 25 (17) of 87 | | |
+| moved, smaller solid | 137 (107) -> 142 (115) of 150 | 48 (22) -> 62 (48) of 84 | | |
+| moved, smaller see-through | 8 (7) -> 10 (9) of 150 | 2 (2) -> 13 (13) of 84 | | |
+| stands, 767x597 solid | 21 (21) -> 45 (39) of 45 | 21 (12) -> 21 (12) of 21 | 19 (6) -> 30 (29) of 30 | 21 (15) -> 24 (21) of 24 |
+| stands, 767x597 see-through | 18 (18) -> 44 (42) of 45 | 15 (11) -> 18 (12) of 21 | 23 (10) -> 30 (30) of 30 | 24 (20) -> 24 (21) of 24 |
+| stands, smaller solid | 60 (55) -> 69 (64) of 69 | 33 (28) -> 33 (28) of 33 | 22 (14) -> 30 (30) of 30 | 36 (30) -> 36 (30) of 36 |
+| stands, smaller see-through | 55 (48) -> 61 (53) of 69 | 26 (24) -> 26 (24) of 33 | 22 (14) -> 30 (30) of 30 | 35 (29) -> 35 (29) of 36 |
+
+Found by 37d557f and missed by 40679b2: 8 cases, 6 solid windows and 2 see-through (noise 0.4). A: picture 484 (200x150, light, hole 1.2 s), 505 (767x597, light, 2.0 s). B as recorded, all 767x597: 1025 (light, 1.2 s), 1516 (noise 0.4, 1.0 s), 1551 (dark, light, noise, noise 0.4, 1.6 s). Found later than 1.5 s where 37d557f was in time: 4, all 767x597 in B: 1032 (dark, light: 1.7 s), 1228 (noise 0.4: 2.3 s), 1404 (light: 1.9 s). One colour and clouds: none lost, none later. The other way round, found by 40679b2 only: 86, 45, 34 and 3 cases in the four columns.
+
+False windows of 1.0 s, by picture (the same in both finders unless said):
+
+| | A | B as recorded | B one colour | B clouds |
+|---|---|---|---|---|
+| nothing opens in the hole | 9 -> 10: 407 414 421 449 793 800 807 814 821; **only 40679b2: 428** (hole 0.7 s) | 10 -> 8: 1411 1418 1509 1516 1523 1530 1572 1579; only 37d557f: 1537 1544 | 5: 81 179 186 193 200 | 5: 865 872 879 886 914 |
+| another map after a jump | 910 (0.2 and 1.2 s); **only 40679b2: 25** (1.2 s) | not asked | not asked | not asked |
+| a closed window comes back | 9 of 117: 45 241 410 417 452 684 803 810 866 | 13 -> 12 of 74: 1084 1182 1203 1414 1428 1505 1519 1526 1540 1568 1575 1582; only 37d557f: 1533 | 4 of 20: 182 189 196 203 | 5 of 20: 791 798 868 875 882 |
+| windows of 1.0 s in the play alone | 3 -> 3 | 4 -> 2 (the lists differ in 15 of 308 pictures) | 1 -> 1 | 1 -> 1 |
+
+A smaller window in a closed one's place found: A 111 -> 111 of 117, B 70 -> 70 of 74, one colour 19 -> 20 of 20, clouds 20 -> 20 of 20. Windows that open with no hole (`judge_open.py open 10 5 5108`: made worlds from the older recordings, not Hong's of that day): moving camera 186 -> 186 within 1.5 s and 253 -> 253 within 5 s of 272, standing 94 -> 94 of 94, every row equal (left out for a false window of either finder: 28 and 56). Time per look (rune pictures, median / 95th, ms): without the title 18 / 53 -> 18 / 51, with it 35 / 72 -> 35 / 71, the same lists. Not run on 40679b2: B6a-5b's covered-window command. On B1b-U2a-4's judging above: patch-check 340 to 520 had been played before that finder was frozen.
+
 ### 2.6 Masks
 
 `HudLayout` gets a field `masks`: `{"all": [...], "<class_key>": [...]}` in `gms_hud.json`; `for_class` keeps `all` and that class's. Checked by `load_layout`: at most 15 % of 1366x768.
