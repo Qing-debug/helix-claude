@@ -157,6 +157,43 @@ False windows of 1.0 s, by picture (the same in both finders unless said):
 | windows of 1.0 s in the play alone | 3 -> 3 | 4 -> 2 (the lists differ in 15 of 308 pictures) | 1 -> 1 | 1 -> 1 |
 
 A smaller window in a closed one's place found: A 111 -> 111 of 117, B 70 -> 70 of 74, one colour 19 -> 20 of 20, clouds 20 -> 20 of 20. Windows that open with no hole (`judge_open.py open 10 5 5108`: made worlds from the older recordings, not Hong's of that day): moving camera 186 -> 186 within 1.5 s and 253 -> 253 within 5 s of 272, standing 94 -> 94 of 94, every row equal (left out for a false window of either finder: 28 and 56). Time per look (rune pictures, median / 95th, ms): without the title 18 / 53 -> 18 / 51, with it 35 / 72 -> 35 / 71, the same lists. Not run on 40679b2: B6a-5b's covered-window command. On B1b-U2a-4's judging above: patch-check 340 to 520 had been played before that finder was frozen.
+**Judged once: the frozen finder 71aec59 (B1b-U2a-6 and 6b).** 37d557f, 40679b2 and 71aec59 on the same cases, raw. Hong's recording (A above) had been judged with 40679b2 already, so these are new openings (seeds 6101 to 6107, holes at pictures n % 7 = 4, jumps at n % 25 = 12), not new play. Seven parts: 1 to 5 are the whole recording as recorded (its 1628 pictures with the anchor), 6 is pictures 500 to 700 with a part painted one colour, 7 is 1180 to 1380 with made clouds. Closings were not asked: the mend acts only in a picture after a hole. The table is the sum of the seven. Each cell is **found / lost / of the found, later than 1.5 s**; found = listed 1.0 s old within the 26 pictures after the hole (about 5 s). Solid = full strength, see-through = 0.6 and less; moved or stands = the camera over the hole; 767x597 is the bot test's size.
+
+| window that opens in a hole | openings | 37d557f | 40679b2 | 71aec59 |
+|---|---|---|---|---|
+| **moved, 767x597 solid** | 144 | 125 / 19 / 33 | 128 / 16 / 18 | 124 / 20 / 27 |
+| moved, 767x597 see-through | 144 | 24 / 120 / 7 | 30 / 114 / 7 | 29 / 115 / 7 |
+| moved, 448x395 solid | 78 | 62 / 16 / 27 | 64 / 14 / 23 | 67 / 11 / 25 |
+| moved, 448x395 see-through | 78 | 7 / 71 / 0 | 8 / 70 / 0 | 14 / 64 / 0 |
+| moved, 400x300 solid | 87 | 76 / 11 / 27 | 81 / 6 / 20 | 84 / 3 / 21 |
+| moved, 400x300 see-through | 87 | 0 / 87 / 0 | 3 / 84 / 0 | 3 / 84 / 0 |
+| moved, 200x150 solid | 84 | 58 / 26 / 23 | 61 / 23 / 18 | 61 / 23 / 20 |
+| moved, 200x150 see-through | 84 | 0 / 84 / 0 | 0 / 84 / 0 | 0 / 84 / 0 |
+| **stands, 767x597 solid** | 117 | 78 / 39 / 13 | 117 / 0 / 15 | 117 / 0 / 15 |
+| stands, 767x597 see-through | 117 | 69 / 48 / 9 | 115 / 2 / 10 | 114 / 3 / 10 |
+| stands, 448x395 solid | 66 | 34 / 32 / 5 | 64 / 2 / 3 | 64 / 2 / 3 |
+| stands, 448x395 see-through | 66 | 30 / 36 / 3 | 63 / 3 / 3 | 63 / 3 / 3 |
+| stands, 400x300 solid | 57 | 44 / 13 / 8 | 57 / 0 / 8 | 57 / 0 / 8 |
+| stands, 400x300 see-through | 57 | 40 / 17 / 8 | 54 / 3 / 7 | 54 / 3 / 7 |
+| stands, 200x150 solid | 48 | 35 / 13 / 5 | 42 / 6 / 4 | 42 / 6 / 4 |
+| stands, 200x150 see-through | 48 | 32 / 16 / 3 | 38 / 10 / 2 | 39 / 9 / 2 |
+| all solid | 681 | 512 / 169 / 141 | 614 / 67 / 109 | 616 / 65 / 123 |
+| all see-through | 681 | 202 / 479 / 30 | 311 / 370 / 29 | 316 / 365 / 29 |
+
+Case by case: 71aec59 loses 9 openings that 40679b2 finds (4 solid, all 767x597: picture 81, light, hole 0.7 s, and 797, dark, light and noise, 1.2 s; 5 see-through: three at 797, one at 1583, one at 1324 in part 7) and 1 that 37d557f finds (1015, 767x597 light, 0.7 s). It finds 16 that 40679b2 loses (6 solid, none 767x597) and 219 that 37d557f loses (105 solid, 39 of them 767x597). It is later than 1.5 s where 40679b2 was in time on 18 (16 solid, 9 of them 767x597) and where 37d557f was in time on 1 (881, 767x597 noise, 1.2 s); the other way round 3 (40679b2) and 33 (37d557f).
+
+| false windows of 1.0 s | 37d557f | 40679b2 | 71aec59 |
+|---|---|---|---|
+| nothing opens in the hole, moved (131 holes) | 13 | 14 | 15 |
+| nothing opens in the hole, stands (96 holes) | 23 | 21 | 24 |
+| of these two rows: not in the play without the hole | 4 | 3 | 4 |
+| another map after a jump of 0.2 s (54) | 2 | 1 | 1 |
+| another map after a jump of 1.2 s (54) | 2 | 6 | 1 |
+| windows in the play alone, summed over the parts | 26 | 24 | 25 |
+
+The covered-window command of B6a-5b (`covered_window.py` of p2-b6a5b at aad6f3f with this finder, patch-check, 3 start points): exit 0, "EVERY CASE SEEN"; 324 cases at each point, missed 6, 7 and 6, not judged 0. All 19 misses are 200x150 see-through cases, which do not decide.
+
+**How often a hole alone gives a window (71aec59, counting only).** 74 places of Hong's play, nothing opens, holes of 0.5, 0.75, 1, 1.5, 2, 3 and 5 s: a window is listed after the hole at 4, 5, 5, 5, 8, 9 and 10 of them; only because of the hole at 0, 1, 1, 0, 2, 2 and 3. The shortest such hole: 0.75 s asked, 0.83 s real (picture 1416; the window is 1.0 s old 4.4 s after the hole). The judging above has two at 0.7 s asked, the shortest it asked (474, 1555). Gaps between two pictures with the anchor in the recordings (4 pictures a second): none over 0.5 s in farm1-a (36 pictures; that run was refused at its start), patch-check (3.0 minutes) and screen_cost run-3 and run-6 (1.0 minute each); in Hong's play (6.8 minutes) 34 gaps of 0.83 s or more, the longest 3.95 s. These are gaps of the recording, not of a farm loop's looks: no recording of a farm run that got past its start exists. The same play as recorded, without made holes: 4 windows reach 1.0 s, at pictures 982 and 1539 (a skill's help box is open there), 1595 (the MULTIKILL banner) and 1210 (no window to be seen).
 
 ### 2.6 Masks
 
